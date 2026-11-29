@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from go_stubs import needs_go
+from typescript_ready import needs_typescript
 
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
@@ -106,6 +107,7 @@ FILES = {
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_go
+@needs_typescript
 class EnvironmentReadTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
