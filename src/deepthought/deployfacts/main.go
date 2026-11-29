@@ -9,11 +9,13 @@
 //     .env nor a default sets is written as Placeholder and listed under
 //     "missing".
 //   - "manifests": the YAML documents `helm template` renders for a chart
-//     (after `helm dependency build` for file:// dependencies) with its own
-//     default values (no cluster, release name
-//     "release-name"), or that `kustomize build` renders for a
-//     kustomization directory (no plugins, no Helm inflation, loading
-//     restricted to the directory's tree).
+//     (after `helm dependency build`, for file:// dependencies and those of
+//     chart repositories, charts.go) with its own default values (no
+//     cluster, release name "release-name"), each with the template it came
+//     from and the values.yaml defaults its fields hold (provenance.go),
+//     or that `kustomize build` renders for a kustomization directory (no
+//     plugins, no Helm inflation, loading restricted to the directory's
+//     tree).
 //   - "error": a description the tool could not render, with its message.
 //
 // Requests are read from stdin, one JSON object a line:
@@ -97,6 +99,11 @@ type fact struct {
 	// Files kustomize read to render the kustomization, relative to ROOT.
 	Inputs  []string `json:"inputs,omitempty"`
 	Message string   `json:"message,omitempty"`
+	// A chart's rendered documents in order, the values each field holds
+	// (provenance.go) and the documents whose provenance is not settled.
+	Documents  []renderedDocument `json:"documents,omitempty"`
+	Provenance []fieldOrigin      `json:"provenance,omitempty"`
+	Unsettled  []int              `json:"unsettled,omitempty"`
 }
 
 var root string
@@ -349,18 +356,61 @@ func localDependencies(chart *helmchart.Chart, directory string) error {
 	return nil
 }
 
-func helm(r request) fact {
-	directory := filepath.Join(root, r.Directory)
+// loadChart loads a chart with its dependencies, as `helm dependency build`
+// would leave it, and the directories (under ROOT or not) of the charts in
+// it that were loaded from a directory, by ChartFullPath.
+func loadChart(directory string) (*helmchart.Chart, map[string]string, error) {
 	chart, err := chartloader.Load(directory)
 	if err != nil {
-		return fact{Kind: "error", Request: r, Message: err.Error()}
+		return nil, nil, err
+	}
+	directories := map[string]string{chart.ChartFullPath(): directory}
+	// Subcharts kept as directories under charts/.
+	if entries, err := os.ReadDir(filepath.Join(directory, "charts")); err == nil {
+		for _, entry := range entries {
+			sub := filepath.Join(directory, "charts", entry.Name())
+			if !entry.IsDir() || !fileExists(filepath.Join(sub, "Chart.yaml")) {
+				continue
+			}
+			for _, d := range chart.Dependencies() {
+				if loaded, err := chartloader.LoadDir(sub); err == nil && loaded.Name() == d.Name() {
+					directories[d.ChartFullPath()] = sub
+				}
+			}
+		}
+	}
+	before := map[string]bool{}
+	for _, d := range chart.Dependencies() {
+		before[d.Name()] = true
 	}
 	if err := localDependencies(chart, directory); err != nil {
-		return fact{Kind: "error", Request: r, Message: err.Error()}
+		return nil, nil, err
+	}
+	for _, dependency := range chart.Metadata.Dependencies {
+		if before[dependency.Name] || !strings.HasPrefix(dependency.Repository, "file://") {
+			continue
+		}
+		path := strings.TrimPrefix(dependency.Repository, "file://")
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(directory, path)
+		}
+		for _, d := range chart.Dependencies() {
+			if d.Name() == dependency.Name {
+				directories[d.ChartFullPath()] = filepath.Clean(path)
+			}
+		}
+	}
+	if err := remoteDependencies(chart); err != nil {
+		return nil, nil, err
 	}
 	if err := action.CheckDependencies(chart, chart.Metadata.Dependencies); err != nil {
-		return fact{Kind: "error", Request: r, Message: err.Error()}
+		return nil, nil, err
 	}
+	return chart, directories, nil
+}
+
+// renderChart is what `helm template` prints for the chart (hooks aside).
+func renderChart(chart *helmchart.Chart) (string, error) {
 	install := action.NewInstall(&action.Configuration{})
 	install.DryRun = true
 	install.ClientOnly = true
@@ -371,9 +421,30 @@ func helm(r request) fact {
 	install.KubeVersion = &chartutil.DefaultCapabilities.KubeVersion
 	release, err := install.Run(chart, map[string]interface{}{})
 	if err != nil {
+		return "", err
+	}
+	return release.Manifest, nil
+}
+
+func helm(r request) fact {
+	directory := filepath.Join(root, r.Directory)
+	load := func() (*helmchart.Chart, map[string]string, error) { return loadChart(directory) }
+	chart, directories, err := load()
+	if err != nil {
 		return fact{Kind: "error", Request: r, Message: err.Error()}
 	}
-	return fact{Kind: "manifests", Request: r, Manifests: release.Manifest}
+	manifest, err := renderChart(chart)
+	if err != nil {
+		return fact{Kind: "error", Request: r, Message: err.Error()}
+	}
+	// The documents, not the manifest text, for a chart.
+	out := fact{Kind: "manifests", Request: r}
+	documents := splitDocuments(manifest)
+	for _, d := range documents {
+		out.Documents = append(out.Documents, renderedDocument{documentSource(d, chart, directories), d})
+	}
+	out.Provenance, out.Unsettled = provenance(load, renderChart, documents)
+	return out
 }
 
 // recording is the disk, noting every file read through it.
