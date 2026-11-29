@@ -3,7 +3,10 @@
 - Go, from the type checker (``go_facts``): calls of ``os.Getenv``,
   ``os.LookupEnv`` and ``syscall.Getenv``, which go/types resolves to the
   standard library, with the name's value as gofacts folds it (constants,
-  locals assigned once).
+  locals assigned once); and calls of the module's environment helpers, its
+  functions that pass a parameter unchanged to one of those (or to another
+  helper), read at the helper's call with that argument
+  (``mustMapEnv(&addr, "CART_ADDR")``).
 - Python: ``os.getenv(name)``, ``os.environ[name]``, ``os.environ.get``,
   ``os.environ.setdefault``, ``os.environ.pop`` and ``name in os.environ``,
   where ``os`` (or ``environ``, ``getenv``) is what the file's imports bind;
@@ -49,6 +52,7 @@ class EnvRead:
     column: int  # 0-based
     name: str
     function: str  # how it is read: "os.Getenv", "process.env", ...
+    via: str = ""  # the module's helper the lookup is reached through
 
 
 def _known(name):
@@ -72,7 +76,9 @@ def go_reads(calls):
             continue
         for name in dict.fromkeys(call.texts[0]):
             if _known(name):
-                found.append(EnvRead(call.file, call.line, call.column, name, function))
+                found.append(
+                    EnvRead(call.file, call.line, call.column, name, function, call.via)
+                )
     return found
 
 

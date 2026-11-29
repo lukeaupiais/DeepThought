@@ -1213,7 +1213,7 @@ set it to the code that reads it:
 
 | Language | Reads | Rule | Evidence |
 |----------|-------|------|----------|
-| Go | `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, which go/types resolves to the standard library (`gofacts`), with the name as gofacts folds it (constants, locals assigned once) | `service-contracts.env-go-os-getenv`, `-os-lookupenv`, `-syscall-getenv` | resolved |
+| Go | `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, which go/types resolves to the standard library (`gofacts`), with the name as gofacts folds it (constants, locals assigned once); and calls of the module's environment helpers, functions that pass a parameter unchanged to a lookup or another helper (`mustMapEnv(&addr, "CART_ADDR")`, edge `via`: the helper; 8 in otel-demo's checkout and product-catalog) | `service-contracts.env-go-os-getenv`, `-os-lookupenv`, `-syscall-getenv` | resolved |
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 

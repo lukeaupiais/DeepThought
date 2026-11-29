@@ -114,6 +114,9 @@ class GoCall:
     # The first parameter of the module's function or method an argument
     # names as a value.
     callback_parameters: tuple = ()
+    # An environment lookup reached through the module's function of this
+    # name (an environment helper), at the call of the helper.
+    via: str = ""
 
 
 # A reference gofacts gives: ("o", file, line, column) of a variable or field
@@ -754,6 +757,7 @@ def _read(text, directory, members, facts):
                     tuple(ref(a.get("function")) for a in arguments),
                     tuple(ref(a.get("literal")) for a in arguments),
                     tuple(ref(a.get("callback")) for a in arguments),
+                    item.get("via", ""),
                 )
             )
         elif kind == "pass":
