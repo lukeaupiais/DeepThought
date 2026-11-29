@@ -806,8 +806,6 @@ class ComponentsTool(AnalysisTool):
         environment_nodes, environment_edges = _environment(repo_url, scan)
         nodes.extend(environment_nodes)
         relationships.extend(environment_edges)
-        counts["environment_settings"] = len(scan.settings)
-        counts["service_references"] = len(scan.references)
         part_of, membership = bind_components(nodes, repo_url)
         relationships.extend(part_of)
         messages = [
@@ -832,6 +830,11 @@ class ComponentsTool(AnalysisTool):
                     "manifests": [list(item) for item in scan.manifests],
                     "diagnostics": [list(item) for item in scan.diagnostics],
                     "component_counts": dict(sorted(counts.items())),
+                    "environment": {
+                        "settings": len(scan.settings),
+                        "variables": len(environment_nodes),
+                        "service_references": len(scan.references),
+                    },
                     "membership": membership,
                     "dependency_resolution": dependency_counts,
                     "scope": "components that build manifests declare and the "
