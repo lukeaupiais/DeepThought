@@ -18,7 +18,14 @@ deployment descriptions with them:
 - Helm charts with Helm's own install action in client-only dry-run mode,
   which is what ``helm template`` runs: default values, release name
   ``release-name``, no cluster. A chart under another chart's ``charts/``
-  is rendered as part of it.
+  is rendered as part of it. Dependencies are added as ``helm dependency
+  build`` adds them: ``file://`` directories inside the repository, and
+  charts from chart repositories (http, https, oci) at the version
+  ``Chart.lock`` pins, downloaded once into the cache directory. Each
+  rendered field is traced to the ``values.yaml`` defaults whose text it
+  holds (``deployfacts/provenance.go``: Helm renders the chart again with
+  values marked, and a document that renders as before shows where each
+  marked value went).
 - Kustomizations with kustomize's krusty, which is what ``kustomize build``
   runs: no plugins, no Helm inflation, loading restricted to the
   kustomization's tree. A ``Component`` is only rendered by the
@@ -51,7 +58,7 @@ _HELPER_PLACEHOLDER = "\ue000"
 COMPOSE_FILE = re.compile(r"^(?:docker-)?compose(?:[.-][A-Za-z0-9_.-]+)?\.ya?ml$")
 KUSTOMIZATION_FILES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
 _SKIPPED = frozenset({"node_modules", "target", "build", "vendor"})
-_SOURCES = ("main.go", "go.mod", "go.sum")
+_SOURCES = ("main.go", "charts.go", "provenance.go", "go.mod", "go.sum")
 
 
 class DeployToolsMissing(RuntimeError):
@@ -87,10 +94,47 @@ class ComposeProject:
 
 
 @dataclass(frozen=True)
+class ValueRef:
+    """A default in a chart's values.yaml: its file, line and dotted key."""
+
+    file: str
+    line: int
+    key: str
+
+
+@dataclass(frozen=True)
+class FieldOrigin:
+    """The values.yaml defaults whose text a rendered field holds."""
+
+    path: tuple  # keys and list indices from the document's root
+    values: tuple  # ValueRef, outermost first
+    key: bool = False  # the field is a mapping key at path
+    partial: bool = False  # the field also holds text of no value
+    # Found as a sibling of a traced list item (provenance.go siblings),
+    # not by a marked render.
+    sibling: bool = False
+
+
+@dataclass(frozen=True)
 class Rendering:
     source: str  # the Chart.yaml or kustomization file, repository-relative
     tool: str  # "helm" or "kustomize"
     documents: tuple  # the rendered YAML documents (parsed)
+    # Helm: the template each document came from (repository-relative when
+    # the chart is inside the repository, as Helm wrote it otherwise),
+    # aligned with documents, and the origins of their fields:
+    # {document index: (FieldOrigin, ...)}.
+    templates: tuple = ()
+    origins: dict = field(default_factory=dict, compare=False, hash=False)
+    # Documents whose fields the search could not settle.
+    unsettled: tuple = ()
+
+    def origin(self, index, path, key=False):
+        """The FieldOrigin of a field, or None."""
+        for found in self.origins.get(index, ()):
+            if found.path == tuple(path) and found.key == key:
+                return found
+        return None
 
 
 @dataclass
@@ -296,8 +340,11 @@ def _collect(root, skipped, signature, timeout):
             facts.charts.add(item["directory"])
         elif item["kind"] == "kustomize":
             facts.kustomizations.add(item["directory"])
+    environment = dict(os.environ)
+    environment["DEEPTHOUGHT_HELM_CACHE"] = str(_cache_directory() / "helm")
     run = subprocess.run(
         [str(build()), root],
+        env=environment,
         input="".join(
             json.dumps({k: v for k, v in item.items() if k != "file"}) + "\n"
             for item in wanted
@@ -328,15 +375,49 @@ def _collect(root, skipped, signature, timeout):
                 else files[(kind, directory)]
             )
             try:
-                documents = tuple(
-                    d for d in yaml.safe_load_all(item.get("manifests", "")) if d
-                )
+                rendering = _rendering(source, kind, item, yaml)
             except yaml.YAMLError as error:
                 facts.errors.append((source, kind, str(error)))
                 continue
-            facts.renderings.append(Rendering(source, kind, documents))
+            facts.renderings.append(rendering)
             facts.inputs.update(item.get("inputs") or ())
     return facts
+
+
+def _rendering(source, kind, item, yaml):
+    if not item.get("documents"):
+        documents = tuple(d for d in yaml.safe_load_all(item.get("manifests", "")) if d)
+        return Rendering(source, kind, documents)
+    documents, templates, index = [], [], {}
+    for position, document in enumerate(item["documents"]):
+        parsed = yaml.safe_load(document["manifest"])
+        if parsed:
+            index[position] = len(documents)
+            documents.append(parsed)
+            templates.append(document.get("source") or "")
+    origins = {}
+    for found in item.get("provenance") or ():
+        if found["document"] not in index:
+            continue
+        origins.setdefault(index[found["document"]], []).append(
+            FieldOrigin(
+                tuple(found["path"]),
+                tuple(
+                    ValueRef(v["file"], v["line"], v["key"]) for v in found["values"]
+                ),
+                bool(found.get("key")),
+                bool(found.get("partial")),
+                bool(found.get("sibling")),
+            )
+        )
+    return Rendering(
+        source,
+        kind,
+        tuple(documents),
+        tuple(templates),
+        {k: tuple(v) for k, v in origins.items()},
+        tuple(index[d] for d in item.get("unsettled") or () if d in index),
+    )
 
 
 def _kind_of(root, file):

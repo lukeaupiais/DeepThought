@@ -226,6 +226,11 @@ class ManifestScan:
     artifacts: tuple[tuple[str, str], ...] = ()
     # Whether other YAML files were read for Kubernetes objects (PyYAML).
     kubernetes: bool = True
+    # Environment variables the deployment units set
+    # (environment.EnvSetting), and the services their values name
+    # (environment.ServiceReference).
+    settings: tuple = ()
+    references: tuple = ()
 
 
 def scan_components(
@@ -243,6 +248,7 @@ def scan_components(
 
     components, manifests, diagnostics = [], [], []
     dependencies, coordinates, artifacts = [], [], []
+    plain_manifests = []
     kubernetes = deployments.yaml_available()
     # Compose projects, charts and kustomizations as their tools render them.
     facts = deploy_facts.collect(root, skipped=SKIPPED_DIRECTORIES)
@@ -334,6 +340,7 @@ def scan_components(
                 if found is None:
                     continue
                 manifests.append((relative, sha256(content).hexdigest()))
+                plain_manifests.append(relative)
                 objects, built = found
                 components.extend(objects)
                 artifacts.extend(built)
@@ -377,6 +384,38 @@ def scan_components(
                 if group and artifact:
                     coordinates.append((relative, group + ":" + artifact))
     components = deployments.place_workloads(components, artifacts)
+    settings, references = (), ()
+    if kubernetes:
+        from . import environment
+
+        # Only the units of the selected manifests.
+        units = {(c.kind, c.manifest, c.name) for c in components}
+        settings = tuple(
+            s
+            for s in environment.repository_settings(root, facts, plain_manifests)
+            if s.unit in units
+        )
+        services = [
+            (
+                c.kind,
+                c.manifest,
+                c.name,
+                c.namespace,
+                c.name.rsplit("/", 1)[-1] if c.kind == "k8s_service" else c.name,
+            )
+            for c in components
+            if c.kind in ("compose_service", "k8s_service")
+        ]
+        # A Service that selects the workload itself is its own address.
+        own = {
+            ((w.kind, w.manifest, w.name), (v.kind, v.manifest, v.name))
+            for v, w in deployments.resolve_selectors(components)
+        }
+        references = tuple(
+            r
+            for r in environment.service_references(settings, services)
+            if (r.setting.unit, r.target) not in own
+        )
     return ManifestScan(
         tuple(components),
         tuple(manifests),
@@ -385,6 +424,8 @@ def scan_components(
         tuple(coordinates),
         tuple(sorted(set(artifacts))),
         kubernetes,
+        settings,
+        references,
     )
 
 

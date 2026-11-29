@@ -1,0 +1,596 @@
+"""Environment variables that deployments set, and the services they name.
+
+A Compose service's ``environment`` (and ``env_file``) and a Kubernetes
+container's ``env`` set environment variables for the code they run. The
+values are the deployment tools' own (``deploy_facts``: the Compose loader's
+interpolation, ``helm template``, ``kustomize build``); this module adds
+where each name and value is written, so a change to a variable can be
+followed to every file that sets it:
+
+- Compose: the ``environment`` entry of the service in each file of the
+  project that writes it (a file and its override, ``extends`` is not
+  followed), else the line of the ``env_file`` that sets it. A value written
+  with ``${VAR}``, or a bare name the loader takes from the project's
+  ``.env``, is written where ``.env`` sets those variables (and the
+  variables their values use).
+- Kubernetes manifests: the ``env`` item of the container.
+- Helm charts: the ``values.yaml`` defaults the rendered name and value
+  hold (``deploy_facts`` FieldOrigin), else the template the object came
+  from.
+- Kustomizations: the ``env`` item of the container in the files kustomize
+  read that declare the object (by kind and name), resources and patches
+  alike.
+
+A literal value whose host (a URL's host, ``host:port``, or each item of a
+comma-separated list) is a service of the same deployment names it:
+another service of the same Compose project, which Compose's network
+resolves by name, or a Kubernetes Service of the same rendering or manifest
+directory, written as ``name``, ``name.namespace``, ``name.namespace.svc``
+or ``name.namespace.svc.cluster.local`` (a short name in the workload's own
+namespace).
+"""
+
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+import re
+
+from . import deploy_facts
+from .deploy_facts import PLACEHOLDER
+
+COMPOSE = "compose-environment"
+COMPOSE_ENV_FILE = "compose-env-file"
+KUBERNETES = "kubernetes-env"
+HELM_VALUES = "helm-values"
+HELM_TEMPLATE = "helm-template"
+KUSTOMIZE = "kustomize-env"
+
+COMPOSE_DNS = "compose-service-name"
+KUBERNETES_DNS = "kubernetes-service-name"
+
+_WORKLOADS = {
+    "Deployment": ("spec", "template"),
+    "StatefulSet": ("spec", "template"),
+    "DaemonSet": ("spec", "template"),
+    "ReplicaSet": ("spec", "template"),
+    "Job": ("spec", "template"),
+    "CronJob": ("spec", "jobTemplate", "spec", "template"),
+    "Pod": (),
+}
+_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)|\$([A-Za-z_][A-Za-z0-9_]*)")
+_HOST = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$")
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where text is written: a repository file and a one-based line (None
+    when only the file is known)."""
+
+    file: str
+    line: int | None = None
+
+    def __str__(self):
+        return self.file if self.line is None else f"{self.file}:{self.line}"
+
+
+@dataclass(frozen=True)
+class EnvSetting:
+    """One environment variable a deployment unit sets."""
+
+    unit: tuple  # (component kind, manifest, component name)
+    name: str
+    value: str | None  # the literal value; None when not literal
+    # valueFrom of a Kubernetes env item: "fieldRef:status.hostIP",
+    # "secretKeyRef:name/key", "configMapKeyRef:name/key".
+    value_from: str | None
+    container: str | None
+    name_at: tuple  # Places
+    value_at: tuple  # Places
+    rule: str
+    namespace: str | None = None  # Kubernetes: the workload's namespace
+
+
+@dataclass(frozen=True)
+class ServiceReference:
+    """A setting whose value names another service of its deployment."""
+
+    setting: EnvSetting
+    target: tuple  # (component kind, manifest, component name)
+    host: str
+    rule: str
+
+
+def _path(value, keys):
+    for key in keys:
+        if isinstance(key, int):
+            value = value[key] if isinstance(value, list) and key < len(value) else None
+        else:
+            value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def _known(value):
+    return None if value is None or PLACEHOLDER in value else value
+
+
+# -- YAML with lines ---------------------------------------------------------
+
+
+def _load_nodes(path):
+    """The documents of a YAML file as PyYAML nodes, or []."""
+    import yaml
+
+    try:
+        text = path.read_text(encoding="utf-8")
+        return [n for n in yaml.compose_all(text, Loader=yaml.SafeLoader)]
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return []
+
+
+def _child(node, key):
+    """The value node under a mapping key, or None."""
+    if (
+        node is None
+        or not hasattr(node, "value")
+        or node.tag != "tag:yaml.org,2002:map"
+    ):
+        return None
+    for k, v in node.value:
+        if getattr(k, "value", None) == key:
+            return v
+    return None
+
+
+def _items(node):
+    if node is None or node.tag != "tag:yaml.org,2002:seq":
+        return []
+    return list(node.value)
+
+
+def _scalar(node):
+    if node is None or node.tag in ("tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"):
+        return None
+    return node.value
+
+
+def _line(node):
+    return node.start_mark.line + 1
+
+
+def _node_path(node, keys):
+    for key in keys:
+        node = _child(node, key)
+    return node
+
+
+# -- Compose -----------------------------------------------------------------
+
+
+def _dotenv_lines(path):
+    """{variable: (line, raw value)} of a .env file."""
+    found = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return found
+    for number, text in enumerate(lines, 1):
+        match = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$", text)
+        if match:
+            found[match.group(1)] = (number, match.group(2))
+    return found
+
+
+def _variables_at(names, dotenv, file):
+    """Places in a .env file of the variables named and of those their
+    values use."""
+    places, seen, queue = [], set(), list(names)
+    while queue:
+        name = queue.pop(0)
+        if name in seen or name not in dotenv:
+            continue
+        seen.add(name)
+        line, raw = dotenv[name]
+        places.append(Place(file, line))
+        queue += [a or b for a, b in _VARIABLE.findall(raw)]
+    return places
+
+
+def _compose_entries(node):
+    """{name: (name line, raw value or None)} of a service's environment
+    node, list or mapping form."""
+    found = {}
+    if node is None:
+        return found
+    if node.tag == "tag:yaml.org,2002:map":
+        for k, v in node.value:
+            value = _scalar(v)
+            found[k.value] = (_line(k), None if v.tag.endswith(":null") else value)
+    else:
+        for item in _items(node):
+            text = _scalar(item)
+            if text is None:
+                continue
+            name, equals, value = text.partition("=")
+            found[name.strip()] = (_line(item), value if equals else None)
+    return found
+
+
+def compose_settings(root, project):
+    """EnvSettings of a Compose project (deploy_facts.ComposeProject)."""
+    root = Path(root)
+    directory = str(PurePosixPath(project.file).parent)
+    directory = "" if directory == "." else directory
+    dotenv_file = f"{directory}/.env" if directory else ".env"
+    dotenv = _dotenv_lines(root / dotenv_file)
+    documents = {
+        file: (_load_nodes(root / file) or [None])[0] for file in project.files
+    }
+    settings = []
+    for service in project.services:
+        written = []  # (file, line, raw value)
+        env_files = []
+        for file in project.files:
+            node = _node_path(documents.get(file), ("services", service.name))
+            entries = _compose_entries(_child(node, "environment"))
+            for name, (line, raw) in entries.items():
+                written.append((name, file, line, raw))
+            env_file = _child(node, "env_file")
+            for item in [env_file] if _scalar(env_file) else _items(env_file):
+                path = _scalar(item) if _scalar(item) else _scalar(_child(item, "path"))
+                if path:
+                    base = PurePosixPath(file).parent
+                    target = (base / path).as_posix()
+                    env_files.append(target[2:] if target.startswith("./") else target)
+        for name, value in service.environment:
+            name_at, value_at, rule = [], [], COMPOSE
+            for key, file, line, raw in written:
+                if key != name:
+                    continue
+                name_at.append(Place(file, line))
+                if raw is None:
+                    value_at += _variables_at([name], dotenv, dotenv_file)
+                else:
+                    used = [a or b for a, b in _VARIABLE.findall(raw)]
+                    if used:
+                        value_at += _variables_at(used, dotenv, dotenv_file)
+                    else:
+                        value_at.append(Place(file, line))
+            if not name_at:
+                for env_file in env_files:
+                    lines = _dotenv_lines(root / env_file)
+                    if name in lines:
+                        name_at.append(Place(env_file, lines[name][0]))
+                        value_at.append(Place(env_file, lines[name][0]))
+                        rule = COMPOSE_ENV_FILE
+            if not name_at:
+                continue
+            settings.append(
+                EnvSetting(
+                    ("compose_service", project.file, service.name),
+                    name,
+                    _known(value),
+                    None,
+                    None,
+                    tuple(dict.fromkeys(name_at)),
+                    tuple(dict.fromkeys(value_at)),
+                    rule,
+                )
+            )
+    return settings
+
+
+# -- Kubernetes --------------------------------------------------------------
+
+
+def _value_from(item):
+    source = item.get("valueFrom")
+    if not isinstance(source, dict) or len(source) != 1:
+        return None
+    kind, ref = next(iter(source.items()))
+    if not isinstance(ref, dict):
+        return kind
+    if "fieldPath" in ref:
+        return f"{kind}:{ref['fieldPath']}"
+    if "resource" in ref:
+        return f"{kind}:{ref['resource']}"
+    return f"{kind}:{ref.get('name', '')}/{ref.get('key', '')}"
+
+
+def _literal(item):
+    value = item.get("value")
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, (int, float)):
+        return str(value)
+    return value if isinstance(value, str) else None
+
+
+def _workloads(documents):
+    """(document index, document, kind, label, namespace, pod template)."""
+    for index, document in enumerate(documents):
+        if not isinstance(document, dict) or not isinstance(
+            document.get("apiVersion"), str
+        ):
+            continue
+        kind = document.get("kind")
+        if kind not in _WORKLOADS:
+            continue
+        name = _path(document, ("metadata", "name"))
+        if not isinstance(name, str) or not name or "{{" in name:
+            continue
+        namespace = _path(document, ("metadata", "namespace"))
+        namespace = namespace if isinstance(namespace, str) and namespace else None
+        label = "/".join(p for p in (kind, namespace, name) if p)
+        template = document if kind == "Pod" else _path(document, _WORKLOADS[kind])
+        yield index, document, kind, label, namespace, template or {}, _WORKLOADS[kind]
+
+
+def _containers(template):
+    for key in ("initContainers", "containers"):
+        found = _path(template, ("spec", key))
+        for position, container in enumerate(found if isinstance(found, list) else []):
+            if isinstance(container, dict):
+                yield key, position, container
+
+
+def kubernetes_settings(manifest, documents, locate):
+    """EnvSettings of Kubernetes documents declared under ``manifest``.
+    ``locate(index, document, path, item)`` gives (name places, value
+    places, rule) of the env item at ``path`` of a document."""
+    settings = []
+    for index, document, kind, label, namespace, template, prefix in _workloads(
+        documents
+    ):
+        for key, position, container in _containers(template):
+            env = container.get("env")
+            for offset, item in enumerate(env if isinstance(env, list) else []):
+                if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+                    continue
+                path = (*prefix, "spec", key, position, "env", offset)
+                name_at, value_at, rule = locate(index, document, path, item)
+                settings.append(
+                    EnvSetting(
+                        ("k8s_workload", manifest, label),
+                        item["name"],
+                        _literal(item),
+                        _value_from(item),
+                        container.get("name")
+                        if isinstance(container.get("name"), str)
+                        else None,
+                        tuple(dict.fromkeys(name_at)),
+                        tuple(dict.fromkeys(value_at)),
+                        rule,
+                        namespace,
+                    )
+                )
+    return settings
+
+
+def manifest_locator(file, nodes):
+    """locate for a plain manifest file whose documents' nodes are given."""
+
+    def locate(index, document, path, item):
+        node = nodes[index] if index < len(nodes) else None
+        node = _node_path_indexed(node, path)
+        if node is None:
+            return [Place(file)], [Place(file)] if "value" in item else [], KUBERNETES
+        name, value = _child(node, "name"), _child(node, "value")
+        value = value or _child(node, "valueFrom")
+        return (
+            [Place(file, _line(name) if name is not None else _line(node))],
+            [Place(file, _line(value))] if value is not None else [],
+            KUBERNETES,
+        )
+
+    return locate
+
+
+def _node_path_indexed(node, path):
+    for key in path:
+        if node is None:
+            return None
+        if isinstance(key, int):
+            items = _items(node)
+            node = items[key] if key < len(items) else None
+        else:
+            node = _child(node, key)
+    return node
+
+
+def helm_locator(rendering):
+    """locate for a rendered chart: the values defaults its fields hold,
+    else the template of the document."""
+
+    def places(origin):
+        return [Place(v.file, v.line) for v in origin.values]
+
+    def locate(index, document, path, item):
+        template = (
+            rendering.templates[index] if index < len(rendering.templates) else ""
+        )
+        fallback = (
+            [Place(template)] if template and not template.startswith("/") else []
+        )
+        name = rendering.origin(index, (*path, "name"))
+        value = rendering.origin(index, (*path, "value"))
+        if value is None and "valueFrom" in item:
+            value = next(
+                (
+                    o
+                    for o in rendering.origins.get(index, ())
+                    if o.path[: len(path) + 1] == (*path, "valueFrom")
+                ),
+                None,
+            )
+        name_at = places(name) if name else fallback
+        value_at = places(value) if value else []
+        if value is None or value.partial:
+            value_at += fallback if ("value" in item or "valueFrom" in item) else []
+        return name_at, value_at, HELM_VALUES if name else HELM_TEMPLATE
+
+    return locate
+
+
+def kustomize_locator(root, rendering, inputs):
+    """locate for a kustomization: the env items of the same container in
+    the files kustomize read that declare the object (kind and name)."""
+    cache = {}
+
+    def nodes_of(file):
+        if file not in cache:
+            cache[file] = _load_nodes(Path(root) / file)
+        return cache[file]
+
+    def locate(index, document, path, item):
+        kind = document.get("kind")
+        name = _path(document, ("metadata", "name"))
+        container = _path(document, path[:-2])
+        container_name = container.get("name") if isinstance(container, dict) else None
+        name_at, value_at = [], []
+        for file in sorted(inputs):
+            for node in nodes_of(file):
+                if _scalar(_child(node, "kind")) != kind:
+                    continue
+                if _scalar(_node_path(node, ("metadata", "name"))) != name:
+                    continue
+                template = _node_path(node, _WORKLOADS.get(kind, ()))
+                for key in ("initContainers", "containers"):
+                    for c in _items(_node_path(template, ("spec", key))):
+                        if _scalar(_child(c, "name")) != container_name:
+                            continue
+                        for e in _items(_child(c, "env")):
+                            if _scalar(_child(e, "name")) == item["name"]:
+                                name_at.append(Place(file, _line(_child(e, "name"))))
+                                v = _child(e, "value") or _child(e, "valueFrom")
+                                if v is not None:
+                                    value_at.append(Place(file, _line(v)))
+        if not name_at:
+            name_at = [Place(rendering.source)]
+        return name_at, value_at, KUSTOMIZE
+
+    return locate
+
+
+# -- Services named by values -------------------------------------------------
+
+
+def hosts(value):
+    """The host names a literal value names: a URL's host, ``host:port``, a
+    bare host, or each item of a comma- or space-separated list of these."""
+    from urllib.parse import urlsplit
+
+    found = []
+    for token in re.split(r"[,\s]+", value.strip()):
+        if not token:
+            continue
+        if "://" in token:
+            try:
+                host = urlsplit(token).hostname
+            except ValueError:
+                continue
+        else:
+            host = token.split("/", 1)[0]
+            head, colon, port = host.rpartition(":")
+            if colon and port.isdigit():
+                host = head
+        if host and _HOST.match(host.lower()) and not host.replace(".", "").isdigit():
+            found.append(host.lower())
+    return found
+
+
+def service_references(settings, services):
+    """ServiceReferences of the settings. ``services`` are (kind, manifest,
+    name, namespace, Compose service name or Kubernetes Service name) of
+    every Compose service and Kubernetes Service."""
+    compose, kubernetes = {}, {}
+    for kind, manifest, name, namespace, short in services:
+        if kind == "compose_service":
+            compose.setdefault(manifest, {})[short] = (kind, manifest, name)
+        elif kind == "k8s_service":
+            directory = str(PurePosixPath(manifest).parent)
+            kubernetes.setdefault(directory, []).append(
+                ((kind, manifest, name), short, namespace)
+            )
+    found = []
+    for setting in settings:
+        if setting.value is None:
+            continue
+        kind, manifest, unit = setting.unit
+        for host in hosts(setting.value):
+            if kind == "compose_service":
+                target = compose.get(manifest, {}).get(host)
+                if target is not None and target[2] != unit:
+                    found.append(ServiceReference(setting, target, host, COMPOSE_DNS))
+                continue
+            directory = str(PurePosixPath(manifest).parent)
+            parts = host.split(".")
+            if len(parts) > 2 and parts[2:] not in (
+                ["svc"],
+                ["svc", "cluster", "local"],
+            ):
+                continue
+            for target, short, namespace in kubernetes.get(directory, []):
+                if parts[0] != short:
+                    continue
+                wanted = parts[1] if len(parts) > 1 else setting.namespace
+                if (namespace or None) == (wanted or None) or (
+                    len(parts) > 1 and namespace is None and wanted == "default"
+                ):
+                    found.append(
+                        ServiceReference(setting, target, host, KUBERNETES_DNS)
+                    )
+    return found
+
+
+# -- All of a repository ------------------------------------------------------
+
+
+def repository_settings(root, facts, manifests):
+    """EnvSettings of every Compose project, rendering and plain manifest.
+    ``manifests`` are the plain Kubernetes manifest files read on their own
+    (repository-relative)."""
+    root = Path(root)
+    settings = []
+    for project in sorted(facts.compose, key=lambda p: p.file):
+        settings += compose_settings(root, project)
+    for rendering in sorted(facts.renderings, key=lambda r: r.source):
+        if rendering.tool == "helm":
+            locate = helm_locator(rendering)
+        else:
+            directory = str(PurePosixPath(rendering.source).parent)
+            directory = "" if directory == "." else directory
+            inputs = {
+                f
+                for f in facts.inputs
+                if f.endswith((".yaml", ".yml"))
+                and (not directory or f.startswith(directory + "/"))
+                and f != rendering.source
+            }
+            locate = kustomize_locator(root, rendering, inputs)
+        settings += kubernetes_settings(
+            rendering.source, list(rendering.documents), locate
+        )
+    import yaml
+
+    for file in sorted(manifests):
+        nodes = _load_nodes(root / file)
+        try:
+            documents = list(
+                yaml.safe_load_all((root / file).read_text(encoding="utf-8"))
+            )
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+        settings += kubernetes_settings(file, documents, manifest_locator(file, nodes))
+    return settings
+
+
+__all__ = [
+    "EnvSetting",
+    "Place",
+    "ServiceReference",
+    "compose_settings",
+    "deploy_facts",
+    "hosts",
+    "kubernetes_settings",
+    "repository_settings",
+    "service_references",
+]

@@ -13,6 +13,7 @@ import time
 from .._version import __version__
 from .. import component_dependencies as deps
 from .. import deployments
+from .. import environment
 from ..components import (
     COMPONENT_KINDS,
     PACKAGE_KINDS,
@@ -155,6 +156,98 @@ SELECTS_RULE = register_rule(
         "rendered, and objects in other directories are not matched.",
     )
 )
+
+SETS_ENV_RULES = {
+    environment.COMPOSE: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.COMPOSE,
+            "resolved",
+            "The Compose service's environment, as the Compose loader "
+            "interpolates it, sets the variable; name_at is its environment "
+            "entry in each file of the project, value_at the entry or the "
+            ".env lines of the variables it is written with.",
+        )
+    ),
+    environment.COMPOSE_ENV_FILE: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.COMPOSE_ENV_FILE,
+            "resolved",
+            "The Compose service's environment, as the Compose loader reads "
+            "it, sets the variable from an env_file; name_at and value_at "
+            "are its line there.",
+        )
+    ),
+    environment.KUBERNETES: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.KUBERNETES,
+            "resolved",
+            "An env item of a container of the workload sets the variable, "
+            "as written in the manifest.",
+        )
+    ),
+    environment.HELM_VALUES: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.HELM_VALUES,
+            "resolved",
+            "An env item of a container of the workload, as helm template "
+            "renders the chart with its default values, sets the variable; "
+            "name_at and value_at are the values.yaml defaults whose text "
+            "the rendered name and value hold, found by rendering the chart "
+            "again with values marked (a name the chart compares, such as a "
+            "merge by name, is the sibling of the traced value), else the "
+            "template the object came from.",
+        )
+    ),
+    environment.HELM_TEMPLATE: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.HELM_TEMPLATE,
+            "resolved",
+            "An env item of a container of the workload, as helm template "
+            "renders the chart with its default values, sets the variable; "
+            "the name is no values.yaml default, so name_at is the template "
+            "the object came from.",
+        )
+    ),
+    environment.KUSTOMIZE: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.KUSTOMIZE,
+            "resolved",
+            "An env item of a container of the workload, as kustomize build "
+            "renders the kustomization, sets the variable; name_at and "
+            "value_at are the env items of that container in the files "
+            "kustomize read that declare the object by kind and name "
+            "(resources and patches).",
+        )
+    ),
+}
+CONNECTS_RULES = {
+    environment.COMPOSE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.COMPOSE_DNS,
+            "resolved",
+            "A literal environment value of the Compose service (a URL, "
+            "host:port, a host, or an item of a comma-separated list of "
+            "these) names as its host another service of the same Compose "
+            "project, which the project's network resolves by service name.",
+        )
+    ),
+    environment.KUBERNETES_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.KUBERNETES_DNS,
+            "resolved",
+            "A literal environment value of the workload (a URL, host:port, "
+            "a host, or an item of a comma-separated list of these) names as "
+            "its host a Kubernetes Service declared in the same rendering or "
+            "manifest directory: its name in the workload's namespace, or "
+            "name.namespace[.svc[.cluster.local]], as cluster DNS resolves "
+            "them. A Service selecting the workload itself is not counted.",
+        )
+    ),
+}
+
+
+def environment_name(repo_url, name):
+    return f"{repo_url}::environment-variable::{name}"
 
 
 def _evidence(rule):
@@ -399,6 +492,85 @@ def bind_contract_users(nodes, relationships, repo_url):
     return edges, {"contract_links": len(edges)}
 
 
+def _unit_name(repo_url, unit):
+    kind, manifest, name = unit
+    return component_name(repo_url, Component(kind, manifest, name))
+
+
+def _environment(repo_url, scan):
+    """EnvironmentVariable nodes, SETS_ENV edges from the units that set
+    them and CONNECTS_TO edges to the services their values name."""
+    nodes, edges = {}, []
+    for setting in scan.settings:
+        qualified = environment_name(repo_url, setting.name)
+        nodes.setdefault(
+            qualified,
+            NodeData(
+                ["EnvironmentVariable"],
+                {
+                    "qualified_name": qualified,
+                    "repo_url": repo_url,
+                    "name": setting.name,
+                    "display_name": setting.name,
+                },
+            ),
+        )
+        first = setting.name_at[0]
+        properties = {
+            **_evidence(SETS_ENV_RULES[setting.rule]),
+            "file_path": first.file,
+            "name_at": [str(p) for p in setting.name_at],
+            "value_at": [str(p) for p in setting.value_at],
+        }
+        if first.line is not None:
+            properties["line"] = first.line
+        for key in ("value", "value_from", "container"):
+            if getattr(setting, key) is not None:
+                properties[key] = getattr(setting, key)
+        edges.append(
+            RelationshipData(
+                "SETS_ENV",
+                ["Component"],
+                {
+                    "qualified_name": _unit_name(repo_url, setting.unit),
+                    "repo_url": repo_url,
+                },
+                ["EnvironmentVariable"],
+                {"qualified_name": qualified, "repo_url": repo_url},
+                properties,
+            )
+        )
+    for reference in scan.references:
+        setting = reference.setting
+        properties = {
+            **_evidence(CONNECTS_RULES[reference.rule]),
+            "environment_variable": setting.name,
+            "value": setting.value,
+            "host": reference.host,
+            "file_path": setting.name_at[0].file,
+            "value_at": [str(p) for p in setting.value_at],
+        }
+        if setting.name_at[0].line is not None:
+            properties["line"] = setting.name_at[0].line
+        edges.append(
+            RelationshipData(
+                "CONNECTS_TO",
+                ["Component"],
+                {
+                    "qualified_name": _unit_name(repo_url, setting.unit),
+                    "repo_url": repo_url,
+                },
+                ["Component"],
+                {
+                    "qualified_name": _unit_name(repo_url, reference.target),
+                    "repo_url": repo_url,
+                },
+                properties,
+            )
+        )
+    return [nodes[k] for k in sorted(nodes)], edges
+
+
 @register_tool
 class ComponentsTool(AnalysisTool):
     def __init__(self, repo_path):
@@ -469,6 +641,23 @@ class ComponentsTool(AnalysisTool):
             "coordinates": scan.coordinates,
             "artifacts": scan.artifacts,
             "kubernetes": scan.kubernetes,
+            "settings": [
+                [
+                    list(x.unit),
+                    x.name,
+                    x.value,
+                    x.value_from,
+                    x.container,
+                    [str(p) for p in x.name_at],
+                    [str(p) for p in x.value_at],
+                    x.rule,
+                ]
+                for x in scan.settings
+            ],
+            "references": [
+                [list(r.setting.unit), r.setting.name, list(r.target), r.host]
+                for r in scan.references
+            ],
         }
         snapshot_id = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         repository = f"{repo_url}::repository"
@@ -614,6 +803,11 @@ class ComponentsTool(AnalysisTool):
                     _evidence(DEPLOYS_RULES[rule]),
                 )
             )
+        environment_nodes, environment_edges = _environment(repo_url, scan)
+        nodes.extend(environment_nodes)
+        relationships.extend(environment_edges)
+        counts["environment_settings"] = len(scan.settings)
+        counts["service_references"] = len(scan.references)
         part_of, membership = bind_components(nodes, repo_url)
         relationships.extend(part_of)
         messages = [

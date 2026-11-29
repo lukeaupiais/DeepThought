@@ -308,6 +308,209 @@ class DeployFactsTests(unittest.TestCase):
         self.assertEqual(deploy_facts.requests(self.root), [])
 
 
+VALUES_CHART = {
+    "chart/Chart.yaml": "apiVersion: v2\nname: shop\nversion: 1.0.0\n",
+    "chart/values.yaml": (
+        "mode: fast\n"
+        "database:\n"
+        "  url: 'postgres://{{ .Release.Name }}-db:5432/shop'\n"
+        "env:\n"
+        "  - name: LOG_LEVEL\n"
+        "    value: info\n"
+        "config: |\n"
+        "  cache: redis\n"
+    ),
+    "chart/templates/deployment.yaml": (
+        "apiVersion: apps/v1\n"
+        "kind: Deployment\n"
+        "metadata:\n"
+        "  name: api\n"
+        "spec:\n"
+        "  template:\n"
+        "    metadata:\n"
+        "      annotations:\n"
+        "        checksum/config: {{ .Values.config | sha256sum }}\n"
+        "    spec:\n"
+        "      containers:\n"
+        "        - name: api\n"
+        "          image: api\n"
+        "          env:\n"
+        "            - name: DATABASE_URL\n"
+        "              value: {{ tpl .Values.database.url . | quote }}\n"
+        "            - name: FAST\n"
+        '              value: {{ if eq .Values.mode "fast" }}"yes"{{ else }}"no"{{ end }}\n'
+        "            {{- toYaml .Values.env | nindent 12 }}\n"
+    ),
+    "chart/templates/configmap.yaml": (
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: api}\n"
+        "data:\n  app.yaml: |\n    {{- .Values.config | nindent 4 }}\n"
+    ),
+}
+
+
+def _chart_archive(name, version, files):
+    """A chart archive as helm package writes it."""
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        for path, text in files.items():
+            data = text.encode()
+            info = tarfile.TarInfo(f"{name}/{path}")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+@needs_deploy_tools
+class ChartTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name) / "repo"
+        self.cache = Path(self.directory.name) / "cache"
+        self.patch = unittest.mock.patch.dict(
+            "os.environ", {"DEEPTHOUGHT_CACHE": str(self.cache)}
+        )
+        self.patch.start()
+        deploy_facts._collect.cache_clear()
+
+    def tearDown(self):
+        self.patch.stop()
+        self.directory.cleanup()
+
+    def test_rendered_fields_traced_to_values(self):
+        _write(self.root, VALUES_CHART)
+        (rendering,) = deploy_facts.collect(self.root).renderings
+        kinds = [d["kind"] for d in rendering.documents]
+        self.assertEqual(
+            rendering.templates[kinds.index("Deployment")],
+            "chart/templates/deployment.yaml",
+        )
+        deployment = kinds.index("Deployment")
+        env = ("spec", "template", "spec", "containers", 0, "env")
+
+        def traced(index, path):
+            found = rendering.origin(index, path)
+            return (
+                None
+                if found is None
+                else [(v.file, v.line, v.key) for v in found.values]
+            )
+
+        # Through tpl: the value is the default's text, rendered.
+        self.assertEqual(
+            traced(deployment, (*env, 0, "value")),
+            [("chart/values.yaml", 3, "database.url")],
+        )
+        # A value the template compares changes the render when marked, so
+        # it is not traced; nor is the template's own text.
+        self.assertIsNone(traced(deployment, (*env, 1, "value")))
+        self.assertIsNone(traced(deployment, (*env, 0, "name")))
+        # toYaml of a list: each field is its default.
+        self.assertEqual(
+            traced(deployment, (*env, 2, "name")),
+            [("chart/values.yaml", 5, "env[0].name")],
+        )
+        self.assertEqual(
+            traced(deployment, (*env, 2, "value")),
+            [("chart/values.yaml", 6, "env[0].value")],
+        )
+        # A checksum of marked text does not make the document differ.
+        configmap = kinds.index("ConfigMap")
+        self.assertEqual(
+            traced(configmap, ("data", "app.yaml")),
+            [("chart/values.yaml", 7, "config")],
+        )
+        self.assertEqual(rendering.unsettled, ())
+
+    def test_chart_repository_dependencies_are_fetched(self):
+        import http.server
+        import threading
+
+        archive = _chart_archive(
+            "redis",
+            "1.2.3",
+            {
+                "Chart.yaml": "apiVersion: v2\nname: redis\nversion: 1.2.3\n",
+                "values.yaml": "port: 6379\n",
+                "templates/svc.yaml": (
+                    "apiVersion: v1\nkind: Service\nmetadata: {name: redis}\n"
+                ),
+            },
+        )
+        requested = []
+
+        class Repository(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requested.append(self.path)
+                if self.path == "/index.yaml":
+                    body = (
+                        "apiVersion: v1\nentries:\n  redis:\n"
+                        "    - name: redis\n      version: 1.2.3\n"
+                        "      urls: [redis-1.2.3.tgz]\n"
+                        "    - name: redis\n      version: 1.3.0\n"
+                        "      urls: [redis-1.3.0.tgz]\n"
+                    ).encode()
+                elif self.path == "/redis-1.2.3.tgz":
+                    body = archive
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Repository)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}"
+        _write(
+            self.root,
+            {
+                "app/Chart.yaml": (
+                    "apiVersion: v2\nname: app\nversion: 1.0.0\n"
+                    f"dependencies:\n  - name: redis\n    version: '^1.0.0'\n"
+                    f"    repository: {url}\n"
+                ),
+                # The lock pins 1.2.3 although 1.3.0 matches.
+                "app/Chart.lock": (
+                    f"dependencies:\n- name: redis\n  repository: {url}\n"
+                    "  version: 1.2.3\ndigest: sha256:0\ngenerated: '2026-01-01T00:00:00Z'\n"
+                ),
+                "app/templates/cm.yaml": (
+                    "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: app}\n"
+                ),
+            },
+        )
+        with unittest.mock.patch.dict(
+            "os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        ):
+            facts = deploy_facts.collect(self.root)
+        self.assertEqual(facts.errors, [])
+        (rendering,) = facts.renderings
+        self.assertEqual(
+            sorted(d["metadata"]["name"] for d in rendering.documents),
+            ["app", "redis"],
+        )
+        self.assertIn("/redis-1.2.3.tgz", requested)
+        # The archive is cached: a second analysis fetches nothing.
+        requested.clear()
+        deploy_facts._collect.cache_clear()
+        (self.root / "app/templates/cm.yaml").touch()
+        with unittest.mock.patch.dict(
+            "os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        ):
+            deploy_facts.collect(self.root)
+        self.assertNotIn("/redis-1.2.3.tgz", requested)
+        # Nothing is written into the repository.
+        self.assertFalse((self.root / "app/charts").exists())
+
+
 class MissingToolTests(unittest.TestCase):
     def test_missing_go_fails_loudly(self):
         with tempfile.TemporaryDirectory() as directory:

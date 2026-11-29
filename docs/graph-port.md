@@ -1113,7 +1113,7 @@ by their deployments"): a chart's objects are declared by its `Chart.yaml`
 and a kustomization's by its kustomization file, and the files the tool read
 for them (a chart's tree, the resources a kustomization lists) are not
 manifests of their own. A chart or kustomization its tool cannot render (a
-remote chart dependency not fetched, a resource outside the
+chart dependency that cannot be fetched, a resource outside the
 kustomization's tree) is a diagnostic, and the plain files next to that
 kustomization are not read.
 
@@ -1133,6 +1133,83 @@ kustomization are not read.
 Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
 application; mixing them would link every Service to every copy.
+
+### Environment variables deployments set
+
+Each environment variable a Compose service or a Kubernetes container sets
+is an `EnvironmentVariable` node (one per name in the repository), and the
+unit that sets it has a `SETS_ENV` edge to it (`deepthought.environment`).
+The values are the deployment tools' own (the Compose loader's
+interpolation, `helm template`, `kustomize build`). The edge says where the
+name and the value are written, so a change to the variable can be followed
+to every file that sets it: `name_at` and `value_at` list `file:line`
+places (`file` alone when no line is known), `file_path` and `line` are the
+first of `name_at`, and `value` is the literal value (absent for a value
+nothing sets, a `valueFrom`, which `value_from` gives as
+`fieldRef:status.hostIP`, `secretKeyRef:name/key` or
+`configMapKeyRef:name/key`, and for `$(VAR)` text).
+
+| Unit | Where the name and value are written | Rule |
+|------|--------------------------------------|------|
+| Compose service | the service's `environment` entry in each file of the project that writes it (a file and its override); a value written with `${VAR}`, or a bare name the loader takes from `.env`, is written on the `.env` lines of those variables and of the variables their `.env` values use | `components.env-compose-environment` |
+| Compose service | the line of the `env_file` that sets it, for a name no `environment` entry writes | `components.env-compose-env-file` |
+| Kubernetes manifest | the container's `env` item | `components.env-kubernetes-env` |
+| Helm chart | the `values.yaml` defaults whose text the rendered name and value hold (below) | `components.env-helm-values` |
+| Helm chart | a name no default holds (written in a template): the template the object came from, as Helm's `# Source:` line names it | `components.env-helm-template` |
+| kustomization | the container's `env` items in the files kustomize read that declare the object by kind and name: resources and patches | `components.env-kustomize-env` |
+
+**Values provenance.** Helm renders a chart once with its defaults, then
+again with every string default of the repository's `values.yaml` files
+(the chart's and its subcharts' kept in the repository) wrapped in markers:
+private-use characters around a number, which no template writes. A
+rendered document that, with the markers taken out, holds the same data as
+the plain render was rendered the same way, so each marked span in it is
+text that default put there, through `tpl`, `include`, `toYaml` or any
+pipeline. Data is compared as parsed YAML, a field that is itself YAML (a
+ConfigMap's config file) by its data, and two hex digests of one length
+count as equal (a checksum annotation over marked text). Defaults that
+change how a document renders (an `eq` test, `b64enc`, `trunc`, a schema
+enum) leave it different; the defaults are then split in halves, rendered
+concurrently, down to single defaults, which give no provenance for that
+document. What each render that leaves a document unchanged shows of it is
+kept. A list item whose traced fields are each wholly one default of the
+same values mapping takes that mapping's other fields for its untraced
+ones when their text is equal: charts merge env lists by name, so a marked
+name changes the merge, while its value is traced. A search that runs out
+of its budget (600 renders) lists the documents it did not settle; their
+untraced fields fall back to the template. On the opentelemetry-demo chart
+(93 objects, 827 string defaults, about 50 seconds on four cores), 299 of
+the 321 env names of its own workloads and 297 of their 298 literal values
+are traced to their `values.yaml` lines; the other 22 names are written in
+a template.
+
+Helm dependencies from chart repositories (http, https and oci) are added as
+`helm dependency build` adds them: the version `Chart.lock` pins (else the
+highest the constraint accepts), downloaded once into
+`$DEEPTHOUGHT_CACHE/helm` (by default `~/.cache/deepthought/helm`); nothing
+is written into the repository. A repository named by alias (`@name`) is
+not read, and a chart whose dependencies cannot be fetched is not rendered.
+
+**Services that values name.** A literal value whose host (a URL's host,
+`host:port`, a bare host, or each item of a comma-separated list of these)
+is a service of the same deployment gives a `CONNECTS_TO` edge from the
+unit to that service, with `environment_variable`, `value`, `host` and the
+places of the value:
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| service -> CONNECTS_TO -> service | `components.compose-service-name`: another service of the same Compose project, which the project's network resolves by name | resolved |
+| workload -> CONNECTS_TO -> Service | `components.kubernetes-service-name`: a Service of the same rendering or manifest directory, as `name` in the workload's namespace or `name.namespace[.svc[.cluster.local]]`, as cluster DNS resolves them; a Service that selects the workload itself is not counted | resolved |
+
+`get_component_impact` follows CONNECTS_TO backwards, so a service's impact
+reaches the units whose environment names it.
+
+On opentelemetry-demo, the Compose files give 323 settings and 69
+service links (`checkout` to `kafka` through `KAFKA_ADDR`, written at
+`compose.full.yaml:132` and `.env:157-159`); its Helm chart in
+opentelemetry-helm-charts gives 386 settings and 50 links
+(`Deployment/checkout` to `Service/kafka`, `KAFKA_ADDR` at
+`charts/opentelemetry-demo/values.yaml:403-404`).
 
 `tools/kubernetes_selector_oracle` is a Go program that decodes every YAML
 file with the Kubernetes API types (client-go scheme) and matches selectors
@@ -3816,14 +3893,16 @@ every other Compose file is its own, as `docker compose -f FILE` reads it;
 environment is never read and an unset variable is unknown text), Helm
 charts by Helm's client-only install dry run (`helm template`: default
 values, release `release-name`; `file://` dependencies inside the
-repository are added as `helm dependency build` archives them) and kustomizations by krusty (`kustomize
+repository and dependencies from chart repositories are added as `helm
+dependency build` adds them, see "Environment variables deployments set")
+and kustomizations by krusty (`kustomize
 build`: no plugins, loading restricted to the kustomization's tree; a
 `Component` only through the kustomizations using it). Manifests a
 kustomization reads, and every file of a chart, are read only through the
 rendering; a plain manifest next to a kustomization that does not list it
 is read on its own. The Go toolchain is required: without it
 `DeployToolsMissing` is raised. Descriptions a tool cannot render (a chart
-with unfetched dependencies, an invalid Compose file) place nothing.
+whose dependencies cannot be fetched, an invalid Compose file) place nothing.
 
 - A Compose service whose `build` context is the file's directory or an
   ancestor of it (the nearest one any deployment builds) is named after

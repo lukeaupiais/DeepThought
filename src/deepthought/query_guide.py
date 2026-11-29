@@ -191,6 +191,13 @@ first line, with the number of sites.
 reason}}) is a call nothing resolved.
 - (:Contract {{name}}) is a gRPC method or an HTTP route; \
 (caller)-[:REQUESTS]-> it and (handler)-[:HANDLES]-> it.
+- (:Component {{kind, name}}) is a package or a deployment unit (Compose \
+service, Kubernetes workload or Service). (unit)-[:SETS_ENV {{name_at, \
+value_at, value}}]->(:EnvironmentVariable {{name}}): name_at and value_at \
+are every file:line that writes the name and the value (Compose files, \
+.env, manifests, Helm values.yaml). (unit)-[:CONNECTS_TO \
+{{environment_variable, host}}]->(service): an environment value names \
+another service of the same deployment.
 - (:File)-[:IMPORTS]->(:File); (:EdgeCoverage {{family, language, status}}) \
 says how completely each family of links was found.
 - $test_path_pattern is always available: a regular expression for test file \

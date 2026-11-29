@@ -1898,15 +1898,16 @@ class GraphQueryService:
         Follows REQUIRES (package and Compose depends_on dependencies),
         DEPLOYS (the Compose services and Kubernetes workloads that build or
         run a package) and SELECTS (the Kubernetes Services that route to a
-        workload) and USES_CONTRACT_OF (packages whose code requests a route
-        or consumes a message destination another package provides)
+        workload), USES_CONTRACT_OF (packages whose code requests a route
+        or consumes a message destination another package provides) and
+        CONNECTS_TO (deployment units whose environment names the service)
         backwards, so a package change reaches what deploys and exposes it
-        and the packages that use its contracts.
+        and the packages and services that use it.
         """
         return await self._impact(
             "MATCH (root:Component {repo_url:$repo_url,snapshot_id:$snapshot_id,"
             "qualified_name:$subject}) WITH root, [] AS parts ",
-            "REQUIRES|DEPLOYS|SELECTS|USES_CONTRACT_OF",
+            "REQUIRES|DEPLOYS|SELECTS|USES_CONTRACT_OF|CONNECTS_TO",
             qualified_name,
             repo_url,
             snapshot_id,
