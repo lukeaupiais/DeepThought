@@ -195,7 +195,8 @@ reason}}) is a call nothing resolved.
 service, Kubernetes workload or Service). (unit)-[:SETS_ENV {{name_at, \
 value_at, value}}]->(:EnvironmentVariable {{name}}): name_at and value_at \
 are every file:line that writes the name and the value (Compose files, \
-.env, manifests, Helm values.yaml). (unit)-[:CONNECTS_TO \
+.env, manifests, Helm values.yaml); (code)-[:READS_ENV {{line}}]-> it. \
+(unit)-[:CONNECTS_TO \
 {{environment_variable, host}}]->(service): an environment value names \
 another service of the same deployment.
 - (:File)-[:IMPORTS]->(:File); (:EdgeCoverage {{family, language, status}}) \

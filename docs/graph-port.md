@@ -1204,6 +1204,25 @@ places of the value:
 `get_component_impact` follows CONNECTS_TO backwards, so a service's impact
 reaches the units whose environment names it.
 
+**Environment variables code reads.** The service-contracts tool links the
+innermost declaration around each read (else the file) to the
+`EnvironmentVariable` it names with a `READS_ENV` edge (`line`, `column`,
+`function`, `file_path`, `test_source` for test files;
+`service_contracts.environment_reads`), so a variable joins the units that
+set it to the code that reads it:
+
+| Language | Reads | Rule | Evidence |
+|----------|-------|------|----------|
+| Go | `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, which go/types resolves to the standard library (`gofacts`), with the name as gofacts folds it (constants, locals assigned once) | `service-contracts.env-go-os-getenv`, `-os-lookupenv`, `-syscall-getenv` | resolved |
+| Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
+| JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
+
+Names are folded as the other contract readers fold strings; a name with
+unknown text (a function's parameter) gives no read. No tool gives the
+Python and JavaScript reads: `os.environ` is an ordinary mapping to the type
+checkers, and `process` is a global the runtime defines, typed only when a
+project installs `@types/node`.
+
 On opentelemetry-demo, the Compose files give 323 settings and 69
 service links (`checkout` to `kafka` through `KAFKA_ADDR`, written at
 `compose.full.yaml:132` and `.env:157-159`); its Helm chart in

@@ -1,0 +1,188 @@
+"""Environment variables that Go, Python, JavaScript and TypeScript code
+reads (READS_ENV)."""
+
+import asyncio
+import importlib.util
+import tempfile
+import unittest
+from pathlib import Path
+
+from go_stubs import needs_go
+
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis_tools.evidence import get_rule
+
+READY = all(
+    importlib.util.find_spec(name)
+    for name in (
+        "tree_sitter",
+        "tree_sitter_go",
+        "tree_sitter_python",
+        "tree_sitter_javascript",
+        "tree_sitter_typescript",
+    )
+)
+
+GO = """package main
+
+import (
+\t"os"
+\t"syscall"
+)
+
+const addrKey = "CART_ADDR"
+
+type env struct{}
+
+func (env) Getenv(string) string { return "" }
+
+func main() {
+\tkafka := os.Getenv("KAFKA_ADDR")
+\tcart, ok := os.LookupEnv(addrKey)
+\tkey := "LOG_" + "LEVEL"
+\tlevel, _ := syscall.Getenv(key)
+\tvar e env
+\te.Getenv("NOT_A_LOOKUP")
+\t_, _, _, _ = kafka, cart, ok, level
+}
+
+func lookup(name string) string { return os.Getenv(name) }
+"""
+
+PYTHON = """import os
+from os import environ, getenv as get
+
+DEFAULT_KEY = "QUOTE_ADDR"
+
+def connect():
+    host = os.environ["CART_HOST"]
+    port = os.getenv("CART_PORT", "7070")
+    quote = environ.get(DEFAULT_KEY)
+    os.environ["CHILD_ONLY"] = "1"
+    if "DEBUG" in os.environ:
+        pass
+    return get("REGION"), host, port, quote
+
+def lookup(name):
+    return os.environ.get(name)
+"""
+
+PYTHON_OTHER = """class Config:
+    environ = {}
+
+    def value(self):
+        return self.environ.get("NOT_THE_ENVIRONMENT")
+"""
+
+TYPESCRIPT = """const { API_URL, PORT: port = "3000" } = process.env;
+const key = "FLAGD_HOST";
+
+export function settings() {
+  return {
+    flagd: process.env[key],
+    kafka: process.env.KAFKA_ADDR,
+    base: import.meta.env.VITE_BASE,
+    api: API_URL,
+    port,
+  };
+}
+"""
+
+JAVASCRIPT_SHADOWED = """function run(process) {
+  return process.env.NOT_NODE;
+}
+module.exports = { run };
+"""
+
+FILES = {
+    "checkout/go.mod": "module checkout\n\ngo 1.22\n",
+    "checkout/main.go": GO,
+    "recommendation/app.py": PYTHON,
+    "recommendation/config.py": PYTHON_OTHER,
+    "frontend/settings.ts": TYPESCRIPT,
+    "frontend/runner.js": JAVASCRIPT_SHADOWED,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+class EnvironmentReadTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        for name, text in FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_reads(self):
+        reads = sorted(
+            (
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                r.properties["file_path"],
+                r.properties["line"],
+                r.properties["function"],
+                r.source_match["qualified_name"].split("::")[-2],
+            )
+            for r in self.output.relationships
+            if r.type == "READS_ENV"
+        )
+        self.maxDiff = None
+        self.assertEqual(
+            reads,
+            [
+                (
+                    "API_URL",
+                    "frontend/settings.ts",
+                    1,
+                    "process.env",
+                    "frontend/settings.ts",
+                ),
+                ("CART_ADDR", "checkout/main.go", 16, "os.LookupEnv", "main"),
+                ("CART_HOST", "recommendation/app.py", 7, "os.environ", "connect"),
+                ("CART_PORT", "recommendation/app.py", 8, "os.getenv", "connect"),
+                ("DEBUG", "recommendation/app.py", 11, "os.environ", "connect"),
+                ("FLAGD_HOST", "frontend/settings.ts", 6, "process.env", "settings"),
+                ("KAFKA_ADDR", "checkout/main.go", 15, "os.Getenv", "main"),
+                ("KAFKA_ADDR", "frontend/settings.ts", 7, "process.env", "settings"),
+                ("LOG_LEVEL", "checkout/main.go", 18, "syscall.Getenv", "main"),
+                (
+                    "PORT",
+                    "frontend/settings.ts",
+                    1,
+                    "process.env",
+                    "frontend/settings.ts",
+                ),
+                ("QUOTE_ADDR", "recommendation/app.py", 9, "os.environ.get", "connect"),
+                ("REGION", "recommendation/app.py", 13, "os.getenv", "connect"),
+                ("VITE_BASE", "frontend/settings.ts", 8, "import.meta.env", "settings"),
+            ],
+        )
+        variables = sorted(
+            n.properties["name"]
+            for n in self.output.nodes
+            if "EnvironmentVariable" in n.labels
+        )
+        self.assertEqual(len(variables), len(set(variables)))
+        self.assertEqual(variables[0], "API_URL")
+
+    def test_rules(self):
+        self.assertEqual(
+            get_rule("service-contracts.env-go-os-getenv").evidence_type, "resolved"
+        )
+        self.assertEqual(
+            get_rule("service-contracts.env-python-os-environ-get").evidence_type,
+            "pattern_matched",
+        )
+        self.assertEqual(
+            get_rule("service-contracts.env-script-process-env").evidence_type,
+            "pattern_matched",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

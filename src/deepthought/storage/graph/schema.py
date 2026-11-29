@@ -83,6 +83,7 @@ RELATIONSHIP_SENTENCES = {
     "WRITES": "writes",
     "SELECTS": "selects from",
     "SETS_ENV": "sets the environment variable",
+    "READS_ENV": "reads the environment variable",
     "CONNECTS_TO": "connects to",
     "MAPS_TO": "maps to",
     "REFERENCES_TABLE": "references the table",
