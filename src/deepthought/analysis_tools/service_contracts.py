@@ -43,6 +43,8 @@ from ..service_contracts.deployed import (
 )
 from ..service_contracts.folding import compiler_values
 from ..service_contracts.go_payloads import handler_payloads
+from ..service_contracts import environment_reads
+from .components import environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
@@ -1334,6 +1336,59 @@ GRAPHQL_CLIENT_RULE = register_rule(
     )
 )
 
+_GO_ENV_TEXT = (
+    "The type checker (go/types) resolves the call to the standard "
+    "library's {}, and folds its argument (constants, locals assigned once) "
+    "to the variable's name."
+)
+_PYTHON_ENV_TEXT = (
+    "Python code reads the variable through {}, where os (or the name "
+    "used) is what the file's import statements bind, with the name folded "
+    "from string literals and names assigned once."
+)
+_JS_ENV_TEXT = (
+    "JavaScript or TypeScript code reads the variable as a member of {}, "
+    "the name written or folded from string literals and names assigned "
+    "once. process is Node's global: the file binds no other process."
+)
+ENV_READ_RULES = {
+    **{
+        function: register_rule(
+            EvidenceRule(
+                "service-contracts.env-go-" + function.lower().replace(".", "-"),
+                "resolved",
+                _GO_ENV_TEXT.format(function),
+            )
+        )
+        for function in environment_reads.GO_LOOKUPS.values()
+    },
+    **{
+        function: register_rule(
+            EvidenceRule(
+                "service-contracts.env-python-" + function.replace(".", "-"),
+                "pattern_matched",
+                _PYTHON_ENV_TEXT.format(function),
+            )
+        )
+        for function in (
+            "os.getenv",
+            "os.environ",
+            "os.environ.get",
+            "os.environ.setdefault",
+            "os.environ.pop",
+        )
+    },
+    **{
+        function: register_rule(
+            EvidenceRule(
+                "service-contracts.env-script-" + function.replace(".", "-"),
+                "pattern_matched",
+                _JS_ENV_TEXT.format(function),
+            )
+        )
+        for function in ("process.env", "import.meta.env")
+    },
+}
 GRPC_CALL_RULE = register_rule(
     EvidenceRule(
         grpc_contracts.STUB_CALL,
@@ -1480,6 +1535,8 @@ NON_SITE_RULES = frozenset(
         PROTO_JS_MODULE_RULE.rule_id,
         PROTO_ES_TYPE_RULE.rule_id,
         PROTO_TS_PROTO_RULE.rule_id,
+        # Environment reads link code to a variable, not to a contract.
+        *(rule.rule_id for rule in ENV_READ_RULES.values()),
     }
     | {rule.rule_id for rule in PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in MESSAGE_PAYLOAD_RULES.values()}
@@ -2530,11 +2587,20 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and b"protoimpl.TypeBuilder" in content
     ]
-    if not files and not handlers and not routing and not generated:
-        return {}, {}, {}, ([], []), {}, set(), (), ()
+    # Environment lookups (os.Getenv): the type checker says which
+    # function a call names and folds its argument.
+    environment = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and (b"Getenv" in content or b"LookupEnv" in content)
+    ]
+    if not files and not handlers and not routing and not generated and not environment:
+        return {}, {}, {}, ([], []), {}, set(), (), (), []
     facts = go_facts.collect(
         root,
-        sorted({*files, *handlers, *routing, *generated}),
+        sorted({*files, *handlers, *routing, *generated, *environment}),
         list(_go_modules(root, sources).values()),
     )
     calls, literals = defaultdict(list), defaultdict(list)
@@ -2584,6 +2650,9 @@ def _go_messaging_facts(root, sources):
         fiber_next,
         facts.structs,
         facts.proto_files,
+        environment_reads.go_reads(
+            c for c in facts.calls if c.file in set(environment)
+        ),
     )
 
 
@@ -3608,7 +3677,20 @@ class ServiceContractTool(AnalysisTool):
             go_fiber_next,
             go_structs,
             go_proto_files,
+            go_environment_reads,
         ) = _go_messaging_facts(root, sources)
+        # Environment variables the code reads.
+        environment_found = list(go_environment_reads)
+        environment_tests = {c.file for c, _, _ in test_sources}
+        for coverage, content, tree in [*sources, *test_sources]:
+            if coverage.language == "python":
+                environment_found += environment_reads.python_reads(
+                    coverage.file, tree, content
+                )
+            elif coverage.language in ("javascript", "typescript"):
+                environment_found += environment_reads.javascript_reads(
+                    coverage.file, coverage.language, tree, content
+                )
         # Go handler declarations by (file, line) of their name.
         go_declarations = defaultdict(list)
         for definition in result.definitions:
@@ -4899,6 +4981,63 @@ class ServiceContractTool(AnalysisTool):
             files[path].properties.update(
                 {key: sorted(items) for key, items in sorted(values.items())}
             )
+        # Environment variables the code reads, from the innermost
+        # declaration around the read (else the file).
+        enclosing = defaultdict(list)
+        for d in result.definitions:
+            enclosing[d.file].append(d)
+        environment_nodes = {}
+        for read in sorted(
+            set(environment_found), key=lambda r: (r.file, r.line, r.column, r.name)
+        ):
+            if read.file not in languages_by_file:
+                continue
+            point = (read.line, read.column)
+            around = [
+                d
+                for d in enclosing[read.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                inner = max(around, key=lambda d: (d.line, d.column))
+                source = symbol_node(inner.id)
+            else:
+                source = file_node(read.file)
+            name = environment_name(repo_url, read.name)
+            environment_nodes.setdefault(
+                name,
+                NodeData(
+                    ["EnvironmentVariable"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "name": read.name,
+                        "display_name": read.name,
+                    },
+                ),
+            )
+            relationships.append(
+                RelationshipData(
+                    "READS_ENV",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["EnvironmentVariable"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {
+                        "line": read.line,
+                        "column": read.column,
+                        "function": read.function,
+                        "file_path": read.file,
+                        **(
+                            {"test_source": True}
+                            if read.file in environment_tests
+                            else {}
+                        ),
+                        **_evidence(ENV_READ_RULES[read.function]),
+                    },
+                )
+            )
+        nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
         topics = {}
         for endpoint in endpoints:
             name = (

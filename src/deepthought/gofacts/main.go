@@ -429,6 +429,14 @@ func main() {
 	}
 }
 
+// environmentLookups are the standard library functions that read one
+// environment variable by name.
+var environmentLookups = map[string]bool{
+	"os.Getenv":      true,
+	"os.LookupEnv":   true,
+	"syscall.Getenv": true,
+}
+
 // netHTTP reports whether t is net/http's *Request or ResponseWriter, what
 // a net/http handler passes on to the functions that read the request body
 // or write the response.
@@ -1141,6 +1149,20 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: "encoding/json",
 					Arguments: []argument{value},
+				})
+				return true
+			}
+		}
+		// The standard library's environment lookups (os.Getenv,
+		// os.LookupEnv, syscall.Getenv): the variable's name, as the
+		// constant folding and the flows below give it.
+		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) == 1 {
+			if pkg := function.Pkg(); pkg != nil && environmentLookups[pkg.Path()+"."+function.Name()] {
+				f, line, column := where(call.Pos())
+				emit(fact{
+					Kind: "call", File: f, Line: line, Column: column,
+					Method: function.Name(), Declared: pkg.Path(),
+					Arguments: []argument{describe(call.Args[0])},
 				})
 				return true
 			}
