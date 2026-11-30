@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from deepthought import go_callgraph
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository
 from deepthought.go_callgraph import (
@@ -354,3 +355,27 @@ class FunctionValueTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CallgraphWorkersTest(unittest.TestCase):
+    GB = go_callgraph.WORKER_MEMORY_BYTES
+
+    def test_workers_fit_the_available_memory(self):
+        workers = go_callgraph.callgraph_workers
+        self.assertEqual(workers({}, cpus=4, memory=20 * self.GB), 4)
+        self.assertEqual(workers({}, cpus=4, memory=int(2.5 * self.GB)), 2)
+        # Never none: one program runs even when memory is short.
+        self.assertEqual(workers({}, cpus=4, memory=self.GB // 2), 1)
+
+    def test_workers_can_be_set(self):
+        variable = go_callgraph.WORKERS_VARIABLE
+        workers = go_callgraph.callgraph_workers
+        self.assertEqual(workers({variable: "3"}, cpus=1, memory=0), 3)
+        for bad in ("0", "-1", "two"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, variable):
+                workers({variable: bad})
+
+    def test_available_memory_is_read_here(self):
+        memory = go_callgraph.available_memory()
+        if memory is not None:
+            self.assertGreater(memory, 0)

@@ -111,6 +111,59 @@ def locate_go_callgraph(environ=None, go="go"):
     return found
 
 
+# One callgraph -algo=vta run over a large package's program (its tests and
+# everything they import) was measured at up to 4.8 GB resident on Gitpod.
+WORKER_MEMORY_BYTES = 6_000_000_000
+WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
+
+
+def available_memory():
+    """Bytes this process may still use: the smaller of the kernel's
+    MemAvailable and the room left under a cgroup v2 memory limit; None when
+    neither can be read."""
+    limits = []
+    try:
+        with open("/proc/meminfo") as meminfo:
+            for line in meminfo:
+                if line.startswith("MemAvailable:"):
+                    limits.append(int(line.split()[1]) * 1024)
+                    break
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        maximum = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        if maximum != "max":
+            current = int(Path("/sys/fs/cgroup/memory.current").read_text())
+            limits.append(max(0, int(maximum) - current))
+    except (OSError, ValueError):
+        pass
+    return min(limits) if limits else None
+
+
+def callgraph_workers(environ=None, cpus=None, memory=None):
+    """How many call graph programs run at once: ``$DEEPTHOUGHT_GO_CALLGRAPH_
+    WORKERS`` when set, else one per CPU but no more than the available
+    memory holds at ``WORKER_MEMORY_BYTES`` each, and at least one."""
+    environ = os.environ if environ is None else environ
+    configured = environ.get(WORKERS_VARIABLE)
+    if configured:
+        try:
+            workers = int(configured)
+        except ValueError:
+            workers = 0
+        if workers < 1:
+            raise ValueError(
+                f"{WORKERS_VARIABLE} must be a positive whole number, not "
+                f"{configured!r}"
+            )
+        return workers
+    cpus = (os.cpu_count() or 1) if cpus is None else cpus
+    memory = available_memory() if memory is None else memory
+    if memory is None:
+        return cpus
+    return max(1, min(cpus, memory // WORKER_MEMORY_BYTES))
+
+
 def dynamic_calls(root, packages, binary, go="go", timeout=1200):
     """(dynamic call edges, failures) for ``packages``, {module directory
     relative to ``root`` ("" for the root): package directories relative to
@@ -126,28 +179,67 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
     package it could not load (a dependency missing from the module cache,
     a type error), which yields no edges."""
     from concurrent.futures import ThreadPoolExecutor
+    import tempfile
+    import threading
 
     root = Path(root).resolve()
     programs = [
         (module, package) for module in sorted(packages) for package in packages[module]
     ]
+    # A program starts only while free memory holds one more besides the
+    # share each running one may still grow into, and one always may: a
+    # fixed pool of a run per CPU was killed for memory on Gitpod (15 GB,
+    # 4 CPUs) with each run at 3 to 4 GB.
+    gate = threading.Condition()
+    running = [0]
+
+    def admitted():
+        with gate:
+            while running[0]:
+                free = available_memory()
+                if free is None or free >= (running[0] + 1) * WORKER_MEMORY_BYTES:
+                    break
+                gate.wait(timeout=1)
+            running[0] += 1
+
+    def finished():
+        with gate:
+            running[0] -= 1
+            gate.notify_all()
 
     def run(program, algorithm):
+        """(exit status, dynamic edges, stderr tail): the tool's output is
+        read line by line, never held whole; it lists every edge of the
+        program, which is gigabytes for a large one."""
         module, package = program
-        return subprocess.run(
-            [str(binary), f"-algo={algorithm}", "-test", "-format", _FORMAT]
-            + ["./" + package if package != "." else "."],
-            cwd=root / module,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=_environment(go),
-        )
+        with tempfile.TemporaryFile(mode="w+") as errors:
+            process = subprocess.Popen(
+                [str(binary), f"-algo={algorithm}", "-test", "-format", _FORMAT]
+                + ["./" + package if package != "." else "."],
+                cwd=root / module,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+                text=True,
+                env=_environment(go),
+            )
+            timer = threading.Timer(timeout, process.kill)
+            timer.start()
+            try:
+                found = edges(process.stdout)
+                status = process.wait()
+            finally:
+                timer.cancel()
+                process.stdout.close()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+            errors.seek(0)
+            return status, found, errors.read()[-4000:]
 
-    def edges(completed):
+    def edges(lines):
         found = set()
-        for line in completed.stdout.splitlines():
-            fields = line.split("\t")
+        for line in lines:
+            fields = line.rstrip("\n").split("\t")
             if len(fields) != 8 or fields[3] != "dynamic":
                 continue
             site = _relative(root, fields[0])
@@ -168,29 +260,33 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
         return found
 
     def analyze(program):
-        vta = run(program, "vta")
-        if vta.returncode != 0:
-            return vta, None
-        # VTA follows values through every function of the program, dead
-        # code included; RTA keeps only functions reachable from its main
-        # or its tests. An edge both report is one the program can take.
-        return vta, run(program, "rta")
+        admitted()
+        try:
+            vta = run(program, "vta")
+            if vta[0] != 0:
+                return vta, None
+            # VTA follows values through every function of the program, dead
+            # code included; RTA keeps only functions reachable from its main
+            # or its tests. An edge both report is one the program can take.
+            return vta, run(program, "rta")
+        finally:
+            finished()
 
     found, failures = set(), {}
-    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+    with ThreadPoolExecutor(max_workers=callgraph_workers()) as pool:
         for (module, package), (vta, rta) in zip(programs, pool.map(analyze, programs)):
             name = Path(os.path.normpath(os.path.join(module or ".", package)))
-            if vta.returncode != 0:
-                failures[name.as_posix()] = vta.stderr.strip()[-2000:]
+            if vta[0] != 0:
+                failures[name.as_posix()] = vta[2].strip()[-2000:]
                 continue
-            if rta.returncode == 0:
-                found |= edges(vta) & edges(rta)
-            elif _NO_ROOTS in rta.stderr:
+            if rta[0] == 0:
+                found |= vta[1] & rta[1]
+            elif _NO_ROOTS in rta[2]:
                 # A library package without tests has no root to reach
                 # from: every function may be called, as VTA assumes.
-                found |= edges(vta)
+                found |= vta[1]
             else:
-                failures[name.as_posix()] = rta.stderr.strip()[-2000:]
+                failures[name.as_posix()] = rta[2].strip()[-2000:]
     return sorted(found, key=lambda c: tuple(vars(c).values())), failures
 
 
