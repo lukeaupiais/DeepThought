@@ -217,6 +217,9 @@ type fact struct {
 	Assigned string `json:"assigned,omitempty"`
 	// "f:file:line:column" of a "pass" fact's callee.
 	Callee string `json:"callee,omitempty"`
+	// An environment lookup's call: the module function through which the
+	// call reaches it (an environment helper, see environmentHelpers).
+	Via string `json:"via,omitempty"`
 	// The reference of the call itself ("c:..."), for a call or "new" fact.
 	Self string `json:"self,omitempty"`
 	// call: the types of the callee's results, the protobuf messages its
@@ -407,6 +410,7 @@ func main() {
 		file, line, _ := where(n.Obj().Pos())
 		return &namedType{Package: n.Obj().Pkg().Path(), Name: n.Obj().Name(), File: file, Line: line}
 	}
+	var units []*checkedPackage
 	for _, dir := range dirs {
 		groups := parse(dir)
 		names := []string{}
@@ -415,16 +419,32 @@ func main() {
 		}
 		sort.Strings(names)
 		for _, name := range names {
-			c := check(dir, name, true)
-			if c == nil || c.pkg == nil {
-				continue
+			if c := check(dir, name, true); c != nil && c.pkg != nil {
+				units = append(units, c)
 			}
-			fixed := packageValues(c.files, c.info, c.pkg)
-			for _, file := range c.files {
-				f, _, _ := where(file.Pos())
-				emit(fact{Kind: "file", File: f, Package: name})
-				facts(file, c.info, emit, where, named, c.pkg.Path(), fixed)
-			}
+		}
+	}
+	key := func(fn *types.Func) string {
+		if fn == nil {
+			return ""
+		}
+		f, line, column := where(fn.Pos())
+		if f == "" {
+			return ""
+		}
+		return fmt.Sprintf("f:%s:%d:%d", f, line, column)
+	}
+	var sources []environmentSource
+	for _, c := range units {
+		sources = append(sources, environmentSource{c.files, c.info})
+	}
+	helpers := environmentHelpers(sources, key)
+	for _, c := range units {
+		fixed := packageValues(c.files, c.info, c.pkg)
+		for _, file := range c.files {
+			f, _, _ := where(file.Pos())
+			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
+			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers)
 		}
 	}
 }
@@ -435,6 +455,129 @@ var environmentLookups = map[string]bool{
 	"os.Getenv":      true,
 	"os.LookupEnv":   true,
 	"syscall.Getenv": true,
+}
+
+// environmentHelper is a module function that passes one of its
+// parameters, unchanged, to an environment lookup, directly or through
+// another helper: a call of it reads the variable its argument names.
+type environmentHelper struct {
+	index    int    // the parameter
+	declared string // the lookup's package ("os")
+	method   string // and name ("Getenv")
+}
+
+type environmentSource struct {
+	files []*ast.File
+	info  *types.Info
+}
+
+// environmentHelpers finds the module's environment helpers by their
+// function reference (key), following helpers that call helpers until no
+// more are found. A parameter the function writes, or whose address it
+// takes, is not passed on unchanged; a variadic one is not one name.
+func environmentHelpers(sources []environmentSource, key func(*types.Func) string) map[string]environmentHelper {
+	helpers := map[string]environmentHelper{}
+	callee := func(info *types.Info, call *ast.CallExpr) *types.Func {
+		var obj types.Object
+		switch x := ast.Unparen(call.Fun).(type) {
+		case *ast.Ident:
+			obj = info.Uses[x]
+		case *ast.SelectorExpr:
+			if selection := info.Selections[x]; selection != nil {
+				obj = selection.Obj()
+			} else {
+				obj = info.Uses[x.Sel]
+			}
+		}
+		fn, _ := obj.(*types.Func)
+		return fn
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, source := range sources {
+			info := source.info
+			for _, file := range source.files {
+				for _, decl := range file.Decls {
+					declaration, ok := decl.(*ast.FuncDecl)
+					if !ok || declaration.Body == nil {
+						continue
+					}
+					fn, _ := info.Defs[declaration.Name].(*types.Func)
+					k := key(fn)
+					if k == "" {
+						continue
+					}
+					if _, ok := helpers[k]; ok {
+						continue
+					}
+					signature := fn.Type().(*types.Signature)
+					params := map[*types.Var]int{}
+					for i := 0; i < signature.Params().Len(); i++ {
+						if signature.Variadic() && i == signature.Params().Len()-1 {
+							continue
+						}
+						params[signature.Params().At(i)] = i
+					}
+					written := map[*types.Var]bool{}
+					found := map[*types.Var]environmentHelper{}
+					use := func(e ast.Expr) *types.Var {
+						id, ok := ast.Unparen(e).(*ast.Ident)
+						if !ok {
+							return nil
+						}
+						v, _ := info.Uses[id].(*types.Var)
+						return v
+					}
+					ast.Inspect(declaration.Body, func(node ast.Node) bool {
+						switch n := node.(type) {
+						case *ast.AssignStmt:
+							for _, left := range n.Lhs {
+								if v := use(left); v != nil {
+									written[v] = true
+								}
+							}
+						case *ast.IncDecStmt:
+							if v := use(n.X); v != nil {
+								written[v] = true
+							}
+						case *ast.UnaryExpr:
+							if n.Op == token.AND {
+								if v := use(n.X); v != nil {
+									written[v] = true
+								}
+							}
+						case *ast.CallExpr:
+							target := callee(info, n)
+							if target == nil {
+								return true
+							}
+							h, ok := helpers[key(target)]
+							if pkg := target.Pkg(); !ok && pkg != nil && environmentLookups[pkg.Path()+"."+target.Name()] {
+								h, ok = environmentHelper{0, pkg.Path(), target.Name()}, true
+							}
+							if !ok || h.index >= len(n.Args) {
+								return true
+							}
+							if v := use(n.Args[h.index]); v != nil {
+								if i, ok := params[v]; ok {
+									found[v] = environmentHelper{i, h.declared, h.method}
+								}
+							}
+						}
+						return true
+					})
+					best := -1
+					for v, h := range found {
+						if !written[v] && (best < 0 || h.index < helpers[k].index) {
+							helpers[k], best = h, h.index
+							changed = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return helpers
 }
 
 // netHTTP reports whether t is net/http's *Request or ResponseWriter, what
@@ -533,7 +676,7 @@ func messagesIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 }
 
 // facts prints the call, signature and TableName facts of one file.
-func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string) {
+func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper) {
 	structs(file, info, emit, where)
 	protoFiles(file, info, emit, where, named)
 	for _, decl := range file.Decls {
@@ -1074,6 +1217,19 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
+		}
+		// A call of the module's own environment helper
+		// (mustMapEnv(&addr, "CART_ADDR")): the variable's name, at the
+		// parameter the helper passes on to the lookup.
+		if fn := called(call.Fun); fn != nil {
+			if h, ok := helpers[functionRef(fn)]; ok && h.index < len(call.Args) {
+				f, line, column := where(call.Pos())
+				emit(fact{
+					Kind: "call", File: f, Line: line, Column: column,
+					Method: h.method, Declared: h.declared, Via: fn.Name(),
+					Arguments: []argument{describe(call.Args[h.index])},
+				})
+			}
 		}
 		// A call of the module's own function that passes a value of a
 		// library type, or net/http's request or response writer: which

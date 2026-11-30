@@ -5028,6 +5028,7 @@ class ServiceContractTool(AnalysisTool):
                         "column": read.column,
                         "function": read.function,
                         "file_path": read.file,
+                        **({"via": read.via} if read.via else {}),
                         **(
                             {"test_source": True}
                             if read.file in environment_tests

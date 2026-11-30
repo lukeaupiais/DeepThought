@@ -48,6 +48,33 @@ func main() {
 }
 
 func lookup(name string) string { return os.Getenv(name) }
+
+func mustMapEnv(target *string, key string) {
+\tv, ok := os.LookupEnv(key)
+\tif !ok {
+\t\tpanic(key)
+\t}
+\t*target = v
+}
+
+func required(key string) string {
+\tvar v string
+\tmustMapEnv(&v, key)
+\treturn v
+}
+
+func renamed(key string) string {
+\tkey = "PREFIX_" + key
+\treturn os.Getenv(key)
+}
+
+func setup() {
+\tvar addr string
+\tmustMapEnv(&addr, "CURRENCY_ADDR")
+\t_ = required("EMAIL_ADDR")
+\t_ = lookup("SHIPPING_ADDR")
+\t_ = renamed("NOT_PASSED_ON")
+}
 """
 
 PYTHON = """import os
@@ -147,7 +174,11 @@ class EnvironmentReadTests(unittest.TestCase):
                 ("CART_ADDR", "checkout/main.go", 16, "os.LookupEnv", "main"),
                 ("CART_HOST", "recommendation/app.py", 7, "os.environ", "connect"),
                 ("CART_PORT", "recommendation/app.py", 8, "os.getenv", "connect"),
+                # Helpers that pass a parameter on to the lookup, directly
+                # or through another helper; renamed() rewrites it first.
+                ("CURRENCY_ADDR", "checkout/main.go", 47, "os.LookupEnv", "setup"),
                 ("DEBUG", "recommendation/app.py", 11, "os.environ", "connect"),
+                ("EMAIL_ADDR", "checkout/main.go", 48, "os.LookupEnv", "setup"),
                 ("FLAGD_HOST", "frontend/settings.ts", 6, "process.env", "settings"),
                 ("KAFKA_ADDR", "checkout/main.go", 15, "os.Getenv", "main"),
                 ("KAFKA_ADDR", "frontend/settings.ts", 7, "process.env", "settings"),
@@ -161,8 +192,17 @@ class EnvironmentReadTests(unittest.TestCase):
                 ),
                 ("QUOTE_ADDR", "recommendation/app.py", 9, "os.environ.get", "connect"),
                 ("REGION", "recommendation/app.py", 13, "os.getenv", "connect"),
+                ("SHIPPING_ADDR", "checkout/main.go", 49, "os.Getenv", "setup"),
                 ("VITE_BASE", "frontend/settings.ts", 8, "import.meta.env", "settings"),
             ],
+        )
+        self.assertEqual(
+            sorted(
+                (r.properties["line"], r.properties["via"])
+                for r in self.output.relationships
+                if r.type == "READS_ENV" and "via" in r.properties
+            ),
+            [(47, "mustMapEnv"), (48, "required"), (49, "lookup")],
         )
         variables = sorted(
             n.properties["name"]
