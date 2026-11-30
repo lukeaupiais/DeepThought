@@ -76,6 +76,7 @@ class GrpcCall:
     service: str  # simple service name of the stub
     method: str  # method name as written
     test_source: bool = False  # made from a test source file
+    rule: str = "service-contracts.grpc-stub-call"
 
 
 def lower_camel(name):
@@ -89,12 +90,18 @@ class ProtoIndex:
         self.methods = {}
         for method in sorted(methods, key=lambda m: (m.file, m.line)):
             self.methods.setdefault((method.service, method.method), []).append(method)
+        self.full = {service for service, _ in self.methods}
         self.by_simple = {}
         for service, _ in self.methods:
             self.by_simple.setdefault(service.rpartition(".")[2], set()).add(service)
 
     def service(self, simple):
-        """(full name, None) or (None, reason)."""
+        """(full name, None) or (None, reason); a full name stands for
+        itself."""
+        if "." in simple:
+            if simple in self.full:
+                return simple, None
+            return None, "no_proto_service"
         found = self.by_simple.get(simple)
         if not found:
             return None, "no_proto_service"
@@ -1084,6 +1091,61 @@ def typed_handlers(servers, definitions, index):
     return handlers, unread, sites
 
 
+def script_resolver(root, files):
+    """(file, module) -> the repository script an import names: a relative
+    path, a tsconfig ``paths`` alias or a workspace package."""
+    from ..data_contracts import (
+        read_package_entries,
+        read_tsconfig_out,
+        read_tsconfig_paths,
+        resolve_script_alias,
+        resolve_script_module,
+        resolve_workspace_module,
+        workspace_links,
+    )
+
+    packages, outputs, aliases, manifests = [], {}, {}, []
+    for directory, dirs, names in os.walk(root):
+        dirs[:] = sorted(
+            d for d in dirs if d not in _SKIPPED_DIRECTORIES and not d.startswith(".")
+        )
+        for name in sorted(names):
+            if name != "package.json" and not re.fullmatch(
+                r"tsconfig(?:\.[\w-]+)*\.json", name
+            ):
+                continue
+            path = (Path(directory) / name).relative_to(root).as_posix()
+            content = (Path(directory) / name).read_bytes()
+            if name == "package.json":
+                manifests.append((path, content))
+                found = read_package_entries(path, content)
+                if found is not None:
+                    packages.append(found)
+                continue
+            found = read_tsconfig_out(path, content)
+            if found is not None:
+                outputs.setdefault(path.rpartition("/")[0], []).append(found)
+            found = read_tsconfig_paths(path, content)
+            if found is not None:
+                aliases[path.rpartition("/")[0]] = found
+    linked = workspace_links(manifests)
+    cache = {}
+
+    def resolve(file, module):
+        key = (file, module)
+        if key not in cache:
+            cache[key] = (
+                resolve_script_module(file, module, files)
+                or resolve_script_alias(file, module, files, aliases)
+                or resolve_workspace_module(
+                    file, module, files, packages, outputs, linked
+                )
+            )
+        return cache[key]
+
+    return resolve
+
+
 def collect(
     root, sources, definitions, repository_id, protos, tests=frozenset(), servers=()
 ):
@@ -1190,6 +1252,22 @@ def collect(
         else:
             continue
         calls.extend(replace(c, test_source=True) if test else c for c in found)
+    scripts = {
+        path: (content, tree)
+        for path, language, content, tree in parsed
+        if language in ("javascript", "typescript")
+    }
+    if scripts and index.full:
+        from .connect_clients import Scripts, extract as connect_calls
+
+        seen = {(c.file, c.line, c.column) for c in calls}
+        for call in connect_calls(
+            Scripts(scripts, script_resolver(root, scripts)),
+            repository_id,
+            definitions,
+        ):
+            if (call.file, call.line, call.column) not in seen:
+                calls.append(call)
     calls.sort(key=lambda c: (c.file, c.line, c.column, c.id))
     return GrpcFacts(
         proto_files=digests,
