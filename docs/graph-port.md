@@ -1950,8 +1950,19 @@ SSA build of the program, which prints only its dynamic calls under the
 analyzed root: two `callgraph` runs loaded and built it twice and formatted
 every edge, static calls included (gigabytes for a large program). On Gitpod
 packages the edges are the same and a package takes a third to a half of the
-time. Packages are named
-one by one, so directories `./...` skips (`_examples/`) are included;
+time. Programs run side by side, one per CPU
+(`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
+while free memory holds 4 GB for it and the room each running one may still
+grow into up to 4 GB, which is also each one's Go memory limit
+(`GOMEMLIMIT`). The kernel is told to stop a call graph program before the
+analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
+signal it did not ask for (not its timeout) runs again alone, so a crowded
+moment costs time, not edges: reserving 6 GB for each running program on
+top of what it held ran Gitpod's 322 programs one at a time, and two of its
+installer's programs at 5.6 GB each still met and one was killed. Gitpod's
+programs now take 36 minutes instead of 63, at most three at a time near
+4 GB each, and no program is lost.
+Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
 warnings and in the `go_dynamic_calls` metric (`sites`, `edges`,
