@@ -816,6 +816,25 @@ the chat model. The port answers from stored edges only:
   files, or a compiler check that did not cover every file) or
   `invalid_plan`.
 
+- Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
+  addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
+  answer each edit at once. `open_plan` pins a session to one complete
+  snapshot. `add_edit` resolves that edit, reads its direct dependents and
+  the calls naming it that no rule linked, and caches them; coverage is then
+  recomputed from the cache, so an edit costs one bounded read and no walk.
+  The answer, in order: `added` (the resolved target, its layer:
+  `services_and_contracts` for a contract, `components` for a file, `edits`
+  for a declaration, and how many places it forces), `coverage` (forced
+  places covered, and `graph_complete_here`, false while any edit has
+  unlinked or ambiguous calls naming it), `new_gaps` and
+  `first_unplanned_break`, `now_covered` (earlier gaps this edit closes),
+  `retest` (direct users of a behaviour change; `check_plan` gives the
+  transitive scope), `unknowns` and `next`, the one step to take now.
+  `drop_edit` answers with the places that reopen. `plan_status` returns
+  the whole plan, including `plan`, the edits as `check_plan` and
+  `gate_plan` take them. Sessions live in the serving process, at most 32,
+  oldest dropped first.
+
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with
 the declaration or file it reaches in the change set, its depth, the edges of
