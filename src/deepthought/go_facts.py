@@ -162,6 +162,24 @@ class GoPass:
 
 
 @dataclass(frozen=True)
+class GoServer:
+    """A gRPC or Connect service registration
+    (``pb.RegisterXServer(s, impl)``, ``xconnect.NewXHandler(impl)``): the
+    service's simple name, "grpc" or "connect", the static type of the
+    value serving it (None when it is an interface, whose dynamic type is
+    not known), and (method name, file, line) of each method of its method
+    set the module declares."""
+
+    file: str
+    line: int
+    column: int
+    service: str
+    protocol: str
+    type: tuple | None
+    methods: tuple = ()
+
+
+@dataclass(frozen=True)
 class GoNew:
     """A call of a library's constructor: a package function whose first
     result is a type of its own package (gin.Default())."""
@@ -292,6 +310,7 @@ class GoFacts:
     signatures: list[GoSignature] = field(default_factory=list)
     models: list[GoModel] = field(default_factory=list)
     objects: list[GoObject] = field(default_factory=list)
+    servers: list[GoServer] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
     partial: dict[str, str] = field(default_factory=dict)  # file -> first error
@@ -921,6 +940,28 @@ def _read(text, directory, members, facts):
                     tuple(ref(a.get("literal")) for a in arguments),
                     tuple(ref(a.get("callback")) for a in arguments),
                     item.get("via", ""),
+                )
+            )
+        elif kind == "grpc_server":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "grpc_server")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            methods = []
+            for element in item.get("elements") or ():
+                found = ref(element.get("ref"))
+                if found is not None:
+                    methods.append((element["key"], found[1], found[2]))
+            facts.servers.append(
+                GoServer(
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item["method"],
+                    item.get("declared", ""),
+                    _type(item.get("type")),
+                    tuple(sorted(methods)),
                 )
             )
         elif kind == "pass":

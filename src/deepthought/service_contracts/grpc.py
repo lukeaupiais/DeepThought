@@ -616,6 +616,8 @@ def extract_csharp_calls(tree, content, repository_id, file, definitions):
 
 GO_REGISTER = "service-contracts.grpc-go-register"
 GO_REGISTER_CONSTRUCTOR = "service-contracts.grpc-go-register-constructor"
+GO_REGISTER_TYPED = "service-contracts.grpc-go-register-typed"
+GO_CONNECT_HANDLER = "service-contracts.connect-go-handler"
 PYTHON_SERVICER = "service-contracts.grpc-python-servicer"
 JAVA_IMPL_BASE = "service-contracts.grpc-java-impl-base"
 CSHARP_SERVICE_BASE = "service-contracts.grpc-csharp-service-base"
@@ -1052,6 +1054,43 @@ def resolve_call(call, index):
     return CallResolution(call.id, "linked", None, service, method)
 
 
+def typed_handlers(servers, definitions, index):
+    """(handlers, unread, sites) of the gRPC and Connect registrations the
+    Go type checker read (go_facts.GoServer): each rpc of the service is
+    served by the method of the registered value's type named as it,
+    wherever the module declares it. ``sites`` are the (file, line) of the
+    registrations, which the syntax reading leaves to these."""
+    methods = {
+        (d.file, d.line): d
+        for d in definitions
+        if d.kind == "Method" and d.file.endswith(".go")
+    }
+    handlers, unread, sites = set(), [], set()
+    # A package checked in two runs gives the same registration twice.
+    for server in dict.fromkeys(servers):
+        if is_test(server.file) or is_generated(server.file):
+            continue
+        sites.add((server.file, server.line))
+        if server.type is None:
+            unread.append(
+                (server.file, server.line, "server", "implementation_interface")
+            )
+            continue
+        service, reason = index.service(server.service)
+        if service is None:
+            unread.append((server.file, server.line, "server", reason))
+            continue
+        declared = {name: (file, line) for name, file, line in server.methods}
+        rule = GO_CONNECT_HANDLER if server.protocol == "connect" else GO_REGISTER_TYPED
+        for rpc in sorted({m for s, m in index.methods if s == service}):
+            found = methods.get(declared.get(rpc))
+            if found is not None:
+                handlers.add(
+                    GrpcHandler(found.file, found.line, found.id, service, rpc, rule)
+                )
+    return handlers, unread, sites
+
+
 def script_resolver(root, files):
     """(file, module) -> the repository script an import names: a relative
     path, a tsconfig ``paths`` alias or a workspace package."""
@@ -1107,13 +1146,18 @@ def script_resolver(root, files):
     return resolve
 
 
-def collect(root, sources, definitions, repository_id, protos, tests=frozenset()):
+def collect(
+    root, sources, definitions, repository_id, protos, tests=frozenset(), servers=()
+):
     """gRPC facts of a repository.
 
     ``sources`` are (path, language, content) of analyzed files whose digest
     matched; ``protos`` are the .proto paths to read. Of the ``tests`` (test
     source files among ``sources``) only stub calls are read, marked
     ``test_source``; they serve nothing and declare no constructors.
+    ``servers`` are the Go registrations the type checker read
+    (go_facts.GoServer); the syntax reading of Go registrations covers the
+    others.
     """
     from .protoc import read_protos
 
@@ -1138,6 +1182,10 @@ def collect(root, sources, definitions, repository_id, protos, tests=frozenset()
         path: "protoc" if path in compiled else "not_compiled" for path in protos
     }
     index = ProtoIndex(methods)
+    typed, typed_unread, typed_sites = typed_handlers(servers, definitions, index)
+    handlers.update(typed)
+    unread.extend(typed_unread)
+    typed_keys = {(h.handler_id, h.service, h.method) for h in typed}
     parsed = []
     for path, language, content in sources:
         if (
@@ -1176,8 +1224,17 @@ def collect(root, sources, definitions, repository_id, protos, tests=frozenset()
             found, skipped = server_handlers(
                 tree, content, path, language, definitions, index, constructors
             )
-            handlers.update(found)
-            unread.extend((path, line, "server", reason) for line, reason in skipped)
+            # A handler the type checker's facts give is theirs.
+            handlers.update(
+                h
+                for h in found
+                if (h.handler_id, h.service, h.method) not in typed_keys
+            )
+            unread.extend(
+                (path, line, "server", reason)
+                for line, reason in skipped
+                if (path, line) not in typed_sites
+            )
         if language == "csharp":
             found = extract_csharp_calls(
                 tree, content, repository_id, path, definitions

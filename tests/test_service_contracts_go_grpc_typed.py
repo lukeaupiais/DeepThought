@@ -1,0 +1,171 @@
+"""Go gRPC and Connect servers read from the Go type checker's facts: the
+registered value's static type, wherever its package and constructor are."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.service_contracts.grpc import GO_CONNECT_HANDLER, GO_REGISTER_TYPED
+from go_stubs import go_mod, needs_go, stub_directory
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_go"
+)
+
+PROTO = """syntax = "proto3";
+package shop.v1;
+option go_package = "example.test/gen/pb";
+
+message Req {}
+message Res {}
+
+service CartService {
+  rpc Add(Req) returns (Res);
+  rpc Get(Req) returns (Res);
+}
+
+service UserService {
+  rpc Find(Req) returns (Res);
+}
+"""
+
+# What protoc-gen-go-grpc and protoc-gen-connect-go generate, cut down.
+GEN = {
+    "go.mod": "module example.test/gen\n\ngo 1.22\n",
+    "pb/cart_grpc.pb.go": """package pb
+
+import "context"
+
+type Req struct{}
+type Res struct{}
+
+type CartServiceServer interface {
+\tAdd(context.Context, *Req) (*Res, error)
+\tGet(context.Context, *Req) (*Res, error)
+}
+
+type Registrar interface{}
+
+func RegisterCartServiceServer(s Registrar, srv CartServiceServer) {}
+""",
+    "pb/pbconnect/user.connect.go": """package pbconnect
+
+import (
+\t"context"
+
+\t"example.test/gen/pb"
+)
+
+type UserServiceHandler interface {
+\tFind(context.Context, *pb.Req) (*pb.Res, error)
+}
+
+func NewUserServiceHandler(svc UserServiceHandler, opts ...any) (string, any) {
+\treturn "/shop.v1.UserService/", nil
+}
+""",
+}
+
+IMPL = """package impl
+
+import (
+\t"context"
+
+\t"example.test/gen/pb"
+)
+
+type Cart struct{ base }
+
+type base struct{}
+
+func (base) Get(context.Context, *pb.Req) (*pb.Res, error) { return nil, nil }
+
+func (c *Cart) Add(context.Context, *pb.Req) (*pb.Res, error) { return nil, nil }
+
+func NewCart(name string) (*Cart, error) { return &Cart{}, nil }
+
+type Users struct{}
+
+func (*Users) Find(context.Context, *pb.Req) (*pb.Res, error) { return nil, nil }
+
+func NewUsers() pb.CartServiceServer { return nil }
+"""
+
+MAIN = """package main
+
+import (
+\t"example.test/gen/pb"
+\t"example.test/gen/pb/pbconnect"
+\t"example.test/server/impl"
+)
+
+func main() {
+\tcart, err := impl.NewCart("x")
+\tif err != nil {
+\t\treturn
+\t}
+\tpb.RegisterCartServiceServer(nil, cart)
+\tpbconnect.NewUserServiceHandler(&impl.Users{})
+\tpb.RegisterCartServiceServer(nil, impl.NewUsers())
+}
+"""
+
+FILES = {
+    "proto/shop.proto": PROTO,
+    **{f"{stub_directory('example.test/gen')}/{k}": v for k, v in GEN.items()},
+    "server/go.mod": go_mod("example.test/server", "example.test/gen"),
+    "server/impl/impl.go": IMPL,
+    "server/main.go": MAIN,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+class GoTypedServerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name)
+        for name, text in FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        cls.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_handlers_of_the_registered_types(self):
+        handles = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == "HANDLES"
+        )
+        # A method promoted from an embedded type serves too; the value
+        # whose static type is an interface serves nothing known.
+        self.assertEqual(
+            handles,
+            [
+                ("Cart.Add", "shop.v1.CartService/Add", GO_REGISTER_TYPED),
+                ("Users.Find", "shop.v1.UserService/Find", GO_CONNECT_HANDLER),
+                ("base.Get", "shop.v1.CartService/Get", GO_REGISTER_TYPED),
+            ],
+        )
+        self.assertEqual(
+            self.output.metadata.custom_metrics["unread"].get(
+                "grpc_server:implementation_interface"
+            ),
+            1,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

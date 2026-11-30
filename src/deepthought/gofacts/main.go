@@ -31,6 +31,10 @@
 //     the object serializes to JSON, as far as the source gives it (see
 //     objectEval): how an installer or operator written in Go builds the
 //     manifests it applies.
+//   - "grpc_server": every call of a generated gRPC registration
+//     (RegisterXServer(s, v)) or Connect handler constructor
+//     (xconnect.NewXHandler(v, ...)), with the static type of v and where
+//     the module declares each method of its method set.
 //   - "error": a package that did not type-check completely; its facts are
 //     still printed where go/types could type them.
 //
@@ -60,6 +64,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -1258,6 +1263,13 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					Method: h.method, Declared: h.declared, Via: fn.Name(),
 					Arguments: []argument{describe(call.Args[h.index])},
 				})
+			}
+		}
+		// A gRPC or Connect server registration: the type of the value
+		// that serves the service, and where its methods are declared.
+		if fn := called(call.Fun); fn != nil {
+			if out, ok := serverRegistration(fn, call, info, named, where); ok {
+				emit(out)
 			}
 		}
 		// A call of the module's own function that passes a value of a
@@ -2679,6 +2691,63 @@ func constantJSON(v constant.Value) any {
 func isString(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsString != 0
+}
+
+// The registration functions protoc-gen-go-grpc and protoc-gen-connect-go
+// generate: RegisterXServer(s, srv XServer) and, in a package ending in
+// "connect", NewXHandler(svc XHandler, opts...).
+var (
+	grpcRegister   = regexp.MustCompile(`^Register(\w+)Server$`)
+	connectHandler = regexp.MustCompile(`^New(\w+)Handler$`)
+)
+
+// serverRegistration is a "grpc_server" fact of a call registering a gRPC or
+// Connect service: Method the service's simple name, Declared "grpc" or
+// "connect", Type the static type of the value serving it (absent when it
+// is an interface, whose dynamic type is not known) and Methods the
+// methods of its method set declared in the module.
+func serverRegistration(fn *types.Func, call *ast.CallExpr, info *types.Info, named func(types.Type) *namedType, where func(token.Pos) (string, int, int)) (fact, bool) {
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() != nil || fn.Pkg() == nil {
+		return fact{}, false
+	}
+	var service, protocol string
+	index := 0
+	if m := grpcRegister.FindStringSubmatch(fn.Name()); m != nil && sig.Params().Len() == 2 {
+		service, protocol, index = m[1], "grpc", 1
+	} else if m := connectHandler.FindStringSubmatch(fn.Name()); m != nil && strings.HasSuffix(fn.Pkg().Name(), "connect") && sig.Params().Len() >= 1 {
+		service, protocol = m[1], "connect"
+	} else {
+		return fact{}, false
+	}
+	param := sig.Params().At(index).Type()
+	if n, ok := types.Unalias(param).(*types.Named); !ok || !types.IsInterface(param) ||
+		(n.Obj().Name() != service+"Server" && n.Obj().Name() != service+"Handler") {
+		return fact{}, false
+	}
+	if index >= len(call.Args) {
+		return fact{}, false
+	}
+	out := fact{Kind: "grpc_server", Method: service, Declared: protocol}
+	out.File, out.Line, out.Column = where(call.Pos())
+	t := info.TypeOf(call.Args[index])
+	if t == nil || types.IsInterface(t) {
+		return out, true
+	}
+	out.Type = named(t)
+	methods := types.NewMethodSet(t)
+	if _, ok := t.Underlying().(*types.Pointer); !ok {
+		methods = types.NewMethodSet(types.NewPointer(t))
+	}
+	for i := 0; i < methods.Len(); i++ {
+		m := methods.At(i).Obj()
+		file, line, column := where(m.Pos())
+		if file == "" {
+			continue
+		}
+		out.Elements = append(out.Elements, element{Key: m.Name(), argument: argument{Ref: fmt.Sprintf("f:%s:%d:%d", file, line, column)}})
+	}
+	return out, true
 }
 
 // isBytes says whether t is a byte slice, which holds encoded text rather
