@@ -706,18 +706,47 @@ the chat model. The port answers from stored edges only:
   what it reaches (default 12 hops, at most 30). A hop is CALLS,
   DISPATCHES_TO, REFERENCES_FUNCTION, USES_FIXTURE or USES_DEPENDENCY, and
   across services forwards over HANDLES, PUBLISHES and WRITES and then
-  backwards over REQUESTS, CONSUMES and READS. The answer counts the
-  dependents by depth and their files, and lists the entry points with the
-  chain from each (`entry > ... > change`, a contract in brackets). They are
-  grouped by kind: `api` (handles an HTTP route, gRPC method or GraphQL
-  field, named in `serves`), `consumer` (consumes a message destination),
-  `main`, `ui` (a `.tsx`, `.jsx`, `.vue` or `.svelte` file), `module`
-  (top-level code), `uncalled` (nothing in the graph calls it: an exported
-  API, a framework callback or a dynamic call) and `test`. `completeness`
-  says whether the depth or size limit cut the walk, how many ambiguous calls
-  list one of the reached declarations as a candidate, how many unresolved
-  calls carry one of their names (by name), and which languages' calls are
-  not all compiler-linked.
+  backwards over REQUESTS, CONSUMES and READS.
+
+  The answer counts the dependents by depth and their files. It also counts
+  the entry points by role:
+  - `api`: handles an HTTP route, gRPC method or GraphQL field.
+  - `consumer`: consumes a message destination.
+  - `interface`: an interface method nothing calls; its implementations run
+    through it.
+  - `managed`: an uncalled method of a class that carries decorators or
+    annotations, or names a base type, read from the header and edges the
+    parser stored. A framework, a DI container or an interface's caller runs
+    it.
+  - `main`.
+  - `ui`: a `.tsx`, `.jsx`, `.vue` or `.svelte` file.
+  - `module`: top-level code.
+  - `uncalled`: nothing in the graph calls it.
+  - `test`.
+
+  `groups` gathers the entry points by role and by where they are: the class,
+  or the file of a function, for api, consumer, interface and managed; the
+  component for the rest. A component is the innermost one a manifest
+  declares, else the directory two levels down. Each group has an id, its
+  count, the class header (cut to 100 characters) and examples with their
+  chain to the change (`entry > ... > change`, a contract in brackets).
+  There are `max_entries` examples in all, given out one per group in turn,
+  so a small limit still shows every listed group.
+
+  The largest group of every role is always listed, and the others follow up
+  to `max_groups` (default 12). The rest are counted by role in
+  `more_groups`. `by_component` counts dependents, files and entry points per
+  component.
+
+  `group=<id>` (from `groups` or `by_component`) answers with that group's
+  entry points instead, `max_entries` from `offset`, and how many remain.
+
+  `completeness` says:
+  - whether the depth or size limit cut the walk;
+  - how many ambiguous calls list one of the reached declarations as a
+    candidate;
+  - how many unresolved calls carry one of their names, counted by name;
+  - which languages' calls are not all compiler-linked.
 
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with

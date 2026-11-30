@@ -456,8 +456,12 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             # Nothing calls it: it is its own entry point.
                             self.assertEqual(radius["dependents"], 0)
                             self.assertEqual(
-                                [(e["kind"], e["hops"]) for e in radius["listed"]],
-                                [("uncalled", 0)],
+                                [
+                                    (g["role"], g["count"], e["hops"])
+                                    for g in radius["groups"]
+                                    for e in g["examples"]
+                                ],
+                                [("uncalled", 1, 0)],
                             )
                             self.assertEqual(
                                 radius["completeness"]["walk"],

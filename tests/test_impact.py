@@ -839,27 +839,87 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             radius["entry_points"], {"module": 1, "uncalled": 1, "test": 1}
         )
+        # Grouped by role and component, each group with its count and
+        # examples; the module and the plain function are grouped by where
+        # they are.
         self.assertEqual(
             [
-                (e["kind"], e["entry"], e["hops"], e.get("chain"))
-                for e in radius["listed"]
+                (
+                    g["id"],
+                    g["count"],
+                    [
+                        (e.get("entry"), e["hops"], e.get("chain"))
+                        for e in g["examples"]
+                    ],
+                )
+                for g in radius["groups"]
             ],
             [
                 (
-                    "module",
-                    "app.py (top level)",
-                    3,
-                    "app.py (top level) > top > use > helper",
-                ),
-                ("uncalled", "Base.run (base.py:2)", 1, "Base.run > helper"),
-                (
-                    "test",
-                    "test_helper (tests/test_base.py:3)",
+                    "module:./",
                     1,
-                    "test_helper > helper",
+                    [
+                        (
+                            "app.py (top level)",
+                            3,
+                            "app.py (top level) > top > use > helper",
+                        )
+                    ],
+                ),
+                (
+                    "uncalled:./",
+                    1,
+                    [("Base.run (base.py:2)", 1, "Base.run > helper")],
+                ),
+                (
+                    "test:tests/",
+                    1,
+                    [("test_helper (tests/test_base.py:3)", 1, "test_helper > helper")],
                 ),
             ],
         )
+        self.assertEqual(
+            radius["by_component"],
+            [
+                {
+                    "id": "component:./",
+                    "dependents": 4,
+                    "files": 2,
+                    "entry_points": {"module": 1, "uncalled": 1},
+                },
+                {
+                    "id": "component:tests/",
+                    "dependents": 1,
+                    "files": 1,
+                    "entry_points": {"test": 1},
+                },
+            ],
+        )
+        # One group, in full: its entry points from an offset.
+        expanded = await self.service.get_blast_radius(
+            names["helper"], repo, snapshot_id=snapshot, group="component:./"
+        )
+        self.assertEqual(
+            [(e["role"], e["entry"]) for e in expanded["entries"]],
+            [("module", "app.py (top level)"), ("uncalled", "Base.run (base.py:2)")],
+        )
+        self.assertEqual(expanded["group"], {"id": "component:./", "count": 2})
+        page = await self.service.get_blast_radius(
+            names["helper"],
+            repo,
+            snapshot_id=snapshot,
+            group="component:./",
+            offset=1,
+            max_entries=1,
+        )
+        self.assertEqual(
+            ([e["entry"] for e in page["entries"]], page["remaining"]),
+            (["Base.run (base.py:2)"], 0),
+        )
+        with self.assertRaisesRegex(ValueError, "no group"):
+            await self.service.get_blast_radius(
+                names["helper"], repo, snapshot_id=snapshot, group="api:nope"
+            )
         completeness = radius["completeness"]
         self.assertEqual(completeness["walk"], "complete over the stored links")
         self.assertEqual(completeness["unresolved_calls_with_these_names"], 1)
@@ -881,14 +941,47 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "base.py:5", repo, snapshot_id=snapshot, max_entries=0
         )
         self.assertEqual(place["dependents"], radius["dependents"])
-        self.assertEqual(place["listed"], [])
-        self.assertEqual(place["more_entry_points"], 3)
+        # No examples, but every group still counted.
+        self.assertEqual(
+            [(g["id"], g["count"], "examples" in g) for g in place["groups"]],
+            [
+                ("module:./", 1, False),
+                ("uncalled:./", 1, False),
+                ("test:tests/", 1, False),
+            ],
+        )
         whole = await self.service.get_blast_radius(
             "base.py", repo, snapshot_id=snapshot
         )
         self.assertEqual(whole["changed_declarations"], 4)
         with self.assertRaisesRegex(ValueError, "nothing named"):
             await self.service.get_blast_radius("nope", repo, snapshot_id=snapshot)
+
+    async def test_blast_radius_groups_methods_a_framework_runs_by_their_class(self):
+        sources = {
+            "base.py": "def helper():\n    return 1\n",
+            "svc.py": "from base import helper\n\n\n"
+            "def register(cls):\n    return cls\n\n\n"
+            "@register\nclass Service:\n"
+            "    def handle(self):\n        return helper()\n\n"
+            "    def other(self):\n        return helper()\n",
+        }
+        repo, snapshot, names = await self.write(TreeSitterTool, sources, "tree-sitter")
+        radius = await self.service.get_blast_radius(
+            names["helper"], repo, snapshot_id=snapshot, max_entries=1
+        )
+        # Nothing calls the methods, but the class is decorated: a framework
+        # or container runs them. One group, both counted, one example.
+        self.assertEqual(radius["entry_points"], {"managed": 2})
+        (group,) = radius["groups"]
+        self.assertEqual(
+            (group["id"], group["count"], group["file"], group["header"]),
+            ("managed:Service", 2, "svc.py", "@register class Service:"),
+        )
+        self.assertEqual(
+            group["examples"],
+            [{"line": 10, "hops": 1, "chain": "Service.handle > helper"}],
+        )
 
     @unittest.skipUnless(JAVA_READY, "Provision the java grammar")
     async def test_blast_radius_crosses_services_to_their_entry_points(self):
@@ -915,17 +1008,24 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         radius = await self.service.get_blast_radius(
             names["StatsController.compute"], repo, snapshot_id=snapshot
         )
+        # The reader's class names no base type and carries no annotation.
         self.assertEqual(radius["entry_points"], {"api": 1, "uncalled": 1})
         self.assertEqual(
-            [(e["kind"], e.get("serves"), e["chain"]) for e in radius["listed"]],
+            [
+                (g["id"], g.get("header"), e.get("serves"), e["chain"])
+                for g in radius["groups"]
+                for e in g["examples"]
+            ],
             [
                 (
-                    "api",
+                    "api:StatsController",
+                    '@RestController @RequestMapping("/stats") public class StatsController',
                     "GET /stats/latest",
                     "StatsController.latest > StatsController.compute",
                 ),
                 (
-                    "uncalled",
+                    "uncalled:web/src/",
+                    None,
                     None,
                     "StatsReader.twice > StatsReader.read > "
                     "[HttpRoute GET /stats/latest] > StatsController.latest > "
@@ -939,7 +1039,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "GET /stats/latest", repo, snapshot_id=snapshot
         )
         self.assertEqual(
-            [e["chain"] for e in route["listed"]],
+            [e["chain"] for g in route["groups"] for e in g["examples"]],
             ["StatsReader.twice > StatsReader.read > [HttpRoute GET /stats/latest]"],
         )
 
