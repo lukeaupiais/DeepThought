@@ -104,6 +104,10 @@ type fact struct {
 	Documents  []renderedDocument `json:"documents,omitempty"`
 	Provenance []fieldOrigin      `json:"provenance,omitempty"`
 	Unsettled  []int              `json:"unsettled,omitempty"`
+	// A chart that does not render with its own values renders with the
+	// first of its chart-testing values files (ci/*-values.yaml) that
+	// does; this is that file, relative to ROOT.
+	ValuesFile string `json:"values_file,omitempty"`
 }
 
 var root string
@@ -426,24 +430,65 @@ func renderChart(chart *helmchart.Chart) (string, error) {
 	return release.Manifest, nil
 }
 
+// ciValuesFiles are a chart's chart-testing values files
+// (ci/*-values.yaml), which `ct install` renders the chart with, by name.
+func ciValuesFiles(directory string) []string {
+	files, _ := filepath.Glob(filepath.Join(directory, "ci", "*-values.yaml"))
+	sort.Strings(files)
+	return files
+}
+
+// loadWith loads the chart in directory with the values of overlay (a
+// values file; "" for none) over its own.
+func loadWith(directory, overlay string) (*helmchart.Chart, map[string]string, error) {
+	chart, directories, err := loadChart(directory)
+	if err != nil || overlay == "" {
+		return chart, directories, err
+	}
+	values, err := chartutil.ReadValuesFile(overlay)
+	if err != nil {
+		return nil, nil, err
+	}
+	chart.Values = chartutil.CoalesceTables(values.AsMap(), chart.Values)
+	return chart, directories, nil
+}
+
 func helm(r request) fact {
 	directory := filepath.Join(root, r.Directory)
-	load := func() (*helmchart.Chart, map[string]string, error) { return loadChart(directory) }
+	overlay := ""
+	load := func() (*helmchart.Chart, map[string]string, error) { return loadWith(directory, overlay) }
 	chart, directories, err := load()
 	if err != nil {
 		return fact{Kind: "error", Request: r, Message: err.Error()}
 	}
 	manifest, err := renderChart(chart)
 	if err != nil {
-		return fact{Kind: "error", Request: r, Message: err.Error()}
+		// A chart that requires values of its user (fail "'mode' must be
+		// set") renders as its own chart tests install it.
+		for _, file := range ciValuesFiles(directory) {
+			c, d, e := loadWith(directory, file)
+			if e != nil {
+				continue
+			}
+			if m, e := renderChart(c); e == nil {
+				chart, directories, manifest, overlay, err = c, d, m, file, nil
+				break
+			}
+		}
+		if err != nil {
+			return fact{Kind: "error", Request: r, Message: err.Error()}
+		}
 	}
 	// The documents, not the manifest text, for a chart.
 	out := fact{Kind: "manifests", Request: r}
+	if overlay != "" {
+		out.ValuesFile, _ = inside(overlay)
+	}
 	documents := splitDocuments(manifest)
 	for _, d := range documents {
 		out.Documents = append(out.Documents, renderedDocument{documentSource(d, chart, directories), d})
 	}
-	out.Provenance, out.Unsettled = provenance(load, renderChart, documents)
+	out.Provenance, out.Unsettled = provenance(load, renderChart, documents, overlay)
 	return out
 }
 

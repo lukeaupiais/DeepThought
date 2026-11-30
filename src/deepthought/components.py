@@ -318,6 +318,16 @@ def scan_components(
                         relative, list(rendered[relative].documents)
                     )
                     manifests.append((relative, sha256(content).hexdigest()))
+                    if rendered[relative].values_file:
+                        # It requires values of its user (fail "'mode'
+                        # must be set"): rendered as its chart tests are.
+                        diagnostics.append(
+                            (
+                                relative,
+                                "helm rendered it with its chart-testing values "
+                                + rendered[relative].values_file,
+                            )
+                        )
                     if found is not None:
                         components.extend(found[0])
                         artifacts.extend(found[1])

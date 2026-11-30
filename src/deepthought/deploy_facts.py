@@ -128,6 +128,9 @@ class Rendering:
     origins: dict = field(default_factory=dict, compare=False, hash=False)
     # Documents whose fields the search could not settle.
     unsettled: tuple = ()
+    # Helm: the chart-testing values file (ci/*-values.yaml) the chart was
+    # rendered with, when it does not render with its own values.
+    values_file: str = ""
 
     def origin(self, index, path, key=False):
         """The FieldOrigin of a field, or None."""
@@ -417,6 +420,7 @@ def _rendering(source, kind, item, yaml):
         tuple(templates),
         {k: tuple(v) for k, v in origins.items()},
         tuple(index[d] for d in item.get("unsettled") or () if d in index),
+        item.get("values_file", ""),
     )
 
 

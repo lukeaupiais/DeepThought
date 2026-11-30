@@ -424,6 +424,43 @@ class ChartTests(unittest.TestCase):
         )
         self.assertEqual(rendering.unsettled, ())
 
+    def test_chart_that_requires_values_renders_with_its_ci_values(self):
+        _write(
+            self.root,
+            {
+                "chart/Chart.yaml": "apiVersion: v2\nname: agent\nversion: 1.0.0\n",
+                "chart/values.yaml": "mode: ''\nimage:\n  repository: ''\n  tag: '1'\n",
+                "chart/templates/NOTES.txt": (
+                    "{{ if not .Values.mode }}{{ fail \"'mode' must be set\" }}{{ end }}\n"
+                ),
+                "chart/templates/deployment.yaml": (
+                    "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: agent\n"
+                    "spec:\n  template:\n    spec:\n      containers:\n"
+                    "        - name: agent\n"
+                    "          image: '{{ .Values.image.repository }}:{{ .Values.image.tag }}'\n"
+                    "          env:\n            - name: MODE\n"
+                    "              value: {{ .Values.mode | quote }}\n"
+                ),
+                # chart-testing installs the chart once per file, by name.
+                "chart/ci/a-broken-values.yaml": "image: {repository: x}\n",
+                "chart/ci/daemonset-values.yaml": (
+                    "mode: daemonset\nimage:\n  repository: otel/agent\n"
+                ),
+            },
+        )
+        (rendering,) = deploy_facts.collect(self.root).renderings
+        self.assertEqual(rendering.values_file, "chart/ci/daemonset-values.yaml")
+        (deployment,) = rendering.documents
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["image"], "otel/agent:1")
+        found = rendering.origin(
+            0, ("spec", "template", "spec", "containers", 0, "env", 0, "value")
+        )
+        self.assertEqual(
+            [(v.file, v.line, v.key) for v in found.values],
+            [("chart/ci/daemonset-values.yaml", 1, "mode")],
+        )
+
     def test_chart_repository_dependencies_are_fetched(self):
         import http.server
         import threading

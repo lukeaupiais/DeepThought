@@ -77,22 +77,47 @@ type renderedDocument struct {
 
 // valueLeaves are the string defaults of each values.yaml under ROOT that
 // the chart (or one of its subcharts) reads, in file order.
-func valueLeaves(chart *helmchart.Chart, directories map[string]string) []leaf {
+func valueLeaves(chart *helmchart.Chart, directories map[string]string, overlay string) []leaf {
 	var found []leaf
+	read := func(c *helmchart.Chart, file string, keep func(string) bool) {
+		rel, ok := inside(file)
+		if !ok {
+			return
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return
+		}
+		var document yaml.Node
+		if yaml.Unmarshal(data, &document) == nil && len(document.Content) == 1 {
+			walkValues(document.Content[0], nil, func(path []interface{}, node *yaml.Node) {
+				if keep(dotted(path)) {
+					found = append(found, leaf{c, c.ChartFullPath(), path, rel, node.Line, dotted(path), node.Value})
+				}
+			})
+		}
+	}
+	// The overlay's values (a chart-testing values file) stand over the
+	// chart's own at the same path.
+	over := map[string]bool{}
+	if overlay != "" {
+		read(chart, overlay, func(key string) bool { over[key] = true; return true })
+	}
 	var visit func(c *helmchart.Chart)
 	visit = func(c *helmchart.Chart) {
 		if dir, ok := directories[c.ChartFullPath()]; ok {
-			file := filepath.Join(dir, "values.yaml")
-			if rel, ok := inside(file); ok {
-				if data, err := os.ReadFile(file); err == nil {
-					var document yaml.Node
-					if yaml.Unmarshal(data, &document) == nil && len(document.Content) == 1 {
-						walkValues(document.Content[0], nil, func(path []interface{}, node *yaml.Node) {
-							found = append(found, leaf{c, c.ChartFullPath(), path, rel, node.Line, dotted(path), node.Value})
-						})
+			read(c, filepath.Join(dir, "values.yaml"), func(key string) bool {
+				if c != chart {
+					return true
+				}
+				for prefix := range over {
+					if key == prefix || strings.HasPrefix(key, prefix+".") || strings.HasPrefix(key, prefix+"[") ||
+						strings.HasPrefix(prefix, key+".") || strings.HasPrefix(prefix, key+"[") {
+						return false
 					}
 				}
-			}
+				return true
+			})
 		}
 		for _, d := range c.Dependencies() {
 			visit(d)
@@ -372,12 +397,13 @@ func provenance(
 	load func() (*helmchart.Chart, map[string]string, error),
 	render func(*helmchart.Chart) (string, error),
 	documents []string,
+	overlay string,
 ) ([]fieldOrigin, []int) {
 	chart, directories, err := load()
 	if err != nil {
 		return nil, nil
 	}
-	leaves := valueLeaves(chart, directories)
+	leaves := valueLeaves(chart, directories, overlay)
 	if len(leaves) == 0 {
 		return nil, nil
 	}
