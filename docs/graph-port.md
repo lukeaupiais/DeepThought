@@ -3502,6 +3502,13 @@ files declare (Compose, Helm, kustomize, with their environment settings and
 links), the contracts between services and the tables code uses then come
 from one command.
 
+A tool after the first that raises does not stop the run: the snapshot
+holds the other tools' facts, its metadata lists the tool and its error
+under `failed_tools` (also in the command's report), and the startup map
+says that tool's facts are missing, so an agent searches for them as text.
+The first tool gives the source graph the others attach to, so its failure
+still stops the run.
+
 `deepthought-graph index` always indexes, whichever tools the run selects. It
 first runs the pinned indexers for the run's Python, TypeScript, JavaScript
 and Go files, into a temporary directory or `--scip-output-dir DIR` to keep

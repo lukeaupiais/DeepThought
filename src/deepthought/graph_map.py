@@ -164,6 +164,7 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "coverage": [decode_properties(row["c"]) for row in coverage],
         "unresolved_calls": {row["reason"]: row["n"] for row in unresolved},
         "go_dynamic_calls": metrics.get("go_dynamic_calls"),
+        "failed_tools": metrics.get("failed_tools", []),
     }
 
 
@@ -251,6 +252,12 @@ def render(facts):
         lines.append(
             f"Tracked files not in the graph, so search them as text: "
             f"{_n(sum(outside.values()))} ({_counts(outside, 10)})."
+        )
+    for failed in facts.get("failed_tools", []):
+        lines.append(
+            f"Tool {failed.get('tool')} failed, so its facts are missing from "
+            f"this snapshot: search for them as text "
+            f"({(failed.get('error') or '').strip()[:200]})."
         )
     if facts["diagnostics"]:
         lines.append("Analysis diagnostics: " + _counts(facts["diagnostics"]) + ".")

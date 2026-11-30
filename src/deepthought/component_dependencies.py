@@ -379,6 +379,10 @@ def resolve_dependencies(components, dependencies, coordinates=None):
         if _is_table(dependency):
             continue
         for source in by_manifest.get(dependency.manifest, []):
+            if source.kind in ("k8s_workload", "k8s_service"):
+                # Kubernetes objects a program builds share its go.mod as
+                # their manifest; the module's dependencies are not theirs.
+                continue
             if source.kind == "compose_service":
                 if source.name != dependency.service:
                     continue
