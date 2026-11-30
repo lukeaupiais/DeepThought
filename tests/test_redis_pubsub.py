@@ -10,6 +10,7 @@ import unittest
 import deepthought
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
+from typescript_ready import needs_typescript
 
 READY = (
     importlib.util.find_spec("tree_sitter")
@@ -146,6 +147,7 @@ def _index(root, directory):
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars or protobuf are not installed")
+@needs_typescript
 class RedisPubSubTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
