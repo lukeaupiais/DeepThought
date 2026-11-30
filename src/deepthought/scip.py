@@ -269,10 +269,13 @@ _PYTHON_VALUE_TYPE = re.compile(r"```python\n([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\n
 
 
 def _implements(tool, info):
-    """For scip-go, the symbols ``info`` records an ``is_implementation``
-    relationship to, sorted; else None (other indexers' ingestion output
-    keeps its identity)."""
-    if tool != "scip-go" or info is None:
+    """For scip-go and scip-typescript, the symbols ``info`` records an
+    ``is_implementation`` relationship to, sorted; else None (other
+    indexers' ingestion output keeps its identity). scip-typescript records
+    one from a class to each class it extends and interface it implements,
+    and from a method to the base or interface method it overrides or
+    implements."""
+    if tool not in ("scip-go", "scip-typescript") or info is None:
         return None
     found = sorted(
         {r.symbol for r in info.relationships if r.is_implementation and r.symbol}

@@ -312,6 +312,9 @@ def prepare(root, scratch, *, environ=None, timeout=600):
     else:
         outcome["status"] = "installed"
     outcome["root"] = str(copy)
+    # Sibling packages imported through their unbuilt output resolve to
+    # their source in the copy.
+    outcome["linked_outputs"] = link_unbuilt_outputs(root, copy, env, timeout)
     outcome["packages"] = sum(
         _count(copy / i["directory"] / "node_modules") for i in succeeded
     )
@@ -497,3 +500,84 @@ def acquire_types(directory, environ, timeout):
         shutil.rmtree(prefix, ignore_errors=True)
     result.update(status="acquired", packages=sorted(wanted))
     return result
+
+
+_OUTPUTS_HELPER = Path(__file__).with_name("tsmodules") / "outputs.js"
+
+
+def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
+    """Point each workspace package's unbuilt TypeScript output at its source,
+    in ``copy`` (a scratch copy of ``root``); never in ``root``.
+
+    A monorepo's packages import each other through what the build emits
+    (``@scope/pkg/lib/x``, or ``main``/``types`` under ``lib/``). Unbuilt,
+    those files are missing, so the compiler resolves the imports to
+    nothing and every call through them is lost. For a package whose
+    tsconfig.json (read by the compiler, ``extends`` followed) emits into an
+    ``outDir`` inside the package that is absent from the workspace, the
+    copy gets that directory as a symbolic link to the project's ``rootDir``:
+    the compiler then resolves ``lib/x`` to the source ``src/x.ts`` (symbolic
+    links resolved) and binds the imports to the declarations there, as it
+    does with project references. Nothing is built or run.
+
+    Returns one ``{"package", "out_dir", "source"}`` (workspace-relative) per
+    link made, and ``{"config", "error"}`` per config the compiler could not
+    read."""
+    from .ts_modules import locate_typescript
+
+    root, copy = Path(root), Path(copy)
+    configs = {}
+    for directory, names, filenames in os.walk(copy):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        here = Path(directory)
+        if (
+            "package.json" in filenames
+            and "tsconfig.json" in filenames
+            and (_package(here) or {}).get("name")
+        ):
+            configs[str((here / "tsconfig.json").resolve())] = here
+    if not configs:
+        return []
+    node, typescript = locate_typescript(environ)
+    completed = subprocess.run(
+        [node, str(_OUTPUTS_HELPER), typescript],
+        input=json.dumps({"configs": sorted(configs)}),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if completed.returncode:
+        return [{"config": None, "error": completed.stderr.strip()[-500:]}]
+    copy_root = copy.resolve()
+    links = []
+    for row in map(json.loads, completed.stdout.splitlines()):
+        package = configs[row["config"]].resolve()
+        relative = package.relative_to(copy_root).as_posix()
+        if row["error"]:
+            links.append({"config": f"{relative}/tsconfig.json", "error": row["error"]})
+        if not row["outDir"] or not row["rootDir"]:
+            continue
+        out, source = Path(row["outDir"]), Path(row["rootDir"])
+        if (
+            out == source
+            or not out.is_relative_to(package)
+            or not source.is_relative_to(package)
+            or source.is_relative_to(out)
+            or out.is_relative_to(source)
+            or not source.is_dir()
+            or os.path.lexists(out)
+            or os.path.lexists(root / out.relative_to(copy_root))
+        ):
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.symlink_to(os.path.relpath(source, out.parent), target_is_directory=True)
+        links.append(
+            {
+                "package": relative,
+                "out_dir": out.relative_to(copy_root).as_posix(),
+                "source": source.relative_to(copy_root).as_posix(),
+            }
+        )
+    return links

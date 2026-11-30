@@ -29,6 +29,8 @@ import re
 from .scip_calls import ScipReferences, _declaration, _key
 
 SCIP_GO_IMPLEMENTATION = "scip.go-implementation"
+SCIP_TYPESCRIPT_IMPLEMENTATION = "scip.typescript-implementation"
+_TYPESCRIPT = {"typescript", "javascript"}
 
 _CONCRETE = {"Struct", "Type"}
 
@@ -48,6 +50,9 @@ class ScipImplementations:
     tested: frozenset[str] = frozenset()
     # Receipt digest of the scip-go index covering each covered file.
     runs: dict = field(default_factory=dict)
+    # (base or interface method id, overriding or implementing method id),
+    # sorted: TypeScript and JavaScript, from scip-typescript.
+    typescript_dispatches: tuple[tuple[str, str], ...] = ()
 
     def method_set_stands(self, type_, interface) -> bool:
         """Whether the method-set rule's (type, interface) pair stands:
@@ -106,6 +111,7 @@ def bind_implementations(result, references: ScipReferences) -> ScipImplementati
                         else:
                             continue
                         producers[pair] = (view.tool, view.receipt)
+    typescript = _typescript_dispatches(result, references, languages, producers)
     return ScipImplementations(
         tuple(sorted(implements)),
         tuple(sorted(dispatches)),
@@ -113,7 +119,47 @@ def bind_implementations(result, references: ScipReferences) -> ScipImplementati
         producers,
         _tested(covered, references.lines),
         {file: references.covering[file].receipt for file in covered},
+        typescript,
     )
+
+
+def _typescript_dispatches(result, references, languages, producers):
+    """(base method, method) pairs scip-typescript records between methods
+    of the analyzed files: a class method that overrides a method of a class
+    it extends, or implements a method of an interface it implements. A call
+    the checker binds to the base or interface method can run the other."""
+    views = {}
+    for file, view in references.covering.items():
+        if view.tool.startswith("scip-typescript@") and languages.get(file) in (
+            _TYPESCRIPT
+        ):
+            views[id(view.definitions)] = view
+    pairs = set()
+    for view in views.values():
+        for found in view.definitions.values():
+            for scip in found:
+                if not scip.implements or languages.get(scip.file) not in _TYPESCRIPT:
+                    continue
+                source = _declaration(scip, view, references.lines, references.in_file)
+                if source is None or source.kind != "Method":
+                    continue
+                for native in scip.implements:
+                    for target_scip in view.definitions.get(
+                        _key(scip.file, native), ()
+                    ):
+                        target = _declaration(
+                            target_scip, view, references.lines, references.in_file
+                        )
+                        if (
+                            target is None
+                            or target.id == source.id
+                            or target.kind != "Method"
+                        ):
+                            continue
+                        pair = (target.id, source.id)
+                        pairs.add(pair)
+                        producers[pair] = (view.tool, view.receipt)
+    return tuple(sorted(pairs))
 
 
 _PACKAGE = re.compile(rb"^package\s+([A-Za-z_][A-Za-z0-9_]*)", re.M)

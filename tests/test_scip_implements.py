@@ -9,7 +9,10 @@ from pathlib import Path
 
 from deepthought import indexers
 from deepthought.go_interfaces import GO_INTERFACE_METHOD_SET
-from deepthought.scip_implements import SCIP_GO_IMPLEMENTATION
+from deepthought.scip_implements import (
+    SCIP_GO_IMPLEMENTATION,
+    SCIP_TYPESCRIPT_IMPLEMENTATION,
+)
 
 FILES = {
     "go.mod": "module example.com/app\n\ngo 1.22\n",
@@ -132,6 +135,209 @@ class ScipGoImplementationTest(unittest.TestCase):
         self.assertEqual(
             self.output.metadata.custom_metrics["go_implementations"],
             {GO_INTERFACE_METHOD_SET: 3, SCIP_GO_IMPLEMENTATION: 4},
+        )
+
+
+TYPESCRIPT_FILES = {
+    "package.json": '{"name": "app", "version": "1.0.0"}\n',
+    "tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["src"]}\n',
+    "src/job.ts": (
+        "export interface Job { run(): void; name: string }\n"
+        "export abstract class Base {\n"
+        "  abstract go(): void;\n"
+        "  shared(): void {}\n"
+        "  only(): void {}\n"
+        "}\n"
+    ),
+    "src/impl.ts": (
+        'import { Base, Job } from "./job";\n'
+        "export class Impl extends Base implements Job {\n"
+        '  name = "impl";\n'
+        "  run(): void {}\n"
+        "  go(): void {}\n"
+        "  shared(): void {}\n"
+        "}\n"
+        "export class Other implements Job {\n"
+        '  name = "other";\n'
+        "  run() {}\n"
+        "}\n"
+        "export function all(jobs: Job[], base: Base) {\n"
+        "  for (const job of jobs) job.run();\n"
+        "  base.go();\n"
+        "}\n"
+    ),
+    # A member typed as a function is a method classes implement.
+    "src/task.ts": (
+        "export interface Task { readonly name: string; run: () => Promise<number> }\n"
+        "export class Sweep implements Task {\n"
+        '  name = "sweep";\n'
+        "  async run(): Promise<number> { return 1; }\n"
+        "}\n"
+        "export async function loop(tasks: Task[]) {\n"
+        "  for (const task of tasks) await task.run();\n"
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("tree_sitter_typescript"),
+    "Install scip-typescript and the languages extra",
+)
+class ScipTypeScriptDispatchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+
+        with tempfile.TemporaryDirectory() as scratch:
+            for path, text in TYPESCRIPT_FILES.items():
+                target = Path(scratch) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            cls.output = asyncio.run(
+                TreeSitterTool(scratch).analyze("repo", languages={"typescript"})
+            )
+        cls.names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in cls.output.nodes
+        }
+
+    def edges(self, kind):
+        return sorted(
+            (
+                self.names[r.source_match["qualified_name"]],
+                self.names[r.target_match["qualified_name"]],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == kind
+        )
+
+    def test_base_and_interface_methods_dispatch_to_overrides(self):
+        rule = SCIP_TYPESCRIPT_IMPLEMENTATION
+        self.assertEqual(
+            self.edges("DISPATCHES_TO"),
+            [
+                ("Base.go", "Impl.go", rule),
+                ("Base.shared", "Impl.shared", rule),
+                ("Job.run", "Impl.run", rule),
+                ("Job.run", "Other.run", rule),
+                ("Task.run", "Sweep.run", rule),
+            ],
+        )
+
+    def test_calls_stop_at_the_declared_method_and_name_the_indexer(self):
+        calls = {
+            self.names[r.target_match["qualified_name"]]
+            for r in self.output.relationships
+            if r.type == "CALLS"
+        }
+        self.assertEqual(calls, {"Job.run", "Base.go", "Task.run"})
+        edge = next(
+            r
+            for r in self.output.relationships
+            if r.properties.get("rule_id") == SCIP_TYPESCRIPT_IMPLEMENTATION
+        )
+        self.assertTrue(edge.properties["producer"].startswith("scip-typescript@"))
+        self.assertEqual(
+            self.output.metadata.custom_metrics["typescript_dispatches"],
+            {SCIP_TYPESCRIPT_IMPLEMENTATION: 5},
+        )
+
+
+# Sibling workspace packages imported through their unbuilt lib/ output.
+MONOREPO_FILES = {
+    "package.json": '{"name": "mono", "private": true, "workspaces": ["packages/*"]}\n',
+    "packages/a/package.json": (
+        '{"name": "@x/a", "version": "1.0.0", "main": "./lib/index.js", '
+        '"types": "./lib/index.d.ts"}\n'
+    ),
+    "packages/a/tsconfig.json": (
+        '{"compilerOptions": {"outDir": "lib", "declaration": true}, '
+        '"include": ["src"]}\n'
+    ),
+    "packages/a/src/index.ts": 'export function hello(): string { return "hi"; }\n',
+    "packages/a/src/service.ts": (
+        "export abstract class Service { abstract start(): void }\n"
+        "export function make(): number { return 1; }\n"
+    ),
+    "packages/b/package.json": (
+        '{"name": "@x/b", "version": "1.0.0", "dependencies": {"@x/a": "1.0.0"}}\n'
+    ),
+    "packages/b/tsconfig.json": (
+        '{"compilerOptions": {"outDir": "lib"}, "include": ["src"]}\n'
+    ),
+    "packages/b/src/main.ts": (
+        'import { hello } from "@x/a";\n'
+        'import { make, Service } from "@x/a/lib/service";\n'
+        "export class Web extends Service { start(): void { hello(); make(); } }\n"
+        "export function boot(s: Service) { s.start(); }\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("tree_sitter_typescript"),
+    "Install scip-typescript and the languages extra",
+)
+class UnbuiltSiblingPackageTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from deepthought.analysis_tools.tree_sitter import TreeSitterTool
+
+        with tempfile.TemporaryDirectory() as scratch:
+            for path, text in MONOREPO_FILES.items():
+                target = Path(scratch) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            tool = TreeSitterTool(scratch)
+            cls.output = asyncio.run(tool.analyze("repo", languages={"typescript"}))
+            cls.report = tool.last_scip_report
+            # The workspace itself is never changed.
+            cls.workspace_lib = (Path(scratch) / "packages/a/lib").exists()
+        cls.names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in cls.output.nodes
+        }
+
+    def test_calls_into_the_sibling_reach_its_source(self):
+        calls = sorted(
+            (
+                self.names[r.source_match["qualified_name"]],
+                self.names[r.target_match["qualified_name"]],
+            )
+            for r in self.output.relationships
+            if r.type == "CALLS"
+        )
+        self.assertEqual(
+            calls,
+            [("Web.start", "hello"), ("Web.start", "make"), ("boot", "Service.start")],
+        )
+        self.assertFalse([n for n in self.output.nodes if "UnresolvedCall" in n.labels])
+        self.assertIn(
+            ("Service.start", "Web.start"),
+            [
+                (
+                    self.names[r.source_match["qualified_name"]],
+                    self.names[r.target_match["qualified_name"]],
+                )
+                for r in self.output.relationships
+                if r.type == "DISPATCHES_TO"
+            ],
+        )
+
+    def test_the_link_is_reported_and_only_in_the_copy(self):
+        self.assertFalse(self.workspace_lib)
+        run = next(r for r in self.report["runs"] if r["indexer"] == "scip-typescript")
+        self.assertIn(
+            {
+                "package": "packages/a",
+                "out_dir": "packages/a/lib",
+                "source": "packages/a/src",
+            },
+            run["dependencies"]["linked_outputs"],
         )
 
 

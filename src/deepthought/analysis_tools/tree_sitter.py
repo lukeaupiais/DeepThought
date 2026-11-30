@@ -796,6 +796,18 @@ SCIP_GO_IMPLEMENTATION_RULE = register_rule(
         "and the interface method DISPATCHES_TO the method.",
     )
 )
+SCIP_TYPESCRIPT_IMPLEMENTATION_RULE = register_rule(
+    EvidenceRule(
+        scip_implements.SCIP_TYPESCRIPT_IMPLEMENTATION,
+        "resolved",
+        "scip-typescript, type-checking the project, records an "
+        "is_implementation relationship from a class method of the analyzed "
+        "files to the method it overrides in a class it extends, or "
+        "implements from an interface it implements, declared there: the "
+        "base or interface method DISPATCHES_TO the method, which a call "
+        "bound to the base or interface method can run.",
+    )
+)
 BASE_RULES[base_rules.RUST_IMPL_TRAIT] = register_rule(
     EvidenceRule(
         base_rules.RUST_IMPL_TRAIT,
@@ -1721,20 +1733,27 @@ class TreeSitterTool(AnalysisTool):
             )
         # A call of an interface method can run the method each implementing
         # type declares: the interface method dispatches to it.
-        dispatched = [
-            (pair, GO_INTERFACE_RULE, None)
-            for pair in sorted(
-                {
-                    pair
-                    for item in implementations
-                    for pair in item.methods
-                    if pair not in recorded.producers
-                }
-            )
-        ] + [
-            (pair, SCIP_GO_IMPLEMENTATION_RULE, recorded.producers[pair])
-            for pair in recorded.dispatches
-        ]
+        dispatched = (
+            [
+                (pair, GO_INTERFACE_RULE, None)
+                for pair in sorted(
+                    {
+                        pair
+                        for item in implementations
+                        for pair in item.methods
+                        if pair not in recorded.producers
+                    }
+                )
+            ]
+            + [
+                (pair, SCIP_GO_IMPLEMENTATION_RULE, recorded.producers[pair])
+                for pair in recorded.dispatches
+            ]
+            + [
+                (pair, SCIP_TYPESCRIPT_IMPLEMENTATION_RULE, recorded.producers[pair])
+                for pair in recorded.typescript_dispatches
+            ]
+        )
         for (interface_method, method), rule, producer in dispatched:
             relationships.append(
                 RelationshipData(
@@ -2027,6 +2046,11 @@ class TreeSitterTool(AnalysisTool):
                 "go_implementations": {
                     GO_INTERFACE_RULE.rule_id: len(implementations),
                     SCIP_GO_IMPLEMENTATION_RULE.rule_id: len(recorded.implements),
+                },
+                "typescript_dispatches": {
+                    SCIP_TYPESCRIPT_IMPLEMENTATION_RULE.rule_id: len(
+                        recorded.typescript_dispatches
+                    ),
                 },
                 "python_ast_unparsed": {
                     "python": interpreter,
