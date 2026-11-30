@@ -1431,6 +1431,8 @@ class TypeScriptCallTests(unittest.TestCase):
             (11, "o.add", "router.ts::Router.add"),
             (11, "p.run", "main.ts::Local.run"),
             (15, "late.add", "router.ts::Router.add"),
+            # A member typed as a function is a method of the interface.
+            (8, "r.handler", "router.ts::Router.handler"),
         ):
             with self.subTest(line=line, callee=callee):
                 self.assertEqual(
@@ -1441,8 +1443,7 @@ class TypeScriptCallTests(unittest.TestCase):
             # A base that is no repository interface may declare it.
             (7, "w.add", "base_not_resolved"),
             (13, "z.spin", "base_not_resolved"),
-            # A property of a function type, and nothing declared.
-            (8, "r.handler", "not_declared_on_type"),
+            # Nothing declared.
             (8, "r.gone", "not_declared_on_type"),
             # Merged declarations, a union of two types, and an interface
             # used as a value.

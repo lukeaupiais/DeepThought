@@ -170,6 +170,14 @@ def _js_function_value(value):
     )
 
 
+def _function_typed(node):
+    """Whether a TypeScript property signature's type is a function type."""
+    annotation = node.child_by_field_name("type")
+    return annotation is not None and any(
+        child.type == "function_type" for child in annotation.named_children
+    )
+
+
 def identifier(
     repository_id: str, file: str, symbol: str, kind: str, ordinal: int | str
 ) -> str:
@@ -254,6 +262,12 @@ def extract(
             # declares a method: its body's calls are the field's.
             kind = "Method"
             name_node = node.child_by_field_name(_JS_FIELDS[node.type])
+        if node.type == "property_signature" and _function_typed(node):
+            # An interface member typed as a function (`run: () => void`)
+            # declares a method: classes implement it with methods, and a
+            # call of it runs theirs.
+            kind = "Method"
+            name_node = node.child_by_field_name("name")
         if node.type == "type_spec":
             kind = _GO_TYPE_KINDS.get(
                 getattr(node.child_by_field_name("type"), "type", None), "Type"

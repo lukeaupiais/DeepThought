@@ -1763,6 +1763,26 @@ def _timeout_hint(report):
     )
 
 
+def _failure_summary(report):
+    """Each run that did not index, with its reason and detail, so the error
+    alone says what went wrong."""
+    failed = []
+    for run in report["runs"]:
+        if run.get("status") in {"indexed", "skipped"}:
+            continue
+        reason = run.get("reason") or run.get("status")
+        if reason == "indexer_timeout":
+            continue
+        detail = str(run.get("detail") or "").strip().replace("\n", " ")
+        failed.append(
+            f"{run['indexer']}"
+            + (f" ({run['module']})" if run.get("module") else "")
+            + f": {reason}"
+            + (f" ({detail[:400]})" if detail else "")
+        )
+    return "; failed: " + "; ".join(failed) if failed else ""
+
+
 class IndexerFailure(ValueError):
     """An indexer was missing, failed or wrong: the analysis must not go on.
     ``report`` is the ``index_workspace`` report, cut to the analyzed files."""
@@ -1771,7 +1791,9 @@ class IndexerFailure(ValueError):
         super().__init__(
             f"{len(failed)} source files have no SCIP index because an indexer "
             "is missing or failed; install the pinned indexers "
-            "(deepthought indexers lists them)" + _timeout_hint(report)
+            "(deepthought indexers lists them)"
+            + _timeout_hint(report)
+            + _failure_summary(report)
         )
         self.report = report
         self.failed = failed
