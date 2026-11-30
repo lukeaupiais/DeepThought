@@ -1291,8 +1291,8 @@ def timeout_detail(timeout):
 
 
 # Indexer time budget: a floor for any workspace plus a share per source
-# file, since indexing time grows with the files a compiler checks. Measured
-# 2026-11-30: scip-python spends about 0.3 s per file on LiteLLM.
+# file, since indexing time grows with the files a compiler checks. A fixed
+# 600 s stopped scip-python on LiteLLM (about 4,000 files) before it finished.
 TIMEOUT_FLOOR_SECONDS = 600
 TIMEOUT_SECONDS_PER_FILE = 0.5
 TIMEOUT_VARIABLE = "DEEPTHOUGHT_INDEXER_TIMEOUT"
