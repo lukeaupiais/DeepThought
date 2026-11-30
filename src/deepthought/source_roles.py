@@ -53,7 +53,8 @@ ROLE_PATTERNS = {
             r"(?:.*/)?test_[^/]*\.py",
             r".*_test\.py",
             r"(?:.*/)?(?:conftest|tests)\.py",
-            r"(?:.*/)?[^/]*\.(?:test|spec)\.[cm]?[jt]sx?",
+            # a.test.ts, a.spec.mjs, and with a qualifier: a.spec.db.ts
+            r"(?:.*/)?[^/]*\.(?:test|spec)(?:\.[A-Za-z0-9_-]+)?\.[cm]?[jt]sx?",
         )
     ),
     "example": _directories(_EXAMPLE_DIRECTORIES),

@@ -280,6 +280,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             "getBaseTypes",
                             "getMembers",
                             "getImpact",
+                            "getBlastRadius",
                             "getFileImpact",
                             "getOwner",
                             "getSubtypes",
@@ -299,6 +300,12 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             expected.add("queryGraph")
                         self.assertEqual({tool.name for tool in tools}, expected)
                         for tool in tools:
+                            if tool.name == "getBlastRadius":
+                                # Answers with counts and up to max_entries
+                                # entry points instead of pages of elements.
+                                bounds = tool.inputSchema["properties"]["max_entries"]
+                                self.assertEqual(bounds["maximum"], 200)
+                                continue
                             if tool.name in {"explainEdge", "describeSnapshot"}:
                                 # One edge per identity; no element bound applies.
                                 self.assertNotIn(
@@ -432,6 +439,19 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             )
                             self.assertEqual(
                                 (paged["offset"], paged["next_offset"]), (5, None)
+                            )
+                            radius = await call(
+                                "getBlastRadius", subject=edge["target_qname"]
+                            )
+                            # Nothing calls it: it is its own entry point.
+                            self.assertEqual(radius["dependents"], 0)
+                            self.assertEqual(
+                                [(e["kind"], e["hops"]) for e in radius["listed"]],
+                                [("uncalled", 0)],
+                            )
+                            self.assertEqual(
+                                radius["completeness"]["walk"],
+                                "complete over the stored links",
                             )
                             listed = await session.call_tool(
                                 "listSnapshots", {"repository_id": self.repo}

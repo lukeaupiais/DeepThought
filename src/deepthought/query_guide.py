@@ -29,12 +29,13 @@ RETURN size(found) AS users_in_total, x.u AS user, x.n AS fields_touched,
 CALLERS = """\
 MATCH (s:Symbol {file_path: $file}) WHERE s.start_line <= $line <= s.end_line
 WITH s ORDER BY s.end_line - s.start_line LIMIT 1
-MATCH p = (d)-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION|USES_FIXTURE*1..4]->(s) WHERE d <> s
-WITH d, min(length(p)) AS calls_away
-ORDER BY calls_away, coalesce(d.file_path, d.path), d.start_line
-WITH collect({n: calls_away, d: d}) AS found
+MATCH p = SHORTEST 1 (d)-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION|USES_FIXTURE]->{1,12}(s)
+WITH d, p, NOT EXISTS { ()-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION|USES_FIXTURE]->(d) } AS entry
+ORDER BY CASE WHEN $entries THEN NOT entry END, length(p), coalesce(d.file_path, d.path), d.start_line
+WITH collect({p: p, e: entry}) AS found
 UNWIND found[0..$top] AS x
-RETURN size(found) AS callers_in_total, x.n AS calls_away, x.d AS caller"""
+RETURN size(found) AS callers_in_total, size([f IN found WHERE f.e]) AS entry_points_in_total,
+  length(x.p) AS calls_away, x.e AS entry_point, [n IN nodes(x.p) | n.name] AS chain"""
 
 BETWEEN = """\
 MATCH (a:Symbol {file_path: $from_file}) WHERE a.start_line <= $from_line <= a.end_line
@@ -148,8 +149,8 @@ calls in between pass its parameter on (the new argument has to come from \
 it) or return the result as it is (its own result changes). A caller that \
 drops the result is not affected by a new result. Each row is the chain that \
 forces it.
-- A function's behaviour changes: its callers, up to four calls away, \
-nearest first (query 2).
+- A function's behaviour changes: everything that reaches it, not just one \
+hop (query 2; $entries true lists first the entry points, which nothing calls).
 - New information must get from where it is produced to where it is used: \
 the declarations on the call chains between the two, and the fields that \
 pass data between them (queries 3 and 4). Each declaration that passes the information along \
@@ -218,8 +219,8 @@ Queries ($file and $line: any line inside the declaration):
 most fields first (anchored on one field, the users of that field):
 {USERS_OF_A_TYPE}
 
-2. Callers, direct and up to four calls away (through interface methods, \
-function values and pytest fixtures too), nearest first:
+2. Callers up to twelve calls away (through interface methods, function \
+values and pytest fixtures too), nearest first, with shortest chains:
 {CALLERS}
 
 3. Declarations on the shortest call chains between two declarations (either \
