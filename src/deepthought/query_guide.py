@@ -14,11 +14,12 @@ WITH t ORDER BY t.end_line - t.start_line LIMIT 1
 MATCH (m:Symbol {file_path: t.file_path}) WHERE m = t OR m.name STARTS WITH t.name + "."
 MATCH (u)-[r:USES_TYPE|SIGNATURE_USES|READS_FIELD|WRITES_FIELD|CALLS|REFERENCES_FUNCTION]->(m)
 WITH u, type(r) AS how, split(m.name, ".")[-1] AS what, m
+ORDER BY what
 WITH u,
-  collect(DISTINCT CASE WHEN how IN ["READS_FIELD", "WRITES_FIELD"] THEN m END) AS fields,
-  [w IN collect(DISTINCT CASE how WHEN "READS_FIELD" THEN what END) WHERE w IS NOT NULL] AS reads,
-  [w IN collect(DISTINCT CASE how WHEN "WRITES_FIELD" THEN what END) WHERE w IS NOT NULL] AS writes,
-  [w IN collect(DISTINCT CASE WHEN how IN ["CALLS", "REFERENCES_FUNCTION"] THEN what END) WHERE w IS NOT NULL] AS calls
+collect(DISTINCT CASE WHEN how IN ["READS_FIELD", "WRITES_FIELD"] THEN m END) AS fields,
+[w IN collect(DISTINCT CASE how WHEN "READS_FIELD" THEN what END) WHERE w IS NOT NULL] AS reads,
+[w IN collect(DISTINCT CASE how WHEN "WRITES_FIELD" THEN what END) WHERE w IS NOT NULL] AS writes,
+[w IN collect(DISTINCT CASE WHEN how IN ["CALLS", "REFERENCES_FUNCTION"] THEN what END) WHERE w IS NOT NULL] AS calls
 WITH u, size(fields) AS fields_touched, reads, writes, calls
 ORDER BY fields_touched DESC, coalesce(u.file_path, u.path), u.start_line
 WITH collect({u: u, n: fields_touched, r: reads, w: writes, c: calls}) AS found
