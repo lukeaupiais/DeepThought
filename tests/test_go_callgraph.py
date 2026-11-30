@@ -167,6 +167,48 @@ class FailureTests(unittest.TestCase):
             (calls, failures), ([], {".": "gocallgraph: packages contain errors"})
         )
 
+    def test_a_program_the_kernel_killed_runs_again_alone(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Killed the first time, as the kernel kills for memory; then it runs.
+        binary.write_text(
+            "#!/bin/sh\n"
+            f'if [ ! -e "{root}/ran" ]; then touch "{root}/ran"; kill -9 $$; fi\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        calls, failures = dynamic_calls(root, {"": ["."]}, binary)
+        self.assertEqual(failures, {})
+        self.assertEqual(calls, [DynamicCall("a.go", 1, 1, "b.go", 3, 3, "M")])
+
+    @unittest.skipUnless(Path("/proc/self/oom_score_adj").exists(), "Linux only")
+    def test_the_kernel_stops_a_program_before_the_analysis(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(
+            f'#!/bin/sh\ncat /proc/self/oom_score_adj > "{root}/adj"\n'
+            f'echo "$GOMEMLIMIT" > "{root}/limit"\n'
+        )
+        binary.chmod(0o755)
+        dynamic_calls(root, {"": ["."]}, binary)
+        self.assertEqual((Path(root) / "adj").read_text(), "1000\n")
+        self.assertEqual(
+            (Path(root) / "limit").read_text(),
+            f"{go_callgraph.WORKER_MEMORY_BYTES}\n",
+        )
+
+    def test_a_program_past_its_time_is_not_run_again(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(f'#!/bin/sh\necho x >> "{root}/runs"\nexec sleep 30\n')
+        binary.chmod(0o755)
+        calls, failures = dynamic_calls(root, {"": ["."]}, binary, timeout=1)
+        self.assertEqual((calls, list(failures)), ([], ["."]))
+        self.assertEqual((Path(root) / "runs").read_text(), "x\n")
+
     def test_edges_outside_the_root_are_left_out(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
@@ -377,17 +419,33 @@ if __name__ == "__main__":
 class CallgraphWorkersTest(unittest.TestCase):
     GB = go_callgraph.WORKER_MEMORY_BYTES
 
-    def test_workers_fit_the_available_memory(self):
-        workers = go_callgraph.callgraph_workers
-        self.assertEqual(workers({}, cpus=4, memory=20 * self.GB), 4)
-        self.assertEqual(workers({}, cpus=4, memory=int(2.5 * self.GB)), 2)
-        # Never none: one program runs even when memory is short.
-        self.assertEqual(workers({}, cpus=4, memory=self.GB // 2), 1)
+    def test_one_worker_per_cpu(self):
+        self.assertEqual(go_callgraph.callgraph_workers({}, cpus=4), 4)
+
+    def test_a_program_starts_while_memory_holds_it_and_the_others_growth(self):
+        admits = go_callgraph.admits
+        # Nothing running: its own share.
+        self.assertTrue(admits(self.GB, []))
+        self.assertFalse(admits(self.GB - 1, []))
+        # A running program holding half its share may grow by the other half.
+        self.assertTrue(admits(int(1.5 * self.GB), [self.GB // 2]))
+        self.assertFalse(admits(int(1.5 * self.GB) - 1, [self.GB // 2]))
+        # One at or past its share needs no more room; an unknown one its share.
+        self.assertTrue(admits(self.GB, [2 * self.GB]))
+        self.assertFalse(admits(int(1.5 * self.GB), [None]))
+        # Free memory that cannot be read admits.
+        self.assertTrue(admits(None, [None]))
+
+    def test_resident_memory_is_read_here(self):
+        resident = go_callgraph.resident_bytes(os.getpid())
+        if resident is not None:
+            self.assertGreater(resident, 0)
+        self.assertIsNone(go_callgraph.resident_bytes(-1))
 
     def test_workers_can_be_set(self):
         variable = go_callgraph.WORKERS_VARIABLE
         workers = go_callgraph.callgraph_workers
-        self.assertEqual(workers({variable: "3"}, cpus=1, memory=0), 3)
+        self.assertEqual(workers({variable: "3"}, cpus=1), 3)
         for bad in ("0", "-1", "two"):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, variable):
                 workers({variable: bad})

@@ -114,10 +114,14 @@ def locate_go_callgraph(environ=None, go="go"):
     return found
 
 
-# One callgraph -algo=vta run over a large package's program (its tests and
-# everything they import) was measured at up to 4.8 GB resident on Gitpod;
-# gocallgraph holds one call graph at a time, as it did.
-WORKER_MEMORY_BYTES = 6_000_000_000
+# What one program is expected to take, and its Go memory limit
+# (GOMEMLIMIT), near which its collector works harder instead of letting the
+# heap grow to twice what is live. Most of Gitpod's package programs (a
+# package's tests and everything they import) peaked under 2 GB; the largest
+# (its installer's cmd and pkg/common) at 5.6 GB. Reserving that much for
+# every program ran them one at a time; a program that outgrows its share
+# beside others and is killed for memory runs again alone (dynamic_calls).
+WORKER_MEMORY_BYTES = 4_000_000_000
 WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
 
 
@@ -144,10 +148,10 @@ def available_memory():
     return min(limits) if limits else None
 
 
-def callgraph_workers(environ=None, cpus=None, memory=None):
-    """How many call graph programs run at once: ``$DEEPTHOUGHT_GO_CALLGRAPH_
-    WORKERS`` when set, else one per CPU but no more than the available
-    memory holds at ``WORKER_MEMORY_BYTES`` each, and at least one."""
+def callgraph_workers(environ=None, cpus=None):
+    """How many call graph programs may run at once: ``$DEEPTHOUGHT_GO_
+    CALLGRAPH_WORKERS`` when set, else one per CPU; the memory gate of
+    ``dynamic_calls`` admits each only while memory holds it."""
     environ = os.environ if environ is None else environ
     configured = environ.get(WORKERS_VARIABLE)
     if configured:
@@ -161,11 +165,28 @@ def callgraph_workers(environ=None, cpus=None, memory=None):
                 f"{configured!r}"
             )
         return workers
-    cpus = (os.cpu_count() or 1) if cpus is None else cpus
-    memory = available_memory() if memory is None else memory
-    if memory is None:
-        return cpus
-    return max(1, min(cpus, memory // WORKER_MEMORY_BYTES))
+    return (os.cpu_count() or 1) if cpus is None else cpus
+
+
+def resident_bytes(pid):
+    """The resident memory of process ``pid``, or None when it cannot be
+    read."""
+    try:
+        pages = int(Path(f"/proc/{pid}/statm").read_text().split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return pages * os.sysconf("SC_PAGE_SIZE")
+
+
+def admits(free, resident, share=WORKER_MEMORY_BYTES):
+    """Whether another program may start: free memory must hold its share
+    and the room each running program (``resident``, its resident bytes,
+    None when unknown) may still grow into, up to its share. Free memory
+    already leaves out what the running ones hold."""
+    if free is None:
+        return True
+    growth = sum(share if r is None else max(0, share - r) for r in resident)
+    return free >= share + growth
 
 
 def dynamic_calls(root, packages, binary, go="go", timeout=1200):
@@ -191,30 +212,44 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
     programs = [
         (module, package) for module in sorted(packages) for package in packages[module]
     ]
-    # A program starts only while free memory holds one more besides the
-    # share each running one may still grow into, and one always may: a
+    # A program starts only while free memory holds its share besides the
+    # room each running one may still grow into, and one always may: a
     # fixed pool of a run per CPU was killed for memory on Gitpod (15 GB,
-    # 4 CPUs) with each run at 3 to 4 GB.
+    # 4 CPUs) with each run at 3 to 4 GB. Reserving a whole share for each
+    # running program on top of what it already held left one running at a
+    # time there, with the analysis process holding 3 GB.
     gate = threading.Condition()
-    running = [0]
+    running = {}  # thread: the pid of its program, None until started
+    environment = {
+        **_environment(go),
+        "GOMEMLIMIT": str(WORKER_MEMORY_BYTES),
+    }
 
     def admitted():
         with gate:
-            while running[0]:
-                free = available_memory()
-                if free is None or free >= (running[0] + 1) * WORKER_MEMORY_BYTES:
-                    break
+            while running and not admits(
+                available_memory(),
+                [
+                    None if pid is None else resident_bytes(pid)
+                    for pid in running.values()
+                ],
+            ):
                 gate.wait(timeout=1)
-            running[0] += 1
+            running[threading.get_ident()] = None
+
+    def started(pid):
+        with gate:
+            if threading.get_ident() in running:
+                running[threading.get_ident()] = pid
 
     def finished():
         with gate:
-            running[0] -= 1
+            del running[threading.get_ident()]
             gate.notify_all()
 
     def run(program):
-        """(exit status, dynamic edges, stderr tail): the tool's output is
-        read line by line, never held whole."""
+        """(exit status, dynamic edges, stderr tail, timed out): the tool's
+        output is read line by line, never held whole."""
         module, package = program
         with tempfile.TemporaryFile(mode="w+") as errors:
             process = subprocess.Popen(
@@ -223,9 +258,17 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
-                env=_environment(go),
+                env=environment,
+                preexec_fn=_first_to_go,
             )
-            timer = threading.Timer(timeout, process.kill)
+            started(process.pid)
+            expired = threading.Event()
+
+            def expire():
+                expired.set()
+                process.kill()
+
+            timer = threading.Timer(timeout, expire)
             timer.start()
             try:
                 found = edges(process.stdout)
@@ -237,7 +280,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
                     process.kill()
                     process.wait()
             errors.seek(0)
-            return status, found, errors.read()[-4000:]
+            return status, found, errors.read()[-4000:], expired.is_set()
 
     def edges(lines):
         found = set()
@@ -269,17 +312,33 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
         finally:
             finished()
 
-    found, failures = set(), {}
     with ThreadPoolExecutor(max_workers=callgraph_workers()) as pool:
-        for (module, package), (status, edges_, errors) in zip(
-            programs, pool.map(analyze, programs)
-        ):
-            if status != 0:
-                name = Path(os.path.normpath(os.path.join(module or ".", package)))
-                failures[name.as_posix()] = errors.strip()[-2000:]
-                continue
-            found |= edges_
+        results = list(pool.map(analyze, programs))
+    # A program killed by a signal it did not ask for, while others ran, was
+    # most likely stopped by the kernel for memory they held too: it runs
+    # again alone, so a crowded moment costs time, not its edges.
+    for number, (status, _, _, timed_out) in enumerate(results):
+        if status < 0 and not timed_out:
+            results[number] = run(programs[number])
+    found, failures = set(), {}
+    for (module, package), (status, edges_, errors, _) in zip(programs, results):
+        if status != 0:
+            name = Path(os.path.normpath(os.path.join(module or ".", package)))
+            failures[name.as_posix()] = errors.strip()[-2000:]
+            continue
+        found |= edges_
     return sorted(found, key=lambda c: tuple(vars(c).values())), failures
+
+
+def _first_to_go():
+    """Have the kernel stop this call graph program first when memory runs
+    out, before the analysis that runs it (oom_score_adj 1000); a killed
+    program runs again alone."""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as adjust:
+            adjust.write("1000")
+    except OSError:
+        pass
 
 
 def _relative(root, path):
