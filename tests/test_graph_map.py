@@ -115,6 +115,25 @@ class RenderTests(unittest.TestCase):
             text,
         )
 
+    def test_names_go_packages_the_call_graph_could_not_load(self):
+        metric = {
+            "sites": 5,
+            "edges": 6,
+            "packages": 3,
+            "failed_packages": {
+                "svc/api": "panic: unexpected expr: *ast.KeyValueExpr\n\ngoroutine 1"
+            },
+        }
+        text = render({**FACTS, "go_dynamic_calls": metric})
+        self.assertIn(
+            "Go calls through interfaces and function values (call graph "
+            "analysis): 6 edges at 5 sites; 1 of 3 packages not loaded, so their "
+            "dynamic calls are missing: search those as text (svc/api; first "
+            "error: panic: unexpected expr: *ast.KeyValueExpr).",
+            text,
+        )
+        self.assertNotIn("not loaded", render({**FACTS, "go_dynamic_calls": None}))
+
     def test_instructions_point_to_the_tools(self):
         text = instructions([FACTS], query_tool=False, more=["https://x.test/y"])
         self.assertIn("getBlastRadius", text)

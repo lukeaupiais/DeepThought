@@ -256,6 +256,21 @@ CONNECTS_RULES = {
             "them. A Service selecting the workload itself is not counted.",
         )
     ),
+    environment.KUBERNETES_CONFIG_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.KUBERNETES_CONFIG_DNS,
+            "resolved",
+            "A string of a configuration file (JSON or YAML, else the whole "
+            "text) that a ConfigMap carries, which a container of the "
+            "workload mounts as a volume (directly or projected, with its "
+            "items when they are listed), names a Kubernetes Service as for "
+            "kubernetes-service-name; the ConfigMap is one of the same "
+            "rendering, manifest or Go program, in the workload's namespace. "
+            "In objects Go code builds, a namespace the program does not fix "
+            "is the workload's own (unfixed namespaces are all left out). "
+            "The property config names the ConfigMap, key and path.",
+        )
+    ),
 }
 
 
@@ -557,7 +572,11 @@ def _environment(repo_url, scan):
         setting = reference.setting
         properties = {
             **_evidence(CONNECTS_RULES[reference.rule]),
-            "environment_variable": setting.name,
+            (
+                "config"
+                if isinstance(setting, environment.ConfigSetting)
+                else "environment_variable"
+            ): setting.name,
             "value": setting.value,
             "host": reference.host,
             "file_path": setting.name_at[0].file,
