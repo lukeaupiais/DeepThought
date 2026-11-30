@@ -47,7 +47,8 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
-import tempfile
+
+from . import scratch as scratch_directories
 
 PLACEHOLDER = "\x00"  # text a variable nothing sets would have held
 # The helper's placeholder: compose-go reads NUL as the end of a volume spec.
@@ -212,7 +213,7 @@ def build(timeout=1200):
     if binary.is_file():
         return binary
     binary.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="deepthought-deployfacts-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-deployfacts-") as scratch:
         for name, content in sources.items():
             (Path(scratch) / name).write_bytes(content)
         output = Path(scratch) / "deployfacts"

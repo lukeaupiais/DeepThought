@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 
+from . import scratch as scratch_directories
 from .models import is_relative_file
 
 
@@ -116,7 +117,7 @@ def index_typescript(workspace, *, node, indexer, output=None, timeout=180):
     if output.suffix != ".scip" or not output.parent.is_dir() or output.is_symlink():
         raise ValueError("Index output requires an existing directory and regular path")
     before = capture_inputs(root, output)
-    with tempfile.TemporaryDirectory(prefix="deepthought-scip-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-scip-") as scratch:
         temporary = Path(scratch) / "index.scip"
         argv = [
             str(node),

@@ -41,6 +41,31 @@ SCIP_CALL_LOCAL_SYMBOL = "scip.call-local-symbol"
 NO_OCCURRENCE = "scip_no_occurrence"
 EXTERNAL = "scip_external"
 NOT_DECLARATION = "scip_target_not_declaration"
+# A Go call of a predeclared function or type (``len``, ``append``,
+# ``string(b)``) or of the predeclared ``error`` interface's ``Error``
+# method: the universe scope has no package, so scip-go records no
+# occurrence there. A declaration of the same name in the package or a
+# function would have one, so a written name with none is the builtin.
+GO_BUILTIN = "go_builtin"
+# No occurrence in a file whose indexer ran without some of the project's
+# dependencies (``indexers.DEPENDENCIES_UNAVAILABLE``): the indexer could not
+# type the expression, so where the call goes is not known.
+DEPENDENCIES_UNAVAILABLE = "scip_dependencies_unavailable"
+# No occurrence at a Go call ``pkg.Name`` whose ``pkg`` the index names as a
+# package: the indexer could not load that package's types.
+PACKAGE_NOT_LOADED = "scip_package_not_loaded"
+_GO_PREDECLARED = frozenset(
+    {
+        # functions
+        "append", "cap", "clear", "close", "complex", "copy", "delete",
+        "imag", "len", "make", "max", "min", "new", "panic", "print",
+        "println", "real", "recover",
+        # types, called as conversions
+        "any", "bool", "byte", "complex64", "complex128", "error", "float32",
+        "float64", "int", "int8", "int16", "int32", "int64", "rune",
+        "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
+    }
+)  # fmt: skip
 SUSPECT = "scip_suspect_target"
 # A Python call pyright answered: linked to the declaration it names.
 PYRIGHT_CALL_DEFINITION = "pyright.call-definition"
@@ -654,6 +679,9 @@ class _IndexView:
     def __init__(self, index, tool, receipt):
         self.tool, self.receipt = tool, receipt
         self.unspecified = _UNSPECIFIED.get(tool.split("@", 1)[0], "utf-8")
+        self.dependencies_unavailable = any(
+            d.code == "dependencies_unavailable" for d in index.diagnostics
+        )
         self.references, self.encodings = defaultdict(list), defaultdict(set)
         for r in index.references:
             self.references[(r.file, r.line, r.column)].append(r)
@@ -718,7 +746,10 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
         if view.encoding(r) == encoding
     ]
     if not found:
-        return CallResolution(site.id, "unresolved", reason=NO_OCCURRENCE)
+        reason = _no_occurrence(site, view)
+        if reason == NO_OCCURRENCE and _package_unloaded(site, view, text):
+            reason = PACKAGE_NOT_LOADED
+        return CallResolution(site.id, "unresolved", reason=reason)
     targets, local, external = {}, False, False
     for reference in found:
         declared = view.definitions.get(_key(site.file, reference.native_id))
@@ -735,6 +766,39 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
             site.id, "unresolved", reason=EXTERNAL if external else NOT_DECLARATION
         )
     return _choose(site, list(targets.values()), local, by_symbol)
+
+
+def _no_occurrence(site, view):
+    """Why the index has no symbol where ``site``'s callee is written."""
+    if site.file.endswith(".go") and site.callee in _GO_PREDECLARED:
+        return GO_BUILTIN
+    if view.dependencies_unavailable and not site.file.endswith((".py", ".pyi")):
+        return DEPENDENCIES_UNAVAILABLE
+    if site.file.endswith(".go") and site.callee.endswith(".Error"):
+        return GO_BUILTIN
+    return NO_OCCURRENCE
+
+
+def _package_unloaded(site, view, text):
+    """A Go call ``pkg.Name`` where the index names the package at ``pkg``
+    but records nothing at ``Name``: scip-go resolved the import but could
+    not load the package's types (the module missing from the module
+    cache, a package that does not build)."""
+    qualifier, dot, name = site.callee.rpartition(".")
+    if not site.file.endswith(".go") or not dot or not qualifier.isidentifier():
+        return False
+    line, column = site.callee_at
+    start = column - len(qualifier.encode("utf-8")) - 1
+    if start < 0 or text[start:column] != f"{qualifier}.".encode("utf-8"):
+        return False
+    return any(
+        r.native_id.endswith("/") and not r.native_id.startswith("local ")
+        for encoding in sorted(view.encodings.get(site.file, ()))
+        for r in view.references.get(
+            (site.file, line, _to_index(text, start, encoding)), ()
+        )
+        if view.encoding(r) == encoding
+    )
 
 
 def _declaration(scip, view, lines, in_file):

@@ -328,6 +328,26 @@ def _link_lines(facts):
         if inside:
             text += "; " + _counts(dict(sorted(inside.items(), key=lambda i: -i[1])))
         lines.append(text + ".")
+        missing = unresolved.get("scip_dependencies_unavailable", 0)
+        unloaded = unresolved.get("scip_package_not_loaded", 0)
+        if missing or unloaded:
+            causes = []
+            if missing:
+                causes.append(
+                    f"{_n(missing)} because the indexer ran without the "
+                    "project's dependencies (diagnostic dependencies_unavailable)"
+                )
+            if unloaded:
+                causes.append(
+                    f"{_n(unloaded)} because the indexer could not load the "
+                    "called package"
+                )
+            lines.append(
+                "INCOMPLETE CALL GRAPH: call sites the indexer could not type, "
+                + "; ".join(causes)
+                + ". Their targets may be in this repository: search those "
+                "as text, and re-index once the dependencies load."
+            )
     return lines
 
 

@@ -10,7 +10,9 @@ A project's services are declared by its first file; the override file
 declares nothing of its own.
 """
 
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
+import posixpath
 
 from .component_dependencies import Dependency, join_directory
 from .components import Component
@@ -384,3 +386,93 @@ def compose_databases(projects):
                         )
                     )
     return sorted(set(found))
+
+
+# The rule of a Kubernetes object read from a Go program's typed literal.
+GO_KUBERNETES_LITERAL = "go-kubernetes-literal"
+
+
+def go_kubernetes(root, skipped=frozenset()):
+    """({manifest: [(GoObject, document)]}, diagnostics) of the Kubernetes
+    objects the Go modules under ``root`` that require ``k8s.io/api`` build
+    as typed literals: an installer or operator that renders the manifests
+    it applies (``go_facts``, ``gofacts``'s "k8s_object" facts). Nothing of
+    the module is built or run; its packages are type-checked from source.
+
+    The objects of one module are declared under its go.mod, as a chart's
+    are under its Chart.yaml. A document keeps the fields the source fixes;
+    text it does not fix is PLACEHOLDER. A namespace that is not fixed is
+    left out, and an object whose name is not fixed is skipped."""
+    from . import go_facts
+    from .indexers import go_modules
+
+    root = Path(root)
+    modules = []
+    for module in go_modules(root):
+        directory = "" if module == "." else module
+        try:
+            text = (root / directory / "go.mod").read_text("utf-8", "replace")
+        except OSError:
+            continue
+        if any(
+            verb == "require" and tokens and tokens[0].strip('"') == "k8s.io/api"
+            for verb, tokens in go_facts._go_directives(text)
+        ):
+            modules.append(directory)
+    if not modules:
+        return {}, []
+    nested = set(go_modules(root)) - {"."}
+    files = []
+    for directory in modules:
+        base = root / directory
+        for current, dirs, names in os.walk(base):
+            relative = Path(current).relative_to(root).as_posix()
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in skipped
+                and not d.startswith((".", "_"))
+                and d not in ("testdata", "vendor")
+                and posixpath.join(relative, d).lstrip("./") not in nested
+            )
+            files += [
+                posixpath.join(relative, n).lstrip("./") if relative != "." else n
+                for n in names
+                if n.endswith(".go") and not n.endswith("_test.go")
+            ]
+    try:
+        facts = go_facts.collect(root, files, modules)
+    except go_facts.GoMissing as exc:
+        return {}, [("", f"Go Kubernetes objects not read: {exc}")]
+    found = {}
+    owner = sorted(modules, key=lambda d: (-len(d), d))
+    for item in facts.objects:
+        if item.file.endswith("_test.go"):
+            continue
+        document = _settled(item.object)
+        if document is None:
+            continue
+        module = next((d for d in owner if not d or item.file.startswith(d + "/")), "")
+        manifest = posixpath.join(module, "go.mod") if module else "go.mod"
+        found.setdefault(manifest, []).append((item, document))
+    diagnostics = [
+        (file, f"gofacts could not type-check it completely: {error[:300]}")
+        for file, error in sorted(facts.partial.items())
+        if file in {i.file for items in found.values() for i, _ in items}
+    ]
+    return found, diagnostics
+
+
+def _settled(document):
+    """``document`` without an unfixed namespace, or None when its name is
+    not fixed."""
+    name = _path(document, ("metadata", "name"))
+    if not isinstance(name, str) or not name or PLACEHOLDER in name:
+        return None
+    document = dict(document)
+    metadata = dict(document["metadata"])
+    namespace = metadata.get("namespace")
+    if isinstance(namespace, str) and PLACEHOLDER in namespace:
+        del metadata["namespace"]
+    document["metadata"] = metadata
+    return document

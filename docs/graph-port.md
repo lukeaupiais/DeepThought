@@ -383,7 +383,22 @@ the producer and receipt, and a reason: `scip_no_occurrence` (no reference at
 the name), `scip_external` (a symbol defined outside the index),
 `scip_target_not_declaration` (a definition no parsed declaration names, such
 as a variable) or `multiple_declarations` (more than one target, with the
-candidates). The parser's rules are not used for it. Three scip-python 0.6.8
+candidates). In a Go file, a call with no reference is named for why:
+`go_builtin` (a predeclared function or conversion such as `len`, `append`
+or `string(b)`, or `Error()` of the predeclared `error` interface: the
+universe scope has no package, so scip-go records nothing there, and is
+counted as external), `scip_package_not_loaded` (`pkg.Name` where the index
+names the package at `pkg` but nothing at `Name`: scip-go could not load
+the package's types). In any non-Python file whose indexer ran without some
+of the project's dependencies (`go mod download` failed or was partial, the
+run's `dependencies` record), the reason is `scip_dependencies_unavailable`;
+the index carries a `dependencies_unavailable` diagnostic naming the module
+and what failed, which goes into the snapshot's diagnostics, and the
+startup map opens an `INCOMPLETE CALL GRAPH` line for both causes. The
+parser's rules are not used for it. An index run first removes the scratch
+directories (`deepthought-*` in the temporary directory, each marked with
+its owning process) of runs that were killed, since gigabytes of abandoned
+module caches leave the next run's `go mod download` without disk. Three scip-python 0.6.8
 faults are guarded: in a Python file, a target whose name is not the name
 written at the call, unless an import binds that name to it (the index may
 follow a star re-export to the wrong function), an external target for
@@ -1174,6 +1189,27 @@ chart dependency that cannot be fetched, a resource outside the
 kustomization's tree) is a diagnostic, and the plain files next to that
 kustomization are not read.
 
+**Objects a Go program builds.** An installer or operator written in Go
+often builds its manifests in code (`&appsv1.Deployment{...}`) and renders
+them when it runs, so no YAML of them is in the repository. Each Go module
+whose go.mod requires `k8s.io/api` is type-checked from source by `gofacts`
+(nothing of it is built or run), which evaluates every outermost literal of
+a `k8s.io/api` object type (one that embeds `TypeMeta`) to the JSON it
+serializes to, as far as the source fixes it: constants, nested literals
+(fields named by their json tags), local variables (every value assigned
+and every element appended in the function), `append`, `fmt.Sprintf`, and
+calls of the module's own functions and the closures they return, with
+their parameters bound to the call's arguments. A merge or filter it cannot
+follow (`MergeEnv(a, b)`) gives the elements of its slice arguments. Text
+the source does not fix is a placeholder. A literal whose name comes from
+its function's parameters (a `GenerateService(component, ...)` helper) is
+given at each call that names it instead. The objects of a module are
+declared under its `go.mod`, as a chart's are under its `Chart.yaml`; an
+object whose name is not fixed is left out, and a namespace that is not
+fixed is dropped. On Gitpod's installer (`install/installer`) this gives 22
+workloads with their containers' environment variables, where its YAML gave
+7.
+
 - `k8s_workload`: Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob
   and Pod, named `Kind/namespace/name` (or `Kind/name`), with the pod
   template's labels and the container images. Its root is the build context
@@ -1211,6 +1247,7 @@ nothing sets, a `valueFrom`, which `value_from` gives as
 | Compose service | the service's `environment` entry in each file of the project that writes it (a file and its override); a value written with `${VAR}`, or a bare name the loader takes from `.env`, is written on the `.env` lines of those variables and of the variables their `.env` values use | `components.env-compose-environment` |
 | Compose service | the line of the `env_file` that sets it, for a name no `environment` entry writes | `components.env-compose-env-file` |
 | Kubernetes manifest | the container's `env` item | `components.env-kubernetes-env` |
+| Go program's object | the line of the literal (or of the helper call) that builds the object | `components.env-go-kubernetes-env` |
 | Helm chart | the `values.yaml` defaults whose text the rendered name and value hold (below) | `components.env-helm-values` |
 | Helm chart | a name no default holds (written in a template): the template the object came from, as Helm's `# Source:` line names it | `components.env-helm-template` |
 | kustomization | the container's `env` items in the files kustomize read that declare the object by kind and name: resources and patches | `components.env-kustomize-env` |
@@ -3046,8 +3083,19 @@ indexers are required dependencies, not optional tools:
 | TypeScript, JavaScript | scip-typescript | 0.6.2 | `DEEPTHOUGHT_SCIP_TYPESCRIPT` | UTF-16 |
 | Go | scip-go | 0.2.7 | `DEEPTHOUGHT_SCIP_GO` | UTF-8 |
 
-scip-go is installed as `go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7`
-and run as `scip-go index`. 0.1.26 knew the standard library from a list built
+scip-go is run as `scip-go index`. It is installed from
+`src/deepthought/scipgo`, a go.mod that pins scip-go 0.2.7 with
+golang.org/x/tools v0.53.0 (`cd src/deepthought/scipgo && go install
+github.com/scip-code/scip-go/cmd/scip-go`). scip-go reads each imported
+package from the export data the go command writes, through x/tools'
+go/packages; the released 0.2.7 is built with x/tools 0.45, which cannot read
+the export data Go 1.27 writes (version 5), so under Go 1.27 every call into
+another package of the module or a dependency had no symbol. A scip-go on
+PATH that `go version -m` says was built with an older x/tools is not used:
+the engine builds the pinned one into its cache (`go_facts.build`), and
+`deepthought indexers` reports it as not installed. A binary go cannot read
+(and `DEEPTHOUGHT_SCIP_GO`) is used as is. CI runs the test suite on Go 1.26
+and 1.27. 0.1.26 knew the standard library from a list built
 into it, so the `uuid` package Go 1.27 added (imported by
 `database/sql/driver`) was taken for a module's package without a module, and
 every module importing `database/sql` failed with "Should not be possible to
@@ -6747,7 +6795,7 @@ compiler link stands over the index):
 | `files`, `files_linked` | files of the language with such sites, and those a deterministic resolver decided wholly |
 | `linked`, `ambiguous`, `unresolved` | the sites by outcome; `unresolved` leaves out `external` sites |
 | `external` | sites a resolver placed outside the repository (`scip_external`, `pyright_external`, `compiler_external_module`): library and standard-library calls and imports. They are decided, and link to nothing here by design |
-| `unresolved_reasons` | the reasons of the ambiguous and unresolved sites, by count (`unknown` when none was recorded), so a gap in the repository's own code (`scip_target_not_declaration`, `receiver_type_unknown`, ...) can be told apart from a site the index has no symbol for (`scip_no_occurrence`, which includes Go builtins such as `len`) |
+| `unresolved_reasons` | the reasons of the ambiguous and unresolved sites, by count (`unknown` when none was recorded), so a gap in the repository's own code (`scip_target_not_declaration`, `receiver_type_unknown`, ...) can be told apart from a site the index has no symbol for (`scip_no_occurrence`; Go builtins such as `len` are `go_builtin`, counted as external) |
 
 `linked` therefore means that every site of the family was decided by a
 deterministic resolver: linked to its declaration here, placed outside the

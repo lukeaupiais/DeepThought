@@ -11,6 +11,7 @@ binds it to the bytes it was built from, as ``scip_indexing`` does for the
 TypeScript-only v1 profile.
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
@@ -23,6 +24,7 @@ import subprocess
 import tempfile
 import time
 
+from . import scratch as scratch_directories
 from .models import is_relative_file
 
 PROFILE_VERSION = 2
@@ -138,14 +140,78 @@ def _digest(value):
     ).hexdigest()
 
 
-def locate(spec, environ=None):
-    """The indexer executable: ``$DEEPTHOUGHT_SCIP_*`` if set, else PATH."""
+# scip-go reads the packages a module imports from the export data the go
+# command writes, through golang.org/x/tools/go/packages. scip-go 0.2.7 is
+# released built with x/tools 0.45, which cannot read the export data Go 1.27
+# writes (version 5): every call into another package then had no symbol.
+# scipgo/go.mod pins scip-go 0.2.7 with this x/tools.
+SCIP_GO_TOOLS = (0, 53, 0)
+SCIP_GO_PACKAGE = "github.com/scip-code/scip-go/cmd/scip-go"
+
+
+def _tools_version(binary, environ):
+    """The golang.org/x/tools version (a tuple) ``binary`` was built with, as
+    ``go version -m`` reports; None when it is not a Go binary or go cannot
+    say."""
+    go = shutil.which("go", path=environ.get("PATH"))
+    if go is None:
+        return None
+    try:
+        built = subprocess.run(
+            [go, "version", "-m", str(binary)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=dict(environ),
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in built.splitlines():
+        fields = line.split()
+        if fields[:2] in (["dep", "golang.org/x/tools"], ["mod", "golang.org/x/tools"]):
+            numbers = re.match(
+                r"v(\d+)\.(\d+)\.(\d+)", fields[2] if len(fields) > 2 else ""
+            )
+            return tuple(map(int, numbers.groups())) if numbers else None
+    return None
+
+
+def _scip_go(found, environ, install):
+    """PATH's scip-go, unless go says it was built with an x/tools older than
+    ``SCIP_GO_TOOLS``; then the pinned build, made into the cache when
+    ``install`` (None when it cannot be built or ``install`` is false)."""
+    version = _tools_version(found, environ)
+    if version is None or version >= SCIP_GO_TOOLS:
+        return found
+    return _scip_go_build(environ) if install else None
+
+
+def _scip_go_build(environ):
+    from .go_facts import build
+
+    go = shutil.which("go", path=environ.get("PATH"))
+    if go is None:
+        return None
+    try:
+        return build(go, timeout=900, program="scipgo", package=SCIP_GO_PACKAGE)[0]
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def locate(spec, environ=None, install=True):
+    """The indexer executable: ``$DEEPTHOUGHT_SCIP_*`` if set, else PATH.
+    A scip-go on PATH built with an x/tools that cannot read the go command's
+    export data is replaced by scip-go built from ``scipgo/go.mod`` (into the
+    cache, when ``install``)."""
     environ = os.environ if environ is None else environ
     configured = environ.get(spec.environment_variable)
     if configured:
         path = Path(configured)
         return path if path.is_file() and os.access(path, os.X_OK) else None
     found = shutil.which(spec.name, path=environ.get("PATH"))
+    if found and spec.name == "scip-go":
+        return _scip_go(Path(found), environ, install)
     return Path(found) if found else None
 
 
@@ -702,10 +768,15 @@ def run_indexer(
             f"Install {spec.name} {spec.version} on PATH or set "
             f"{spec.environment_variable}"
         )
+        if spec.name == "scip-go":
+            run.detail += (
+                " (built with golang.org/x/tools v0.53.0 or later: go install "
+                f"{SCIP_GO_PACKAGE} in src/deepthought/scipgo)"
+            )
         return run
     receipt_path = Path(str(output) + ".sources.json")
     before = capture_inputs(root, spec, excluded=(output, receipt_path))
-    with tempfile.TemporaryDirectory(prefix="deepthought-scip-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-scip-") as scratch:
         temporary = Path(scratch) / "index.scip"
         # A fixed default keeps symbols, and so receipts, independent of the
         # directory the workspace is checked out to.
@@ -1364,7 +1435,7 @@ def index_workspace(
     present = {language for language in sources.values()}
     if timeout is None:
         timeout = indexer_timeout(len(sources), environ)
-    with tempfile.TemporaryDirectory(prefix="deepthought-packages-") as packages:
+    with scratch_directories.temporary_directory("deepthought-packages-") as packages:
         return _index_workspace(
             root, directory, sources, present, project_name, timeout, environ, packages
         )
@@ -1752,8 +1823,47 @@ def ingest_indexed(report, repository_id, workspace=None):
                 "read: "
                 + "; ".join(f"{d.code}: {d.message}" for d in ingested.diagnostics)
             )
+        missing = missing_dependencies(run)
+        if missing is not None:
+            ingested = with_diagnostic(ingested, missing)
         sources.append((ingested, run["receipt_sha256"]))
     return sources
+
+
+# The code of the diagnostic an ingested index carries when its indexer ran
+# without some of the project's dependencies: a reference into one of them
+# has no symbol, so the call binds nowhere (``scip_calls``).
+DEPENDENCIES_UNAVAILABLE = "dependencies_unavailable"
+
+
+def with_diagnostic(ingested, diagnostic):
+    """``ingested`` with ``diagnostic`` added: an index read in full but made
+    without everything it needed is partial."""
+    return dataclasses.replace(
+        ingested,
+        status="partial" if ingested.status == "succeeded" else ingested.status,
+        diagnostics=(*ingested.diagnostics, diagnostic),
+    )
+
+
+def missing_dependencies(run):
+    """A Diagnostic naming what the run's indexer could not load, or None."""
+    from .models import Diagnostic
+
+    dependencies = run.get("dependencies") or {}
+    if dependencies.get("status") not in {"partial", "failed"}:
+        return None
+    where = f" ({run['module']})" if run.get("module") not in (None, ".") else ""
+    failed = dependencies.get("failed") or []
+    detail = (dependencies.get("detail") or "").strip().splitlines()
+    return Diagnostic(
+        DEPENDENCIES_UNAVAILABLE,
+        f"{run['indexer']}{where}: dependencies {dependencies['status']}"
+        + (": " + ", ".join(failed[:5]) if failed else "")
+        + (f" ({len(failed) - 5} more)" if len(failed) > 5 else "")
+        + (": " + detail[-1][:300] if detail and not failed else "")
+        + "; calls into them bind nowhere",
+    )
 
 
 def _timeout_hint(report):
@@ -1866,7 +1976,9 @@ def requirements(environ=None):
             "indexer": spec.name,
             "version": spec.version,
             "languages": list(spec.languages),
-            "installed": str(path) if (path := locate(spec, environ)) else None,
+            "installed": (
+                str(path) if (path := locate(spec, environ, install=False)) else None
+            ),
             "override": spec.environment_variable,
         }
         for spec in INDEXERS.values()

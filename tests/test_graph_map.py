@@ -88,6 +88,32 @@ class RenderTests(unittest.TestCase):
         ):
             self.assertIn(expected, text)
         self.assertNotIn("python no_sites", text)
+        self.assertNotIn("INCOMPLETE CALL GRAPH", text)
+
+    def test_says_when_calls_are_unlinked_for_missing_dependencies(self):
+        text = render(
+            {
+                **FACTS,
+                "unresolved_calls": {
+                    "go_builtin": 3,
+                    "scip_external": 4,
+                    "scip_dependencies_unavailable": 9,
+                    "scip_package_not_loaded": 2,
+                },
+            }
+        )
+        self.assertIn(
+            "7 into code outside the repository; scip_dependencies_unavailable 9, "
+            "scip_package_not_loaded 2.",
+            text,
+        )
+        self.assertIn(
+            "INCOMPLETE CALL GRAPH: call sites the indexer could not type, 9 "
+            "because the indexer ran without the project's dependencies "
+            "(diagnostic dependencies_unavailable); 2 because the indexer could "
+            "not load the called package.",
+            text,
+        )
 
     def test_names_go_packages_the_call_graph_could_not_load(self):
         metric = {

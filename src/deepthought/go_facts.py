@@ -39,10 +39,10 @@ import posixpath
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from . import scratch as scratch_directories
 from .component_dependencies import _go_directives
 
 PLACEHOLDER = "\x00"  # gofacts' stand-in for text the code does not fix
@@ -74,6 +74,21 @@ class GoLiteral:
     column: int  # 0-based
     type: tuple[str, str]  # (import path, type name)
     elements: tuple[tuple[str, GoValue], ...]
+
+
+@dataclass(frozen=True)
+class GoObject:
+    """A Kubernetes API object a Go program builds as a typed literal, as it
+    serializes, as far as the source gives it (text it does not fix is
+    PLACEHOLDER). ``literal`` is where the literal is written when the
+    object is given at a call of the function that writes it, which names
+    it (``file:line:column``); else empty."""
+
+    file: str
+    line: int
+    column: int  # 0-based
+    object: dict
+    literal: str = ""
 
 
 @dataclass(frozen=True)
@@ -276,6 +291,7 @@ class GoFacts:
     proto_files: list[GoProtoFile] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
     models: list[GoModel] = field(default_factory=list)
+    objects: list[GoObject] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
     partial: dict[str, str] = field(default_factory=dict)  # file -> first error
@@ -458,12 +474,14 @@ def _cache_directory():
     return Path(base) / "deepthought"
 
 
-def build(go, timeout=300, program="gofacts"):
+def build(go, timeout=300, program="gofacts", package=None):
     """(path of the ``program`` binary (a directory of this package holding
     main.go) for this source and toolchain, built into the cache directory
-    when missing; the toolchain's GOROOT)."""
+    when missing; the toolchain's GOROOT). With ``package``, the directory
+    holds only a go.mod (and go.sum) pinning another module's command, and
+    that package is built with the go.mod's versions."""
     directory = resources.files(__package__).joinpath(program)
-    source = directory.joinpath("main.go").read_bytes()
+    source = b"" if package else directory.joinpath("main.go").read_bytes()
     # A program with its own go.mod pins its dependencies there (go.sum
     # holds their checksums); building it downloads them once into the
     # module cache. Programs without one use the standard library only.
@@ -489,14 +507,15 @@ def build(go, timeout=300, program="gofacts"):
     if binary.is_file():
         return binary, version[3]
     binary.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f"deepthought-{program}-") as scratch:
-        (Path(scratch) / "main.go").write_bytes(source)
+    with scratch_directories.temporary_directory(f"deepthought-{program}-") as scratch:
+        if not package:
+            (Path(scratch) / "main.go").write_bytes(source)
         for name, content in module.items():
             (Path(scratch) / name).write_bytes(content)
         output = Path(scratch) / program
         subprocess.run(
             [go, "build", "-trimpath", "-o", str(output)]
-            + (["."] if module else ["main.go"]),
+            + ([package] if package else ["."] if module else ["main.go"]),
             cwd=scratch,
             capture_output=True,
             text=True,
@@ -710,7 +729,7 @@ def _run_key(root, directory, gopath):
 def _check_gopath(root, directory, go, built, lock, timeout):
     """Check a GOPATH-era package as a module of its own whose imports
     resolve to their latest versions (what `go get` gave such a package)."""
-    with tempfile.TemporaryDirectory(prefix="deepthought-gopath-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-gopath-") as scratch:
         copy = Path(scratch) / "package"
         target = copy / directory if directory else copy
         target.mkdir(parents=True)
@@ -731,7 +750,7 @@ def _check_gopath(root, directory, go, built, lock, timeout):
 def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False):
     """Download one module's dependencies and run gofacts on it. For a
     GOPATH-era package (``gopath``), what the download resolved is kept."""
-    with tempfile.TemporaryDirectory(prefix="deepthought-gomod-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-gomod-") as scratch:
         resolved = None
         try:
             modfile = module_files(Path(root) / directory, scratch)
@@ -957,6 +976,21 @@ def _read(text, directory, members, facts):
                     item["line"],
                     item["column"] - 1,
                     tuple(dict.fromkeys(_type(t) for t in item["types"])),
+                )
+            )
+        elif kind == "k8s_object":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], item.get("callee"), "object")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            literal = item.get("callee") or ""
+            if literal:
+                at, _, rest = literal.partition(":")
+                literal = relative(at) + ":" + rest
+            facts.objects.append(
+                GoObject(
+                    file, item["line"], item["column"] - 1, item["object"], literal
                 )
             )
         elif kind == "literal":

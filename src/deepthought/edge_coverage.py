@@ -23,6 +23,7 @@ EXTERNAL_REASONS = frozenset(
         "scip_external",  # the SCIP index's symbol is another package's
         "pyright_external",  # pyright's definition is outside the workspace
         "compiler_external_module",  # the TypeScript compiler's module is
+        "go_builtin",  # a Go predeclared function, type or error.Error
     }
 )
 

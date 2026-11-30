@@ -219,6 +219,19 @@ SETS_ENV_RULES = {
             "(resources and patches).",
         )
     ),
+    environment.GO_KUBERNETES: register_rule(
+        EvidenceRule(
+            "components.env-" + environment.GO_KUBERNETES,
+            "pattern_matched",
+            "An env item of a container of a Kubernetes object that the "
+            "repository's Go code builds as a typed literal sets the "
+            "variable, as gofacts evaluates the literal from source: every "
+            "item any statement adds (also one a branch adds), through the "
+            "module's own functions, and through a merge it cannot follow "
+            "as the elements of its arguments. name_at and value_at are the "
+            "line of the literal or of the helper call that names the object.",
+        )
+    ),
 }
 CONNECTS_RULES = {
     environment.COMPOSE_DNS: register_rule(
