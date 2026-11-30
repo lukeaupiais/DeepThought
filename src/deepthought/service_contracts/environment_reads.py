@@ -21,6 +21,19 @@
   runtime defines, typed only when the project installs ``@types/node``, so
   the syntax and the file's bindings are read.
 
+Helpers. A name that is a parameter of the function around the read is
+read at the function's calls, with the value each call passes, and the
+edge names the function (``via``):
+
+- Python: a function or method whose parameter reaches the lookup unchanged
+  (never assigned in the function), possibly through another such helper;
+  its calls are the references the SCIP index (scip-python) resolves to its
+  name, with the argument by position (``self``/``cls`` left out of a
+  method's) or by keyword.
+- JavaScript and TypeScript: a module-level function or class method, its
+  calls found as the HTTP rules find them (``script_constants.ScriptCalls``:
+  its module, modules that import it, ``this.name(...)`` in its class).
+
 A name with unknown text (a variable the folding cannot follow) is not
 read.
 """
@@ -29,6 +42,7 @@ from dataclasses import dataclass
 
 from .folding import Folder, text
 from .http import PLACEHOLDER
+from .script_constants import fold_through_calls, function_name, method_name
 from .web import _js_modules, _python_imports
 
 GO_LOOKUPS = {
@@ -53,6 +67,19 @@ class EnvRead:
     name: str
     function: str  # how it is read: "os.Getenv", "process.env", ...
     via: str = ""  # the module's helper the lookup is reached through
+
+
+@dataclass(frozen=True)
+class EnvHelper:
+    """A Python function whose parameter names the variable it reads."""
+
+    file: str
+    line: int  # of the function's name, 1-based
+    column: int  # UTF-8 byte, 0-based
+    name: str
+    index: int | None  # positional index at a call (None: keyword-only)
+    parameter: str
+    function: str  # the lookup: "os.getenv", ...
 
 
 def _known(name):
@@ -82,8 +109,121 @@ def go_reads(calls):
     return found
 
 
-def python_reads(file, tree, content):
-    """EnvReads of a Python file."""
+_PYTHON_SCOPES = ("function_definition", "lambda", "class_definition")
+
+
+def _python_parameters(function, content):
+    """[(name, positional index or None)] of a Python function's parameters,
+    ``self``/``cls`` of a method left out."""
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None:
+        return []
+    holder = function.parent
+    decorators = []
+    if holder is not None and holder.type == "decorated_definition":
+        decorators = [
+            text(d, content) for d in holder.named_children if d.type == "decorator"
+        ]
+        holder = holder.parent
+    method = (
+        holder is not None
+        and holder.type == "block"
+        and holder.parent is not None
+        and holder.parent.type == "class_definition"
+        and not any("staticmethod" in d for d in decorators)
+    )
+    found, index, keyword_only = [], 0, False
+    for parameter in parameters.named_children:
+        kind = parameter.type
+        if kind in ("list_splat_pattern", "keyword_separator"):
+            keyword_only = True
+            continue
+        if kind in ("dictionary_splat_pattern", "positional_separator", "comment"):
+            continue
+        if kind == "identifier":
+            name = parameter
+        elif kind in ("default_parameter", "typed_default_parameter"):
+            name = parameter.child_by_field_name("name")
+        elif kind == "typed_parameter":
+            name = next(
+                (c for c in parameter.named_children if c.type == "identifier"), None
+            )
+        else:
+            name = None
+        if name is not None and name.type == "identifier":
+            found.append((text(name, content), None if keyword_only else index))
+        if not keyword_only:
+            index += 1
+    if method and found and found[0][1] == 0:
+        found = [(n, None if i is None else i - 1) for n, i in found[1:]]
+    return found
+
+
+def _python_written(function, name, content):
+    """Whether the function body assigns ``name`` (not in nested scopes)."""
+    body = function.child_by_field_name("body")
+    stack = [body] if body is not None else []
+    while stack:
+        node = stack.pop()
+        if node.type in _PYTHON_SCOPES:
+            continue
+        targets = ()
+        if node.type in ("assignment", "augmented_assignment"):
+            targets = (node.child_by_field_name("left"),)
+        elif node.type == "named_expression":
+            targets = (node.child_by_field_name("name"),)
+        elif node.type in ("for_statement", "for_in_clause"):
+            targets = (node.child_by_field_name("left"),)
+        for target in targets:
+            if target is None:
+                continue
+            for leaf in _walk(target):
+                if leaf.type == "identifier" and text(leaf, content) == name:
+                    return True
+        if node.type in ("global_statement", "nonlocal_statement"):
+            if any(text(c, content) == name for c in node.named_children):
+                return True
+        stack.extend(node.named_children)
+    return False
+
+
+def _python_parameter(node, content):
+    """(function, name, index) when ``node`` is an identifier naming a
+    parameter of the function around it that the function never assigns;
+    else None."""
+    if node is None or node.type != "identifier":
+        return None
+    name = text(node, content)
+    scope = node.parent
+    while scope is not None and scope.type not in _PYTHON_SCOPES:
+        scope = scope.parent
+    if scope is None or scope.type != "function_definition":
+        return None
+    for parameter, index in _python_parameters(scope, content):
+        if parameter == name:
+            if _python_written(scope, name, content):
+                return None
+            return scope, name, index
+    return None
+
+
+def _python_helper(file, function, parameter, index, lookup, content):
+    name = function.child_by_field_name("name")
+    return EnvHelper(
+        file,
+        name.start_point.row + 1,
+        name.start_point.column,
+        text(name, content),
+        index,
+        parameter,
+        lookup,
+    )
+
+
+def python_reads(file, tree, content, helpers=None):
+    """EnvReads of a Python file. A name that is a parameter of the function
+    around the read makes the function an EnvHelper, appended to
+    ``helpers``."""
     root = tree.root_node
     if b"environ" not in content and b"getenv" not in content:
         return []
@@ -102,6 +242,14 @@ def python_reads(file, tree, content):
 
     def add(node, name_node, function):
         if name_node is None:
+            return
+        parameter = _python_parameter(name_node, content)
+        if parameter is not None:
+            if helpers is not None:
+                scope, name, index = parameter
+                helpers.append(
+                    _python_helper(file, scope, name, index, function, content)
+                )
             return
         name = folder.evaluate(name_node)
         if _known(name):
@@ -162,6 +310,96 @@ def python_reads(file, tree, content):
     return found
 
 
+def _python_call(node):
+    """The call whose callee ``node`` (a written name) is, or None."""
+    callee = node
+    parent = node.parent
+    if (
+        parent is not None
+        and parent.type == "attribute"
+        and parent.child_by_field_name("attribute") == node
+    ):
+        callee, parent = parent, parent.parent
+    if (
+        parent is not None
+        and parent.type == "call"
+        and parent.child_by_field_name("function") == callee
+    ):
+        return parent
+    return None
+
+
+def _python_argument(call, helper, content):
+    arguments = call.child_by_field_name("arguments")
+    if arguments is None or arguments.type != "argument_list":
+        return None
+    positional = []
+    for argument in arguments.named_children:
+        if argument.type == "keyword_argument":
+            if text(argument.child_by_field_name("name"), content) == helper.parameter:
+                return argument.child_by_field_name("value")
+        elif argument.type in ("list_splat", "dictionary_splat"):
+            return None
+        elif argument.type != "comment":
+            positional.append(argument)
+    if helper.index is not None and helper.index < len(positional):
+        return positional[helper.index]
+    return None
+
+
+def python_helper_reads(helpers, references, sources):
+    """EnvReads at the calls of Python EnvHelpers. ``references`` is the
+    SCIP view (``scip_calls.ScipReferences``) that resolves a written name to
+    the helper's definition; ``sources`` maps a file to (tree, content). A
+    call that passes on a parameter of its own function makes that function
+    a helper too."""
+    found = []
+    known = {(h.file, h.line, h.column): h for h in helpers}
+    pending = dict(known)
+    folders = {}
+    while pending:
+        sites, pending = pending, {}
+        for file, line, column, site in references.references_to(sites):
+            helper = sites[site]
+            if file not in sources:
+                continue
+            tree, content = sources[file]
+            node = tree.root_node.descendant_for_point_range(
+                (line - 1, column), (line - 1, column)
+            )
+            call = _python_call(node) if node is not None else None
+            argument = (
+                _python_argument(call, helper, content) if call is not None else None
+            )
+            if argument is None:
+                continue
+            parameter = _python_parameter(argument, content)
+            if parameter is not None:
+                scope, name, index = parameter
+                outer = _python_helper(
+                    file, scope, name, index, helper.function, content
+                )
+                key = (outer.file, outer.line, outer.column)
+                if key not in known:
+                    known[key] = pending[key] = outer
+                continue
+            if file not in folders:
+                folders[file] = Folder("python", tree.root_node, content)
+            name = folders[file].evaluate(argument)
+            if _known(name):
+                found.append(
+                    EnvRead(
+                        file,
+                        call.start_point.row + 1,
+                        call.start_point.column,
+                        name,
+                        helper.function,
+                        helper.name,
+                    )
+                )
+    return found
+
+
 def _process_is_global(root, content):
     """Whether ``process`` in the file is Node's: nothing binds it, or an
     import of ``process``/``node:process`` does."""
@@ -203,26 +441,45 @@ def _env_object(node, content, process_global):
     return None
 
 
-def javascript_reads(file, language, tree, content):
-    """EnvReads of a JavaScript or TypeScript file."""
+def javascript_reads(file, language, tree, content, calls_of=None, externals=None):
+    """EnvReads of a JavaScript or TypeScript file. ``calls_of`` finds the
+    calls of a module-level function or method of the file
+    (``ScriptCalls.calls`` with the file bound), for names that are its
+    parameters."""
     root = tree.root_node
     if b".env" not in content:
         return []
     process_global = _process_is_global(root, content)
-    folder = Folder(language, root, content)
+    folder = Folder(language, root, content, externals)
     found = []
 
-    def add(node, name, function):
+    def add(node, name, function, via="", where=None):
         if _known(name):
-            found.append(
-                EnvRead(
-                    file,
-                    node.start_point.row + 1,
-                    node.start_point.column,
-                    name,
-                    function,
-                )
-            )
+            line, column = where or (node.start_point.row + 1, node.start_point.column)
+            found.append(EnvRead(file, line, column, name, function, via))
+
+    def add_folded(node, index, function):
+        values = fold_through_calls(folder, lambda f: f.evaluate(index), calls_of)
+        helper = next(iter(folder.parameters_seen.values()), None)
+        name = None
+        if helper is not None:
+            name = function_name(helper) or method_name(helper)
+        for value, calls in values:
+            if not calls:
+                add(node, value, function)
+            for call in calls:
+                caller, _, line = call.rpartition(":")
+                if _known(value):
+                    found.append(
+                        EnvRead(
+                            caller,
+                            int(line),
+                            0,
+                            value,
+                            function,
+                            text(name, content) if name is not None else "",
+                        )
+                    )
 
     for node in _walk(root):
         if node.type == "member_expression":
@@ -255,7 +512,7 @@ def javascript_reads(file, language, tree, content):
                 and parent.child_by_field_name("left") == node
             ):
                 continue
-            add(node, folder.evaluate(index), function)
+            add_folded(node, index, function)
         elif node.type == "variable_declarator":
             pattern = node.child_by_field_name("name")
             function = _env_object(

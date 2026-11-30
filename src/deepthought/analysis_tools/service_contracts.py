@@ -3682,15 +3682,18 @@ class ServiceContractTool(AnalysisTool):
         # Environment variables the code reads.
         environment_found = list(go_environment_reads)
         environment_tests = {c.file for c, _, _ in test_sources}
+        environment_helpers = []
+        python_trees = {}
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language == "python":
+                python_trees[coverage.file] = (tree, content)
                 environment_found += environment_reads.python_reads(
-                    coverage.file, tree, content
+                    coverage.file, tree, content, environment_helpers
                 )
-            elif coverage.language in ("javascript", "typescript"):
-                environment_found += environment_reads.javascript_reads(
-                    coverage.file, coverage.language, tree, content
-                )
+        if environment_helpers:
+            environment_found += environment_reads.python_helper_reads(
+                environment_helpers, indexed, python_trees
+            )
         # Go handler declarations by (file, line) of their name.
         go_declarations = defaultdict(list)
         for definition in result.definitions:
@@ -3778,6 +3781,23 @@ class ServiceContractTool(AnalysisTool):
             return axios_imports(tree, content, exports_of)
 
         calls = ScriptCalls(scripts) if scripts is not None else None
+        for coverage, content, tree in [*sources, *test_sources]:
+            if coverage.language in ("javascript", "typescript"):
+                known_script = scripts is not None and coverage.file in scripts.sources
+                environment_found += environment_reads.javascript_reads(
+                    coverage.file,
+                    coverage.language,
+                    tree,
+                    content,
+                    calls_of=(
+                        functools.partial(calls.calls, coverage.file)
+                        if calls is not None and known_script
+                        else None
+                    ),
+                    externals=scripts.externals(coverage.file)
+                    if known_script
+                    else None,
+                )
         tests = {coverage.file for coverage, _, _ in test_sources}
         for coverage, content, tree in sources + test_sources:
             if coverage.language == "csharp":

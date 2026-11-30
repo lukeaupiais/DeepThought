@@ -1190,6 +1190,13 @@ highest the constraint accepts), downloaded once into
 is written into the repository. A repository named by alias (`@name`) is
 not read, and a chart whose dependencies cannot be fetched is not rendered.
 
+A chart that does not render with its own values (one that requires values
+of its user, as opentelemetry-collector does with `fail "'mode' must be
+set"`) renders, as chart-testing (`ct install`) installs it, with the first
+of its `ci/*-values.yaml` files in name order that renders; the rendering
+records that file (`values_file`, and a diagnostic on the chart), and the
+fields its values give are traced to its lines.
+
 **Services that values name.** A literal value whose host (a URL's host,
 `host:port`, a bare host, or each item of a comma-separated list of these)
 is a service of the same deployment gives a `CONNECTS_TO` edge from the
@@ -1217,8 +1224,16 @@ set it to the code that reads it:
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 
-Names are folded as the other contract readers fold strings; a name with
-unknown text (a function's parameter) gives no read. No tool gives the
+Names are folded as the other contract readers fold strings. A name that
+is a parameter of the function around the read makes the function a helper,
+read at its calls with the value each passes and the edge's `via` naming
+the helper: a Python function or method whose parameter reaches the lookup
+unassigned, its calls the references the SCIP index (scip-python) resolves
+to its name, by position (`self`/`cls` left out) or keyword, through
+helpers of helpers; a JavaScript/TypeScript module-level function or class
+method, its calls those the HTTP rules follow (`ScriptCalls`: its module,
+the modules that import it, `this.name(...)`). Any other name with unknown
+text gives no read. No tool gives the
 Python and JavaScript reads: `os.environ` is an ordinary mapping to the type
 checkers, and `process` is a global the runtime defines, typed only when a
 project installs `@types/node`.
