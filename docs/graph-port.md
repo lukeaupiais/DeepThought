@@ -5353,11 +5353,16 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   |---|---|
   | `service-contracts.grpc-go-register` | `pb.RegisterXServer(s, impl)` where `impl` is `&T{}`, `new(T)` or a name bound once to one of those; the methods of `T` named as X's rpcs, declared in the same package directory |
   | `service-contracts.grpc-go-register-constructor` | `pb.RegisterXServer(s, f(...))` (or a name bound once to that call), where `f` is declared in one file of the same package directory and its only result is `T` or `*T` for a struct type `T` of that package; the methods of `T` as above |
+  | `service-contracts.grpc-go-register-typed` (resolved) | `pb.RegisterXServer(s, v)`, read by the Go type checker (gofacts "grpc_server" facts): `v`'s static type `T`, however `v` was made (a constructor of another package, `v, err := ...`, a field); the method of `T`'s method set (with `*T`'s, so promoted from an embedded type too) named as each of X's rpcs, wherever the module declares it. A `v` whose static type is an interface is unread as `implementation_interface` |
+  | `service-contracts.connect-go-handler` (resolved) | `xconnect.NewXHandler(v, ...)`, the handler protoc-gen-connect-go generates (a function of a package whose name ends in `connect`, whose first parameter is the interface `XHandler`), read as above; Connect serves the same proto rpcs |
   | `service-contracts.grpc-python-servicer` | methods named as X's rpcs of a class inheriting `XServicer`, or of a class of the same file inheriting such a class |
   | `service-contracts.grpc-java-impl-base` | methods named `lowerCamel(rpc)` of a class extending `XGrpc.XImplBase` |
   | `service-contracts.grpc-csharp-service-base` | methods named as X's rpcs of a C# class deriving from `X.XBase` (written with or without its namespace; Grpc.Tools nests `XBase` in the static class `X`), or of a class of the same file deriving from such a class |
   | `service-contracts.grpc-node-add-service` | `server.addService(pkg.X.service, {key: handler})`; `key` names the rpc (lowerCamel accepted) and `handler` is a function or `Class.method` (also `.bind(this)`) declared in the same file |
   | `service-contracts.grpc-node-static-add-service` | `server.addService(m.XService, {key: handler})` for grpc-tools static codegen: `m` is bound by `require`, a default or a namespace import to a `*_grpc_pb` module, or `XService` is imported by name from one; handlers as above |
+
+  A Go registration the type checker reads is read only from its facts;
+  the two syntax rules above cover the files it cannot check.
 
   C# servers, against a lexical reference (classes written `: ....X.XBase`,
   their `override` methods named as an rpc of X in the repository's protos):

@@ -1335,6 +1335,29 @@ GRPC_SERVER_RULES = {
         ),
     )
 }
+# Read by the Go type checker, not by name.
+GRPC_SERVER_RULES.update(
+    {
+        rule_id: register_rule(EvidenceRule(rule_id, "resolved", description))
+        for rule_id, description in (
+            (
+                grpc_contracts.GO_REGISTER_TYPED,
+                "pb.RegisterXServer(server, v) registers v for service X, and the "
+                "Go type checker gives v's static type T (not an interface); the "
+                "method of T's method set (with *T's) named as this rpc, which "
+                "the module declares, serves it.",
+            ),
+            (
+                grpc_contracts.GO_CONNECT_HANDLER,
+                "xconnect.NewXHandler(v, ...), the handler protoc-gen-connect-go "
+                "generates for service X, serves v, and the Go type checker gives "
+                "v's static type T (not an interface); the method of T's method "
+                "set named as this rpc, which the module declares, serves it over "
+                "Connect, gRPC and gRPC-Web.",
+            ),
+        )
+    }
+)
 GRAPHQL_RESOLVER_RULES = {
     "nestjs-graphql": register_rule(
         EvidenceRule(
@@ -2899,6 +2922,25 @@ def _declaration_node(tree, definition):
     return None
 
 
+def _go_servers(root, sources):
+    """The gRPC and Connect registrations the Go type checker reads
+    (go_facts.GoServer) in the Go files that may hold one."""
+    files = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and (
+            (b"Register" in content and b"Server(" in content)
+            or (b"connect." in content and b"Handler(" in content)
+        )
+    ]
+    if not files:
+        return ()
+    facts = go_facts.collect(root, files, list(_go_modules(root, sources).values()))
+    return tuple(facts.servers)
+
+
 def _go_grpc_carriers(root, sources, grpc, definitions):
     """({(service, method): message types}, [(definition id, (service,
     method), carried types)]) from the Go type checker: the protobuf
@@ -4167,17 +4209,19 @@ class ServiceContractTool(AnalysisTool):
             raise ValueError(
                 "Files changed during analysis: " + ", ".join(sorted(changed))
             )
+        protos = grpc_contracts.proto_files(
+            root,
+            ("*",) if file_patterns is None else tuple(file_patterns),
+            () if skip_patterns is None else tuple(skip_patterns),
+        )
         grpc = grpc_contracts.collect(
             root,
             grpc_sources,
             result.definitions,
             repo_url,
-            grpc_contracts.proto_files(
-                root,
-                ("*",) if file_patterns is None else tuple(file_patterns),
-                () if skip_patterns is None else tuple(skip_patterns),
-            ),
+            protos,
             tests=frozenset(tests),
+            servers=_go_servers(root, sources) if protos else (),
         )
         grpc_messages, grpc_carriers = _go_grpc_carriers(
             root, sources, grpc, result.definitions
