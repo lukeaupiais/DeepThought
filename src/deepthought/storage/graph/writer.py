@@ -2,18 +2,29 @@
 
 Retained: tool-agnostic node/relationship batches, parameterized UNWIND writes,
 label grouping, endpoint identity checks and WriteStats. Adapted: snapshot-scoped
-identity replaces global internal-ID caches; one managed transaction publishes a
-complete immutable snapshot or rolls back. Cross-analysis property guessing,
+identity replaces global internal-ID caches. Cross-analysis property guessing,
 APOC merge policies and create-only duplication are deliberately not reproduced.
+
+Publication is staged, so a large repository never needs one transaction the
+size of its graph (Neo4j's dbms.memory.transaction.total.max refuses that).
+The writer claims the snapshot marker (status ``writing``, owned by one writer
+token), writes nodes and relationships in bounded transactions that each check
+the claim, then turns the marker ``complete`` only after the stored counts
+match. Readers accept complete markers only. A failed write removes what it
+wrote; an abandoned one (its heartbeat older than the lease) is cleared by the
+next writer of the same snapshot before it writes.
 """
 
+import asyncio
 import json
 import re
 import time
 from dataclasses import dataclass, field
 from hashlib import sha256
+from uuid import uuid4
 
 from ...analysis_tools.evidence import validate_edge_evidence
+from ...canonical_json import json_sha256
 from .encoding import encode_properties
 
 
@@ -35,6 +46,12 @@ class BatchConfig:
     node_batch_size: int = 5000
     relationship_batch_size: int = 10000
     transaction_timeout_seconds: float = 60
+    # Each write transaction also stops at about this many property bytes, so
+    # a batch of large records stays far below the server's transaction
+    # memory limit (Neo4j's default is a fraction of its heap).
+    batch_bytes: int = 16_000_000
+    # A claim whose writer has not written for this long is abandoned.
+    lease_seconds: float | None = None
 
     def __post_init__(self):
         for value in (self.node_batch_size, self.relationship_batch_size):
@@ -44,6 +61,16 @@ class BatchConfig:
             0 < self.transaction_timeout_seconds <= 3600
         ):
             raise ValueError("Transaction timeout must be positive and <=3600 seconds")
+        if type(self.batch_bytes) is not int or not 1 <= self.batch_bytes:
+            raise ValueError("Batch bytes must be a positive integer")
+        if self.lease_seconds is None:
+            self.lease_seconds = 2 * self.transaction_timeout_seconds + 30
+        if type(self.lease_seconds) not in (int, float) or not (
+            self.transaction_timeout_seconds < self.lease_seconds <= 86400
+        ):
+            raise ValueError(
+                "Lease must be longer than the transaction timeout and at most a day"
+            )
 
 
 def identifier(value):
@@ -117,17 +144,17 @@ def _prepare(output, repo_url, snapshot_id):
         # Re-check at the storage boundary: records are mutable after construction.
         validate_edge_evidence(props)
         encoded = encode_properties(props)
-        identity = _canonical([kind, endpoints, props])
-        if identity in seen:
+        edge_id = sha256(_canonical([kind, endpoints, props]).encode()).hexdigest()
+        if edge_id in seen:
             raise ValueError("Duplicate relationship within snapshot")
-        seen.add(identity)
+        seen.add(edge_id)
         relationships.append(
             {
                 "type": kind,
                 "source": endpoints[0],
                 "target": endpoints[1],
                 "properties": encoded,
-                "edge_id": sha256(identity.encode()).hexdigest(),
+                "edge_id": edge_id,
             }
         )
     metadata = output.metadata.to_dict()
@@ -141,10 +168,49 @@ def _prepare(output, repo_url, snapshot_id):
         "relationships": sorted(relationships, key=lambda x: x["edge_id"]),
         "metadata": metadata,
     }
-    fingerprint = sha256(_canonical(payload).encode()).hexdigest()
+    # Streamed: the same digest as hashing _canonical(payload), without it.
+    fingerprint = json_sha256(payload, ensure_ascii=False, allow_nan=False)
     for node in payload["nodes"]:
         node["properties"] = encode_properties(node["properties"])
     return payload, fingerprint
+
+
+class ClaimLost(RuntimeError):
+    """Another writer took over this snapshot's publication."""
+
+
+def _batches(rows, count, size_limit):
+    """Consecutive slices of at most ``count`` rows and about ``size_limit``
+    property bytes (a single larger row is a batch of its own)."""
+    batch, size = [], 0
+    for row in rows:
+        weight = _weight(row["properties"])
+        if batch and (len(batch) >= count or size + weight > size_limit):
+            yield batch
+            batch, size = [], 0
+        batch.append(row)
+        size += weight
+    if batch:
+        yield batch
+
+
+def _weight(properties):
+    total = 64
+    for key, value in properties.items():
+        total += len(key) + (
+            len(value)
+            if isinstance(value, str)
+            else sum(len(x) if isinstance(x, str) else 8 for x in value)
+            if isinstance(value, list)
+            else 8
+        )
+    return total
+
+
+_CLAIM = (
+    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+    "WHERE s.status='writing' AND s.writer=$token "
+)
 
 
 class GraphWriter:
@@ -154,7 +220,8 @@ class GraphWriter:
         self.database = database
 
     async def write(self, output, *, repo_url=None, snapshot_id=None):
-        """Atomically store one snapshot; recorded errors always mean failure.
+        """Publish one snapshot completely or not at all; recorded errors always
+        mean failure.
 
         The caller should use WriteCoordinator for repository/tool admission.
         Schema must be installed first with setup_schema().
@@ -174,97 +241,238 @@ class GraphWriter:
                     raise ValueError("Select exactly one repository per import")
                 repo_url = repos.pop()
             data, fingerprint = _prepare(output, repo_url, snapshot_id)
-            from neo4j import unit_of_work
-
-            @unit_of_work(timeout=self.config.transaction_timeout_seconds)
-            async def transaction(tx):
-                # Return stats from the final successful retry only.
-                attempt = WriteStats(snapshot_id=snapshot_id)
-                result = await tx.run(
-                    "MERGE (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
-                    "ON CREATE SET s.status='writing',s.content_hash=$fingerprint "
-                    "RETURN s.status AS status,s.content_hash AS content_hash",
-                    repo_url=repo_url,
-                    snapshot_id=snapshot_id,
-                    fingerprint=fingerprint,
+            async with self.driver.session(database=self.database) as session:
+                stats = await self._publish(
+                    session, output, data, fingerprint, repo_url, snapshot_id
                 )
-                marker = await result.single(strict=True)
+        except Exception as exc:  # noqa: BLE001 -- legacy WriteStats is the explicit failure result
+            stats = WriteStats(snapshot_id=snapshot_id, errors=[str(exc)])
+        stats.total_time_seconds = time.monotonic() - started
+        return stats
+
+    async def _publish(self, session, output, data, fingerprint, repo_url, snapshot_id):
+        scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+        token = uuid4().hex
+        attempt = WriteStats(snapshot_id=snapshot_id)
+        if await self._claim(session, scope, fingerprint, token) == "complete":
+            attempt.reused = True
+            return attempt
+        try:
+            # Whatever an abandoned writer of this snapshot left behind.
+            await self._clear(session, scope, token)
+            await self._write_nodes(session, data["nodes"], scope, token, attempt)
+            await self._write_relationships(
+                session, data["relationships"], scope, token, attempt
+            )
+            await self._complete(session, output, data, scope, token)
+        except ClaimLost:
+            # A writer that outlived its lease lost the snapshot to another
+            # writer of the same snapshot, which publishes it.
+            raise ValueError(
+                "Snapshot publication was taken over by another writer after "
+                "this one stopped writing for longer than its lease"
+            ) from None
+        except BaseException:
+            await self._abandon(session, scope, token)
+            raise
+        return attempt
+
+    async def _transaction(self, session, work):
+        from neo4j import unit_of_work
+
+        @unit_of_work(timeout=self.config.transaction_timeout_seconds)
+        async def run(tx):
+            return await work(tx)
+
+        return await session.execute_write(run)
+
+    async def _claim(self, session, scope, fingerprint, token):
+        """Own the snapshot's marker, wait for a live writer of it, or find
+        it complete. Returns ``complete`` or ``claimed``."""
+        lease_ms = int(self.config.lease_seconds * 1000)
+
+        async def claim(tx):
+            result = await tx.run(
+                "MERGE (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "ON CREATE SET s.status='writing',s.content_hash=$fingerprint,"
+                "s.writer=$token,s.heartbeat=timestamp() "
+                # Setting a property locks the marker for the rest of this
+                # transaction, so a takeover below is decided alone.
+                "SET s.status=s.status "
+                "RETURN s.status AS status,s.content_hash AS content_hash,"
+                "s.writer AS writer,timestamp()-coalesce(s.heartbeat,0) AS idle",
+                **scope,
+                fingerprint=fingerprint,
+                token=token,
+            )
+            marker = await result.single(strict=True)
+            if marker["status"] == "complete":
                 if marker["content_hash"] != fingerprint:
                     raise ValueError(
                         "Snapshot identity already contains different analysis facts"
                     )
-                if marker["status"] == "complete":
-                    attempt.reused = True
-                    return attempt
-                if marker["status"] != "writing":
-                    raise ValueError("Snapshot marker has invalid state")
-                await self._write_nodes(tx, data["nodes"], attempt)
-                await self._write_relationships(
-                    tx, data["relationships"], repo_url, snapshot_id, attempt
-                )
-                result = await tx.run(
-                    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
-                    "SET s.status='complete',s.tool_name=$tool_name,s.metadata_json=$metadata_json,"
-                    "s.node_count=$node_count,s.relationship_count=$relationship_count,s.completed_at=timestamp()",
-                    repo_url=repo_url,
-                    snapshot_id=snapshot_id,
-                    tool_name=output.metadata.tool_name,
-                    metadata_json=_canonical(data["metadata"]),
-                    node_count=len(data["nodes"]),
-                    relationship_count=len(data["relationships"]),
-                )
+                return "complete"
+            if marker["status"] != "writing":
+                raise ValueError("Snapshot marker has invalid state")
+            if marker["writer"] == token:
+                return "claimed"
+            if marker["idle"] <= lease_ms:
+                return "busy"
+            result = await tx.run(
+                "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "SET s.writer=$token,s.heartbeat=timestamp(),s.content_hash=$fingerprint",
+                **scope,
+                fingerprint=fingerprint,
+                token=token,
+            )
+            await result.consume()
+            return "claimed"
+
+        while True:
+            state = await self._transaction(session, claim)
+            if state != "busy":
+                return state
+            # Another writer is publishing this snapshot now.
+            await asyncio.sleep(min(1.0, self.config.lease_seconds / 10))
+
+    async def _clear(self, session, scope, token):
+        """Delete this snapshot's content in bounded transactions while holding
+        its claim: relationships first, so no transaction detaches a hub."""
+        for query, size in (
+            (
+                "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->() "
+                "WITH r LIMIT $limit DELETE r RETURN count(*) AS deleted",
+                self.config.relationship_batch_size,
+            ),
+            (
+                "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "WITH n LIMIT $limit DETACH DELETE n RETURN count(*) AS deleted",
+                self.config.node_batch_size,
+            ),
+        ):
+            while True:
+
+                async def delete(tx, query=query, size=size):
+                    await self._fence(tx, scope, token)
+                    result = await tx.run(query, **scope, limit=size)
+                    return (await result.single(strict=True))["deleted"]
+
+                if not await self._transaction(session, delete):
+                    break
+
+    async def _fence(self, tx, scope, token):
+        result = await tx.run(
+            _CLAIM + "SET s.heartbeat=timestamp() RETURN count(s) AS owned",
+            **scope,
+            token=token,
+        )
+        if not (await result.single(strict=True))["owned"]:
+            raise ClaimLost()
+
+    async def _abandon(self, session, scope, token):
+        """Remove a failed write's content and marker; never another writer's."""
+        try:
+            await self._clear(session, scope, token)
+
+            async def release(tx):
+                result = await tx.run(_CLAIM + "DELETE s", **scope, token=token)
                 await result.consume()
-                return attempt
 
-            async with self.driver.session(database=self.database) as session:
-                stats = await session.execute_write(transaction)
-        except Exception as exc:  # noqa: BLE001 -- legacy WriteStats is the explicit failure result
-            stats.errors.append(str(exc))
-        stats.total_time_seconds = time.monotonic() - started
-        return stats
+            await self._transaction(session, release)
+        except Exception:  # noqa: BLE001 -- the write's own error is the one reported
+            # A later writer of the snapshot clears it once the lease expires.
+            pass
 
-    async def _write_nodes(self, tx, nodes, stats):
+    async def _complete(self, session, output, data, scope, token):
+        async def complete(tx):
+            await self._fence(tx, scope, token)
+            result = await tx.run(
+                "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "RETURN count(n) AS nodes",
+                **scope,
+            )
+            nodes = (await result.single(strict=True))["nodes"]
+            result = await tx.run(
+                "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->() "
+                "RETURN count(r) AS relationships",
+                **scope,
+            )
+            relationships = (await result.single(strict=True))["relationships"]
+            if (nodes, relationships) != (
+                len(data["nodes"]),
+                len(data["relationships"]),
+            ):
+                raise ValueError(
+                    "Stored snapshot does not match the import: "
+                    f"{nodes} of {len(data['nodes'])} nodes, {relationships} of "
+                    f"{len(data['relationships'])} relationships"
+                )
+            result = await tx.run(
+                _CLAIM + "SET s.status='complete',s.tool_name=$tool_name,"
+                "s.metadata_json=$metadata_json,s.node_count=$node_count,"
+                "s.relationship_count=$relationship_count,s.completed_at=timestamp() "
+                "REMOVE s.writer,s.heartbeat",
+                **scope,
+                token=token,
+                tool_name=output.metadata.tool_name,
+                metadata_json=_canonical(data["metadata"]),
+                node_count=len(data["nodes"]),
+                relationship_count=len(data["relationships"]),
+            )
+            await result.consume()
+
+        await self._transaction(session, complete)
+
+    async def _write_nodes(self, session, nodes, scope, token, stats):
         groups = {}
         for node in nodes:
             groups.setdefault(tuple(node["labels"]), []).append(node)
         for labels, group in groups.items():
-            for offset in range(0, len(group), self.config.node_batch_size):
-                batch = group[offset : offset + self.config.node_batch_size]
-                # Snapshot publication is atomic; existing complete content never enters this path.
-                result = await tx.run(
-                    "UNWIND $nodes AS node CREATE (n:"
-                    + ":".join(labels)
-                    + ") SET n=node.properties",
-                    nodes=batch,
-                )
-                summary = await result.consume()
-                stats.nodes_created += summary.counters.nodes_created
+            for batch in _batches(
+                group, self.config.node_batch_size, self.config.batch_bytes
+            ):
+
+                async def write(tx, labels=labels, batch=batch):
+                    await self._fence(tx, scope, token)
+                    result = await tx.run(
+                        "UNWIND $nodes AS node CREATE (n:"
+                        + ":".join(labels)
+                        + ") SET n=node.properties",
+                        nodes=batch,
+                    )
+                    return (await result.consume()).counters.nodes_created
+
+                stats.nodes_created += await self._transaction(session, write)
                 stats.batch_count += 1
 
-    async def _write_relationships(
-        self, tx, relationships, repo_url, snapshot_id, stats
-    ):
+    async def _write_relationships(self, session, relationships, scope, token, stats):
         groups = {}
         for rel in relationships:
             groups.setdefault(rel["type"], []).append(rel)
         for kind, group in groups.items():
-            for offset in range(0, len(group), self.config.relationship_batch_size):
-                batch = group[offset : offset + self.config.relationship_batch_size]
-                result = await tx.run(
-                    "UNWIND $relationships AS rel "
-                    "MATCH (source:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id,qualified_name:rel.source}) "
-                    "MATCH (target:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id,qualified_name:rel.target}) "
-                    "CREATE (source)-[r:" + kind + "]->(target) SET r=rel.properties "
-                    "SET r._dt_edge_id=rel.edge_id RETURN count(r) AS written",
-                    relationships=batch,
-                    repo_url=repo_url,
-                    snapshot_id=snapshot_id,
-                )
-                count = (await result.single(strict=True))["written"]
-                if count != len(batch):
-                    raise ValueError(
-                        "Relationship write did not resolve every endpoint"
+            for batch in _batches(
+                group, self.config.relationship_batch_size, self.config.batch_bytes
+            ):
+
+                async def write(tx, kind=kind, batch=batch):
+                    await self._fence(tx, scope, token)
+                    result = await tx.run(
+                        "UNWIND $relationships AS rel "
+                        "MATCH (source:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id,qualified_name:rel.source}) "
+                        "MATCH (target:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id,qualified_name:rel.target}) "
+                        "CREATE (source)-[r:"
+                        + kind
+                        + "]->(target) SET r=rel.properties "
+                        "SET r._dt_edge_id=rel.edge_id RETURN count(r) AS written",
+                        relationships=batch,
+                        **scope,
                     )
-                await result.consume()
-                stats.relationships_created += count
+                    count = (await result.single(strict=True))["written"]
+                    if count != len(batch):
+                        raise ValueError(
+                            "Relationship write did not resolve every endpoint"
+                        )
+                    return count
+
+                stats.relationships_created += await self._transaction(session, write)
                 stats.batch_count += 1

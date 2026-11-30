@@ -19,10 +19,11 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 FAKE = textwrap.dedent(
     """\
     #!{python}
-    import json, os, sys
+    import json, os, sys, time
     sys.path.insert(0, {src!r})
     from deepthought._scip import scip_pb2
     argv = sys.argv[1:]
+    time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
     output = argv[argv.index("--output") + 1]
     if "--infer-tsconfig" in argv:
         # As scip-typescript does: the inferred config lands in the workspace.
@@ -184,6 +185,34 @@ class IndexersTest(unittest.TestCase):
             environ=self.environ(FAKE_EXIT="2"),
         )
         self.assertEqual(report["runs"][0]["reason"], "indexer_failed")
+
+    def test_time_budget_grows_with_the_workspace_and_can_be_set(self):
+        self.assertEqual(indexers.indexer_timeout(0, {}), 600)
+        self.assertEqual(indexers.indexer_timeout(4000, {}), 2600)
+        variable = indexers.TIMEOUT_VARIABLE
+        self.assertEqual(indexers.indexer_timeout(4000, {variable: "90"}), 90)
+        for bad in ("0", "-5", "ten"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, variable):
+                indexers.indexer_timeout(10, {variable: bad})
+
+    def test_an_indexer_out_of_time_fails_loudly_naming_its_limit(self):
+        self.fake("scip-python")
+        environ = self.environ(FAKE_SLEEP="30", **{indexers.TIMEOUT_VARIABLE: "2"})
+        report = indexers.index_workspace(
+            self.root, self.out, languages=("python",), environ=environ
+        )
+        run = report["runs"][0]
+        self.assertEqual((run["status"], run["reason"]), ("failed", "indexer_timeout"))
+        self.assertIn("stopped after 2 s", run["detail"])
+        self.assertIn(indexers.TIMEOUT_VARIABLE, run["detail"])
+        # Every file of the run is uncovered for that reason: no partial index.
+        self.assertEqual(
+            {entry["reason"] for entry in report["coverage"].values()},
+            {"indexer_timeout"},
+        )
+        failure = indexers.IndexerFailure(report, indexers.failed_files(report))
+        self.assertIn("timed out: scip-python", str(failure))
+        self.assertIn("stopped after 2 s", str(failure))
 
     def test_go_without_a_module_is_unavailable(self):
         (self.root / "main.go").write_text("package main\n")

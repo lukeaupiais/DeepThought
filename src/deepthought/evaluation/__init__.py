@@ -17,6 +17,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from ..canonical_json import json_sha256
 
 FACT_KEYS = ("file", "symbol", "kind", "line")
 USAGE_KEYS = (
@@ -32,7 +33,8 @@ def _json(value):
 
 
 def _digest(value):
-    return sha256(_json(value).encode()).hexdigest()
+    # Streamed: the digest of _json(value) without holding all of its text.
+    return json_sha256(value, ensure_ascii=False, allow_nan=False)
 
 
 def _relative(value):
@@ -343,7 +345,9 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None):
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     data = output.to_dict()
-    _json(data)
+    del output
+    # Refuses what is not canonical JSON, as _json would, without its text.
+    data_sha256 = _digest(data)
     after = _verify_source(scenario, workspace)
     if before != after:
         raise ValueError("Source changed during tool preparation")
@@ -372,7 +376,7 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None):
         "source": before,
         "scenario_sha256": _digest(scenario),
         "tool": {"name": tool.metadata.name, "version": tool.metadata.version},
-        "tool_output_sha256": _digest(data),
+        "tool_output_sha256": data_sha256,
         "tool_status": status,
         "actor_context_sha256": {
             arm: _digest(context) for arm, context in contexts.items()

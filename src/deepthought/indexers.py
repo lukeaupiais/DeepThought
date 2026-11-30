@@ -14,6 +14,7 @@ TypeScript-only v1 profile.
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -832,6 +833,7 @@ def run_indexer(
                 )
             except subprocess.TimeoutExpired:
                 run.reason = "indexer_timeout"
+                run.detail = timeout_detail(timeout)
                 run.wall_seconds = time.monotonic() - started
                 return run
             log = (result.stdout + result.stderr)[-4000:]
@@ -1282,16 +1284,53 @@ def validate_receipt(workspace, index_path):
     return receipt
 
 
+def timeout_detail(timeout):
+    return (
+        f"stopped after {timeout} s; set {TIMEOUT_VARIABLE} (seconds) to allow longer"
+    )
+
+
+# Indexer time budget: a floor for any workspace plus a share per source
+# file, since indexing time grows with the files a compiler checks. A fixed
+# 600 s stopped scip-python on LiteLLM (about 4,000 files) before it finished.
+TIMEOUT_FLOOR_SECONDS = 600
+TIMEOUT_SECONDS_PER_FILE = 0.5
+TIMEOUT_VARIABLE = "DEEPTHOUGHT_INDEXER_TIMEOUT"
+
+
+def indexer_timeout(file_count, environ=None):
+    """Seconds each indexer run of a workspace with ``file_count`` source
+    files may take: ``$DEEPTHOUGHT_INDEXER_TIMEOUT`` when set, else the floor
+    plus a share per file. A run that takes longer fails loudly
+    (``indexer_timeout``); it is never a partial index."""
+    configured = (os.environ if environ is None else environ).get(TIMEOUT_VARIABLE)
+    if configured:
+        try:
+            seconds = int(configured)
+        except ValueError:
+            seconds = 0
+        if seconds < 1:
+            raise ValueError(
+                f"{TIMEOUT_VARIABLE} must be a positive number of seconds, "
+                f"not {configured!r}"
+            )
+        return seconds
+    return TIMEOUT_FLOOR_SECONDS + math.ceil(TIMEOUT_SECONDS_PER_FILE * file_count)
+
+
 def index_workspace(
     workspace,
     output_directory,
     *,
     languages=("python", "typescript", "javascript", "go"),
     project_name=None,
-    timeout=600,
+    timeout=None,
     environ=None,
 ):
     """Run every pinned indexer the languages need; report coverage per file.
+
+    ``timeout`` bounds each indexer run and dependency install, in seconds;
+    by default ``indexer_timeout`` of the workspace's source files.
 
     Returns ``{"runs": [...], "coverage": {file: {...}}, "uncovered": n}``.
     A file is ``covered`` when its indexer's index has a document for it;
@@ -1309,6 +1348,8 @@ def index_workspace(
         raise ValueError("No SCIP indexer for " + ", ".join(sorted(unknown)))
     sources = source_files(root, set(languages))
     present = {language for language in sources.values()}
+    if timeout is None:
+        timeout = indexer_timeout(len(sources), environ)
     with tempfile.TemporaryDirectory(prefix="deepthought-packages-") as packages:
         return _index_workspace(
             root, directory, sources, present, project_name, timeout, environ, packages
@@ -1637,7 +1678,9 @@ def failed_files(report):
     }
 
 
-def required_indexes(workspace, directory, languages, repository_id, selected=None):
+def required_indexes(
+    workspace, directory, languages, repository_id, selected=None, *, timeout=None
+):
     """Run the pinned indexers the languages need and return the
     ``index_workspace`` report, cut to ``selected`` files when given, with
     the ingested indexes. A file left without an index by a missing,
@@ -1645,7 +1688,7 @@ def required_indexes(workspace, directory, languages, repository_id, selected=No
     languages = tuple(sorted(set(languages) & set(LANGUAGE_INDEXERS)))
     if not languages:
         return None, []
-    report = index_workspace(workspace, directory, languages=languages)
+    report = index_workspace(workspace, directory, languages=languages, timeout=timeout)
     if selected is not None:
         report["coverage"] = {
             path: entry
@@ -1656,7 +1699,9 @@ def required_indexes(workspace, directory, languages, repository_id, selected=No
     if failed:
         raise ValueError(
             f"{len(failed)} files have no SCIP index because an indexer is "
-            "missing or failed (deepthought indexers lists them): "
+            "missing or failed (deepthought indexers lists them)"
+            + _timeout_hint(report)
+            + ": "
             + ", ".join(f"{path} ({reason})" for path, reason in sorted(failed.items()))
         )
     return report, ingest_indexed(report, repository_id, workspace)
@@ -1697,6 +1742,27 @@ def ingest_indexed(report, repository_id, workspace=None):
     return sources
 
 
+def _timeout_hint(report):
+    """What to do about runs that ran out of time, named with their limit."""
+    late = [
+        f"{run['indexer']}" + (f" ({run['module']})" if run.get("module") else "")
+        for run in report["runs"]
+        if run.get("reason") == "indexer_timeout"
+    ]
+    if not late:
+        return ""
+    details = {
+        run["detail"]
+        for run in report["runs"]
+        if run.get("reason") == "indexer_timeout" and run.get("detail")
+    }
+    return (
+        "; timed out: "
+        + ", ".join(late)
+        + (" (" + "; ".join(sorted(details)) + ")" if details else "")
+    )
+
+
 class IndexerFailure(ValueError):
     """An indexer was missing, failed or wrong: the analysis must not go on.
     ``report`` is the ``index_workspace`` report, cut to the analyzed files."""
@@ -1705,7 +1771,7 @@ class IndexerFailure(ValueError):
         super().__init__(
             f"{len(failed)} source files have no SCIP index because an indexer "
             "is missing or failed; install the pinned indexers "
-            "(deepthought indexers lists them)"
+            "(deepthought indexers lists them)" + _timeout_hint(report)
         )
         self.report = report
         self.failed = failed
@@ -1720,6 +1786,7 @@ def index_for_analysis(
     include=None,
     exclude=None,
     environ=None,
+    timeout=None,
 ):
     """Run the pinned indexers for one analysis and ingest what they wrote.
 
@@ -1736,7 +1803,7 @@ def index_for_analysis(
     if not chosen:
         return None, []
     report = index_workspace(
-        workspace, output_directory, languages=chosen, environ=environ
+        workspace, output_directory, languages=chosen, environ=environ, timeout=timeout
     )
 
     def analyzed(path):

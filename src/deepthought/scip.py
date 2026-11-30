@@ -6,12 +6,12 @@ indexing, cross-tool resolution and graph composition are separate operations.
 
 from hashlib import sha256
 from importlib.metadata import version
-import json
 import os
 import re
 from pathlib import Path
 import stat
 
+from .canonical_json import json_sha256
 from .models import (
     AnalysisResult,
     Definition,
@@ -245,7 +245,9 @@ def ingest_scip(
         "versions": sorted(versions.items()),
         "analyzer_version": __version__,
     }
-    snapshot = sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+    # Streamed: the digest of json.dumps(manifest, sort_keys=True) without
+    # its text, which runs to gigabytes for a large monorepo's index.
+    snapshot = json_sha256(manifest)
     return AnalysisResult(
         repository_id,
         snapshot,

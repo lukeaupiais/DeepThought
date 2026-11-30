@@ -24,6 +24,7 @@ from deepthought.storage.graph import (
     setup_schema,
 )
 from deepthought.storage.graph.encoding import decode_properties
+from deepthought.storage.graph.writer import BatchConfig, GraphWriter
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 
@@ -179,6 +180,130 @@ class StorageNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
             repos=self.repos,
         )
         self.assertEqual(rows[0]["n"], 2)
+
+    def wide(self, count=40):
+        value = output(self.repos[0])
+        for index in range(count):
+            value.nodes.append(
+                NodeData(
+                    ["Function", "Symbol"],
+                    {
+                        "qualified_name": f"sample.f{index}",
+                        "repo_url": self.repos[0],
+                        "name": f"f{index}",
+                    },
+                )
+            )
+            value.relationships.append(
+                RelationshipData(
+                    "DEFINES",
+                    ["File"],
+                    {"qualified_name": "sample.py"},
+                    ["Symbol"],
+                    {"qualified_name": f"sample.f{index}"},
+                    {"evidence": {"line": index}, **FIXTURE_EVIDENCE},
+                )
+            )
+        return value
+
+    async def test_large_snapshot_publishes_in_many_small_transactions(self):
+        writer = GraphWriter(
+            self.driver,
+            BatchConfig(node_batch_size=3, relationship_batch_size=4, batch_bytes=200),
+            database=self.database,
+        )
+        stats = await writer.write(self.wide(), repo_url=self.repos[0])
+        self.assertFalse(stats.errors, stats.errors)
+        self.assertEqual((stats.nodes_created, stats.relationships_created), (42, 41))
+        self.assertGreater(stats.batch_count, 20)
+        rows = await self.rows(
+            "MATCH (s:AnalysisSnapshot {repo_url:$repo}) RETURN properties(s) AS p",
+            repo=self.repos[0],
+        )
+        self.assertEqual(rows[0]["p"]["status"], "complete")
+        self.assertEqual(
+            (rows[0]["p"]["node_count"], rows[0]["p"]["relationship_count"]), (42, 41)
+        )
+        # The claim's writer and heartbeat do not outlive the write.
+        self.assertNotIn("writer", rows[0]["p"])
+        self.assertNotIn("heartbeat", rows[0]["p"])
+
+    async def test_failure_between_batches_leaves_nothing(self):
+        writer = GraphWriter(
+            self.driver,
+            BatchConfig(node_batch_size=3, relationship_batch_size=4),
+            database=self.database,
+        )
+        original = writer._write_relationships
+
+        async def fail_midway(session, relationships, scope, token, stats):
+            await original(session, relationships[:10], scope, token, stats)
+            raise RuntimeError("injected failure after some relationship batches")
+
+        writer._write_relationships = fail_midway
+        stats = await writer.write(self.wide(), repo_url=self.repos[0])
+        self.assertIn("injected failure", stats.errors[0])
+        self.assertEqual(stats.nodes_created, 0)
+        rows = await self.rows(
+            "MATCH (n) WHERE n.repo_url=$repo RETURN count(n) AS n", repo=self.repos[0]
+        )
+        self.assertEqual(rows[0]["n"], 0)
+
+    async def test_abandoned_write_is_cleared_and_never_read(self):
+        from deepthought.graph_queries import GraphQueryService
+
+        value = self.wide(5)
+        snapshot = value.metadata.custom_metrics["snapshot_id"]
+        # A writer that died mid-publication: its claim's heartbeat is old.
+        await self.rows(
+            "CREATE (:AnalysisSnapshot {repo_url:$repo,snapshot_id:$snapshot,"
+            "status:'writing',content_hash:'stale',writer:'dead',heartbeat:0}) "
+            "CREATE (:GraphNode:Symbol {repo_url:$repo,snapshot_id:$snapshot,"
+            "qualified_name:'leftover.from.dead.writer',name:'leftover'})",
+            repo=self.repos[0],
+            snapshot=snapshot,
+        )
+        service = GraphQueryService(self.driver, self.database)
+        with self.assertRaisesRegex(ValueError, "missing or incomplete"):
+            await service.search_elements(
+                "leftover", self.repos[0], snapshot_id=snapshot
+            )
+        result = await self.write(value)
+        self.assertTrue(result.success, result.errors)
+        rows = await self.rows(
+            "MATCH (n:GraphNode {repo_url:$repo}) RETURN n.qualified_name AS q ORDER BY q",
+            repo=self.repos[0],
+        )
+        self.assertNotIn("leftover.from.dead.writer", [row["q"] for row in rows])
+        self.assertEqual(len(rows), 7)
+
+    async def test_writer_that_lost_its_claim_stops(self):
+        writer = GraphWriter(
+            self.driver,
+            BatchConfig(node_batch_size=2, relationship_batch_size=2),
+            database=self.database,
+        )
+        original = writer._write_nodes
+        driver, database = self.driver, self.database
+
+        async def stolen(session, nodes, scope, token, stats):
+            async with driver.session(database=database) as other:
+                result = await other.run(
+                    "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                    "SET s.writer='someone-else'",
+                    **scope,
+                )
+                await result.consume()
+            await original(session, nodes, scope, token, stats)
+
+        writer._write_nodes = stolen
+        stats = await writer.write(self.wide(4), repo_url=self.repos[0])
+        self.assertIn("taken over by another writer", stats.errors[0])
+        rows = await self.rows(
+            "MATCH (n:GraphNode {repo_url:$repo}) RETURN count(n) AS n",
+            repo=self.repos[0],
+        )
+        self.assertEqual(rows[0]["n"], 0)
 
     async def test_database_rollback_after_node_batches_never_publishes_partial_snapshot(
         self,

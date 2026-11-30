@@ -149,6 +149,21 @@ def prepare_neo4j(
 
         started = time.monotonic()
         expected, fingerprint = _prepare(output, repo, snapshot)
+        # Only the digests are kept for the readback check, not a second
+        # copy of the graph beside the one the writer prepares.
+        expected_nodes = sorted(_digest(row) for row in expected["nodes"])
+        expected_edges = sorted(
+            _digest(
+                {
+                    "source": row["source"],
+                    "target": row["target"],
+                    "type": row["type"],
+                    "properties": {**row["properties"], "_dt_edge_id": row["edge_id"]},
+                }
+            )
+            for row in expected["relationships"]
+        )
+        del expected
         manager = Neo4jConnectionManager(**settings)
         database = manager.database
         async with manager:
@@ -194,19 +209,24 @@ def prepare_neo4j(
                         "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) RETURN labels(n) AS labels, properties(n) AS properties",
                         scope,
                     )
-                    actual_nodes = [
-                        {
-                            "labels": sorted(row["labels"]),
-                            "properties": dict(row["properties"]),
-                        }
-                        async for row in rows
-                    ]
+                    actual_nodes = sorted(
+                        [
+                            _digest(
+                                {
+                                    "labels": sorted(row["labels"]),
+                                    "properties": dict(row["properties"]),
+                                }
+                            )
+                            async for row in rows
+                        ]
+                    )
                     rows = await tx.run(
                         "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->(b) RETURN a.qualified_name AS source,b.qualified_name AS target,type(r) AS type,properties(r) AS properties,b.repo_url AS target_repo,b.snapshot_id AS target_snapshot",
                         scope,
                     )
-                    actual_edges = [dict(row) async for row in rows]
-                    for row in actual_edges:
+                    actual_edges = []
+                    async for record in rows:
+                        row = dict(record)
                         if (
                             row.pop("target_repo") != repo
                             or row.pop("target_snapshot") != snapshot
@@ -214,24 +234,13 @@ def prepare_neo4j(
                             raise ValueError(
                                 "Neo4j relationship escapes the prepared graph"
                             )
+                        actual_edges.append(_digest(row))
+                    actual_edges.sort()
                 finally:
                     await tx.rollback()
-            expected_edges = [
-                {
-                    "source": row["source"],
-                    "target": row["target"],
-                    "type": row["type"],
-                    "properties": {**row["properties"], "_dt_edge_id": row["edge_id"]},
-                }
-                for row in expected["relationships"]
-            ]
-            if sorted(map(_digest, actual_nodes)) != sorted(
-                map(_digest, expected["nodes"])
-            ):
+            if actual_nodes != expected_nodes:
                 raise ValueError("Neo4j node readback differs from extracted facts")
-            if sorted(map(_digest, actual_edges)) != sorted(
-                map(_digest, expected_edges)
-            ):
+            if actual_edges != expected_edges:
                 raise ValueError(
                     "Neo4j relationship readback differs from extracted facts"
                 )

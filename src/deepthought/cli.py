@@ -119,7 +119,12 @@ def main(argv=None) -> int:
         choices=("go", "javascript", "python", "typescript"),
     )
     scip_index.add_argument("--project-name")
-    scip_index.add_argument("--timeout", type=int, default=600)
+    scip_index.add_argument(
+        "--timeout",
+        type=int,
+        help="Seconds each indexer may run (default: $DEEPTHOUGHT_INDEXER_TIMEOUT, "
+        "else 600 plus 0.5 per source file)",
+    )
     subcommands.add_parser(
         "indexers", help="List the pinned SCIP indexers and whether each is installed"
     )
