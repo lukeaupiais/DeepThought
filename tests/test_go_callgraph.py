@@ -150,19 +150,36 @@ class LocateTests(unittest.TestCase):
         )
 
 
-class ReachabilityFailureTests(unittest.TestCase):
-    def test_a_package_rta_cannot_load_is_a_failure(self):
+class FailureTests(unittest.TestCase):
+    def test_a_package_the_tool_cannot_load_is_a_failure(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
-        binary = Path(root) / "callgraph"
-        # Loads with VTA, fails with RTA for another reason than no roots.
+        binary = Path(root) / "gocallgraph"
+        # Prints an edge, then fails: a failed program yields no edges.
         binary.write_text(
             "#!/bin/sh\n"
-            'case "$1" in -algo=rta) echo "rta: out of memory" >&2; exit 1;; esac\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/a.go\\t3\\t4\\tM\\n"\n'
+            'echo "gocallgraph: packages contain errors" >&2; exit 1\n'
         )
         binary.chmod(0o755)
         calls, failures = dynamic_calls(root, {"": ["."]}, binary)
-        self.assertEqual((calls, failures), ([], {".": "rta: out of memory"}))
+        self.assertEqual(
+            (calls, failures), ([], {".": "gocallgraph: packages contain errors"})
+        )
+
+    def test_edges_outside_the_root_are_left_out(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(
+            "#!/bin/sh\n"
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+            f'printf "{root}/a.go\\t1\\t2\\t/elsewhere/c.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        calls, failures = dynamic_calls(root, {"": ["."]}, binary)
+        self.assertEqual(failures, {})
+        self.assertEqual(calls, [DynamicCall("a.go", 1, 1, "b.go", 3, 3, "M")])
 
 
 class BindTests(unittest.TestCase):
