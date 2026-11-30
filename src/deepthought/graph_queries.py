@@ -1688,6 +1688,14 @@ class GraphQueryService:
 
         return await drop_edit(self, session_id, edit_id)
 
+    async def review_plan(self, **options):
+        """A whole-plan review: coverage per layer, gap, blind spots,
+        re-test scope, components and owners, risks
+        (``plan_review.review_plan``)."""
+        from .plan_review import review_plan
+
+        return await review_plan(self, **options)
+
     def plan_status(self, session_id, **options):
         """The whole plan a session holds, with its coverage and gap."""
         from .plan_session import plan_status

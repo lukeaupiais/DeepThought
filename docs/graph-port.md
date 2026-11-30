@@ -835,6 +835,25 @@ the chat model. The port answers from stored edges only:
   `gate_plan` take them. Sessions live in the serving process, at most 32,
   oldest dropped first.
 
+  Every session answer also carries `layers`: per layer (contracts and
+  services, components, declarations) its edits, the forced places its
+  edits leave open and its blind edits, and `now`, the highest layer with
+  open places. The gap, `first_unplanned_break` and `next` put places
+  forced from a higher layer first. The MCP instructions and the
+  `plan-a-change` prompt give the workflow: contracts first, then
+  components, then declarations, closing each layer before the next.
+
+- `review_plan` (`src/deepthought/plan_review.py`, MCP reviewPlan) reviews a
+  session or a plan file: `check_plan`'s verdict, coverage per layer, the
+  scope gap, blind spots with the unlinked names, each edit's re-test
+  scope, the plan by component (nearest package of each edited or gap
+  file) with owners from the workspace's CODEOWNERS (last matching rule
+  wins), and risks, each with its rule: `no_expand_step` (a breaking edit
+  whose users reach it across a contract or store, in a plan that adds
+  nothing), `weak_evidence` (gap places on name or pattern matches),
+  `blind_spot` and `component_without_edits`. `format="markdown"` renders
+  it as a design-doc section.
+
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with
 the declaration or file it reaches in the change set, its depth, the edges of

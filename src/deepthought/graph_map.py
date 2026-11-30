@@ -447,6 +447,12 @@ def guidance(*, query_tool=False):
         "the change, with chains and what the walk could not see. getImpact, "
         "getContractImpact and getFileImpact list direct dependents and what "
         "each must do. describeSnapshot has the full coverage record."
+        "\n\nTo plan a change, open a plan (openPlan) and add one edit at a "
+        "time (addPlanEdit); each answer says what the edit forces, what is "
+        "still uncovered and what to do next. Go down the layers: first the "
+        "contracts and services that change (routes, RPCs, topics, tables), "
+        "then the files and components, then the declarations, closing each "
+        "layer's open items before the next. Finish with reviewPlan."
     )
     if query_tool:
         text += " queryGraph runs read-only Cypher; its description holds the schema."

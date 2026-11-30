@@ -301,6 +301,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             "addPlanEdit",
                             "dropPlanEdit",
                             "getPlan",
+                            "reviewPlan",
                             "getFileImpact",
                             "getOwner",
                             "getSubtypes",
@@ -337,7 +338,11 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                     "max_elements", tool.inputSchema["properties"]
                                 )
                                 continue
-                            if tool.name in {"checkPlanImplementation", "getPlan"}:
+                            if tool.name in {
+                                "checkPlanImplementation",
+                                "getPlan",
+                                "reviewPlan",
+                            }:
                                 bounds = tool.inputSchema["properties"]["max_elements"]
                                 self.assertEqual(bounds["maximum"], 500)
                                 continue

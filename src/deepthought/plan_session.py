@@ -70,6 +70,9 @@ def _session(service, session_id):
     return store[session_id]
 
 
+LAYERS = ("services_and_contracts", "components", "edits")
+
+
 def _layer(root):
     if root.get("contract"):
         return "services_and_contracts"
@@ -180,6 +183,37 @@ def _unseen(state):
     return bool(unseen["ambiguous_calls_naming_it"] or unseen["unlinked_calls_by_name"])
 
 
+def _layers(session, places):
+    """Per layer: its edits, the forced places its edits leave open and its
+    blind edits; ``now`` is the highest layer with open places."""
+    by_edit = {i: _layer(s["root"]) for i, s in session["edits"].items()}
+    out = {}
+    for layer in LAYERS:
+        edits = [i for i, kind in by_edit.items() if kind == layer]
+        open_places = sum(
+            1
+            for s in places.values()
+            if not s["covered_by"] and any(by_edit.get(e) == layer for e in s["edits"])
+        )
+        blind = [i for i in edits if _unseen(session["edits"][i])]
+        out[layer] = {"edits": len(edits), "open_places": open_places}
+        if blind:
+            out[layer]["blind_edits"] = blind
+    now = next((layer for layer in LAYERS if out[layer]["open_places"]), "done")
+    return {"now": now, **out}
+
+
+def _gap_key(session):
+    """Gap order: places forced from a higher layer first, then by evidence,
+    file and line."""
+    rank = {i: LAYERS.index(_layer(s["root"])) for i, s in session["edits"].items()}
+
+    def key(site):
+        return (min((rank.get(e, 9) for e in site["edits"]), default=9), _order(site))
+
+    return key
+
+
 def _coverage(places, session):
     covered = sum(1 for s in places.values() if s["covered_by"])
     blind = sorted(i for i, s in session["edits"].items() if _unseen(s))
@@ -217,9 +251,9 @@ def _merged(session):
     }
 
 
-def _next(gap, new_gaps, state, dropped=False):
+def _next(gap, new_gaps, state, dropped=False, key=_order):
     if new_gaps:
-        first = sorted(new_gaps, key=_order)[0]
+        first = sorted(new_gaps, key=key)[0]
         where = first["file"] or "?"
         if first["lines"]:
             where += f":{min(first['lines'])}"
@@ -241,7 +275,7 @@ def _next(gap, new_gaps, state, dropped=False):
             "before relying on the coverage."
         )
     if gap:
-        first = sorted(gap, key=_order)[0]
+        first = sorted(gap, key=key)[0]
         return (
             f"Close the remaining gap: {len(gap)} forced place(s) are not "
             f"covered, first {first['name']} ({first['file']})."
@@ -261,9 +295,10 @@ def _answer(session, before, places, extra):
         "session_id": session["id"],
         **extra,
         "coverage": _coverage(places, session),
+        "layers": _layers(session, places),
         "gap": {"places": len(gap_now)},
         "first_unplanned_break": (
-            _site_out(sorted(gap_now, key=_order)[0]) if gap_now else None
+            _site_out(sorted(gap_now, key=_gap_key(session))[0]) if gap_now else None
         ),
         **{
             key: value
@@ -394,6 +429,7 @@ async def add_edit(service, session_id, edit):
         [s for s in places.values() if not s["covered_by"]],
         new_gaps,
         _merged(session),
+        key=_gap_key(session),
     )
     return json.loads(json.dumps(answer))
 
@@ -409,7 +445,9 @@ async def drop_edit(service, session_id, edit_id):
     answer = _answer(session, before, places, {"dropped": edit_id})
     answer["no_longer_forced"] = sum(1 for n in before if n not in places)
     gap = [s for s in places.values() if not s["covered_by"]]
-    answer["next"] = _next(gap, [], _merged(session), dropped=True)
+    answer["next"] = _next(
+        gap, [], _merged(session), dropped=True, key=_gap_key(session)
+    )
     return json.loads(json.dumps(answer))
 
 
@@ -417,7 +455,9 @@ def plan_status(service, session_id, *, max_items=50):
     """The whole plan as the session holds it: edits, coverage and gap."""
     session = _session(service, session_id)
     places = _state(session)
-    gap = sorted((s for s in places.values() if not s["covered_by"]), key=_order)
+    gap = sorted(
+        (s for s in places.values() if not s["covered_by"]), key=_gap_key(session)
+    )
     out = {
         "session_id": session["id"],
         "snapshot_id": session["snapshot_id"],
@@ -433,15 +473,17 @@ def plan_status(service, session_id, *, max_items=50):
             for ident, state in session["edits"].items()
         ],
         "coverage": _coverage(places, session),
+        "layers": _layers(session, places),
         "gap": {
             "places": len(gap),
             "items": [_site_out(s) for s in gap[:max_items]],
             "truncated": len(gap) > max_items,
         },
+        "repo_url": session["repo_url"],
         "plan": {
             "title": session["title"],
             "edits": [state["edit"] for state in session["edits"].values()],
         },
-        "next": _next(gap, [], _merged(session)),
+        "next": _next(gap, [], _merged(session), key=_gap_key(session)),
     }
     return json.loads(json.dumps(out))

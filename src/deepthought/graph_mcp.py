@@ -26,6 +26,24 @@ FALLBACK_INSTRUCTIONS = (
     "getBlastRadius first."
 )
 
+# The layer-by-layer planning workflow, as an MCP prompt.
+PLAN_A_CHANGE = (
+    "Plan this change without editing any code: {change}\n\n"
+    "1. Open a plan with openPlan on the latest complete snapshot.\n"
+    "2. Contracts and services first: find the routes, RPCs, topics and "
+    "tables the change touches (searchContracts) and add an edit for each "
+    "with addPlanEdit. Read each answer: close every new gap at this layer "
+    "before going on.\n"
+    "3. Components and files next: add edits for the files and packages "
+    "that serve or call those contracts, again closing new gaps.\n"
+    "4. Declarations last: add an edit for every remaining forced place. "
+    "Follow each answer's next step. When coverage says the graph is not "
+    "complete here, search the code for the names it lists and add edits "
+    "for real users, or accept them as blind spots.\n"
+    "5. Finish with reviewPlan and report its verdict, open gaps, blind "
+    "spots and risks with the plan."
+)
+
 
 async def startup_instructions(timeout=30):
     """The map of what the database's graph holds (``graph_map``), which the
@@ -475,6 +493,47 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
+    async def reviewPlan(
+        ctx: Context,
+        session_id: str | None = None,
+        edits: list[dict] | None = None,
+        repository_id: str | None = None,
+        snapshot_id: str | None = None,
+        title: str | None = None,
+        format: Literal["json", "markdown"] = "json",
+        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
+    ) -> dict:
+        """Review a whole plan before it is carried out.
+
+        Pass an open plan's ``session_id``, or ``edits`` with
+        ``repository_id`` and ``snapshot_id``. The report: the verdict and
+        summary of checkPlan, coverage per layer (contracts and services,
+        components, declarations), the scope gap, blind spots, each edit's
+        re-test scope, the plan by component with owners from CODEOWNERS
+        (when a workspace is configured), and risks, each with the rule
+        that found it (a breaking change across a contract with no expand
+        step, gap places on weak evidence, blind spots, components with
+        forced places but no edit). ``format`` "markdown" returns the same
+        report as a design-doc section.
+        """
+        try:
+            return await ctx.request_context.lifespan_context.review_plan(
+                session_id=session_id,
+                plan=None if edits is None else {"title": title, "edits": edits},
+                repo_url=repository_id,
+                snapshot_id=snapshot_id,
+                format=format,
+                max_items=max_elements,
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.prompt(name="plan-a-change")
+    def plan_a_change(change: str) -> str:
+        """Plan a change layer by layer, with an answer to every edit."""
+        return PLAN_A_CHANGE.format(change=change)
 
     @server.tool()
     async def checkPlanImplementation(
