@@ -13,6 +13,14 @@ from pathlib import Path
 import sys
 
 
+# What ``index`` runs when no --tool is given: declarations, calls and types
+# (tree-sitter, bound to the SCIP indexes every run writes), then the
+# components that manifests and deploy files declare (Compose, Helm,
+# kustomize, with their environment settings and links), the contracts
+# between services, and the tables and columns code reads and writes.
+DEFAULT_TOOLS = ("tree-sitter", "components", "service-contracts", "data-contracts")
+
+
 def connection_settings():
     uri = os.environ.get("DEEPTHOUGHT_NEO4J_URI")
     password = os.environ.get("DEEPTHOUGHT_NEO4J_PASSWORD")
@@ -59,7 +67,10 @@ def parser():
     )
     index.add_argument("workspace", type=Path)
     index.add_argument(
-        "--tool", action="append", help="Repeat to run registered tools in order"
+        "--tool",
+        action="append",
+        help="Repeat to run registered tools in order; default: "
+        + ", ".join(DEFAULT_TOOLS),
     )
     index.add_argument(
         "--snapshot", help="Explicit graph revision, required for multiple tools"
@@ -429,10 +440,10 @@ async def _execute(args, scip_report, scip_indexes):
             from .storage.graph.schema import setup_schema
 
             await setup_schema(driver, database=config["database"])
-            names = args.tool or ["tree-sitter"]
+            names = args.tool or list(DEFAULT_TOOLS)
             if len(names) != len(set(names)):
                 raise ValueError("Each AnalysisTool may occur once")
-            if len(names) > 1 and not args.snapshot:
+            if len(names) > 1 and not args.snapshot and names[0] != "tree-sitter":
                 raise ValueError("Multiple tools require --snapshot graph revision")
             from .revisions import CommitLink, commit_link, head_commit
 
@@ -505,13 +516,18 @@ async def _execute(args, scip_report, scip_indexes):
             coordinator = WriteCoordinator(
                 driver, args.workspace, database=config["database"]
             )
+            snapshot = args.snapshot
+            if snapshot is None and len(outputs) > 1:
+                # The source analysis names the revision every tool's facts
+                # belong to.
+                snapshot = outputs[0].metadata.custom_metrics["snapshot_id"]
             if len(outputs) == 1 and not args.snapshot:
                 result = await coordinator.write_tool_output(
                     names[0], outputs[0], args.repository_id
                 )
             else:
                 result = await coordinator.write_outputs(
-                    outputs, args.repository_id, snapshot_id=args.snapshot
+                    outputs, args.repository_id, snapshot_id=snapshot
                 )
             if not result.success:
                 raise ValueError(

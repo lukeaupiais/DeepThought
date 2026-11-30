@@ -265,7 +265,7 @@ def _link_lines(facts):
     lines = []
     calls, other = [], []
     for c in facts["coverage"]:
-        if c.get("status") == "no_sites":
+        if c.get("status") == "no_sites" or c.get("protocol"):
             continue
         resolver = ", ".join(c.get("resolver") or []) or "no resolver"
         files = f"{_n(c.get('files_linked', 0))}/{_n(c.get('files', 0))} files"
@@ -288,6 +288,7 @@ def _link_lines(facts):
         lines.append(
             "Not compiler-linked, so read as candidates: " + "; ".join(other) + "."
         )
+    lines.extend(_contract_site_lines(facts["coverage"]))
     unresolved = facts["unresolved_calls"]
     if unresolved:
         external = sum(v for k, v in unresolved.items() if k in EXTERNAL_REASONS)
@@ -299,6 +300,44 @@ def _link_lines(facts):
         if inside:
             text += "; " + _counts(dict(sorted(inside.items(), key=lambda i: -i[1])))
         lines.append(text + ".")
+    return lines
+
+
+def _contract_site_lines(coverage):
+    """Where contract sites were read (by the engine's parser rules), and
+    which protocols no reader covers in a language present."""
+    read, unread, missing = Counter(), Counter(), {}
+    for c in coverage:
+        protocol = c.get("protocol")
+        if not protocol:
+            continue
+        key = f"{c.get('family')} {protocol}"
+        if c.get("reason") == "not_supported":
+            missing.setdefault(protocol, set()).add(c.get("language"))
+            continue
+        read[key] += c.get("sites", 0)
+        unread[key] += c.get("unread", 0)
+    lines = []
+    found = {k: v for k, v in read.items() if v}
+    if found:
+        text = "Contract sites, read by parser rules: " + _counts(
+            dict(sorted(found.items(), key=lambda i: (-i[1], i[0])))
+        )
+        skipped = {k: v for k, v in unread.items() if v}
+        if skipped:
+            text += "; seen but not read (a non-literal path or name): " + _counts(
+                dict(sorted(skipped.items(), key=lambda i: (-i[1], i[0])))
+            )
+        lines.append(text + ".")
+    if missing:
+        lines.append(
+            "No contract reader: "
+            + "; ".join(
+                f"{protocol} in {', '.join(sorted(languages))}"
+                for protocol, languages in sorted(missing.items())
+            )
+            + "."
+        )
     return lines
 
 

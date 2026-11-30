@@ -1038,9 +1038,12 @@ class GoTests(unittest.TestCase):
             },
         )
 
-    def test_go_is_opt_in_and_tool_projects_nesting(self):
-        default = analyze({"server.go": SOURCE, "a.py": "x = 1\n"}, languages=None)
-        self.assertEqual([c.file for c in default.coverage], ["a.py"])
+    def test_go_is_a_default_language_and_tool_projects_nesting(self):
+        files = {"server.go": SOURCE, "a.py": "x = 1\n"}
+        default = analyze(files, languages=None)
+        self.assertEqual([c.file for c in default.coverage], ["a.py", "server.go"])
+        narrowed = analyze(files, languages=("python",))
+        self.assertEqual([c.file for c in narrowed.coverage], ["a.py"])
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "server.go").write_text(SOURCE)
             output = asyncio.run(
@@ -1060,7 +1063,8 @@ class GoTests(unittest.TestCase):
         )
         files = [n.properties for n in output.nodes if "File" in n.labels]
         self.assertEqual([f.get("package") for f in files], ["server"])
-        self.assertEqual(default.packages, ())
+        self.assertEqual([p.name for p in default.packages], ["server"])
+        self.assertEqual(narrowed.packages, ())
 
 
 if __name__ == "__main__":

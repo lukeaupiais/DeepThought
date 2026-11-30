@@ -186,11 +186,16 @@ class JavaScriptDeclarationTests(unittest.TestCase):
             },
         )
 
-    def test_javascript_is_analyzed_only_when_selected(self):
+    def test_javascript_is_a_default_language(self):
         files = {"main.py": "def f():\n    pass\n", "app.js": "function g() {}\n"}
         default = analyze(files, languages=None)
-        self.assertEqual({c.language for c in default.coverage}, {"python"})
-        self.assertNotIn("tree-sitter-javascript", dict(default.analyzer_versions))
+        self.assertEqual(
+            {c.language for c in default.coverage}, {"javascript", "python"}
+        )
+        self.assertIn("tree-sitter-javascript", dict(default.analyzer_versions))
+        narrowed = analyze(files, languages=("python",))
+        self.assertEqual({c.language for c in narrowed.coverage}, {"python"})
+        self.assertNotIn("tree-sitter-javascript", dict(narrowed.analyzer_versions))
 
     def test_syntax_errors_are_partial(self):
         result = analyze({"bad.js": "function broken( {\n"})
