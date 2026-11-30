@@ -40,6 +40,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from .component_dependencies import _go_directives
 
@@ -553,104 +555,219 @@ def collect(root, files, module_directories, *, timeout=1800):
     go = toolchain()
     if go is None and (owned or packages):
         raise GoMissing("the Go toolchain is required to type Go code")
-    built = {}
-    for directory in sorted(packages):
-        with tempfile.TemporaryDirectory(prefix="deepthought-gopath-") as scratch:
-            copy = Path(scratch) / "package"
-            target = copy / directory if directory else copy
-            target.mkdir(parents=True)
-            try:
-                for source in (root / directory).iterdir():
-                    if source.suffix == ".go" and source.is_file():
-                        shutil.copyfile(source, target / source.name)
-            except OSError:
-                facts.uncovered.update(
-                    dict.fromkeys(packages[directory], "no_go_module")
-                )
-                continue
-            version = ".".join(_info(go)["GOVERSION"].removeprefix("go").split(".")[:2])
-            text = f"module gopath.local/package\n\ngo {version}\n"
-            (target / "go.mod").write_text(text, encoding="utf-8")
-            with tempfile.TemporaryDirectory(
-                prefix="deepthought-gomod-"
-            ) as files_scratch:
-                _check_module(
-                    copy,
-                    directory,
-                    packages[directory],
-                    files_scratch,
-                    go,
-                    {directory: text},
-                    built,
-                    facts,
-                    timeout,
-                    gopath=True,
-                )
-    for directory in sorted(owned):
-        with tempfile.TemporaryDirectory(prefix="deepthought-gomod-") as scratch:
-            _check_module(
-                root,
-                directory,
-                owned[directory],
-                scratch,
-                go,
-                texts,
-                built,
-                facts,
-                timeout,
-            )
+    # Each module (and GOPATH-era package) is downloaded and type-checked on
+    # its own, so they run side by side, as many as memory holds; their facts
+    # are then read in a fixed order, so the result does not depend on which
+    # finished first. A module checked earlier in this process with the same
+    # sources is not checked again (several tools ask for the same facts).
+    jobs = [(directory, True) for directory in sorted(packages)]
+    jobs += [(directory, False) for directory in sorted(owned)]
+    built, lock = {}, threading.Lock()
+    gate = _MemoryGate(FACTS_MEMORY_BYTES)
+
+    def job(item):
+        directory, gopath = item
+        key = _run_key(root, directory, gopath)
+        with _RUNS_LOCK:
+            known = _RUNS.get(key) if key is not None else None
+        if known is not None:
+            return known
+        with gate:
+            if gopath:
+                found = _check_gopath(root, directory, go, built, lock, timeout)
+            else:
+                found = _check_module(root, directory, go, texts, built, lock, timeout)
+        if key is not None and found.status == "checked":
+            with _RUNS_LOCK:
+                _RUNS[key] = found
+                while len(_RUNS) > _RUNS_KEPT:
+                    _RUNS.pop(next(iter(_RUNS)))
+        return found
+
+    with ThreadPoolExecutor(max_workers=facts_workers(len(jobs))) as pool:
+        runs = list(pool.map(job, jobs))
+    for (directory, gopath), found in zip(jobs, runs):
+        members = packages[directory] if gopath else owned[directory]
+        if gopath and found.resolved is not None:
+            facts.gopath[directory] = found.resolved
+        if found.download is not None:
+            facts.downloads[directory] = found.download
+        if found.toolchain is not None:
+            facts.toolchains[directory] = found.toolchain
+        if found.status == "no_go_module":
+            facts.uncovered.update(dict.fromkeys(members, "no_go_module"))
+            continue
+        facts.modules[directory] = found.status
+        if found.status != "checked":
+            facts.uncovered.update(dict.fromkeys(members, found.status))
+            continue
+        _read(found.output, directory, set(members), facts)
     for file in files:
         if file not in facts.checked and file not in facts.uncovered:
             facts.uncovered[file] = "not_checked"  # build constraints, parse errors
     return facts
 
 
-def _check_module(
-    root, directory, members, scratch, go, texts, built, facts, timeout, gopath=False
-):
-    """Download one module's dependencies and run gofacts on it. For a
-    GOPATH-era package (``gopath``), what the download resolved is recorded
-    in ``facts.gopath``."""
+@dataclass(frozen=True)
+class _Run:
+    """What checking one module produced, before its facts are read."""
+
+    status: str
+    output: str = ""
+    download: str | None = None
+    toolchain: str | None = None
+    resolved: "GopathPackage | None" = None
+
+
+# How much memory one gofacts run may take: type-checking a large module from
+# source holds its packages' syntax and types (about 1.5 GB for Gitpod's
+# largest).
+FACTS_MEMORY_BYTES = 2 * 1024**3
+FACTS_WORKERS_VARIABLE = "DEEPTHOUGHT_GO_FACTS_WORKERS"
+# Runs kept for later calls in this process, by module and source state.
+_RUNS = {}
+_RUNS_KEPT = 512
+_RUNS_LOCK = threading.Lock()
+
+
+def facts_workers(jobs, environ=None, cpus=None):
+    """How many modules are checked at once: ``$DEEPTHOUGHT_GO_FACTS_WORKERS``
+    when set, else one per CPU (the memory gate admits each run only while
+    memory holds it), at least one and no more than there are jobs."""
+    environ = os.environ if environ is None else environ
+    configured = environ.get(FACTS_WORKERS_VARIABLE)
+    if configured:
+        try:
+            workers = int(configured)
+        except ValueError:
+            workers = 0
+        if workers < 1:
+            raise ValueError(
+                f"{FACTS_WORKERS_VARIABLE} must be a positive whole number, not "
+                f"{configured!r}"
+            )
+        return workers
+    cpus = (os.cpu_count() or 1) if cpus is None else cpus
+    return max(1, min(cpus, jobs))
+
+
+class _MemoryGate:
+    """Admits a run while available memory holds one more besides the share
+    each running one may still grow into; one may always run."""
+
+    def __init__(self, share):
+        self.share = share
+        self.condition = threading.Condition()
+        self.running = 0
+
+    def __enter__(self):
+        from .go_callgraph import available_memory
+
+        with self.condition:
+            while self.running:
+                free = available_memory()
+                if free is None or free >= (self.running + 1) * self.share:
+                    break
+                self.condition.wait(timeout=1)
+            self.running += 1
+
+    def __exit__(self, *exc):
+        with self.condition:
+            self.running -= 1
+            self.condition.notify_all()
+
+
+def _run_key(root, directory, gopath):
+    """The module's identity and the state of every file the check reads
+    (Go sources, go.mod, go.sum, go.work), or None when it cannot be read."""
+    base = Path(root) / directory
+    digest = sha256()
     try:
-        modfile = module_files(root / directory, scratch)
-    except OSError:
-        modfile = None
-        facts.downloads[directory] = "download_failed: no go.mod"
-    else:
-        facts.downloads[directory] = download(go, root / directory, modfile)
         if gopath:
-            facts.gopath[directory] = _resolved(modfile)
-    try:
-        command = module_toolchain(go, _info(go), texts[directory])
-        if command not in built:
-            built[command] = build(command)
-        binary, goroot = built[command]
-        facts.toolchains[directory] = _info(command)["GOVERSION"]
-    except (OSError, subprocess.SubprocessError):
-        facts.modules[directory] = "gofacts_build_failed"
-        facts.uncovered.update(dict.fromkeys(members, "gofacts_build_failed"))
-        return
-    try:
-        run = subprocess.run(
-            [str(binary), str(root / directory)],
-            cwd=root / directory,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=True,
-            env=_environment(command, goroot, modfile),
+            entries = sorted(
+                (p.name, p.read_bytes())
+                for p in base.iterdir()
+                if p.suffix == ".go" and p.is_file()
+            )
+            for name, content in entries:
+                digest.update(name.encode() + b"\0" + sha256(content).digest())
+        else:
+            for directory_path, names, filenames in os.walk(base):
+                names[:] = sorted(n for n in names if n not in {".git", "node_modules"})
+                for name in sorted(filenames):
+                    if name.endswith(".go") or name in {"go.mod", "go.sum", "go.work"}:
+                        path = Path(directory_path) / name
+                        stat = path.stat()
+                        digest.update(
+                            f"{path.relative_to(base)}\0{stat.st_size}\0"
+                            f"{stat.st_mtime_ns}\0".encode()
+                        )
+    except OSError:
+        return None
+    return (str(Path(root).resolve()), directory, gopath, digest.hexdigest())
+
+
+def _check_gopath(root, directory, go, built, lock, timeout):
+    """Check a GOPATH-era package as a module of its own whose imports
+    resolve to their latest versions (what `go get` gave such a package)."""
+    with tempfile.TemporaryDirectory(prefix="deepthought-gopath-") as scratch:
+        copy = Path(scratch) / "package"
+        target = copy / directory if directory else copy
+        target.mkdir(parents=True)
+        try:
+            for source in (Path(root) / directory).iterdir():
+                if source.suffix == ".go" and source.is_file():
+                    shutil.copyfile(source, target / source.name)
+        except OSError:
+            return _Run("no_go_module")
+        version = ".".join(_info(go)["GOVERSION"].removeprefix("go").split(".")[:2])
+        text = f"module gopath.local/package\n\ngo {version}\n"
+        (target / "go.mod").write_text(text, encoding="utf-8")
+        return _check_module(
+            copy, directory, go, {directory: text}, built, lock, timeout, gopath=True
         )
-    except subprocess.TimeoutExpired:
-        status = "gofacts_timeout"
-    except (OSError, subprocess.SubprocessError):
-        status = "gofacts_failed"
-    else:
-        status = "checked"
-    facts.modules[directory] = status
-    if status != "checked":
-        facts.uncovered.update(dict.fromkeys(members, status))
-        return
-    _read(run.stdout, directory, set(members), facts)
+
+
+def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False):
+    """Download one module's dependencies and run gofacts on it. For a
+    GOPATH-era package (``gopath``), what the download resolved is kept."""
+    with tempfile.TemporaryDirectory(prefix="deepthought-gomod-") as scratch:
+        resolved = None
+        try:
+            modfile = module_files(Path(root) / directory, scratch)
+        except OSError:
+            modfile = None
+            downloaded = "download_failed: no go.mod"
+        else:
+            downloaded = download(go, Path(root) / directory, modfile)
+            if gopath:
+                resolved = _resolved(modfile)
+        try:
+            command = module_toolchain(go, _info(go), texts[directory])
+            with lock:
+                if command not in built:
+                    built[command] = build(command)
+            binary, goroot = built[command]
+            toolchain = _info(command)["GOVERSION"]
+        except (OSError, subprocess.SubprocessError):
+            return _Run("gofacts_build_failed", download=downloaded, resolved=resolved)
+        try:
+            run = subprocess.run(
+                [str(binary), str(Path(root) / directory)],
+                cwd=Path(root) / directory,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=True,
+                env=_environment(command, goroot, modfile),
+            )
+        except subprocess.TimeoutExpired:
+            status, output = "gofacts_timeout", ""
+        except (OSError, subprocess.SubprocessError):
+            status, output = "gofacts_failed", ""
+        else:
+            status, output = "checked", run.stdout
+        return _Run(status, output, downloaded, toolchain, resolved)
 
 
 def _resolved(modfile):
