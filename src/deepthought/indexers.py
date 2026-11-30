@@ -11,6 +11,7 @@ binds it to the bytes it was built from, as ``scip_indexing`` does for the
 TypeScript-only v1 profile.
 """
 
+import dataclasses
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
@@ -23,6 +24,7 @@ import subprocess
 import tempfile
 import time
 
+from . import scratch as scratch_directories
 from .models import is_relative_file
 
 PROFILE_VERSION = 2
@@ -705,7 +707,7 @@ def run_indexer(
         return run
     receipt_path = Path(str(output) + ".sources.json")
     before = capture_inputs(root, spec, excluded=(output, receipt_path))
-    with tempfile.TemporaryDirectory(prefix="deepthought-scip-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-scip-") as scratch:
         temporary = Path(scratch) / "index.scip"
         # A fixed default keeps symbols, and so receipts, independent of the
         # directory the workspace is checked out to.
@@ -1364,7 +1366,7 @@ def index_workspace(
     present = {language for language in sources.values()}
     if timeout is None:
         timeout = indexer_timeout(len(sources), environ)
-    with tempfile.TemporaryDirectory(prefix="deepthought-packages-") as packages:
+    with scratch_directories.temporary_directory("deepthought-packages-") as packages:
         return _index_workspace(
             root, directory, sources, present, project_name, timeout, environ, packages
         )
@@ -1752,8 +1754,47 @@ def ingest_indexed(report, repository_id, workspace=None):
                 "read: "
                 + "; ".join(f"{d.code}: {d.message}" for d in ingested.diagnostics)
             )
+        missing = missing_dependencies(run)
+        if missing is not None:
+            ingested = with_diagnostic(ingested, missing)
         sources.append((ingested, run["receipt_sha256"]))
     return sources
+
+
+# The code of the diagnostic an ingested index carries when its indexer ran
+# without some of the project's dependencies: a reference into one of them
+# has no symbol, so the call binds nowhere (``scip_calls``).
+DEPENDENCIES_UNAVAILABLE = "dependencies_unavailable"
+
+
+def with_diagnostic(ingested, diagnostic):
+    """``ingested`` with ``diagnostic`` added: an index read in full but made
+    without everything it needed is partial."""
+    return dataclasses.replace(
+        ingested,
+        status="partial" if ingested.status == "succeeded" else ingested.status,
+        diagnostics=(*ingested.diagnostics, diagnostic),
+    )
+
+
+def missing_dependencies(run):
+    """A Diagnostic naming what the run's indexer could not load, or None."""
+    from .models import Diagnostic
+
+    dependencies = run.get("dependencies") or {}
+    if dependencies.get("status") not in {"partial", "failed"}:
+        return None
+    where = f" ({run['module']})" if run.get("module") not in (None, ".") else ""
+    failed = dependencies.get("failed") or []
+    detail = (dependencies.get("detail") or "").strip().splitlines()
+    return Diagnostic(
+        DEPENDENCIES_UNAVAILABLE,
+        f"{run['indexer']}{where}: dependencies {dependencies['status']}"
+        + (": " + ", ".join(failed[:5]) if failed else "")
+        + (f" ({len(failed) - 5} more)" if len(failed) > 5 else "")
+        + (": " + detail[-1][:300] if detail and not failed else "")
+        + "; calls into them bind nowhere",
+    )
 
 
 def _timeout_hint(report):

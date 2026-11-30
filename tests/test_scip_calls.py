@@ -186,6 +186,87 @@ class ScipCallTests(unittest.TestCase):
             )
         return sorted(rows, key=str)
 
+    def test_go_builtins_and_missing_dependencies_are_named(self):
+        (self.root / "go.mod").write_text("module example.com/m\n")
+        (self.root / "a.go").write_text(
+            "package m\n\n"
+            'import "example.com/dep"\n\n'
+            "func F(err error, b []byte) {\n"
+            "\t_ = len(b)\n"
+            "\t_ = string(b)\n"
+            "\t_ = err.Error()\n"
+            "\tdep.Run()\n"
+            "\tF(err, b)\n"
+            "\tb.Other()\n"
+            "}\n"
+        )
+        result = analyze_repository(self.root, repository_id="r", languages=("go",))
+        p = "scip-go gomod example.com/m 0 `example.com/m`/"
+        occurrences = [
+            (4, "F", p + "F().", True, 0),
+            (9, "F", p + "F().", False, 0),
+            # The import resolved, but nothing at Run: the package's types
+            # were not loaded.
+            (8, "dep", "scip-go gomod example.com/dep v1 `example.com/dep`/", False, 0),
+        ]
+        ingested = self.index("go", "scip-go", [("a.go", occurrences)], 1)
+
+        def reasons(index):
+            binding = scip_calls.bind_calls(result, [index], self.root)
+            sites = {s.id: s.callee for s in result.call_sites}
+            return sorted(
+                (sites[r.call_id], r.status if r.status == "linked" else r.reason)
+                for r in binding.resolutions
+            )
+
+        builtin = scip_calls.GO_BUILTIN
+        self.assertEqual(
+            reasons(ingested),
+            [
+                ("F", "linked"),
+                ("b.Other", "scip_no_occurrence"),
+                ("dep.Run", scip_calls.PACKAGE_NOT_LOADED),
+                ("err.Error", builtin),
+                ("len", builtin),
+                ("string", builtin),
+            ],
+        )
+        # An index made without the module's dependencies cannot type a
+        # call into them: the reason says so, and builtins stay builtins.
+        missing = deepthought.indexers.missing_dependencies(
+            {
+                "indexer": "scip-go",
+                "module": "svc",
+                "dependencies": {
+                    "status": "failed",
+                    "failed": [],
+                    "detail": "go: example.com/dep@v1.0.0: not found\n",
+                },
+            }
+        )
+        self.assertEqual(missing.code, "dependencies_unavailable")
+        self.assertIn("scip-go (svc): dependencies failed", missing.message)
+        self.assertIn("example.com/dep@v1.0.0: not found", missing.message)
+        index, receipt = ingested
+        without = deepthought.indexers.with_diagnostic(index, missing)
+        self.assertEqual(without.status, "partial")
+        self.assertEqual(
+            reasons((without, receipt)),
+            [
+                ("F", "linked"),
+                ("b.Other", scip_calls.DEPENDENCIES_UNAVAILABLE),
+                ("dep.Run", scip_calls.DEPENDENCIES_UNAVAILABLE),
+                ("err.Error", scip_calls.DEPENDENCIES_UNAVAILABLE),
+                ("len", builtin),
+                ("string", builtin),
+            ],
+        )
+        self.assertIsNone(
+            deepthought.indexers.missing_dependencies(
+                {"indexer": "scip-go", "dependencies": {"status": "downloaded"}}
+            )
+        )
+
     def test_typescript_rules_encodings_and_uncovered_files(self):
         ingested = self.typescript()
         result = analyze_repository(

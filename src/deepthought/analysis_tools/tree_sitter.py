@@ -1017,11 +1017,12 @@ class TreeSitterTool(AnalysisTool):
 
     def _index(self, repo_url, languages, file_patterns, skip_patterns):
         import shutil
-        import tempfile
 
         from ..indexers import index_for_analysis
+        from ..scratch import make_directory, remove_abandoned
 
-        directory = tempfile.mkdtemp(prefix="deepthought-scip-")
+        remove_abandoned()
+        directory = make_directory("deepthought-scip-")
         try:
             # Ingested indexes live in memory; the files are not needed after.
             self.last_scip_report, indexes = index_for_analysis(
@@ -1963,7 +1964,14 @@ class TreeSitterTool(AnalysisTool):
         for resolution in resolutions:
             status_counts[resolution.status] += 1
         artifact = result.to_dict()
-        diagnostics = artifact["diagnostics"]
+        # What an indexer ran without, so the reason of its unlinked calls
+        # is on the record (``indexers.DEPENDENCIES_UNAVAILABLE``).
+        diagnostics = artifact["diagnostics"] + [
+            {"code": d.code, "message": d.message, "file": d.file, "line": d.line}
+            for index, _ in scip_indexes
+            for d in index.diagnostics
+            if d.code == "dependencies_unavailable"
+        ]
         metadata = ToolExecutionMetadata(
             tool_name=self.metadata.name,
             tool_version=self.metadata.version,
