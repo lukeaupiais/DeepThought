@@ -6292,7 +6292,16 @@ result types, the string value of its first arguments) and the `TableName`
 methods returning a constant. It is built once per toolchain into
 `~/.cache/deepthought` (or `DEEPTHOUGHT_CACHE`) with the `go` on `PATH` (or
 `DEEPTHOUGHT_GO`). The Go toolchain is required: without it the analysis
-raises `GoMissing` rather than reading Go another way. Before the check,
+raises `GoMissing` rather than reading Go another way. Modules are
+downloaded and checked side by side, one per CPU
+(`DEEPTHOUGHT_GO_FACTS_WORKERS` overrides this). A run starts only while free
+memory holds 2 GB more for each running one, and one may always run. Their
+facts are read in module order, so the result does not depend on which run
+finished first. A module already checked in the same process with the same
+Go sources, `go.mod`, `go.sum` and `go.work` (same sizes and modification
+times) is not checked again. The service-contracts and data-contracts tools
+ask for the same modules in one `index` run, so each module is checked once
+per run. Before the check,
 the engine downloads what each module's packages and tests import (`go
 list -e -deps -test ./...`, so only the modules providing imported
 packages are fetched, not the whole module graph; with `GOTOOLCHAIN=auto`,
