@@ -341,6 +341,14 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         if command is None:
             install["detail"] = "corepack is not installed"
             return install
+    elif manager == "yarn":
+        from .tool_provisioning import ToolInstallFailed, locate_yarn
+
+        try:
+            command = [str(locate_yarn(env))]
+        except ToolInstallFailed as error:
+            install["detail"] = str(error)
+            return install
     else:
         executable = shutil.which(manager, path=env.get("PATH"))
         if executable is None:

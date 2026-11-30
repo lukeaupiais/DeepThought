@@ -12,6 +12,7 @@ import unittest
 
 import deepthought
 import deepthought.calls
+import deepthought.indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 from deepthought.engine import analyze_repository as _analyze_repository
 from deepthought import scip_calls
@@ -1484,6 +1485,70 @@ class CalleeAtTests(unittest.TestCase):
                     ("x.y", (3, 29)),
                 ],
             )
+
+
+# A class and a namespace of the same name share one symbol in the index.
+MERGED_NAMESPACE = {
+    "tsconfig.json": '{"compilerOptions": {"strict": true}, "include": ["src"]}\n',
+    "src/err.ts": (
+        "export class ApplicationError extends Error {\n"
+        "    constructor(readonly code: number, message: string) { super(message); }\n"
+        "}\n"
+        "export namespace ApplicationError {\n"
+        "    export function is(e: unknown): e is ApplicationError {\n"
+        "        return e instanceof ApplicationError;\n"
+        "    }\n"
+        "}\n"
+    ),
+    "src/use.ts": (
+        'import { ApplicationError } from "./err";\n'
+        'export function fail() { throw new ApplicationError(1, "x"); }\n'
+        "export function check(e: unknown) { return ApplicationError.is(e); }\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    deepthought.indexers.locate(deepthought.indexers.INDEXERS["scip-typescript"]),
+    "Install scip-typescript",
+)
+class MergedNamespaceTests(unittest.TestCase):
+    def test_a_call_of_a_class_merged_with_a_namespace_runs_the_constructor(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            for path, text in MERGED_NAMESPACE.items():
+                target = Path(scratch) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            output = asyncio.run(
+                TreeSitterTool(scratch).analyze("repo", languages={"typescript"})
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        calls = sorted(
+            (
+                names[r.source_match["qualified_name"]],
+                names[r.target_match["qualified_name"]],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "CALLS"
+        )
+        self.assertIn(
+            ("fail", "ApplicationError.constructor", scip_calls.SCIP_CALL_OCCURRENCE),
+            calls,
+        )
+        self.assertIn(
+            ("check", "ApplicationError.is", scip_calls.SCIP_CALL_OCCURRENCE), calls
+        )
+        self.assertFalse(
+            [
+                n
+                for n in output.nodes
+                if n.properties.get("reason") == "multiple_declarations"
+            ]
+        )
 
 
 if __name__ == "__main__":

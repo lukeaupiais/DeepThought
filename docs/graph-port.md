@@ -372,6 +372,12 @@ their global symbols, so a call in one links to a declaration another defines:
 | `pyright.call-alias` | a Python call through a function local assigned once from a name or dotted name (`get = self.fetch`, `S = Segment`) to the declaration pyright gives for that name |
 | `pyright.call-class-parameter` | `cls(...)` in a classmethod to its class |
 
+A TypeScript namespace merged with a class, function or enum of the same name
+(`class ApplicationError` and `namespace ApplicationError`) shares its symbol,
+so the index resolves a call of that name to both. A namespace is never what a
+call runs, so it is left out of the targets and the call links to the class's
+constructor, the function or the enum as if it stood alone.
+
 A covered call the index does not link stays unlinked, with `resolver: scip`,
 the producer and receipt, and a reason: `scip_no_occurrence` (no reference at
 the name), `scip_external` (a symbol defined outside the index),
@@ -1453,7 +1459,8 @@ gain an edge, each to one class.
 
 The engine installs the pinned tools it runs when they are not configured or
 installed at the pinned version: `@vue/compiler-sfc` 3.5.45 and
-`@cs-au-dk/jelly` 0.13.0 with `npm install --ignore-scripts`, and x/tools
+`@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`,
+and x/tools
 `callgraph` v0.31.0 with `go install` (`GOFLAGS` cleared, so the analysis
 environment's `-mod=readonly` does not reach it), into `<cache>/tools`
 (`src/deepthought/tool_provisioning.py`). The cache is `$DEEPTHOUGHT_CACHE`,
@@ -3057,7 +3064,10 @@ scip-go gets
 `--module-version 0`, and scip-typescript gets `--pnpm-workspaces` or
 `--yarn-workspaces` from the workspace's manifests; `--yarn-workspaces` only
 for a private root package, since Yarn refuses to list the workspaces of
-any other ("Workspaces can only be enabled in private projects"). An npm
+any other ("Workspaces can only be enabled in private projects"). It runs
+`yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
+installed by the engine into its cache, as is the Yarn that installs a
+Yarn 1 `yarn.lock`. An npm
 workspace root that is not private (apollographql/spotify-showcase, 417
 files that used to be `indexer_failed`) is indexed one tsconfig project at a
 time. `--pnpm-workspaces` runs `pnpm ls`, and pnpm 9.7 and later first

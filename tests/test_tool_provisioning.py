@@ -30,6 +30,11 @@ if package == "@cs-au-dk/jelly":
     binary.parent.mkdir()
     binary.write_text("#!/bin/sh\necho " + version + "\n")
     binary.chmod(0o755)
+if package == "yarn":
+    binary = directory / "bin" / "yarn"
+    binary.parent.mkdir()
+    binary.write_text("#!/bin/sh\necho " + version + "\n")
+    binary.chmod(0o755)
 """
 
 # A stand-in go: "install <path>@<version>" writes the command into $GOBIN,
@@ -109,6 +114,23 @@ class ProvisioningTests(unittest.TestCase):
         on_path.chmod(0o755)
         self.assertEqual(js_callgraph.locate_jelly(self.environ), on_path)
         self.assertEqual(self.runs(), [])
+
+    def test_yarn_is_installed_once_into_the_cache(self):
+        binary = tool_provisioning.locate_yarn(self.environ)
+        self.assertEqual(binary.name, "yarn")
+        self.assertTrue(str(binary).startswith(str(self.cache / "tools" / "npm")))
+        self.assertEqual(tool_provisioning.locate_yarn(self.environ), binary)
+        installs = [r for r in self.runs() if r.startswith("npm")]
+        self.assertEqual(len(installs), 1)
+        self.assertTrue(installs[0].endswith(f"yarn@{tool_provisioning.YARN_VERSION}"))
+
+    def test_the_pinned_yarn_on_path_is_used_and_another_is_not(self):
+        on_path = self.bin / "yarn"
+        on_path.write_text("#!/bin/sh\necho 4.5.0\n")
+        on_path.chmod(0o755)
+        self.assertNotEqual(tool_provisioning.locate_yarn(self.environ), on_path)
+        on_path.write_text(f"#!/bin/sh\necho {tool_provisioning.YARN_VERSION}\n")
+        self.assertEqual(tool_provisioning.locate_yarn(self.environ), on_path)
 
     def test_callgraph_is_built_once_into_the_cache(self):
         binary = go_callgraph.locate_go_callgraph(self.environ)

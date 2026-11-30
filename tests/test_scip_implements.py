@@ -3,6 +3,8 @@ TreeSitterTool."""
 
 import asyncio
 import importlib.util
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -285,12 +287,14 @@ MONOREPO_FILES = {
     "Install scip-typescript and the languages extra",
 )
 class UnbuiltSiblingPackageTest(unittest.TestCase):
+    files = MONOREPO_FILES
+
     @classmethod
     def setUpClass(cls):
         from deepthought.analysis_tools.tree_sitter import TreeSitterTool
 
         with tempfile.TemporaryDirectory() as scratch:
-            for path, text in MONOREPO_FILES.items():
+            for path, text in cls.files.items():
                 target = Path(scratch) / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text)
@@ -341,6 +345,33 @@ class UnbuiltSiblingPackageTest(unittest.TestCase):
             },
             run["dependencies"]["linked_outputs"],
         )
+
+
+def _pinned_yarn():
+    from deepthought import tool_provisioning
+
+    found = shutil.which("yarn")
+    return bool(found) and tool_provisioning._version(found, os.environ) == (
+        tool_provisioning.YARN_VERSION
+    )
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("tree_sitter_typescript")
+    and _pinned_yarn(),
+    "Install scip-typescript, the languages extra and the pinned Yarn",
+)
+class YarnWorkspaceSiblingPackageTest(UnbuiltSiblingPackageTest):
+    """The same monorepo as a Yarn workspace (a private root), which
+    scip-typescript indexes with --yarn-workspaces through the pinned Yarn."""
+
+    files = {
+        **MONOREPO_FILES,
+        "package.json": (
+            '{"name": "mono", "private": true, "workspaces": ["packages/*"]}\n'
+        ),
+    }
 
 
 if __name__ == "__main__":
