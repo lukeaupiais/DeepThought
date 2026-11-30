@@ -1,0 +1,201 @@
+"""Connect and nice-grpc clients in TypeScript, named by their descriptors."""
+
+import asyncio
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis_tools.evidence import get_rule
+from deepthought.data_contracts import satisfies, workspace_links
+from deepthought.service_contracts.connect_clients import CONNECT_CALL
+from typescript_ready import needs_typescript
+
+READY = all(
+    importlib.util.find_spec(m)
+    for m in ("tree_sitter", "tree_sitter_typescript", "grpc_tools")
+)
+
+PROTO_A = """\
+syntax = "proto3";
+package a.v1;
+message R {}
+service Users { rpc Find (R) returns (R); }
+service Usage { rpc GetBalance (R) returns (R); }
+"""
+
+# The same simple name in another package: only the descriptor's full name
+# tells the two apart.
+PROTO_B = """\
+syntax = "proto3";
+package b.v1;
+message R {}
+service Users { rpc Find (R) returns (R); rpc Remove (R) returns (R); }
+"""
+
+CONNECT_A = """\
+import { MethodKind } from "@bufbuild/protobuf";
+export const Users = {
+  typeName: "a.v1.Users",
+  methods: { find: { name: "Find", kind: MethodKind.Unary } },
+} as const;
+"""
+
+CONNECT_B = CONNECT_A.replace("a.v1.Users", "b.v1.Users")
+
+TS_PROTO = """\
+export type UsageDefinition = typeof UsageDefinition;
+export const UsageDefinition = {
+  name: "Usage",
+  fullName: "a.v1.Usage",
+  methods: { getBalance: { name: "GetBalance" } },
+} as const;
+export interface UsageClient<CallOptionsExt = {}> {
+  getBalance(request: {}): Promise<{}>;
+}
+"""
+
+SERVICE = """\
+import { createPromiseClient, PromiseClient } from "@connectrpc/connect";
+import { Users } from "@acme/api/lib/a/v1/users_connect";
+import { Users as OtherUsers } from "@acme/api/lib/b/v1/users_connect";
+
+const transport = {};
+
+function createServiceClient<T>(type: T, options?: {}): PromiseClient<T> {
+  return new Proxy(createPromiseClient(type, transport), {});
+}
+
+export const usersClient = createPromiseClient(Users, transport);
+export const otherClient = createServiceClient(OtherUsers);
+"""
+
+PAGE = """\
+import { usersClient, otherClient } from "../service";
+
+export async function load() {
+  await usersClient.find({});
+  await otherClient.remove({});
+}
+"""
+
+SERVER = """\
+import { createClient } from "nice-grpc";
+import { UsageClient, UsageDefinition } from "@acme/api/lib/usage.pb";
+import { Users } from "@acme/api/lib/a/v1/users_connect";
+import { PromiseClient } from "@connectrpc/connect";
+
+export class Billing {
+  constructor(private readonly usage: UsageClient, private users: PromiseClient<typeof Users>) {}
+
+  async run() {
+    await this.usage.getBalance({});
+    await this.users.find({});
+    await createClient(UsageDefinition, channel).getBalance({});
+  }
+}
+"""
+
+FILES = {
+    "package.json": json.dumps({"private": True, "workspaces": ["packages/*"]}),
+    "a/v1/users.proto": PROTO_A,
+    "b/v1/users.proto": PROTO_B,
+    "packages/api/package.json": json.dumps(
+        {
+            "name": "@acme/api",
+            "version": "1.2.0",
+            "main": "./lib/index.js",
+            "exports": {"./lib/*": {"types": "./lib/*.d.ts"}},
+        }
+    ),
+    "packages/api/tsconfig.json": json.dumps(
+        {"compilerOptions": {"rootDir": "src", "outDir": "lib"}}
+    ),
+    "packages/api/src/a/v1/users_connect.ts": CONNECT_A,
+    "packages/api/src/b/v1/users_connect.ts": CONNECT_B,
+    "packages/api/src/usage.pb.ts": TS_PROTO,
+    "packages/web/package.json": json.dumps(
+        {"name": "web", "dependencies": {"@acme/api": "^1.0.0"}}
+    ),
+    "packages/web/src/service.ts": SERVICE,
+    "packages/web/src/pages/page.tsx": PAGE,
+    "packages/server/package.json": json.dumps(
+        {"name": "server", "dependencies": {"@acme/api": "1.2.0"}}
+    ),
+    "packages/server/src/billing.ts": SERVER,
+}
+
+
+class WorkspaceLinkTests(unittest.TestCase):
+    def test_ranges(self):
+        self.assertTrue(satisfies("^1.0.0", "1.2.0"))
+        self.assertFalse(satisfies("^2.0.0", "1.2.0"))
+        self.assertTrue(satisfies("~1.2.0", "1.2.5"))
+        self.assertFalse(satisfies("~1.2.0", "1.3.0"))
+        self.assertTrue(satisfies("0.1.5", "0.1.5"))
+        self.assertFalse(satisfies("^0.1.5", "0.2.0"))
+        self.assertIsNone(satisfies(">=1 <2", "1.2.0"))
+
+    def test_members(self):
+        manifests = [
+            (p, t.encode()) for p, t in FILES.items() if p.endswith("package.json")
+        ]
+        self.assertEqual(workspace_links(manifests), {"packages/api": "1.2.0"})
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or grpcio-tools are missing")
+@needs_typescript
+class ConnectClientTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in FILES.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            cls.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    def test_requests(self):
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["line"],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == "REQUESTS" and r.target_labels == ["GrpcMethod", "Contract"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "packages/server/src/billing.ts",
+                    "a.v1.Usage/GetBalance",
+                    10,
+                    CONNECT_CALL,
+                ),
+                (
+                    "packages/server/src/billing.ts",
+                    "a.v1.Usage/GetBalance",
+                    12,
+                    CONNECT_CALL,
+                ),
+                ("packages/server/src/billing.ts", "a.v1.Users/Find", 11, CONNECT_CALL),
+                ("packages/web/src/pages/page.tsx", "a.v1.Users/Find", 4, CONNECT_CALL),
+                (
+                    "packages/web/src/pages/page.tsx",
+                    "b.v1.Users/Remove",
+                    5,
+                    CONNECT_CALL,
+                ),
+            ],
+        )
+        self.assertEqual(get_rule(CONNECT_CALL).evidence_type, "pattern_matched")
+
+
+if __name__ == "__main__":
+    unittest.main()

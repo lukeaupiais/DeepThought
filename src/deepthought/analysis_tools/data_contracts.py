@@ -111,6 +111,7 @@ from ..data_contracts import (
     mongoose_majors,
     resolve_mongoose,
     resolve_workspace_module,
+    workspace_links,
     read_package_entries,
     read_tsconfig_out,
     resolve_sequelize,
@@ -4302,7 +4303,7 @@ class DataContractTool(AnalysisTool):
                 digests[path] = sha256(content).hexdigest()
                 ts_paths[path.rpartition("/")[0]] = found
         # Workspace packages, for imports of a sibling package by name.
-        workspace_packages, ts_outputs = [], {}
+        workspace_packages, ts_outputs, manifests = [], {}, []
         for path in _sql_files(root, include, exclude, ".json"):
             name = path.rpartition("/")[2]
             if name != "package.json" and not re.fullmatch(
@@ -4311,6 +4312,7 @@ class DataContractTool(AnalysisTool):
                 continue
             content = (root / path).read_bytes()
             if name == "package.json":
+                manifests.append((path, content))
                 found = read_package_entries(path, content)
                 if found is not None:
                     workspace_packages.append(found)
@@ -4320,6 +4322,7 @@ class DataContractTool(AnalysisTool):
             if found is not None:
                 digests[path] = sha256(content).hexdigest()
                 ts_outputs.setdefault(path.rpartition("/")[0], []).append(found)
+        linked_packages = workspace_links(manifests)
         import_cache = {}
 
         def resolve_import(file, module):
@@ -4331,7 +4334,12 @@ class DataContractTool(AnalysisTool):
                     resolve_script_module(file, module, script_files)
                     or resolve_script_alias(file, module, script_files, ts_paths)
                     or resolve_workspace_module(
-                        file, module, script_files, workspace_packages, ts_outputs
+                        file,
+                        module,
+                        script_files,
+                        workspace_packages,
+                        ts_outputs,
+                        linked_packages,
                     )
                 )
             return import_cache[key]
