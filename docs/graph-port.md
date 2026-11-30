@@ -788,6 +788,34 @@ the chat model. The port answers from stored edges only:
   snapshot), and `summary` says it in one sentence. Gap and covered lists
   are cut at `max_sites` (default 50) and always counted in full.
 
+- `gate_plan(plan, diff)` (`deepthought-graph gate-plan --plan PLAN.json
+  --diff CHANGE.diff [--workspace DIR]`, MCP checkPlanImplementation)
+  checks code written for a plan against that plan
+  (`src/deepthought/plan_gate.py`). The diff is the implementation against
+  the snapshot's source; through MCP, with a workspace configured and no
+  diff, it is the workspace's edits since its HEAD commit. Each removed or
+  replaced line maps to the innermost declaration of the snapshot that
+  holds it, else to its file; an insertion maps to a declaration only when
+  it holds both lines around it. A line outside any declaration that the
+  snapshot records as a use (a route decorator) maps to the declaration of
+  that use.
+
+  `planned_not_done` lists the edits whose target, or a declaration inside
+  it, the diff leaves as it was; a contract edit is done when one of its
+  providers changes. `done_not_planned` lists changed declarations and
+  files no edit changes, with `in_plan_scope` when `check_plan` would have
+  listed the place as one that must change. `users_left_unchanged` lists
+  the must-change places of breaking edits that were carried out which the
+  diff does not touch. `add` edits and new files are listed, not matched;
+  changed files the snapshot did not analyze are listed as
+  `unanalyzed_files`. With a workspace, `edit_check.check_edit` also runs
+  on the diff and its result is under `compiler`.
+
+  `verdict` is `matches_plan`, `diverges` (any of the three lists is
+  nonempty, or the compiler found breaks), `not_fully_checked` (unanalyzed
+  files, or a compiler check that did not cover every file) or
+  `invalid_plan`.
+
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with
 the declaration or file it reaches in the change set, its depth, the edges of

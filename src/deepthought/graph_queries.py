@@ -1669,6 +1669,16 @@ class GraphQueryService:
             self, plan, repo_url, snapshot_id=snapshot_id, **options
         )
 
+    async def gate_plan(self, plan, diff, repo_url, *, snapshot_id, **options):
+        """Whether an implementation carries out a plan: planned edits not
+        done, changes not in the plan, and users of changed code left as
+        they were (``plan_gate.gate_plan``)."""
+        from .plan_gate import gate_plan
+
+        return await gate_plan(
+            self, plan, diff, repo_url, snapshot_id=snapshot_id, **options
+        )
+
     async def search_contracts(
         self,
         query,

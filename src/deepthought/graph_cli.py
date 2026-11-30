@@ -361,6 +361,25 @@ def parser():
         help='JSON file: {"edits": [{"op": "remove", "target": "pkg.f"}, ...]}',
     )
     plan.add_argument("--max-sites", type=int, default=50)
+    gate = commands.add_parser(
+        "gate-plan",
+        help="Whether a diff carries out a plan: edits not done, changes not planned",
+    )
+    gate.add_argument("--repository-id", required=True)
+    gate.add_argument("--snapshot", required=True)
+    gate.add_argument("--plan", required=True, type=Path, help="As for check-plan")
+    gate.add_argument(
+        "--diff",
+        required=True,
+        type=Path,
+        help="Unified diff of the implementation against the snapshot's source",
+    )
+    gate.add_argument(
+        "--workspace",
+        type=Path,
+        help="The snapshot's source: also run the language checkers on the diff",
+    )
+    gate.add_argument("--max-items", type=int, default=50)
     return p
 
 
@@ -645,6 +664,15 @@ async def _execute(args, scip_report, scip_indexes):
                 args.repository_id,
                 snapshot_id=args.snapshot,
                 max_sites=args.max_sites,
+            )
+        if args.command == "gate-plan":
+            return await service.gate_plan(
+                args.plan.read_text(),
+                args.diff.read_text(),
+                args.repository_id,
+                snapshot_id=args.snapshot,
+                workspace=args.workspace,
+                max_items=args.max_items,
             )
         if args.command == "blast-radius":
             return await service.get_blast_radius(
