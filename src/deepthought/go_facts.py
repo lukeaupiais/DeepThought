@@ -396,6 +396,30 @@ def _info(go):
     return dict(zip(names, values))
 
 
+MODULE_CACHE_VARIABLE = "DEEPTHOUGHT_GO_MODCACHE"
+
+
+def module_cache(environ=None):
+    """The module cache every go command the engine runs reads and fills:
+    ``$DEEPTHOUGHT_GO_MODCACHE``, else ``go/mod`` in the engine's cache
+    directory. scip-go's dependencies, gofacts' and the call graph's are one
+    set of downloads, kept between runs; the machine's own module cache is
+    neither read nor changed."""
+    environ = os.environ if environ is None else environ
+    configured = environ.get(MODULE_CACHE_VARIABLE)
+    if configured:
+        return Path(configured)
+    if environ.get("DEEPTHOUGHT_CACHE"):
+        base = Path(environ["DEEPTHOUGHT_CACHE"])
+    else:
+        home = environ.get("HOME")
+        base = (
+            Path(environ.get("XDG_CACHE_HOME") or Path(home or Path.home()) / ".cache")
+            / "deepthought"
+        )
+    return base / "go" / "mod"
+
+
 def _environment(go, goroot=None, modfile=None):
     """The environment gofacts and the go command run in: offline, the
     module files read only, the toolchain on hand. A binary built with
@@ -408,7 +432,9 @@ def _environment(go, goroot=None, modfile=None):
     if goroot:
         environment["GOROOT"] = goroot
     environment.update(
-        GOFLAGS="-mod=readonly" + (f" -modfile={modfile}" if modfile else ""),
+        GOFLAGS="-mod=readonly -modcacherw"
+        + (f" -modfile={modfile}" if modfile else ""),
+        GOMODCACHE=str(module_cache()),
         GOPROXY="off",
         GOTOOLCHAIN="local",
         GOWORK="off",
@@ -441,7 +467,8 @@ def download(go, directory, modfile, timeout=900):
     environment = dict(os.environ)
     environment.pop("GOROOT", None)
     environment.update(
-        GOFLAGS=f"-mod=mod -modfile={modfile}",
+        GOFLAGS=f"-mod=mod -modcacherw -modfile={modfile}",
+        GOMODCACHE=str(module_cache()),
         GOTOOLCHAIN="auto",
         GOWORK="off",
         GOTELEMETRY="off",
@@ -495,7 +522,7 @@ def build(go, timeout=300, program="gofacts"):
                 environment[name] = os.environ[name]
             else:
                 environment.pop(name, None)
-        environment["GOFLAGS"] = "-mod=readonly"
+        environment["GOFLAGS"] = "-mod=readonly -modcacherw"
     info = _info(go)
     version = [info["GOVERSION"], info["GOOS"], info["GOARCH"], info["GOROOT"]]
     key = sha256(
