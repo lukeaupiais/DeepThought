@@ -3,7 +3,7 @@ Standalone code intelligence and analysis engine for IDEs, development tools, an
 
 The existing SDK is also available through a portable `AnalysisTool` interface
 and registry. The first registered plugin is `TreeSitterTool`, scoped to the
-same Python/TypeScript/TSX and opt-in JavaScript/JSX declarations, static file imports and named call
+same Go, Python, TypeScript/TSX and JavaScript/JSX declarations, static file imports and named call
 sites as the SDK. Its call edges are name matches, labelled `name_matched`; it
 does not advertise the legacy analyzer's broader language and flow capabilities.
 

@@ -35,6 +35,23 @@ FACTS = {
         },
         {"family": "CALLS", "language": "python", "status": "no_sites"},
         {
+            "family": "HANDLES",
+            "protocol": "http",
+            "language": "go",
+            "status": "not_linked",
+            "reason": "parser_rules",
+            "sites": 3,
+            "unread": 1,
+        },
+        {
+            "family": "HANDLES",
+            "protocol": "graphql",
+            "language": "go",
+            "status": "not_linked",
+            "reason": "not_supported",
+            "sites": 0,
+        },
+        {
             "family": "IMPORTS",
             "language": "python",
             "status": "not_linked",
@@ -65,6 +82,9 @@ class RenderTests(unittest.TestCase):
             "None extracted: DbTable, GraphqlField, GrpcMethod, MessageDestination.",
             "API handlers 2, message consumers 0, main functions 1, tests 0.",
             "search those as text",
+            "Contract sites, read by parser rules: HANDLES http 3; seen but not "
+            "read (a non-literal path or name): HANDLES http 1.",
+            "No contract reader: graphql in go.",
         ):
             self.assertIn(expected, text)
         self.assertNotIn("python no_sites", text)

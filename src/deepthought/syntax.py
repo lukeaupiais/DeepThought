@@ -51,11 +51,13 @@ LANGUAGES = {
     "php": ((".php",), "tree_sitter_php", "language_php"),
     "csharp": ((".cs",), "tree_sitter_c_sharp", "language"),
 }
-# Languages analyzed when none are selected. JavaScript, Go, Java, Rust, C, C++,
-# Ruby, PHP and C# are opt-in so that existing Python/TypeScript analyses keep their
-# output and do not need their grammars; select them with languages=("go", ...)
-# or --language.
-DEFAULT_LANGUAGES = ("python", "typescript")
+# Languages analyzed when none are selected: the ones the engine resolves
+# with compilers (SCIP indexers, pyright, the Go and TypeScript type checkers).
+# A repository's files in any of them are in its graph unless a caller narrows
+# the set; a missing grammar is reported per file (grammar_unavailable). Java,
+# Rust, C, C++, Ruby, PHP and C# are opt-in: select them with
+# languages=("java", ...) or --language.
+DEFAULT_LANGUAGES = ("go", "javascript", "python", "typescript")
 KINDS = {
     "function_definition": "Function",
     "function_declaration": "Function",

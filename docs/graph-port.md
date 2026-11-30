@@ -1362,10 +1362,13 @@ compiler reads as TypeScript.
 
 JavaScript and JSX sources (`.js`, `.jsx`, `.mjs`, `.cjs`) are analyzed when
 `javascript` is selected (`--language javascript`, or `languages=` in Python)
-and the `javascript` extra is installed. The language is opt-in, so analyses
-that select no language keep their Python/TypeScript output byte for byte, and
-TypeScript repositories that ship compiled `.js` next to their sources are not
-analyzed twice by default. Declarations, call sites and call rules are the same
+and the `javascript` extra is installed. Go, JavaScript, Python and TypeScript
+are analyzed when no language is selected (`syntax.DEFAULT_LANGUAGES`): they
+are the languages the engine resolves with compilers, so a repository's files
+in any of them are in its graph unless the caller narrows the set. A missing
+grammar is reported for each file (`grammar_unavailable`). Compiled `.js` that a
+checkout keeps next to its TypeScript sources is analyzed too; exclude it with
+`--exclude` when it is not wanted. Declarations, call sites and call rules are the same
 as for TypeScript. ES module `import ... from` and `export ... from` statements
 are import facts, and so are CommonJS `require("x")` and dynamic `import("x")`
 calls, so a CommonJS module gets IMPORTS edges as well.
@@ -1521,7 +1524,7 @@ file no index covers.
 ## Go
 
 Go sources (`.go`) are analyzed when `go` is selected (`--language go`) and the
-`go` extra is installed; like JavaScript, the language is opt-in. Declarations
+`go` extra is installed; like JavaScript, it is one of the default languages. Declarations
 are functions, methods, named types and interface method elements. A method is
 named by its receiver type (`Server.Start` for `func (s *Server) Start()`,
 `Box.Get` for `func (b Box[T]) Get()`), because Go declares methods at top
@@ -3372,6 +3375,14 @@ pinned hono, click and cobra corpora, two runs give byte-identical indexes, and
 the indexes give the committed call truth again: equal for cobra, and a
 superset for hono (`--pnpm-workspaces` also indexes `adapters/`) and click
 (external targets the earlier environment left unresolved).
+
+Without `--tool`, `deepthought-graph index` runs `tree-sitter`, `components`,
+`service-contracts` and `data-contracts` (`graph_cli.DEFAULT_TOOLS`) into one
+snapshot: the one the tree-sitter analysis names, unless `--snapshot` gives
+another. Declarations and calls, the components that manifests and deploy
+files declare (Compose, Helm, kustomize, with their environment settings and
+links), the contracts between services and the tables code uses then come
+from one command.
 
 `deepthought-graph index` always indexes, whichever tools the run selects. It
 first runs the pinned indexers for the run's Python, TypeScript, JavaScript

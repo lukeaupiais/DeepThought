@@ -166,17 +166,21 @@ class GraphTransportIntegrationTests(unittest.TestCase):
             sorted(item),
             ["commits", "completed_at", "content_hash", "coverage", "tool_name"],
         )
-        # The fixture's one Python file has no call or import.
+        # The fixture's one Python file has no call or import. The contract
+        # families come from service-contracts, which index runs by default:
+        # its parser rules read Python, so none is linked by a compiler.
+        coverage = [
+            (c["family"], c.get("protocol"), c["language"], c["status"])
+            for c in item["coverage"]
+        ]
         self.assertEqual(
+            [row for row in coverage if row[1] is None],
             [
-                (c["family"], c["language"], c["status"], c["resolver"])
-                for c in item["coverage"]
-            ],
-            [
-                ("CALLS", "python", "no_sites", []),
-                ("IMPORTS", "python", "no_sites", []),
+                ("CALLS", None, "python", "no_sites"),
+                ("IMPORTS", None, "python", "no_sites"),
             ],
         )
+        self.assertIn(("HANDLES", "http", "python", "not_linked"), coverage)
         self.assertTrue(item["content_hash"])
 
     def test_cli_index_search_context_structure_and_cypher(self):
