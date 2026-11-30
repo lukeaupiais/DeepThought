@@ -763,6 +763,31 @@ the chat model. The port answers from stored edges only:
   - how many unresolved calls carry one of their names, counted by name;
   - which languages' calls are not all compiler-linked.
 
+- `check_plan(plan)` (`deepthought-graph check-plan --plan PLAN.json`, MCP
+  checkPlan) checks a proposed change before any code is written
+  (`src/deepthought/plan_check.py`). A plan is a list of typed edits, each
+  an `op` and a `target` (anything `get_blast_radius` takes), with an
+  optional `id` and `note`. The ops are `change_signature`, `remove`,
+  `rename` and `move` (the target's users must change), `change_behaviour`
+  (they need re-testing) and `add` (recorded, not checked). The plan is
+  checked against one complete snapshot and never written into it.
+
+  For each breaking edit, the places that must change are its direct
+  dependents over the relations `get_impact` follows; for a contract, also
+  the providers that serve it; for a removed handler, also the clients of a
+  route or RPC nothing else serves. A place is covered when another edit
+  changes it, or a declaration or file holding it; the rest is the
+  `scope_gap`, ordered by strongest evidence, then file and line, and its
+  first place is the `first_unplanned_break`. Each edit other than `add`
+  also gets its retest scope (dependents, files, entry points by role and
+  contracts crossed) and `completeness` from `get_blast_radius`.
+
+  `verdict` is `gaps`, `not_fully_checked` (no gap found, but a walk was
+  cut or calls naming a changed declaration were left unlinked),
+  `no_known_gaps` or `invalid_plan` (an edit names nothing in the
+  snapshot), and `summary` says it in one sentence. Gap and covered lists
+  are cut at `max_sites` (default 50) and always counted in full.
+
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with
 the declaration or file it reaches in the change set, its depth, the edges of

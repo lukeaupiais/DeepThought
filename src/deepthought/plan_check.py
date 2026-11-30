@@ -1,0 +1,430 @@
+"""Check a proposed change plan against a stored snapshot.
+
+A plan is a list of typed edits to things the graph holds: declarations,
+files and contracts. It is checked against one complete snapshot and never
+written into it, so the snapshot stays the truth and the plan is what would
+change on top of it.
+
+For each edit that breaks its users (``change_signature``, ``remove``,
+``rename``, ``move``), the places that must change with it are its direct
+dependents over the same relations ``get_impact`` follows: callers, users of
+its types and fields, subtypes, the clients and readers of a changed
+contract and the providers that serve it; and, for a removed handler, the
+clients of a route or RPC that nothing else serves. A place is **covered**
+when another edit of the plan changes it (the place itself, or a declaration
+or file that holds it); otherwise it is in the plan's **scope gap**. The
+first place of the gap, by strongest evidence and then by file and line, is
+the plan's first unplanned break.
+
+Every edit except ``add`` also gets its retest scope from ``blast_radius``:
+the dependents it can reach, the entry points by role, and what the walk
+could not see. The verdict never reads as "nothing missing" when something
+was not checked: ``gaps`` (the scope gap is not empty), ``not_fully_checked``
+(no gap was found, but calls naming the changed declarations were not linked
+or a limit cut a walk), ``no_known_gaps``, or ``invalid_plan`` (an edit names
+nothing in the snapshot).
+"""
+
+from __future__ import annotations
+
+import json
+
+from .blast_radius import _CONTRACT_KINDS, _rows, _seeds, blast_radius
+
+# Edits whose users must change with them; ``change_behaviour`` only needs
+# its users re-tested, and ``add`` creates something nothing uses yet.
+BREAKING = ("change_signature", "remove", "rename", "move")
+OPS = BREAKING + ("change_behaviour", "add")
+_EVIDENCE = ("resolved", "pattern_matched", "name_matched")
+# From a dependent to what it depends on (as ``get_impact`` follows them).
+_USES = (
+    "CALLS|INHERITS_FROM|IMPLEMENTS|DISPATCHES_TO|USES_FIXTURE|USES_DEPENDENCY"
+    "|REQUESTS|CONSUMES|READS|REFERENCES_TABLE|CARRIES|READS_COLUMN|USES_TYPE"
+    "|REFERENCES_FUNCTION|READS_FIELD|WRITES_FIELD"
+)
+# What serves a contract: a changed contract changes its providers too.
+_PROVIDES = "HANDLES|PUBLISHES|WRITES|WRITES_COLUMN|MAPS_TO|DECLARES"
+_DEPENDENT = (
+    "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
+    ".start_line, file_node: d:File, contract: d:Contract, "
+    "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]}"
+)
+_DIRECT = (
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
+    "CALL { WITH t "
+    "MATCH (d)-[r:" + _USES + "]->(t) RETURN d, r, null AS via "
+    "UNION WITH t "
+    "MATCH (d)-[r:" + _PROVIDES + "]->(t:Contract) RETURN d, r, null AS via "
+    "UNION WITH t "
+    # A removed handler takes its route or RPC with it, unless something
+    # else the plan keeps also serves it.
+    "MATCH (t)-[:HANDLES]->(c:Contract)<-[r:REQUESTS]-(d) "
+    "WHERE $removes AND NOT EXISTS { MATCH (o)-[:HANDLES]->(c) "
+    "WHERE NOT elementId(o) IN $ids } "
+    "RETURN d, r, c.name AS via } "
+    "WITH t, d, r, via WHERE d.repo_url = $repo_url "
+    "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
+    "RETURN elementId(t) AS target, t.qualified_name AS changed, "
+    "elementId(d) AS dependent, type(r) AS type, r.line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, via, "
+    + _DEPENDENT
+    + " AS node ORDER BY dependent, type, line"
+)
+
+
+def parse_plan(plan):
+    """The plan's edits, checked: ``plan`` is a JSON object (or its text)
+    with ``edits``, each an object with ``op`` (one of ``OPS``) and
+    ``target`` (a qualified name, ``file:line``, a file path or a contract),
+    and optionally ``id`` (default ``e1``, ``e2``, ...) and ``note``."""
+    if isinstance(plan, str):
+        try:
+            plan = json.loads(plan)
+        except json.JSONDecodeError as error:
+            raise ValueError(f"plan is not valid JSON: {error}") from None
+    if isinstance(plan, list):
+        plan = {"edits": plan}
+    if not isinstance(plan, dict):
+        raise ValueError("plan must be an object with an edits list")
+    edits = plan.get("edits")
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("plan must have a nonempty edits list")
+    if len(edits) > 200:
+        raise ValueError("a plan holds at most 200 edits")
+    parsed, seen = [], set()
+    for number, edit in enumerate(edits, 1):
+        if not isinstance(edit, dict):
+            raise ValueError(f"edit {number} must be an object")
+        unknown = sorted(set(edit) - {"id", "op", "target", "note"})
+        if unknown:
+            raise ValueError(f"edit {number} has unknown fields: {', '.join(unknown)}")
+        op = edit.get("op")
+        if op not in OPS:
+            raise ValueError(f"edit {number}: op must be one of {', '.join(OPS)}")
+        target = edit.get("target")
+        if not isinstance(target, str) or not target.strip():
+            raise ValueError(f"edit {number}: target must be a nonempty string")
+        ident = edit.get("id", f"e{number}")
+        if not isinstance(ident, str) or not ident or ident in seen:
+            raise ValueError(f"edit {number}: id must be a unique nonempty string")
+        seen.add(ident)
+        note = edit.get("note")
+        if note is not None and not isinstance(note, str):
+            raise ValueError(f"edit {number}: note must be a string")
+        parsed.append(
+            {"id": ident, "op": op, "target": target.strip()}
+            | ({"note": note} if note else {})
+        )
+    title = plan.get("title")
+    return (title if isinstance(title, str) else None), parsed
+
+
+def _strength(evidence):
+    return _EVIDENCE.index(evidence) if evidence in _EVIDENCE else len(_EVIDENCE)
+
+
+def _short(node):
+    out = {
+        "name": node.get("name"),
+        "qualified_name": node.get("qualified_name"),
+        "kind": node.get("kind"),
+    }
+    if node.get("contract_kind"):
+        out["kind"] = node["contract_kind"]
+    if node.get("file"):
+        out["file"] = node["file"]
+    if node.get("start_line"):
+        out["line"] = node["start_line"]
+    return out
+
+
+def _sites(rows, owner):
+    """The direct dependents in ``rows``, one site per dependent."""
+    sites = {}
+    for row in rows:
+        node = row["node"]
+        site = sites.setdefault(
+            row["dependent"],
+            {
+                "name": node.get("name"),
+                "qualified_name": node.get("qualified_name"),
+                "kind": node.get("contract_kind") or node.get("kind"),
+                "file": node.get("file"),
+                "lines": set(),
+                "evidence_type": row["evidence"],
+                "relations": set(),
+                "depends_on": set(),
+                "via": set(),
+                "edits": {owner},
+            },
+        )
+        if row["line"] is not None:
+            site["lines"].add(row["line"])
+        elif not site["lines"] and node.get("start_line"):
+            site["declared_at"] = node["start_line"]
+        if _strength(row["evidence"]) < _strength(site["evidence_type"]):
+            site["evidence_type"] = row["evidence"]
+        site["relations"].add(row["type"])
+        if row["changed"]:
+            site["depends_on"].add(row["changed"])
+        if row["via"]:
+            site["via"].add(row["via"])
+    return sites
+
+
+def _order(site):
+    lines = sorted(site["lines"]) or [site.get("declared_at") or 0]
+    return (
+        _strength(site["evidence_type"]),
+        site["file"] or "",
+        lines[0],
+        site["qualified_name"] or "",
+    )
+
+
+def _site_out(site):
+    out = {
+        "name": site["name"],
+        "qualified_name": site["qualified_name"],
+        "kind": site["kind"],
+        "file": site["file"],
+        "lines": sorted(site["lines"]),
+        "evidence_type": site["evidence_type"],
+        "relations": sorted(site["relations"]),
+        "depends_on": sorted(site["depends_on"])[:3],
+        "needed_by": sorted(site["edits"]),
+    }
+    if not out["lines"]:
+        del out["lines"]
+        if site.get("declared_at"):
+            out["declared_at"] = site["declared_at"]
+    if site["via"]:
+        out["via"] = sorted(site["via"])
+    if site.get("covered_by"):
+        out["covered_by"] = sorted(site["covered_by"])
+    return out
+
+
+def _unseen(completeness):
+    """Whether a walk's completeness names something it could not see."""
+    return bool(
+        not str(completeness.get("walk", "")).startswith("complete")
+        or completeness.get("ambiguous_calls_naming_these")
+        or completeness.get("unresolved_calls_with_these_names")
+        or completeness.get("calls_not_compiler_linked")
+    )
+
+
+async def check_plan(
+    service,
+    plan,
+    repo_url,
+    *,
+    snapshot_id,
+    max_sites=50,
+    max_depth=12,
+    timeout=30,
+):
+    """Check ``plan`` (see ``parse_plan``) against one complete snapshot.
+
+    Returns the verdict and a one-sentence summary, each edit with what its
+    target resolved to, how many places must change with it (covered by the
+    plan or not) and its retest scope, the scope gap (the uncovered places,
+    at most ``max_sites``, strongest evidence first), the first unplanned
+    break, and the places the plan covers."""
+    if type(max_sites) is not int or not 1 <= max_sites <= 500:
+        raise ValueError("max_sites must be an integer from 1 to 500")
+    title, edits = parse_plan(plan)
+    resolved, unknown = {}, []
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction(timeout=timeout)
+        try:
+            await service._marker(tx, repo_url, snapshot_id)
+            for edit in edits:
+                if edit["op"] == "add":
+                    continue
+                target = edit["target"]
+                try:
+                    if _is_place(target):
+                        target = await service._anchor(target, repo_url, snapshot_id, 5)
+                    root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
+                except ValueError as error:
+                    unknown.append({"edit": edit["id"], "reason": str(error)})
+                    continue
+                resolved[edit["id"]] = (target, root, seeds)
+            # Everything the plan changes: a place inside any of it is
+            # covered.
+            changed_by = {}
+            for ident, (_, _, seeds) in resolved.items():
+                for node in seeds:
+                    changed_by.setdefault(node, set()).add(ident)
+            sites = {}
+            for edit in edits:
+                if edit["op"] not in BREAKING or edit["id"] not in resolved:
+                    continue
+                _, _, seeds = resolved[edit["id"]]
+                rows = await _rows(
+                    tx,
+                    _DIRECT,
+                    ids=sorted(seeds),
+                    removes=edit["op"] == "remove",
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    contract_kinds=_CONTRACT_KINDS,
+                )
+                found = _sites(rows, edit["id"])
+                edit["_must_change"] = set(found)
+                for node, site in found.items():
+                    if node in sites:
+                        merged = sites[node]
+                        merged["lines"] |= site["lines"]
+                        merged["relations"] |= site["relations"]
+                        merged["depends_on"] |= site["depends_on"]
+                        merged["via"] |= site["via"]
+                        merged["edits"] |= site["edits"]
+                        if _strength(site["evidence_type"]) < _strength(
+                            merged["evidence_type"]
+                        ):
+                            merged["evidence_type"] = site["evidence_type"]
+                    else:
+                        sites[node] = site
+            for node, site in sites.items():
+                site["covered_by"] = changed_by.get(node, set())
+        finally:
+            await tx.rollback()
+
+    unseen = []
+    report_edits = []
+    for edit in edits:
+        out = {"id": edit["id"], "op": edit["op"], "target": edit["target"]}
+        if edit.get("note"):
+            out["note"] = edit["note"]
+        if edit["op"] == "add":
+            out["status"] = "not_checked"
+            out["reason"] = "nothing in the snapshot depends on an addition yet"
+            report_edits.append(out)
+            continue
+        if edit["id"] not in resolved:
+            out["status"] = "unknown_target"
+            out["reason"] = next(
+                u["reason"] for u in unknown if u["edit"] == edit["id"]
+            )
+            report_edits.append(out)
+            continue
+        target, root, seeds = resolved[edit["id"]]
+        out["status"] = "checked"
+        out["resolved"] = _short(root)
+        out["changed_declarations"] = len(seeds)
+        if edit["op"] in BREAKING:
+            must = edit["_must_change"]
+            covered = sum(1 for node in must if sites[node]["covered_by"])
+            out["must_change"] = {
+                "places": len(must),
+                "covered": covered,
+                "not_covered": len(must) - covered,
+            }
+        radius = await blast_radius(
+            service,
+            target,
+            repo_url,
+            snapshot_id=snapshot_id,
+            max_depth=max_depth,
+            max_entries=0,
+            max_groups=1,
+        )
+        out["retest"] = {
+            key: radius[key]
+            for key in ("dependents", "files", "entry_points")
+            if key in radius
+        }
+        if radius.get("crosses_contracts"):
+            out["retest"]["crosses_contracts"] = radius["crosses_contracts"][:10]
+        out["completeness"] = radius["completeness"]
+        if _unseen(radius["completeness"]):
+            unseen.append(edit["id"])
+        report_edits.append(out)
+
+    gap = sorted((s for s in sites.values() if not s["covered_by"]), key=_order)
+    covered = sorted((s for s in sites.values() if s["covered_by"]), key=_order)
+    if unknown:
+        verdict = "invalid_plan"
+    elif gap:
+        verdict = "gaps"
+    elif unseen:
+        verdict = "not_fully_checked"
+    else:
+        verdict = "no_known_gaps"
+    report = {
+        "verdict": verdict,
+        "summary": summary_line(verdict, gap, covered, unknown, unseen),
+    }
+    if title:
+        report["title"] = title
+    report["edits"] = report_edits
+    report["scope_gap"] = {
+        "places": len(gap),
+        "by_evidence": {
+            kind: n
+            for kind in _EVIDENCE
+            if (n := sum(1 for s in gap if s["evidence_type"] == kind))
+        },
+        "items": [_site_out(s) for s in gap[:max_sites]],
+        "truncated": len(gap) > max_sites,
+    }
+    report["first_unplanned_break"] = _site_out(gap[0]) if gap else None
+    report["covered"] = {
+        "places": len(covered),
+        "items": [_site_out(s) for s in covered[:max_sites]],
+        "truncated": len(covered) > max_sites,
+    }
+    if unseen:
+        report["not_fully_checked"] = unseen
+    report["semantics"] = (
+        "Must-change places are the direct dependents of each breaking edit "
+        "over stored links; a place another edit changes is covered, the rest "
+        "is the scope gap. Retest scope is the blast radius of each edit. "
+        "Links no rule made (dynamic dispatch, reflection, unanalyzed files) "
+        "are not seen; completeness says where calls naming a changed "
+        "declaration were left unlinked."
+    )
+    return json.loads(json.dumps(report))
+
+
+def _is_place(target):
+    head, sep, tail = target.rpartition(":")
+    return bool(sep and head and tail.isdigit() and int(tail) > 0)
+
+
+def summary_line(verdict, gap, covered, unknown, unseen):
+    if verdict == "invalid_plan":
+        return (
+            f"{len(unknown)} edit(s) name nothing in this snapshot: "
+            + ", ".join(u["edit"] for u in unknown)
+            + "; fix their targets and check again."
+        )
+    if verdict == "gaps":
+        first = gap[0]
+        place = first["file"] or first["name"]
+        lines = sorted(first["lines"])
+        if lines:
+            place += f":{lines[0]}"
+        return (
+            f"The plan misses {len(gap)} place(s) that must change "
+            f"({len(covered)} covered); first: {first['name']} at {place}, "
+            f"{first['evidence_type']}."
+        )
+    if verdict == "not_fully_checked":
+        return (
+            f"No missed place was found among {len(covered)} linked one(s), but "
+            "calls naming changed declarations were not all linked (edits "
+            + ", ".join(unseen)
+            + "); read their completeness."
+        )
+    return (
+        f"Every place that must change ({len(covered)}) is covered by the plan, "
+        "over the links this snapshot holds."
+    )

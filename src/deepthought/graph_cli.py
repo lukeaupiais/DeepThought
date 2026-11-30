@@ -348,6 +348,19 @@ def parser():
     radius.add_argument("--max-groups", type=int, default=12)
     radius.add_argument("--group", help="A group id from groups or by_component")
     radius.add_argument("--offset", type=int, default=0)
+    plan = commands.add_parser(
+        "check-plan",
+        help="What a plan of typed edits misses: places that must change that no edit covers",
+    )
+    plan.add_argument("--repository-id", required=True)
+    plan.add_argument("--snapshot", required=True)
+    plan.add_argument(
+        "--plan",
+        required=True,
+        type=Path,
+        help='JSON file: {"edits": [{"op": "remove", "target": "pkg.f"}, ...]}',
+    )
+    plan.add_argument("--max-sites", type=int, default=50)
     return p
 
 
@@ -626,6 +639,13 @@ async def _execute(args, scip_report, scip_indexes):
             from .graph_map import graph_map
 
             return {"map": await graph_map(service)}
+        if args.command == "check-plan":
+            return await service.check_plan(
+                args.plan.read_text(),
+                args.repository_id,
+                snapshot_id=args.snapshot,
+                max_sites=args.max_sites,
+            )
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,
