@@ -62,6 +62,7 @@ import (
 	"go/types"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -261,6 +262,70 @@ func ignored(name string) bool {
 	return strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") || name == "testdata" || name == "vendor"
 }
 
+// resolveImports makes the source importer find each package the go command
+// would give it, asking the go command once for all of them.
+//
+// In module mode, go/build's Import runs `go list` for every import of a
+// package outside the standard library, each time an imported file names
+// it: thousands of go commands for a large module, each loading the whole
+// module graph, which made up most of a gofacts run. The answer depends
+// only on the import path (the command runs in the module's directory,
+// whatever file imports it), so one `go list -deps -test ./...` gives the
+// directory of every package the module and its tests import, and a path
+// it does not name is asked of the go command once, as Import would.
+//
+// go/build looks a package up in GOROOT and then in each GOPATH directory
+// with its JoinPath; with JoinPath set it never runs the go command itself.
+// GOPATH names a directory that does not exist, and JoinPath answers its
+// src/<import path> with the directory the go command gave.
+func resolveImports() {
+	ctxt := &build.Default
+	if ctxt.GOROOT == "" {
+		return // go/build would not run the go command either
+	}
+	goCmd := filepath.Join(ctxt.GOROOT, "bin", "go")
+	cgo := "0"
+	if ctxt.CgoEnabled {
+		cgo = "1"
+	}
+	env := append(os.Environ(),
+		"GOOS="+ctxt.GOOS, "GOARCH="+ctxt.GOARCH, "GOROOT="+ctxt.GOROOT,
+		"GOPATH="+ctxt.GOPATH, "CGO_ENABLED="+cgo)
+	list := func(args ...string) string {
+		cmd := exec.Command(goCmd, append([]string{"list", "-e", "-compiler=" + ctxt.Compiler,
+			"-tags=" + strings.Join(ctxt.BuildTags, ","), "-installsuffix=" + ctxt.InstallSuffix}, args...)...)
+		cmd.Env = env
+		output, _ := cmd.Output()
+		return string(output)
+	}
+	dirs := map[string]string{}
+	// Import uses the directory go list gives and ignores its error; with no
+	// directory the package is not found.
+	for _, line := range strings.Split(list("-deps", "-test", "-f={{.ImportPath}}\t{{.Dir}}", "./..."), "\n") {
+		path, dir, ok := strings.Cut(line, "\t")
+		if ok && dir != "" && !strings.Contains(path, " ") && !strings.HasSuffix(path, ".test") {
+			dirs[path] = dir
+		}
+	}
+	gopath := filepath.Join(os.TempDir(), "gofacts-no-gopath", strconv.Itoa(os.Getpid()))
+	missing := filepath.Join(gopath, "missing")
+	ctxt.GOPATH = gopath
+	ctxt.JoinPath = func(elem ...string) string {
+		if len(elem) != 3 || elem[0] != gopath || elem[1] != "src" {
+			return filepath.Join(elem...)
+		}
+		dir, known := dirs[elem[2]]
+		if !known {
+			dir, _, _ = strings.Cut(list("-f={{.Dir}}", "--", elem[2]), "\n")
+			dirs[elem[2]] = dir
+		}
+		if dir == "" {
+			return missing
+		}
+		return dir
+	}
+}
+
 type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
@@ -305,6 +370,7 @@ func main() {
 		}
 	}
 	fset := token.NewFileSet()
+	resolveImports()
 	source := importer.ForCompiler(fset, "source", nil)
 	parsed := map[string]map[string][]*ast.File{}
 	parse := func(dir string) map[string][]*ast.File {

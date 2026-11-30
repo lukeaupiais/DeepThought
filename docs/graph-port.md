@@ -6432,7 +6432,14 @@ result types, the string value of its first arguments) and the `TableName`
 methods returning a constant. It is built once per toolchain into
 `~/.cache/deepthought` (or `DEEPTHOUGHT_CACHE`) with the `go` on `PATH` (or
 `DEEPTHOUGHT_GO`). The Go toolchain is required: without it the analysis
-raises `GoMissing` rather than reading Go another way. Modules are
+raises `GoMissing` rather than reading Go another way. Packages outside the
+module come from the standard library's source importer, which finds each
+one where the go command does: gofacts asks `go list -deps -test ./...`
+once for the directory of every package the module and its tests import,
+and asks again only for a path that list does not name. go/build's module
+mode ran `go list` for every import of every imported file, thousands of
+times for a large module, which made up most of a run (Gitpod's blobserve:
+104 s, now 9 s, with the same facts). Modules are
 downloaded and checked side by side, one per CPU
 (`DEEPTHOUGHT_GO_FACTS_WORKERS` overrides this). A run starts only while free
 memory holds 2 GB more for each running one, and one may always run. Their
