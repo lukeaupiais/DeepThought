@@ -26,6 +26,11 @@
 //   - "model": every named struct type the file declares, with each field's
 //     name, tag, whether it is embedded, and how GORM's schema parser would
 //     take its type (see gormKind).
+//   - "k8s_object": every outermost literal of a Kubernetes API object type
+//     (a k8s.io/api type that embeds TypeMeta: a Deployment, a Service), as
+//     the object serializes to JSON, as far as the source gives it (see
+//     objectEval): how an installer or operator written in Go builds the
+//     manifests it applies.
 //   - "error": a package that did not type-check completely; its facts are
 //     still printed where go/types could type them.
 //
@@ -242,6 +247,8 @@ type fact struct {
 	Raw          []byte `json:"raw,omitempty"`
 	Enums        int    `json:"enums,omitempty"`
 	MessageCount int    `json:"message_count,omitempty"`
+	// k8s_object: the object as it serializes (see objects).
+	Object map[string]any `json:"object,omitempty"`
 }
 
 func ignored(name string) bool {
@@ -439,12 +446,33 @@ func main() {
 		sources = append(sources, environmentSource{c.files, c.info})
 	}
 	helpers := environmentHelpers(sources, key)
+	ev := newObjectEval(func(pos token.Pos) string {
+		f, line, column := where(pos)
+		return fmt.Sprintf("%s:%d:%d", f, line, column)
+	})
+	for _, c := range checked {
+		if c != nil && c.pkg != nil {
+			ev.add(c.files, c.info)
+		}
+	}
+	objects := &objectEmitter{ev, emit, where, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
 		for _, file := range c.files {
 			f, _, _ := where(file.Pos())
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
 			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers)
+		}
+	}
+	for _, c := range units {
+		for _, file := range c.files {
+			objects.literals(file, c.info)
+		}
+	}
+	objects.spread()
+	for _, c := range units {
+		for _, file := range c.files {
+			objects.calls(file, c.info)
 		}
 	}
 }
@@ -2484,6 +2512,773 @@ func protoFiles(file *ast.File, info *types.Info, emit func(fact), where func(to
 		}
 		if out.Raw != nil && goTypes && out.Enums >= 0 && out.MessageCount >= 0 {
 			emit(out)
+		}
+		return true
+	})
+}
+
+// unknownText stands for text the evaluator cannot give.
+const unknownText = Placeholder
+
+// literalKey is the key under which an evaluated Kubernetes object keeps
+// where its literal is written, until it is emitted.
+const literalKey = "\x00literal"
+
+// objectSource is a function declaration and the type information of the
+// package that declares it.
+type objectSource struct {
+	decl *ast.FuncDecl
+	info *types.Info
+}
+
+// assignment is what one statement gives a variable: a value, or elements
+// appended to it (x = append(x, a, b) or append(x, s...)).
+type assignment struct {
+	value    ast.Expr
+	appended []ast.Expr
+	spread   ast.Expr
+	info     *types.Info
+}
+
+// frame is one call being evaluated: its function's parameters, bound to
+// the values of the call's arguments, and a key naming those values.
+type frame struct {
+	params map[*types.Var]any
+	key    string
+}
+
+type cacheKey struct {
+	object any
+	frame  string
+}
+
+// objectEval evaluates expressions of a Kubernetes object literal to the
+// JSON the object serializes to, as far as the source gives it: constants,
+// literals (fields named by their json tags), local variables (every value
+// assigned and every element appended, wherever it happens in the
+// function), append, fmt.Sprintf, and calls of the module's own functions
+// (their return values, with their parameters bound to the arguments'
+// values). Anything else is unknown: a string becomes unknownText, any
+// other value is left out.
+type objectEval struct {
+	functions map[*types.Func]objectSource
+	assigned  map[*types.Var][]assignment
+	active    map[cacheKey]bool
+	values    map[cacheKey]any
+	frames    []frame
+	position  func(token.Pos) string
+}
+
+func newObjectEval(position func(token.Pos) string) *objectEval {
+	return &objectEval{
+		functions: map[*types.Func]objectSource{},
+		assigned:  map[*types.Var][]assignment{},
+		active:    map[cacheKey]bool{},
+		values:    map[cacheKey]any{},
+		position:  position,
+	}
+}
+
+// add indexes one checked package's functions and assignments.
+func (ev *objectEval) add(files []*ast.File, info *types.Info) {
+	record := func(id *ast.Ident, value ast.Expr) {
+		v, ok := info.Defs[id].(*types.Var)
+		if !ok || v == nil {
+			v, ok = info.Uses[id].(*types.Var)
+		}
+		if !ok || v == nil {
+			return
+		}
+		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && len(call.Args) > 0 {
+			if b, ok := info.Uses[identOf(call.Fun)].(*types.Builtin); ok && b.Name() == "append" {
+				if first, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok && info.Uses[first] == v {
+					a := assignment{info: info}
+					if call.Ellipsis.IsValid() {
+						a.appended, a.spread = call.Args[1:len(call.Args)-1], call.Args[len(call.Args)-1]
+					} else {
+						a.appended = call.Args[1:]
+					}
+					ev.assigned[v] = append(ev.assigned[v], a)
+					return
+				}
+			}
+		}
+		ev.assigned[v] = append(ev.assigned[v], assignment{value: value, info: info})
+	}
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.FuncDecl:
+				if fn, ok := info.Defs[n.Name].(*types.Func); ok && n.Body != nil {
+					ev.functions[fn] = objectSource{n, info}
+				}
+			case *ast.AssignStmt:
+				if len(n.Lhs) == len(n.Rhs) && (n.Tok == token.ASSIGN || n.Tok == token.DEFINE) {
+					for i, lhs := range n.Lhs {
+						if id, ok := lhs.(*ast.Ident); ok {
+							record(id, n.Rhs[i])
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				if len(n.Names) == len(n.Values) {
+					for i, id := range n.Names {
+						record(id, n.Values[i])
+					}
+				}
+			}
+			return true
+		})
+	}
+}
+
+func identOf(e ast.Expr) *ast.Ident {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return x
+	case *ast.SelectorExpr:
+		return x.Sel
+	case *ast.IndexExpr:
+		return identOf(x.X)
+	case *ast.IndexListExpr:
+		return identOf(x.X)
+	}
+	return nil
+}
+
+func constantJSON(v constant.Value) any {
+	switch v.Kind() {
+	case constant.String:
+		return constant.StringVal(v)
+	case constant.Bool:
+		return constant.BoolVal(v)
+	case constant.Int:
+		if i, ok := constant.Int64Val(v); ok {
+			return i
+		}
+	case constant.Float:
+		f, _ := constant.Float64Val(v)
+		return f
+	}
+	return nil
+}
+
+func isString(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+func (ev *objectEval) frameKey() string {
+	if len(ev.frames) == 0 {
+		return ""
+	}
+	return ev.frames[len(ev.frames)-1].key
+}
+
+// eval is e's value; depth counts the variables and calls followed, not
+// literal nesting.
+func (ev *objectEval) eval(e ast.Expr, info *types.Info, depth int) any {
+	e = ast.Unparen(e)
+	if depth > 12 || e == nil {
+		return nil
+	}
+	if tv, ok := info.Types[e]; ok && tv.Value != nil {
+		return constantJSON(tv.Value)
+	}
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		return ev.literal(x, info, depth)
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return ev.eval(x.X, info, depth)
+		}
+	case *ast.Ident:
+		if v, ok := info.Uses[x].(*types.Var); ok {
+			return ev.variable(v, depth+1)
+		}
+	case *ast.CallExpr:
+		return ev.call(x, info, depth)
+	case *ast.FuncLit:
+		// A function a helper returns for its caller to run (a render
+		// function closing over the helper's parameters): what it returns.
+		sig, ok := info.TypeOf(x).(*types.Signature)
+		if !ok || sig.Results().Len() == 0 {
+			return nil
+		}
+		_, slice := sig.Results().At(0).Type().Underlying().(*types.Slice)
+		return ev.results(x.Body, info, slice, nil, depth+1)
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD && isString(info.TypeOf(x)) {
+			a, ok := ev.eval(x.X, info, depth+1).(string)
+			if !ok {
+				a = unknownText
+			}
+			b, ok := ev.eval(x.Y, info, depth+1).(string)
+			if !ok {
+				b = unknownText
+			}
+			return a + b
+		}
+	}
+	return nil
+}
+
+func (ev *objectEval) literal(x *ast.CompositeLit, info *types.Info, depth int) any {
+	t := info.TypeOf(x)
+	if t == nil {
+		return nil
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		out := map[string]any{}
+		for i, elt := range x.Elts {
+			var field *types.Var
+			var tag string
+			value := elt
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				key, _ := kv.Key.(*ast.Ident)
+				if key == nil {
+					continue
+				}
+				for j := 0; j < u.NumFields(); j++ {
+					if u.Field(j).Name() == key.Name {
+						field, tag = u.Field(j), u.Tag(j)
+					}
+				}
+				value = kv.Value
+			} else if i < u.NumFields() {
+				field, tag = u.Field(i), u.Tag(i)
+			}
+			if field == nil {
+				continue
+			}
+			name := strings.Split(reflect.StructTag(tag).Get("json"), ",")[0]
+			if name == "-" {
+				continue
+			}
+			v := ev.eval(value, info, depth)
+			if name == "" && field.Embedded() {
+				if inner, ok := v.(map[string]any); ok {
+					for k, w := range inner {
+						out[k] = w
+					}
+				}
+				continue
+			}
+			if name == "" {
+				name = field.Name()
+			}
+			if v == nil {
+				if !isString(field.Type()) {
+					continue
+				}
+				v = unknownText
+			}
+			out[name] = v
+		}
+		if kind, version, ok := kubernetesObject(t); ok {
+			if _, ok := out["kind"]; !ok {
+				out["kind"] = kind
+			}
+			if _, ok := out["apiVersion"]; !ok {
+				out["apiVersion"] = version
+			}
+			out[literalKey] = ev.position(x.Pos())
+		}
+		return out
+	case *types.Slice, *types.Array:
+		var elem types.Type
+		if s, ok := u.(*types.Slice); ok {
+			elem = s.Elem()
+		} else {
+			elem = u.(*types.Array).Elem()
+		}
+		out := []any{}
+		for _, elt := range x.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				elt = kv.Value
+			}
+			v := ev.eval(elt, info, depth)
+			if v == nil && isString(elem) {
+				v = unknownText
+			}
+			if v != nil {
+				out = append(out, v)
+			}
+		}
+		return out
+	case *types.Map:
+		out := map[string]any{}
+		for _, elt := range x.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := ev.eval(kv.Key, info, depth).(string)
+			if !ok {
+				continue
+			}
+			v := ev.eval(kv.Value, info, depth)
+			if v == nil && isString(u.Elem()) {
+				v = unknownText
+			}
+			if v != nil {
+				out[key] = v
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func asList(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
+
+// variable is a variable's value: a parameter's is its argument's; a
+// slice's is every element any statement gives it; another variable's is
+// its one assigned value.
+func (ev *objectEval) variable(v *types.Var, depth int) any {
+	for i := len(ev.frames) - 1; i >= 0; i-- {
+		if value, ok := ev.frames[i].params[v]; ok {
+			return value
+		}
+	}
+	key := cacheKey{v, ev.frameKey()}
+	if found, ok := ev.values[key]; ok {
+		return found
+	}
+	if ev.active[key] {
+		return nil
+	}
+	ev.active[key] = true
+	value := ev.variableValue(v, depth)
+	delete(ev.active, key)
+	ev.values[key] = value
+	return value
+}
+
+func (ev *objectEval) variableValue(v *types.Var, depth int) any {
+	found := ev.assigned[v]
+	if len(found) == 0 {
+		return nil
+	}
+	if _, ok := v.Type().Underlying().(*types.Slice); ok {
+		out := []any{}
+		for _, a := range found {
+			if a.value != nil {
+				out = append(out, asList(ev.eval(a.value, a.info, depth))...)
+				continue
+			}
+			for _, e := range a.appended {
+				if w := ev.eval(e, a.info, depth); w != nil {
+					out = append(out, w)
+				}
+			}
+			if a.spread != nil {
+				out = append(out, asList(ev.eval(a.spread, a.info, depth))...)
+			}
+		}
+		return out
+	}
+	if len(found) != 1 || found[0].value == nil {
+		return nil
+	}
+	return ev.eval(found[0].value, found[0].info, depth)
+}
+
+func (ev *objectEval) call(x *ast.CallExpr, info *types.Info, depth int) any {
+	switch fn := info.Uses[identOf(x.Fun)].(type) {
+	case *types.Builtin:
+		if fn.Name() != "append" || len(x.Args) == 0 {
+			return nil
+		}
+		out := append([]any{}, asList(ev.eval(x.Args[0], info, depth+1))...)
+		rest := x.Args[1:]
+		if x.Ellipsis.IsValid() {
+			rest = rest[:len(rest)-1]
+		}
+		for _, e := range rest {
+			if w := ev.eval(e, info, depth+1); w != nil {
+				out = append(out, w)
+			}
+		}
+		if x.Ellipsis.IsValid() {
+			out = append(out, asList(ev.eval(x.Args[len(x.Args)-1], info, depth+1))...)
+		}
+		return out
+	case *types.Func:
+		if fn.Pkg() != nil && fn.Pkg().Path() == "fmt" && fn.Name() == "Sprintf" && len(x.Args) > 0 {
+			format, ok := ev.eval(x.Args[0], info, depth+1).(string)
+			if !ok {
+				return nil
+			}
+			args := []any{}
+			for _, a := range x.Args[1:] {
+				w := ev.eval(a, info, depth+1)
+				if w == nil {
+					w = unknownText
+				}
+				args = append(args, w)
+			}
+			return fmt.Sprintf(format, args...)
+		}
+		sig, _ := fn.Type().(*types.Signature)
+		if sig == nil {
+			return nil
+		}
+		result := ev.returned(fn, ev.arguments(x, sig, info, depth+1), depth+1)
+		if sig.Results().Len() == 0 {
+			return result
+		}
+		slice, ok := sig.Results().At(0).Type().Underlying().(*types.Slice)
+		if !ok || len(asList(result)) > 0 {
+			return result
+		}
+		// A function the evaluator cannot follow that takes slices of the
+		// type it returns (a merge or a filter): the elements it is given.
+		out := []any{}
+		for _, a := range x.Args {
+			t := info.TypeOf(a)
+			if t == nil {
+				continue
+			}
+			if s, ok := t.Underlying().(*types.Slice); ok && types.Identical(s.Elem(), slice.Elem()) {
+				out = append(out, asList(ev.eval(a, info, depth+1))...)
+			}
+		}
+		if len(out) == 0 {
+			return result
+		}
+		return out
+	}
+	return nil
+}
+
+// arguments are the values a call gives its callee's parameters (a
+// variadic parameter's are a list).
+func (ev *objectEval) arguments(x *ast.CallExpr, sig *types.Signature, info *types.Info, depth int) []any {
+	params := sig.Params()
+	values := make([]any, params.Len())
+	for i := 0; i < params.Len(); i++ {
+		if sig.Variadic() && i == params.Len()-1 {
+			if x.Ellipsis.IsValid() && i < len(x.Args) {
+				values[i] = ev.eval(x.Args[i], info, depth)
+				break
+			}
+			list := []any{}
+			for _, a := range x.Args[min(i, len(x.Args)):] {
+				if w := ev.eval(a, info, depth); w != nil {
+					list = append(list, w)
+				}
+			}
+			values[i] = list
+			break
+		}
+		if i < len(x.Args) {
+			values[i] = ev.eval(x.Args[i], info, depth)
+		}
+	}
+	return values
+}
+
+// returned is what a module function returns as its first result, with
+// its parameters bound to arguments: every element its return statements
+// give for a slice, else the first value one gives.
+func (ev *objectEval) returned(fn *types.Func, arguments []any, depth int) any {
+	source, ok := ev.functions[fn.Origin()]
+	if !ok {
+		return nil
+	}
+	data, _ := json.Marshal(arguments)
+	key := cacheKey{fn.Origin(), string(data)}
+	if found, ok := ev.values[key]; ok {
+		return found
+	}
+	if ev.active[key] {
+		return nil
+	}
+	ev.active[key] = true
+	params := map[*types.Var]any{}
+	i := 0
+	if fields := source.decl.Type.Params; fields != nil {
+		for _, field := range fields.List {
+			for _, name := range field.Names {
+				if v, ok := source.info.Defs[name].(*types.Var); ok && i < len(arguments) && arguments[i] != nil {
+					params[v] = arguments[i]
+				}
+				i++
+			}
+			if len(field.Names) == 0 {
+				i++
+			}
+		}
+	}
+	ev.frames = append(ev.frames, frame{params, fmt.Sprintf("%p:%s", fn.Origin(), data)})
+	value := ev.returnedValue(fn, source, depth)
+	ev.frames = ev.frames[:len(ev.frames)-1]
+	delete(ev.active, key)
+	ev.values[key] = value
+	return value
+}
+
+func (ev *objectEval) returnedValue(fn *types.Func, source objectSource, depth int) any {
+	slice := false
+	var named *types.Var
+	if sig, ok := fn.Type().(*types.Signature); ok && sig.Results().Len() > 0 {
+		_, slice = sig.Results().At(0).Type().Underlying().(*types.Slice)
+		results := source.decl.Type.Results
+		if results != nil && len(results.List[0].Names) > 0 {
+			named, _ = source.info.Defs[results.List[0].Names[0]].(*types.Var)
+		}
+	}
+	return ev.results(source.decl.Body, source.info, slice, named, depth)
+}
+
+// results is what the return statements of body give as their first
+// result: every element for a slice, else the first value one gives.
+func (ev *objectEval) results(body *ast.BlockStmt, info *types.Info, slice bool, named *types.Var, depth int) any {
+	var list []any
+	var first any
+	ast.Inspect(body, func(node ast.Node) bool {
+		if _, ok := node.(*ast.FuncLit); ok {
+			return false
+		}
+		r, ok := node.(*ast.ReturnStmt)
+		if !ok {
+			return true
+		}
+		var v any
+		if len(r.Results) > 0 {
+			v = ev.eval(r.Results[0], info, depth)
+		} else if named != nil {
+			// A bare return: the named result's value.
+			v = ev.variable(named, depth)
+		}
+		if slice {
+			list = append(list, asList(v)...)
+		} else if first == nil {
+			first = v
+		}
+		return true
+	})
+	if slice {
+		return list
+	}
+	return first
+}
+
+// kubernetesObject is the kind and apiVersion of a Kubernetes API object
+// type (a type of a k8s.io/api package that embeds TypeMeta).
+func kubernetesObject(t types.Type) (string, string, bool) {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return "", "", false
+	}
+	path := n.Obj().Pkg().Path()
+	if !strings.HasPrefix(path, "k8s.io/api/") {
+		return "", "", false
+	}
+	s, ok := n.Underlying().(*types.Struct)
+	if !ok {
+		return "", "", false
+	}
+	for i := 0; i < s.NumFields(); i++ {
+		if !s.Field(i).Embedded() || s.Field(i).Name() != "TypeMeta" {
+			continue
+		}
+		// k8s.io/api/core/v1 is "v1"; apps, batch, autoscaling and policy
+		// are their group's name; the other groups are GROUP.k8s.io.
+		version := strings.TrimPrefix(path, "k8s.io/api/")
+		parts := strings.SplitN(version, "/", 2)
+		switch {
+		case len(parts) != 2:
+		case parts[0] == "core":
+			version = parts[1]
+		case parts[0] == "apps" || parts[0] == "batch" || parts[0] == "autoscaling" || parts[0] == "policy":
+		default:
+			version = parts[0] + ".k8s.io/" + parts[1]
+		}
+		return n.Obj().Name(), version, true
+	}
+	return "", "", false
+}
+
+func objectName(object map[string]any) string {
+	metadata, _ := object["metadata"].(map[string]any)
+	name, _ := metadata["name"].(string)
+	return name
+}
+
+// strip removes the literal positions an evaluated value keeps, returning
+// the outermost objects' positions in order.
+func strip(value any) {
+	switch v := value.(type) {
+	case map[string]any:
+		delete(v, literalKey)
+		for _, w := range v {
+			strip(w)
+		}
+	case []any:
+		for _, w := range v {
+			strip(w)
+		}
+	}
+}
+
+// collectObjects appends the outermost Kubernetes objects in value.
+func collectObjects(value any, out *[]map[string]any) {
+	switch v := value.(type) {
+	case map[string]any:
+		if _, ok := v[literalKey]; ok {
+			*out = append(*out, v)
+			return
+		}
+		for _, w := range v {
+			collectObjects(w, out)
+		}
+	case []any:
+		for _, w := range v {
+			collectObjects(w, out)
+		}
+	}
+}
+
+func copyValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, w := range v {
+			out[k] = copyValue(w)
+		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, w := range v {
+			out[i] = copyValue(w)
+		}
+		return out
+	}
+	return value
+}
+
+// objectEmitter emits "k8s_object" facts: each outermost literal of a
+// Kubernetes API object type, as the object serializes, as far as the
+// source gives it. An object whose name the literal leaves to its
+// function's parameters (a helper that makes a component's Service) is
+// emitted where the helper is called with arguments that name it instead:
+// at each call of a function whose result holds such an object.
+type objectEmitter struct {
+	ev    *objectEval
+	emit  func(fact)
+	where func(token.Pos) (string, int, int)
+	// Positions of literals whose name is open, and the functions that
+	// declare one or call such a function.
+	// Functions are named by where they are declared: a package checked
+	// with its tests and as an import has two objects for each.
+	open      map[string]bool
+	producers map[string]bool
+	sent      map[string]bool
+}
+
+func (o *objectEmitter) send(object map[string]any, pos token.Pos, from string) {
+	object = copyValue(object).(map[string]any)
+	strip(object)
+	out := fact{Kind: "k8s_object", Object: object, Callee: from}
+	out.File, out.Line, out.Column = o.where(pos)
+	o.emit(out)
+}
+
+// literals emits the objects written in file and notes the open ones.
+func (o *objectEmitter) literals(file *ast.File, info *types.Info) {
+	var function *types.Func
+	ast.Inspect(file, func(node ast.Node) bool {
+		if decl, ok := node.(*ast.FuncDecl); ok {
+			function, _ = info.Defs[decl.Name].(*types.Func)
+			return true
+		}
+		n, ok := node.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if _, _, ok := kubernetesObject(info.TypeOf(n)); !ok {
+			return true
+		}
+		object, ok := o.ev.eval(n, info, 0).(map[string]any)
+		if !ok {
+			return false
+		}
+		if strings.Contains(objectName(object), unknownText) {
+			o.open[o.ev.position(n.Pos())] = true
+			if function != nil {
+				o.producers[o.ev.position(function.Pos())] = true
+			}
+		}
+		o.send(object, n.Pos(), "")
+		// A literal inside this one (a Pod template's) is part of it.
+		return false
+	})
+}
+
+// spread marks the functions that call a producer, until none is added.
+func (o *objectEmitter) spread() {
+	calls := map[string][]string{}
+	for fn, source := range o.ev.functions {
+		at := o.ev.position(fn.Pos())
+		ast.Inspect(source.decl.Body, func(node ast.Node) bool {
+			if call, ok := node.(*ast.CallExpr); ok {
+				if callee, ok := source.info.Uses[identOf(call.Fun)].(*types.Func); ok {
+					calls[at] = append(calls[at], o.ev.position(callee.Origin().Pos()))
+				}
+			}
+			return true
+		})
+	}
+	for changed := true; changed; {
+		changed = false
+		for fn, callees := range calls {
+			if o.producers[fn] {
+				continue
+			}
+			for _, callee := range callees {
+				if o.producers[callee] {
+					o.producers[fn], changed = true, true
+					break
+				}
+			}
+		}
+	}
+}
+
+// calls emits the open objects that calls in file name.
+func (o *objectEmitter) calls(file *ast.File, info *types.Info) {
+	ast.Inspect(file, func(node ast.Node) bool {
+		n, ok := node.(*ast.CallExpr)
+		if !ok || len(n.Args) == 0 {
+			return true
+		}
+		fn, ok := info.Uses[identOf(n.Fun)].(*types.Func)
+		if !ok || !o.producers[o.ev.position(fn.Origin().Pos())] {
+			return true
+		}
+		var found []map[string]any
+		collectObjects(o.ev.call(n, info, 0), &found)
+		for _, object := range found {
+			from, _ := object[literalKey].(string)
+			name := objectName(object)
+			if !o.open[from] || name == "" || strings.Contains(name, unknownText) {
+				continue
+			}
+			key := from + "\x00" + name
+			if o.sent[key] {
+				continue
+			}
+			o.sent[key] = true
+			o.send(object, n.Pos(), from)
 		}
 		return true
 	})

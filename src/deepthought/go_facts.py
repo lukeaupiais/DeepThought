@@ -77,6 +77,21 @@ class GoLiteral:
 
 
 @dataclass(frozen=True)
+class GoObject:
+    """A Kubernetes API object a Go program builds as a typed literal, as it
+    serializes, as far as the source gives it (text it does not fix is
+    PLACEHOLDER). ``literal`` is where the literal is written when the
+    object is given at a call of the function that writes it, which names
+    it (``file:line:column``); else empty."""
+
+    file: str
+    line: int
+    column: int  # 0-based
+    object: dict
+    literal: str = ""
+
+
+@dataclass(frozen=True)
 class GoCall:
     file: str
     line: int
@@ -276,6 +291,7 @@ class GoFacts:
     proto_files: list[GoProtoFile] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
     models: list[GoModel] = field(default_factory=list)
+    objects: list[GoObject] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
     partial: dict[str, str] = field(default_factory=dict)  # file -> first error
@@ -957,6 +973,21 @@ def _read(text, directory, members, facts):
                     item["line"],
                     item["column"] - 1,
                     tuple(dict.fromkeys(_type(t) for t in item["types"])),
+                )
+            )
+        elif kind == "k8s_object":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], item.get("callee"), "object")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            literal = item.get("callee") or ""
+            if literal:
+                at, _, rest = literal.partition(":")
+                literal = relative(at) + ":" + rest
+            facts.objects.append(
+                GoObject(
+                    file, item["line"], item["column"] - 1, item["object"], literal
                 )
             )
         elif kind == "literal":

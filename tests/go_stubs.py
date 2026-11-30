@@ -492,6 +492,81 @@ func Decode(r *http.Request, v interface{}) error                         { retu
 func DecodeJSON(r io.Reader, v interface{}) error                         { return nil }
 """,
 }
+STUBS["k8s.io/apimachinery"] = {
+    "pkg/apis/meta/v1/types.go": """package v1
+
+type TypeMeta struct {
+\tKind       string `json:"kind,omitempty"`
+\tAPIVersion string `json:"apiVersion,omitempty"`
+}
+type ObjectMeta struct {
+\tName      string            `json:"name,omitempty"`
+\tNamespace string            `json:"namespace,omitempty"`
+\tLabels    map[string]string `json:"labels,omitempty"`
+}
+type LabelSelector struct {
+\tMatchLabels map[string]string `json:"matchLabels,omitempty"`
+}
+""",
+}
+STUBS["k8s.io/api"] = {
+    "core/v1/types.go": """package v1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+type EnvVar struct {
+\tName  string `json:"name"`
+\tValue string `json:"value,omitempty"`
+}
+type ContainerPort struct {
+\tName          string `json:"name,omitempty"`
+\tContainerPort int32  `json:"containerPort"`
+}
+type Container struct {
+\tName  string          `json:"name"`
+\tImage string          `json:"image,omitempty"`
+\tEnv   []EnvVar        `json:"env,omitempty"`
+\tPorts []ContainerPort `json:"ports,omitempty"`
+}
+type PodSpec struct {
+\tContainers []Container `json:"containers"`
+}
+type PodTemplateSpec struct {
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+\tSpec              PodSpec `json:"spec,omitempty"`
+}
+type ServicePort struct {
+\tName string `json:"name,omitempty"`
+\tPort int32  `json:"port"`
+}
+type ServiceSpec struct {
+\tSelector map[string]string `json:"selector,omitempty"`
+\tPorts    []ServicePort     `json:"ports,omitempty"`
+}
+type Service struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+\tSpec              ServiceSpec `json:"spec,omitempty"`
+}
+""",
+    "apps/v1/types.go": """package v1
+
+import (
+\tcorev1 "k8s.io/api/core/v1"
+\tmetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+type DeploymentSpec struct {
+\tSelector *metav1.LabelSelector  `json:"selector"`
+\tTemplate corev1.PodTemplateSpec `json:"template"`
+}
+type Deployment struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+\tSpec              DeploymentSpec `json:"spec,omitempty"`
+}
+""",
+}
 
 
 def stub_directory(path):
