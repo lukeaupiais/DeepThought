@@ -128,6 +128,13 @@ class _Sites:
         types=(),
     ):
         line = node.start_point.row + 1
+        if broker == "redis" and PLACEHOLDER in destination:
+            # A channel named from a fixed prefix and a variable rest
+            # (chan:updates:<id>) is the family chan:updates:*, which a
+            # pattern subscription of that text consumes.
+            prefix = destination.split(PLACEHOLDER)[0]
+            if len(prefix) > 1 and prefix[-1] in ":./-_#":
+                destination = prefix + "*"
         if PLACEHOLDER in destination:
             self.unread.append(
                 MessageUnread(self.file, line, role, "destination_not_literal")
@@ -838,13 +845,11 @@ def extract_go(sites, facts):
                 sites.add(
                     node, "publish", "redis", value(argument(call, 1)), "go-redis"
                 )
-            elif method in ("Subscribe", "SSubscribe"):
+            elif method in ("Subscribe", "SSubscribe", "PSubscribe"):
+                # A pattern (chan:*) is the destination as written: the
+                # channel family publishers with a variable suffix meet.
                 sites.add(
                     node, "consume", "redis", value(argument(call, 1)), "go-redis"
-                )
-            elif method == "PSubscribe":
-                sites.unread.append(
-                    MessageUnread(sites.file, call.line, "consume", "channel_pattern")
                 )
             continue
         if call.declared in _GO_AMQP:
