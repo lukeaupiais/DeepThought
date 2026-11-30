@@ -27,7 +27,7 @@ from evidence_fixtures import FIXTURE_EVIDENCE
 # The parameters a caller passes to each worked query.
 PARAMETERS = {
     "users_of_a_type": {"file": "a.go", "line": 1, "top": 30},
-    "callers": {"file": "a.go", "line": 1, "top": 30},
+    "callers": {"file": "a.go", "line": 1, "top": 30, "entries": False},
     "between": {"from_file": "a.go", "from_line": 1, "to_file": "b.go", "to_line": 1},
     "shared_data": {
         "from_file": "a.go",
@@ -265,12 +265,22 @@ class GuideQueriesIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(found[0]["reads"], ["a", "b", "c"])
 
-            found = await rows("callers", file=lib, line=18, top=10)
+            found = await rows("callers", file=lib, line=18, top=10, entries=False)
             self.assertEqual(
-                [(r["calls_away"], name(r["caller"])) for r in found],
-                [(1, "carry"), (2, "entry"), (3, "TestEntry")],
+                [(r["calls_away"], r["chain"], r["entry_point"]) for r in found],
+                [
+                    (1, ["carry", "produce"], False),
+                    (2, ["entry", "carry", "produce"], False),
+                    (3, ["TestEntry", "entry", "carry", "produce"], True),
+                ],
             )
-            self.assertEqual(found[0]["callers_in_total"], 3)
+            self.assertEqual(
+                (found[0]["callers_in_total"], found[0]["entry_points_in_total"]),
+                (3, 1),
+            )
+            # Entry points first, then the rest, nearest first.
+            found = await rows("callers", file=lib, line=18, top=1, entries=True)
+            self.assertEqual(found[0]["chain"][0], "TestEntry")
 
             found = await rows(
                 "between", from_file=lib, from_line=18, to_file=app, to_line=12

@@ -261,6 +261,40 @@ def create_server():
         )
 
     @server.tool()
+    async def getBlastRadius(
+        subject: str,
+        repository_id: str,
+        snapshot_id: str,
+        ctx: Context,
+        max_depth: Annotated[int, Field(ge=1, le=30)] = 12,
+        max_entries: Annotated[int, Field(ge=0, le=200)] = 25,
+        exclude_tests: bool = False,
+    ) -> dict:
+        """Everything a change can reach, transitively, up to the entry points that run it.
+
+        ``subject`` is a qualified name, a place (``file:line``: the
+        declaration there), a file path (all its declarations) or a contract
+        (``GET /api/x``, a gRPC method, a table). Walks callers, interface
+        dispatch, function values, pytest fixtures and FastAPI dependencies
+        backwards, and across services through the routes, messages and
+        tables that join them, breadth first, as deep as ``max_depth``.
+        Answers with counts (dependents by depth, files, entry points by
+        kind: api, consumer, main, ui, module, uncalled, test), up to
+        ``max_entries`` entry points with the shortest chain from each to
+        the change, and ``completeness``: whether a limit cut the walk, and
+        the calls naming these declarations that no rule linked (ambiguous
+        or unresolved), which may be more callers.
+        """
+        return await ctx.request_context.lifespan_context.get_blast_radius(
+            subject,
+            repository_id,
+            snapshot_id=snapshot_id,
+            max_depth=max_depth,
+            max_entries=max_entries,
+            exclude_tests=exclude_tests,
+        )
+
+    @server.tool()
     async def searchContracts(
         query: str,
         repository_id: str,

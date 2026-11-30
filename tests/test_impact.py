@@ -818,6 +818,131 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "StatsController.latest", [row[0] for row in self.rows(reader)]
         )
 
+    async def test_blast_radius_counts_dependents_and_chains_to_entry_points(self):
+        sources = {
+            **SOURCES,
+            # A call the analysis cannot bind: it names the change, so the
+            # answer says it may be one more caller.
+            "dyn.py": "def dyn(obj):\n    return obj.helper()\n",
+            "tests/test_base.py": "from base import helper\n\n"
+            "def test_helper():\n    assert helper() == 1\n",
+        }
+        repo, snapshot, names = await self.write(TreeSitterTool, sources, "tree-sitter")
+        radius = await self.service.get_blast_radius(
+            names["helper"], repo, snapshot_id=snapshot
+        )
+        self.assertEqual(radius["subject"], "helper (base.py:5)")
+        self.assertEqual(
+            (radius["dependents"], radius["files"], radius["by_depth"]),
+            (5, 3, {"1": 3, "2": 1, "3": 1}),
+        )
+        self.assertEqual(
+            radius["entry_points"], {"module": 1, "uncalled": 1, "test": 1}
+        )
+        self.assertEqual(
+            [
+                (e["kind"], e["entry"], e["hops"], e.get("chain"))
+                for e in radius["listed"]
+            ],
+            [
+                (
+                    "module",
+                    "app.py (top level)",
+                    3,
+                    "app.py (top level) > top > use > helper",
+                ),
+                ("uncalled", "Base.run (base.py:2)", 1, "Base.run > helper"),
+                (
+                    "test",
+                    "test_helper (tests/test_base.py:3)",
+                    1,
+                    "test_helper > helper",
+                ),
+            ],
+        )
+        completeness = radius["completeness"]
+        self.assertEqual(completeness["walk"], "complete over the stored links")
+        self.assertEqual(completeness["unresolved_calls_with_these_names"], 1)
+        self.assertEqual(completeness["unresolved_by_name"], {"helper": 1})
+        # Tests left out, and a depth limit that cuts the walk: what it
+        # stopped at is called, so it is no entry point, and the answer says
+        # the walk was cut.
+        near = await self.service.get_blast_radius(
+            names["helper"], repo, snapshot_id=snapshot, max_depth=1, exclude_tests=True
+        )
+        self.assertEqual(near["dependents"], 2)
+        self.assertEqual(near["entry_points"], {"uncalled": 1})
+        self.assertEqual(
+            near["completeness"]["walk"],
+            "cut at depth 1: 1 declarations there have callers",
+        )
+        # A place names the declaration there, and a file all of its own.
+        place = await self.service.get_blast_radius(
+            "base.py:5", repo, snapshot_id=snapshot, max_entries=0
+        )
+        self.assertEqual(place["dependents"], radius["dependents"])
+        self.assertEqual(place["listed"], [])
+        self.assertEqual(place["more_entry_points"], 3)
+        whole = await self.service.get_blast_radius(
+            "base.py", repo, snapshot_id=snapshot
+        )
+        self.assertEqual(whole["changed_declarations"], 4)
+        with self.assertRaisesRegex(ValueError, "nothing named"):
+            await self.service.get_blast_radius("nope", repo, snapshot_id=snapshot)
+
+    @unittest.skipUnless(JAVA_READY, "Provision the java grammar")
+    async def test_blast_radius_crosses_services_to_their_entry_points(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in SERVICES.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"java"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        names = {
+            n.properties["name"]: n.properties["qualified_name"]
+            for n in trees.nodes
+            if "Symbol" in n.labels
+        }
+        radius = await self.service.get_blast_radius(
+            names["StatsController.compute"], repo, snapshot_id=snapshot
+        )
+        self.assertEqual(radius["entry_points"], {"api": 1, "uncalled": 1})
+        self.assertEqual(
+            [(e["kind"], e.get("serves"), e["chain"]) for e in radius["listed"]],
+            [
+                (
+                    "api",
+                    "GET /stats/latest",
+                    "StatsController.latest > StatsController.compute",
+                ),
+                (
+                    "uncalled",
+                    None,
+                    "StatsReader.twice > StatsReader.read > "
+                    "[HttpRoute GET /stats/latest] > StatsController.latest > "
+                    "StatsController.compute",
+                ),
+            ],
+        )
+        self.assertEqual(radius["crosses_contracts"], ["HttpRoute GET /stats/latest"])
+        # A contract is a subject too: its clients and their callers.
+        route = await self.service.get_blast_radius(
+            "GET /stats/latest", repo, snapshot_id=snapshot
+        )
+        self.assertEqual(
+            [e["chain"] for e in route["listed"]],
+            ["StatsReader.twice > StatsReader.read > [HttpRoute GET /stats/latest]"],
+        )
+
     @unittest.skipUnless(JAVA_READY, "Provision the java grammar")
     async def test_contract_impact_reaches_providers_clients_and_callers(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

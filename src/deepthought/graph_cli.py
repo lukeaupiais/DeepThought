@@ -313,6 +313,20 @@ def parser():
                 action="store_true",
                 help="Explicitly permit raw reads of a dedicated snapshot database",
             )
+    radius = commands.add_parser(
+        "blast-radius",
+        help="Everything a change can reach, grouped by the entry points that run it",
+    )
+    radius.add_argument("--repository-id", required=True)
+    radius.add_argument("--snapshot", required=True)
+    radius.add_argument(
+        "--subject",
+        required=True,
+        help="Qualified name, file:line, file path or contract (GET /api/x)",
+    )
+    radius.add_argument("--max-depth", type=int, default=12, help="1 to 30 hops")
+    radius.add_argument("--max-entries", type=int, default=25)
+    radius.add_argument("--exclude-tests", action="store_true")
     return p
 
 
@@ -566,6 +580,15 @@ async def _execute(args, scip_report, scip_indexes):
                 args.repository_id,
                 snapshot_id=args.snapshot,
                 max_output_bytes=args.max_output_bytes,
+            )
+        if args.command == "blast-radius":
+            return await service.get_blast_radius(
+                args.subject,
+                args.repository_id,
+                snapshot_id=args.snapshot,
+                max_depth=args.max_depth,
+                max_entries=args.max_entries,
+                exclude_tests=args.exclude_tests,
             )
         kwargs = dict(
             snapshot_id=args.snapshot,

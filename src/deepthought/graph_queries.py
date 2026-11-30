@@ -1648,6 +1648,16 @@ class GraphQueryService:
             action=change,
         )
 
+    async def get_blast_radius(self, subject, repo_url, *, snapshot_id, **options):
+        """Everything that depends on a declaration, file or contract,
+        transitively, grouped by the entry points that run it
+        (``blast_radius.blast_radius``)."""
+        from .blast_radius import blast_radius
+
+        return await blast_radius(
+            self, subject, repo_url, snapshot_id=snapshot_id, **options
+        )
+
     async def search_contracts(
         self,
         query,

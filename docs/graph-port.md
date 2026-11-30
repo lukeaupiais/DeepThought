@@ -697,6 +697,28 @@ the chat model. The port answers from stored edges only:
   `GrpcMethod`, `GraphqlField`, `MessageDestination`, `DbTable`), each with
   its provider and client counts.
 
+- `get_blast_radius(subject)` (`deepthought-graph blast-radius --subject`,
+  MCP getBlastRadius) answers "what can this change reach, up to what runs
+  it" compactly (`src/deepthought/blast_radius.py`). The subject is a
+  qualified name, a place (`file:line`), a file path (all its declarations)
+  or a contract (`GET /api/x`). It walks backwards breadth first, so each
+  declaration is reached once, by a shortest chain, and the walk is linear in
+  what it reaches (default 12 hops, at most 30). A hop is CALLS,
+  DISPATCHES_TO, REFERENCES_FUNCTION, USES_FIXTURE or USES_DEPENDENCY, and
+  across services forwards over HANDLES, PUBLISHES and WRITES and then
+  backwards over REQUESTS, CONSUMES and READS. The answer counts the
+  dependents by depth and their files, and lists the entry points with the
+  chain from each (`entry > ... > change`, a contract in brackets). They are
+  grouped by kind: `api` (handles an HTTP route, gRPC method or GraphQL
+  field, named in `serves`), `consumer` (consumes a message destination),
+  `main`, `ui` (a `.tsx`, `.jsx`, `.vue` or `.svelte` file), `module`
+  (top-level code), `uncalled` (nothing in the graph calls it: an exported
+  API, a framework callback or a dynamic call) and `test`. `completeness`
+  says whether the depth or size limit cut the walk, how many ambiguous calls
+  list one of the reached declarations as a candidate, how many unresolved
+  calls carry one of their names (by name), and which languages' calls are
+  not all compiler-linked.
+
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with
 the declaration or file it reaches in the change set, its depth, the edges of
@@ -6831,7 +6853,7 @@ register tools through the existing registry.
 
 For an agent, configure the stdio command `deepthought-mcp` with the same database
 environment. The three original context/search/file tools and the edge tools
-(`getFunctionCallers`, `getFunctionCalls`, `getBaseTypes`, `getSubtypes`, `getMembers`, `getOwner`, `getImpact`, `getFileImpact`, `getFileImports`, `getFileImporters`,
+(`getFunctionCallers`, `getFunctionCalls`, `getBaseTypes`, `getSubtypes`, `getMembers`, `getOwner`, `getImpact`, `getBlastRadius`, `getFileImpact`, `getFileImports`, `getFileImporters`,
 `findReferences`, `findImplementations`, `getSupertypes`, `getFileDependencies`, `getFileDependents`, `explainEdge`), the component tools (`listComponents`, `getFileComponents`, `getComponentFiles`, `getComponentDependencies`, `getComponentImpact`), `getSharedTables`, `getCallSites`, `listSnapshots`, `describeSnapshot` and `diffSnapshots` are available by default. CLI and MCP results carry actual stored facts and bounded relationships;
 they do not dump the complete graph into the agent prompt.
 
@@ -6891,7 +6913,8 @@ agents: use the graph for relationship questions (who uses a declaration in
 every way, what lies between two declarations, everything up the callers),
 read code with the shell, and keep replies to names and locations with a total
 count. It works through what a change touches by kind (a type's users ranked
-by how many of its fields they touch, callers up to four calls away, the call
+by how many of its fields they touch, callers up to twelve calls away with
+the shortest chain to each and which are entry points, the call
 chains and shared fields between two declarations, implementations including
 test doubles, tests and what their helpers call, and what changing a
 function's parameters or result, or removing it, forces) and carries those
