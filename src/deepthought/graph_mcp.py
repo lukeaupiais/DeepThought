@@ -311,6 +311,9 @@ def create_server(instructions=None):
         max_depth: Annotated[int, Field(ge=1, le=30)] = 12,
         max_entries: Annotated[int, Field(ge=0, le=200)] = 25,
         exclude_tests: bool = False,
+        max_groups: Annotated[int, Field(ge=1, le=200)] = 12,
+        group: str | None = None,
+        offset: Annotated[int, Field(ge=0)] = 0,
     ) -> dict:
         """Everything a change can reach, transitively, up to the entry points that run it.
 
@@ -321,11 +324,16 @@ def create_server(instructions=None):
         backwards, and across services through the routes, messages and
         tables that join them, breadth first, as deep as ``max_depth``.
         Answers with counts (dependents by depth, files, entry points by
-        kind: api, consumer, main, ui, module, uncalled, test), up to
-        ``max_entries`` entry points with the shortest chain from each to
-        the change, and ``completeness``: whether a limit cut the walk, and
-        the calls naming these declarations that no rule linked (ambiguous
-        or unresolved), which may be more callers.
+        role: api, consumer, interface, managed, main, ui, module, uncalled,
+        test) and ``groups``: the entry points by role and the class, file or
+        component holding them, each with its count, the class header
+        (decorators, base types) and examples with the shortest chain to the
+        change. ``max_entries`` examples in all, spread so every group listed
+        gets one first. ``by_component`` counts dependents and entry points
+        per component. ``completeness`` says whether a limit cut the walk and
+        which calls naming these declarations no rule linked. Pass
+        ``group`` (an id from groups or by_component) to list that group's
+        entry points, ``max_entries`` from ``offset``.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -334,6 +342,9 @@ def create_server(instructions=None):
             max_depth=max_depth,
             max_entries=max_entries,
             exclude_tests=exclude_tests,
+            max_groups=max_groups,
+            group=group,
+            offset=offset,
         )
 
     @server.tool()

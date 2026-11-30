@@ -50,8 +50,29 @@ FORWARD = ("HANDLES", "PUBLISHES", "WRITES")
 _API = ("HttpRoute", "GrpcMethod", "GraphqlField")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")
 _PLACE = re.compile(r"(?P<file>[^:]+):(?P<line>[1-9][0-9]*)")
-# Entry point kinds, in the order they are listed.
-KINDS = ("api", "consumer", "main", "ui", "module", "uncalled", "test")
+# Entry point roles, in the order they are listed. ``interface``: a method an
+# interface declares, that nothing in the graph calls (its implementations
+# run through it). ``managed``: an uncalled method of a class that a
+# framework, a container or an interface's caller can run: the class carries
+# decorators or names a base type.
+KINDS = (
+    "api",
+    "consumer",
+    "interface",
+    "managed",
+    "main",
+    "ui",
+    "module",
+    "uncalled",
+    "test",
+)
+# Roles grouped by the class (or file) holding the entry point; the others
+# by component.
+_BY_OWNER = ("api", "consumer", "interface", "managed")
+# A declaration header's decorators or annotations (``@injectable()``), and
+# its named base types: the text the parser stored for the declaration.
+_DECORATOR = re.compile(r"^\s*@([A-Za-z_][\w.]*)", re.MULTILINE)
+_HERITAGE = re.compile(r"\b(?:extends|implements)\b")
 
 _STEP = (
     "UNWIND $frontier AS id "
@@ -118,6 +139,9 @@ async def blast_radius(
     max_nodes=20000,
     max_entries=25,
     exclude_tests=False,
+    max_groups=12,
+    group=None,
+    offset=0,
     timeout=30,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
@@ -125,8 +149,13 @@ async def blast_radius(
     ``subject`` is a qualified name, a place (``file:line``: the declaration
     there), a file path (every declaration in it) or a contract's qualified
     name or name (``GET /api/x``, a gRPC method, a table). Returns counts by
-    depth and by entry point kind, up to ``max_entries`` entry points with
-    the chain from each to the change, and ``completeness``.
+    depth, by entry point role and by component; the groups of entry points
+    (role and the class, file or component holding them), each with its
+    count and examples with their chains to the change (``max_entries`` in
+    all, at least one per group shown while they last); and ``completeness``.
+
+    ``group`` (an id from ``groups`` or ``by_component``) lists that group's
+    entry points instead, ``max_entries`` from ``offset``.
     """
     if type(max_depth) is not int or not 1 <= max_depth <= 30:
         raise ValueError("max_depth must be an integer from 1 to 30")
@@ -134,6 +163,12 @@ async def blast_radius(
         raise ValueError("max_nodes must be an integer from 1 to 100000")
     if type(max_entries) is not int or not 0 <= max_entries <= 200:
         raise ValueError("max_entries must be an integer from 0 to 200")
+    if type(max_groups) is not int or not 1 <= max_groups <= 200:
+        raise ValueError("max_groups must be an integer from 1 to 200")
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a nonnegative integer")
+    if group is not None and (not isinstance(group, str) or not group):
+        raise ValueError("group must be a group id from an earlier answer")
     if not isinstance(subject, str) or not subject.strip():
         raise ValueError("subject must be a nonempty string")
     if _PLACE.fullmatch(subject):
@@ -157,6 +192,9 @@ async def blast_radius(
                 max_nodes,
                 max_entries,
                 exclude_tests,
+                max_groups,
+                group,
+                offset,
             )
         finally:
             await tx.rollback()
@@ -212,7 +250,17 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
 
 
 async def _walk(
-    tx, subject, repo_url, snapshot_id, max_depth, max_nodes, max_entries, exclude
+    tx,
+    subject,
+    repo_url,
+    snapshot_id,
+    max_depth,
+    max_nodes,
+    max_entries,
+    exclude,
+    max_groups,
+    group,
+    offset,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     nodes = dict(seeds)
@@ -291,12 +339,85 @@ async def _walk(
         if kind is None:
             continue
         entries.append((kind, label, node))
+    owners = await _owners(
+        tx,
+        [node for kind, _, node in entries if kind in ("api", "consumer", "uncalled")],
+        repo_url,
+        snapshot_id,
+    )
+    entries = [
+        (_owned_role(owners.get(node)) if kind == "uncalled" else kind, label, node)
+        for kind, label, node in entries
+    ]
+    components = await _components(
+        tx,
+        sorted({info["file"] for info in nodes.values() if info.get("file")}),
+        repo_url,
+        snapshot_id,
+    )
     completeness = await _completeness(
         tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
     )
-    return _answer(
-        root, seeds, nodes, depth, parent, entries, completeness, max_entries
+    view = _View(nodes, depth, parent, owners, components)
+    return view.answer(
+        root, seeds, entries, completeness, max_entries, max_groups, group, offset
     )
+
+
+async def _owners(tx, ids, repo_url, snapshot_id):
+    """The class or interface holding each of these declarations: its name,
+    file, whether it is an interface, its header and named base types."""
+    rows = await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
+        "MATCH (o:Symbol)-[:CONTAINS]->(m) "
+        "WHERE o.repo_url = $repo_url AND o.snapshot_id = $snapshot_id "
+        "AND (o:Class OR o:Interface OR o:Struct OR o:Trait OR o:Enum) "
+        "OPTIONAL MATCH (o)-[:INHERITS_FROM|IMPLEMENTS]->(b) "
+        "RETURN id, o.name AS name, o.file_path AS file, o:Interface AS interface, "
+        "o.signature AS header, collect(DISTINCT b.name) AS bases",
+        ids=ids,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    return {row.pop("id"): row for row in rows}
+
+
+def _owned_role(owner):
+    """The role of an uncalled declaration from the type holding it."""
+    if owner is None:
+        return "uncalled"
+    if owner["interface"]:
+        return "interface"
+    header = owner.get("header") or ""
+    if owner["bases"] or _DECORATOR.search(header) or _HERITAGE.search(header):
+        return "managed"
+    return "uncalled"
+
+
+async def _components(tx, files, repo_url, snapshot_id):
+    """Each file's component: the innermost one a manifest declares, else
+    its directory (two levels down)."""
+    rows = await _rows(
+        tx,
+        "UNWIND $files AS path "
+        "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path})"
+        "-[:PART_OF]->(c:Component) "
+        "WITH path, c ORDER BY size(coalesce(c.root, '')) DESC, c.name "
+        "RETURN path, collect(c.name)[0] AS component",
+        files=files,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    declared = {row["path"]: row["component"] for row in rows}
+    found = {}
+    for path in files:
+        if path in declared:
+            found[path] = declared[path]
+            continue
+        parts = PurePosixPath(path).parts[:-1][:2]
+        found[path] = "/".join(parts) + "/" if parts else "./"
+    return found
 
 
 def _entry(node, info, handles, consumers, called):
@@ -410,77 +531,270 @@ def _chain(node, nodes, parent, shown):
     return " > ".join(hops)
 
 
-def _owner(info):
-    """The class a method belongs to, else the file a function is in."""
-    name = info.get("name") or ""
-    if "." in name and not name.startswith(("describe(", "it(", "test(")):
-        return name.rsplit(".", 1)[0]
-    return info.get("file") or "?"
+def _header(owner):
+    """A class header on one line, cut short."""
+    text = " ".join((owner.get("header") or "").split())
+    return text if len(text) <= 100 else text[:97] + "..."
 
 
-def _answer(root, seeds, nodes, depth, parent, entries, completeness, max_entries):
-    code = [n for n in depth if depth[n] > 0 and not nodes[n].get("contract")]
-    by_depth = defaultdict(int)
-    for n in code:
-        by_depth[depth[n]] += 1
-    files = {nodes[n].get("file") for n in code if nodes[n].get("file")}
-    contracts = sorted(
-        {
-            f"{nodes[n].get('contract_kind') or 'Contract'} {nodes[n].get('name')}"
-            for n in depth
-            if depth[n] > 0 and nodes[n].get("contract")
-        }
-    )
-    order = {kind: i for i, kind in enumerate(KINDS)}
-    entries.sort(
-        key=lambda e: (
-            order[e[0]],
-            depth[e[2]],
-            nodes[e[2]].get("file") or "",
-            nodes[e[2]].get("start_line") or 0,
-        )
-    )
-    counts = defaultdict(int)
-    for kind, _, _ in entries:
-        counts[kind] += 1
-    listed = []
-    shown = set()
-    for kind, label, node in entries[:max_entries]:
-        item = {"kind": kind, "entry": _short(nodes[node]), "hops": depth[node]}
+class _View:
+    """The answer: counts, groups of entry points with examples, and
+    components, or one group's entry points."""
+
+    def __init__(self, nodes, depth, parent, owners, components):
+        self.nodes, self.depth, self.parent = nodes, depth, parent
+        self.owners, self.components = owners, components
+        self.shown = set()
+
+    def component(self, node):
+        return self.components.get(self.nodes[node].get("file"), "?")
+
+    def group_key(self, kind, node):
+        """(where, header) of the group an entry point belongs to."""
+        info = self.nodes[node]
+        if kind not in _BY_OWNER:
+            return (None, self.component(node)), None
+        owner = self.owners.get(node)
+        if owner is not None:
+            return (owner["name"], owner["file"]), _header(owner)
+        name = info.get("name") or ""
+        if "." in name and not name.startswith(("describe(", "it(", "test(")):
+            return (name.rsplit(".", 1)[0], info.get("file")), None
+        return (None, info.get("file") or "?"), None
+
+    def item(self, kind, label, node, in_file=False):
+        """An entry point and its chain. In a group of one file, the line
+        says where it is (the chain starts with its name)."""
+        info = self.nodes[node]
+        if in_file and self.depth[node] and info.get("start_line") is not None:
+            item = {"line": info["start_line"], "hops": self.depth[node]}
+        else:
+            item = {"entry": _short(info), "hops": self.depth[node]}
         if label:
             item["serves"] = label
-        if depth[node]:
-            item["chain"] = _chain(node, nodes, parent, shown)
-        listed.append(item)
-    # Where the entry points are, by the class (or file) holding them: an
-    # API surface shows as one class with many uncalled methods.
-    owners = defaultdict(int)
-    for kind, _, node in entries:
-        if kind not in ("module", "test"):
-            owners[_owner(nodes[node])] += 1
-    answer = {
-        "subject": _short(root),
-        "changed_declarations": len(seeds),
-        "dependents": len(code),
-        "files": len(files),
-        "by_depth": {str(k): by_depth[k] for k in sorted(by_depth)},
-        "entry_points": {kind: counts[kind] for kind in KINDS if counts[kind]},
-        "entry_points_by_owner": dict(
-            sorted(owners.items(), key=lambda kv: (-kv[1], kv[0]))[:10]
-        ),
-        "listed": listed,
-        "completeness": completeness,
-    }
-    if contracts:
-        answer["crosses_contracts"] = contracts[:20]
-        if len(contracts) > 20:
-            answer["crosses_contracts_total"] = len(contracts)
-    if len(entries) > max_entries:
-        answer["more_entry_points"] = len(entries) - max_entries
-    answer["reading"] = (
-        "chain: entry > ... > change, shortest; 'X ...' continues as an "
-        "earlier chain; [brackets] are routes, messages or tables between "
-        "services. uncalled: nothing in the graph calls it (an API served by "
-        "a framework, an exported function, a callback, a dynamic call)."
-    )
-    return json.loads(json.dumps(answer))
+        if self.depth[node]:
+            item["chain"] = _chain(node, self.nodes, self.parent, self.shown)
+        return item
+
+    def groups(self, entries):
+        """Groups in role order, the larger first, with readable unique ids."""
+        grouped = {}
+        for kind, label, node in entries:
+            where, header = self.group_key(kind, node)
+            owner, place = where
+            group = grouped.setdefault(
+                (kind, where),
+                {"role": kind, "owner": owner, "where": place, "members": []},
+            )
+            if header:
+                group["header"] = header
+            group["members"].append((kind, label, node))
+        order = {kind: i for i, kind in enumerate(KINDS)}
+        ordered = sorted(
+            grouped.values(),
+            key=lambda g: (
+                order[g["role"]],
+                -len(g["members"]),
+                g["owner"] or "",
+                g["where"],
+            ),
+        )
+        taken = set()
+        for group in ordered:
+            short = group["owner"] or group["where"]
+            ident = f"{group['role']}:{short}"
+            n = 2
+            while ident in taken:
+                ident, n = f"{group['role']}:{short}#{n}", n + 1
+            taken.add(ident)
+            group["id"] = ident
+            group["members"].sort(
+                key=lambda e: (
+                    self.depth[e[2]],
+                    self.nodes[e[2]].get("file") or "",
+                    self.nodes[e[2]].get("start_line") or 0,
+                )
+            )
+        return ordered
+
+    def by_component(self, entries):
+        code = [
+            n
+            for n in self.depth
+            if self.depth[n] > 0 and not self.nodes[n].get("contract")
+        ]
+        table = defaultdict(
+            lambda: {"dependents": 0, "files": set(), "entry_points": defaultdict(int)}
+        )
+        for n in code:
+            row = table[self.component(n)]
+            row["dependents"] += 1
+            row["files"].add(self.nodes[n].get("file"))
+        for kind, _, node in entries:
+            table[self.component(node)]["entry_points"][kind] += 1
+        order = {kind: i for i, kind in enumerate(KINDS)}
+        rows = [
+            {
+                "id": "component:" + name,
+                "dependents": row["dependents"],
+                "files": len(row["files"]),
+                "entry_points": dict(
+                    sorted(row["entry_points"].items(), key=lambda kv: order[kv[0]])
+                ),
+            }
+            for name, row in table.items()
+        ]
+        rows.sort(
+            key=lambda r: (-r["dependents"], -sum(r["entry_points"].values()), r["id"])
+        )
+        return rows
+
+    def answer(
+        self, root, seeds, entries, completeness, max_entries, max_groups, group, offset
+    ):
+        nodes, depth = self.nodes, self.depth
+        code = [n for n in depth if depth[n] > 0 and not nodes[n].get("contract")]
+        by_depth = defaultdict(int)
+        for n in code:
+            by_depth[depth[n]] += 1
+        files = {nodes[n].get("file") for n in code if nodes[n].get("file")}
+        counts = defaultdict(int)
+        for kind, _, _ in entries:
+            counts[kind] += 1
+        groups = self.groups(entries)
+        components = self.by_component(entries)
+        answer = {
+            "subject": _short(root),
+            "changed_declarations": len(seeds),
+            "dependents": len(code),
+            "files": len(files),
+            "by_depth": {str(k): by_depth[k] for k in sorted(by_depth)},
+            "entry_points": {kind: counts[kind] for kind in KINDS if counts[kind]},
+        }
+        if group is not None:
+            return json.loads(
+                json.dumps(
+                    {
+                        **answer,
+                        **self.expand(group, groups, entries, max_entries, offset),
+                        "reading": _READING,
+                    }
+                )
+            )
+        # The largest group of every role first, so no role is hidden, then
+        # the rest in order.
+        first = {}
+        for g in groups:
+            first.setdefault(g["role"], g["id"])
+        picked = set(first.values())
+        for g in groups:
+            if len(picked) >= max_groups:
+                break
+            picked.add(g["id"])
+        shown = [g for g in groups if g["id"] in picked]
+        # Examples round robin, so a small max_entries still shows every
+        # group listed.
+        examples = [[] for _ in shown]
+        budget, rank = max_entries, 0
+        while budget > 0:
+            added = False
+            for i, g in enumerate(shown):
+                if budget and rank < len(g["members"]):
+                    examples[i].append(g["members"][rank])
+                    budget -= 1
+                    added = True
+            if not added:
+                break
+            rank += 1
+        answer["groups"] = []
+        for g, chosen in zip(shown, examples):
+            out = {"id": g["id"], "role": g["role"], "count": len(g["members"])}
+            if g["owner"]:
+                out["file"] = g["where"]
+            if g.get("header"):
+                out["header"] = g["header"]
+            if chosen:
+                out["examples"] = [
+                    self.item(*e, in_file=bool(g["owner"])) for e in chosen
+                ]
+            answer["groups"].append(out)
+        rest = [g for g in groups if g["id"] not in picked]
+        if rest:
+            by_role = defaultdict(int)
+            for g in rest:
+                by_role[g["role"]] += len(g["members"])
+            answer["more_groups"] = {
+                "groups": len(rest),
+                "entry_points": dict(
+                    sorted(by_role.items(), key=lambda kv: KINDS.index(kv[0]))
+                ),
+            }
+        answer["by_component"] = components[:10]
+        if len(components) > 10:
+            answer["more_components"] = len(components) - 10
+        answer["completeness"] = completeness
+        contracts = sorted(
+            {
+                f"{nodes[n].get('contract_kind') or 'Contract'} {nodes[n].get('name')}"
+                for n in depth
+                if depth[n] > 0 and nodes[n].get("contract")
+            }
+        )
+        if contracts:
+            answer["crosses_contracts"] = contracts[:20]
+            if len(contracts) > 20:
+                answer["crosses_contracts_total"] = len(contracts)
+        answer["reading"] = _READING
+        return json.loads(json.dumps(answer))
+
+    def expand(self, ident, groups, entries, max_entries, offset):
+        if ident.startswith("component:"):
+            name = ident[len("component:") :]
+            members = [e for e in entries if self.component(e[2]) == name]
+            order = {kind: i for i, kind in enumerate(KINDS)}
+            members.sort(
+                key=lambda e: (
+                    order[e[0]],
+                    self.depth[e[2]],
+                    self.nodes[e[2]].get("file") or "",
+                    self.nodes[e[2]].get("start_line") or 0,
+                )
+            )
+            head = {"id": ident}
+        else:
+            found = [g for g in groups if g["id"] == ident]
+            if not found:
+                raise ValueError(
+                    f"no group {ident}; pass an id from groups or by_component"
+                )
+            (g,) = found
+            members = g["members"]
+            head = {"id": g["id"], "role": g["role"]}
+            if g["owner"]:
+                head["file"] = g["where"]
+            if g.get("header"):
+                head["header"] = g["header"]
+        page = members[offset : offset + max_entries]
+        listed = []
+        for kind, label, node in page:
+            item = self.item(kind, label, node, in_file="file" in head)
+            if ident.startswith("component:"):
+                item = {"role": kind, **item}
+            listed.append(item)
+        return {
+            "group": {**head, "count": len(members)},
+            "entries": listed,
+            "remaining": max(0, len(members) - offset - len(page)),
+        }
+
+
+_READING = (
+    "chain: entry > ... > change, shortest; 'X ...' continues as an earlier "
+    "chain; [brackets] are routes, messages or tables between services. "
+    "Roles: api handles a route, RPC or GraphQL field; consumer reads a "
+    "queue; interface is an interface method nothing calls, run through it; "
+    "managed is an uncalled method of a class with decorators or base types "
+    "(header shows them), run by a framework, container or interface caller; "
+    "uncalled: nothing in the graph calls it. Pass group=<id> for all of a "
+    "group's entry points."
+)

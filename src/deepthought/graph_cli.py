@@ -331,6 +331,9 @@ def parser():
     radius.add_argument("--max-depth", type=int, default=12, help="1 to 30 hops")
     radius.add_argument("--max-entries", type=int, default=25)
     radius.add_argument("--exclude-tests", action="store_true")
+    radius.add_argument("--max-groups", type=int, default=12)
+    radius.add_argument("--group", help="A group id from groups or by_component")
+    radius.add_argument("--offset", type=int, default=0)
     return p
 
 
@@ -597,6 +600,9 @@ async def _execute(args, scip_report, scip_indexes):
                 max_depth=args.max_depth,
                 max_entries=args.max_entries,
                 exclude_tests=args.exclude_tests,
+                max_groups=args.max_groups,
+                group=args.group,
+                offset=args.offset,
             )
         kwargs = dict(
             snapshot_id=args.snapshot,
