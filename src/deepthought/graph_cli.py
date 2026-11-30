@@ -97,6 +97,12 @@ def parser():
         "indexes the run writes; repeat for one index per indexer",
     )
     index.add_argument(
+        "--indexer-timeout",
+        type=int,
+        help="Seconds each SCIP indexer may run (default: "
+        "$DEEPTHOUGHT_INDEXER_TIMEOUT, else 600 plus 0.5 per source file)",
+    )
+    index.add_argument(
         "--scip-output-dir",
         type=Path,
         help="Keep the SCIP indexes this run writes here "
@@ -327,6 +333,7 @@ def index_scip(args, directory):
             languages=args.language,
             include=args.include,
             exclude=args.exclude,
+            timeout=getattr(args, "indexer_timeout", None),
         )
     except IndexerFailure as failure:
         _report_coverage(failure.report)
