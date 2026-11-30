@@ -4,9 +4,10 @@ scip-go type-checks a package with ``go/packages``, which reads a required
 module from the module cache: a module not there leaves the package's types
 unknown, and calls into it bind nowhere. Before scip-go runs, each Go module
 of the workspace has the go command download what it needs to build and test
-its packages (``go mod download``) into a module cache in a scratch
-directory, so the cache of the machine running the engine is neither read
-nor changed. The go command reads its usual configuration (``GOPROXY``,
+its packages (``go mod download``) into the engine's module cache
+(``go_facts.module_cache``), which gofacts and the call graph read too, so
+each module is downloaded once and kept for later runs, and the cache of the
+machine running the engine is neither read nor changed. The go command reads its usual configuration (``GOPROXY``,
 ``GONOSUMDB``, ``GOPRIVATE``), so a mirror works. Downloading runs no code of
 any module.
 
@@ -30,8 +31,8 @@ _NAMED = re.compile(r"^go: (\S+@v\S+): ", re.MULTILINE)
 
 def download(root, modules, scratch, *, environ=None, timeout=600):
     """Download what each of ``modules`` (workspace-relative directories of a
-    go.mod, ``.`` for the root) requires into a module cache under
-    ``scratch``.
+    go.mod, ``.`` for the root) requires into the engine's module cache;
+    copies of their go.mod and go.sum are kept under ``scratch``.
 
     Returns ``{"modcache", "modules": {module: entry}}``. Each entry has
     ``status``: ``none`` (nothing required), ``present`` (vendored),
@@ -41,14 +42,16 @@ def download(root, modules, scratch, *, environ=None, timeout=600):
     each ``path@version`` that could not be downloaded; and ``detail``, the go
     command's output when it failed.
     """
+    from .go_facts import module_cache
+
     root = Path(root)
     scratch = Path(scratch)
-    modcache = scratch / "modcache"
-    modcache.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ if environ is None else environ)
+    modcache = module_cache(env)
+    modcache.mkdir(parents=True, exist_ok=True)
     go = shutil.which("go", path=env.get("PATH"))
-    # Downloaded files are left writable so that the scratch directory can be
-    # removed; each module is downloaded on its own, as scip-go indexes it.
+    # Downloaded files are left writable so that the cache can be removed;
+    # each module is downloaded on its own, as scip-go indexes it.
     env.update(GOMODCACHE=str(modcache), GOFLAGS="-modcacherw", GOWORK="off")
     found = {}
     for number, module in enumerate(modules):

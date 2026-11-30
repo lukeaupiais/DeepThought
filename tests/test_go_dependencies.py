@@ -72,12 +72,13 @@ class _ProxyTest(unittest.TestCase):
             "GOSUMDB": "off",
             "GOMODCACHE": str(self.cache),
             "GOFLAGS": "-mod=mod",
+            "DEEPTHOUGHT_GO_MODCACHE": str(self.base / "engine-modcache"),
         }
 
 
 @unittest.skipUnless(shutil.which("go"), "Install go")
 class DownloadTest(_ProxyTest):
-    def test_each_module_downloads_into_scratch_and_the_workspace_stays(self):
+    def test_each_module_downloads_into_the_engine_cache_and_the_workspace_stays(self):
         root = self.base / "work"
         write(root, app("example.com/dep"))
         write(root / "sub", app("example.com/missing"))
@@ -110,12 +111,12 @@ class DownloadTest(_ProxyTest):
         self.assertIsNone(modules["."]["detail"])
         self.assertIsNone(modules["."]["go_sum_sha256"])
         cache = Path(found["modcache"])
-        self.assertTrue(cache.is_relative_to(self.base / "scratch"))
+        self.assertEqual(cache, self.base / "engine-modcache")
         source = cache / "example.com" / "dep@v1.0.0" / "dep.go"
         self.assertTrue(source.is_file())
         self.assertTrue(source.parent.stat().st_mode & 0o200)
         # Checksums go to the copy; the workspace and the machine's cache
-        # are left as they were, and the scratch cache can be removed.
+        # are left as they were, and the engine's cache can be removed.
         self.assertFalse((root / "go.sum").exists())
         self.assertEqual(list(self.cache.iterdir()), [])
         shutil.rmtree(cache)
@@ -281,3 +282,24 @@ class IndexedModulesTest(_ProxyTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ModuleCacheTest(unittest.TestCase):
+    def test_one_engine_module_cache_for_every_go_command(self):
+        from deepthought.go_facts import _environment, module_cache
+
+        self.assertEqual(
+            module_cache({"DEEPTHOUGHT_GO_MODCACHE": "/m", "DEEPTHOUGHT_CACHE": "/c"}),
+            Path("/m"),
+        )
+        self.assertEqual(module_cache({"DEEPTHOUGHT_CACHE": "/c"}), Path("/c/go/mod"))
+        self.assertEqual(
+            module_cache({"XDG_CACHE_HOME": "/x", "HOME": "/h"}),
+            Path("/x/deepthought/go/mod"),
+        )
+        self.assertEqual(
+            module_cache({"HOME": "/h"}), Path("/h/.cache/deepthought/go/mod")
+        )
+        environment = _environment("go")
+        self.assertEqual(environment["GOMODCACHE"], str(module_cache()))
+        self.assertIn("-modcacherw", environment["GOFLAGS"].split())

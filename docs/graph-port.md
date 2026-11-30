@@ -3419,11 +3419,19 @@ from the module cache. A missing module failed a whole module under 0.1.26; 0.2.
 indexes it but attributes its symbols wrongly. Before
 scip-go runs, each Go module of the workspace has the go command download
 what it needs to build and test its packages (`deepthought.go_dependencies`):
-`go mod download -json` from the module's directory, into a module cache in a
-scratch directory, with `GOWORK=off` and `-modcacherw`. The go command is
+`go mod download -json` from the module's directory, into the engine's own
+module cache, with `GOWORK=off` and `-modcacherw`. That cache
+(`$DEEPTHOUGHT_GO_MODCACHE`, else `go/mod` in the engine's cache directory;
+`deepthought.go_facts.module_cache`) is the one every go command the engine
+runs reads and fills: the downloads for scip-go, gofacts and the call graph
+are one set, kept between runs. Each run used to fill a module cache of its
+own in a scratch directory for scip-go (4.2 GB on Gitpod) besides the
+machine's, which gofacts and the call graph filled with the same modules
+again; a module's files are checked against its `go.sum` whichever run
+downloaded them. The go command is
 given a copy of the module's `go.mod` and `go.sum` (`-modfile`), so the
 checksums it verifies are the module's and any it adds go to the copy; the
-workspace and the machine's own module cache are left as they were. The go
+workspace and the machine's own module cache (`GOMODCACHE`) are left as they were. The go
 command reads its usual settings (`GOPROXY`, `GOPRIVATE`, `GONOSUMDB`), so a
 mirror works, and downloading runs no module's code. A module with
 `vendor/modules.txt` downloads nothing. Modules are downloaded once per
