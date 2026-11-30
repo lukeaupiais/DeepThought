@@ -5534,6 +5534,17 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   (before: 4 rpcs had a client). protobuf-es v2 descriptors
   (`serviceDesc(file, 0)`) carry no name and are not read.
 
+- **TypeScript servers.** `service-contracts.grpc-ts-service-impl`: a class
+  declared `implements ServiceImpl<typeof X>` (the value a Connect router's
+  `router.service(X, impl)` or `connectNodeAdapter` takes; `Partial<...>` too)
+  or ts-proto's `XServiceImplementation` (what nice-grpc's `server.add`
+  takes) serves X, with X's descriptor followed through imports as for the
+  clients above; its method named as an rpc (lowerCamel) handles it. Test
+  files (`.spec`, `.test`, `__tests__`) are not read, and where the class is
+  registered is not checked. Gitpod `main` (server, dashboard, public API):
+  107 rpcs gain a server handler, and 81 of them now link a dashboard or
+  server client to the server method that answers it.
+
 A simple service name must belong to one proto package and the written
 method must be one of its rpcs (exactly, or as the only lowerCamel match);
 otherwise there is no edge, and File nodes list the call in
