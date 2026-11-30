@@ -7,7 +7,20 @@ import unittest
 
 import test_plan_check
 from test_plan_check import READY, SERVICES, SOURCES
+from deepthought.plan_check import parse_plan
 from deepthought.plan_review import _owners
+
+
+class ReplaceTests(unittest.TestCase):
+    def test_a_replace_names_its_replacement(self):
+        _, edits = parse_plan(
+            [{"op": "replace", "target": "GET /a", "replacement": " GET /b "}]
+        )
+        self.assertEqual(edits[0]["replacement"], "GET /b")
+        with self.assertRaisesRegex(ValueError, "replace needs"):
+            parse_plan([{"op": "replace", "target": "GET /a"}])
+        with self.assertRaisesRegex(ValueError, "only replace"):
+            parse_plan([{"op": "remove", "target": "a", "replacement": "b"}])
 
 
 class OwnersTests(unittest.TestCase):
@@ -100,6 +113,67 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(text.startswith("# Plan review: untitled plan"))
         self.assertIn("## Scope gap", text)
         self.assertIn("- fetch (web/clients.py:4)", text)
+
+    async def test_a_replaced_route_ships_in_waves(self):
+        repo, snapshot, names = await self.write(SERVICES, contracts=True)
+        opened = await self.service.open_plan(repo, snapshot_id=snapshot)
+        plan = opened["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan,
+            {
+                "id": "v2",
+                "op": "replace",
+                "target": "GET /api/items/{item_id}",
+                "replacement": "GET /api/v2/items/{item_id}",
+            },
+        )
+        self.assertEqual(
+            answer["added"]["replacement"],
+            {"name": "GET /api/v2/items/{item_id}", "status": "new"},
+        )
+        self.assertEqual(answer["added"]["forces"], 2)
+        for edit in (
+            {"id": "server", "op": "change_signature", "target": names["item"]},
+            {"id": "client", "op": "change_behaviour", "target": names["fetch"]},
+        ):
+            await self.service.add_plan_edit(plan, edit)
+        review = await self.service.review_plan(session_id=plan)
+        self.assertEqual(review["scope_gap"]["places"], 0)
+        # The new route is not in the snapshot and nothing adds it.
+        self.assertIn("no_expand_step", {r["rule"] for r in review["risks"]})
+        waves = {w["name"]: w for w in review["waves"]}
+        self.assertEqual(waves["expand"]["edits"], [])
+        self.assertEqual(waves["migrate"]["edits"], ["client"])
+        self.assertEqual(waves["migrate"]["shards"][0]["component"], "web")
+        self.assertEqual(waves["contract"]["edits"], ["v2", "server"])
+
+        await self.service.add_plan_edit(
+            plan, {"id": "serve-v2", "op": "add", "target": "orders/main.py"}
+        )
+        review = await self.service.review_plan(session_id=plan, format="markdown")
+        text = review["markdown"]
+        self.assertNotIn("no_expand_step", text)
+        self.assertIn("1. expand: serve-v2", text)
+        self.assertIn("   - web: client", text)
+        self.assertIn("3. contract: v2, server", text)
+
+    async def test_deprecated_users_move_later(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await self.service.open_plan(repo, snapshot_id=snapshot)
+        answer = await self.service.add_plan_edit(
+            opened["session_id"], {"op": "deprecate", "target": names["helper"]}
+        )
+        self.assertEqual(answer["to_migrate_later"]["direct_dependents"], 3)
+        self.assertEqual(answer["coverage"]["forced_places"], 0)
+        report = await self.service.check_plan(
+            [{"op": "deprecate", "target": names["helper"]}],
+            repo,
+            snapshot_id=snapshot,
+        )
+        self.assertEqual(report["verdict"], "no_known_gaps")
+        self.assertEqual(report["edits"][0]["to_migrate_later"]["places"], 3)
+        review = await self.service.review_plan(session_id=opened["session_id"])
+        self.assertEqual(review["waves"][0]["name"], "one change")
 
     async def test_a_session_is_reviewed_in_place(self):
         repo, snapshot, names = await self.write(SOURCES)

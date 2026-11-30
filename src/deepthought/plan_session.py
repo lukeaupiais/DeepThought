@@ -95,6 +95,17 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         try:
             await service._marker(tx, repo_url, snapshot_id)
             root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
+            replacement = None
+            if edit.get("replacement"):
+                # What replaces the target: in the snapshot already, or new.
+                try:
+                    replacement = _short(
+                        (await _seeds(tx, edit["replacement"], repo_url, snapshot_id))[
+                            0
+                        ]
+                    )
+                except ValueError:
+                    replacement = {"name": edit["replacement"], "status": "new"}
             rows = []
             if edit["op"] != "add":
                 rows = await _rows(
@@ -141,6 +152,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # after a behaviour change.
         "forced": found if edit["op"] in BREAKING else {},
         "retest": {} if edit["op"] in BREAKING else found,
+        "replacement": replacement,
         "unseen": {
             "ambiguous_calls_naming_it": ambiguous[0]["n"] if ambiguous else 0,
             "unlinked_calls_by_name": {r["name"]: r["n"] for r in unresolved[:8]},
@@ -412,9 +424,11 @@ async def add_edit(service, session_id, edit):
     }
     if parsed["op"] in BREAKING:
         added["forces"] = len(state["forced"])
+    if state["replacement"]:
+        added["replacement"] = state["replacement"]
     answer = _answer(session, before, places, {"added": added})
     answer["new_gaps"] = _items(new_gaps)
-    answer["retest"] = (
+    answer["to_migrate_later" if parsed["op"] == "deprecate" else "retest"] = (
         {
             "direct_dependents": len(state["retest"]),
             "items": [
@@ -469,6 +483,11 @@ def plan_status(service, session_id, *, max_items=50):
                 "target": state["edit"]["target"],
                 "resolved": _short(state["root"]),
                 "layer": _layer(state["root"]),
+                **(
+                    {"replacement": state["replacement"]}
+                    if state.get("replacement")
+                    else {}
+                ),
             }
             for ident, state in session["edits"].items()
         ],

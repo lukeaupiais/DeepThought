@@ -13,7 +13,9 @@ answers in one report:
 - the re-test scope of each edit (dependents, files, entry points by role);
 - the plan by component: each package the plan or its gap touches, its
   edits, its open places and, with a workspace, its owners from CODEOWNERS;
-- risks, each from a stated rule (see ``_risks``).
+- risks, each from a stated rule (see ``_risks``);
+- waves: expand, migrate (sharded by component), contract, when an edit
+  breaks users across a contract; else one change (see ``_waves``).
 
 ``format="markdown"`` renders the same report as a design-doc section.
 """
@@ -90,24 +92,133 @@ def _owners(rules, path):
     return found
 
 
-def _risks(report, status, by_component):
-    """Deterministic risks, each with the rule that found it."""
-    risks = []
-    has_add = any(e["op"] == "add" for e in status["plan"]["edits"])
+def _across(report):
+    """The breaking edits whose users sit across a contract or a store: a
+    contract edit, an edit whose re-test walk crosses a contract, or one
+    with a must-change place reached over a cross-service relation."""
+    out = set()
+    places = report["scope_gap"]["items"] + report["covered"]["items"]
     for edit in report["edits"]:
         if edit["op"] not in BREAKING or edit.get("status") != "checked":
             continue
-        crosses = edit.get("retest", {}).get("crosses_contracts") or (
-            [edit["resolved"]["qualified_name"]]
-            if edit["resolved"].get("kind") in _CONTRACT_KINDS
-            else []
+        if (
+            edit["resolved"].get("kind") in _CONTRACT_KINDS
+            or edit.get("retest", {}).get("crosses_contracts")
+            or any(
+                edit["id"] in s.get("needed_by", ()) and set(s["relations"]) & _ACROSS
+                for s in places
+            )
+        ):
+            out.add(edit["id"])
+    return out
+
+
+def _expanded(edit, status):
+    """Whether the plan serves the old and the new side together before
+    ``edit`` breaks the old: an ``add`` in the plan, or a ``replace`` whose
+    replacement the snapshot already holds."""
+    if any(e["op"] == "add" for e in status["plan"]["edits"]):
+        return True
+    if edit["op"] == "replace":
+        found = next(
+            (e.get("replacement") for e in status["edits"] if e["id"] == edit["id"]),
+            None,
         )
-        across = [
-            s
-            for s in report["scope_gap"]["items"] + report["covered"]["items"]
-            if edit["id"] in s.get("needed_by", ()) and set(s["relations"]) & _ACROSS
+        return bool(found) and found.get("status") != "new"
+    return False
+
+
+def _waves(report, status, by_component):
+    """Order the edits into waves that each ship and deploy on their own.
+
+    With no breaking edit across a contract, the plan is one change. Else,
+    as in expand, migrate, contract: (1) additions, deprecations and
+    behaviour changes that keep the old side working; (2) the edits that
+    move users across the contract, one shard per component so each owner
+    ships its own; (3) the breaking edits, with the edits that only serve
+    their own side of the contract. Users across the contract that no edit
+    moves yet are counted in wave 2's ``unplanned``."""
+    ids = [e["id"] for e in report["edits"]]
+    # An addition or a deprecation keeps the old side working: it always
+    # goes first.
+    first = {e["id"] for e in report["edits"] if e["op"] in ("add", "deprecate")}
+    breaks = _across(report)
+    if not breaks:
+        return [
+            {
+                "wave": 1,
+                "name": "one change",
+                "edits": ids,
+                "why": (
+                    "no edit breaks users across a contract or a store: the "
+                    "compiler and the tests check it as one change"
+                ),
+            }
         ]
-        if (crosses or across) and not has_add:
+    places = report["scope_gap"]["items"] + report["covered"]["items"]
+    moves, own, unplanned = set(), set(), []
+    for site in places:
+        if not set(site.get("needed_by", ())) & breaks:
+            continue
+        crossing = bool(set(site["relations"]) & _ACROSS)
+        if not site.get("covered_by"):
+            if crossing:
+                unplanned.append(site["name"])
+            continue
+        (moves if crossing else own).update(site["covered_by"])
+    moves -= breaks | first
+    own -= breaks | moves | first
+    later = set(ids) - breaks - moves - own
+    component_of = {
+        ident: name for name, part in by_component.items() for ident in part["edits"]
+    }
+    shards = {}
+    for ident in ids:
+        if ident in moves:
+            shards.setdefault(component_of.get(ident, "."), []).append(ident)
+    waves = [
+        {
+            "name": "expand",
+            "edits": [i for i in ids if i in later],
+            "why": (
+                "serve the new side next to the old; nothing breaks yet"
+                if later
+                else "the plan has no step that serves both sides: add one"
+            ),
+        },
+        {
+            "name": "migrate",
+            "edits": [i for i in ids if i in moves],
+            "shards": [
+                {
+                    "component": name,
+                    "edits": edits,
+                    **(
+                        {"owners": by_component[name]["owners"]}
+                        if by_component.get(name, {}).get("owners")
+                        else {}
+                    ),
+                }
+                for name, edits in shards.items()
+            ],
+            "unplanned": {"places": len(unplanned), "first": unplanned[:5]},
+            "why": "move each user across the contract; each shard ships alone",
+        },
+        {
+            "name": "contract",
+            "edits": [i for i in ids if i in breaks | own],
+            "why": "break the old side once no user is left on it",
+        },
+    ]
+    return [{"wave": n, **wave} for n, wave in enumerate(waves, 1)]
+
+
+def _risks(report, status, by_component):
+    """Deterministic risks, each with the rule that found it."""
+    risks = []
+    breaks = _across(report)
+    for edit in report["edits"]:
+        if edit["id"] in breaks and not _expanded(edit, status):
             risks.append(
                 {
                     "rule": "no_expand_step",
@@ -288,7 +399,7 @@ async def review_plan(
             else "no workspace configured: owners not read"
         ),
         "risks": _risks(report, status, by_component),
-        "waves": "not planned yet: intent ops and waves come with replace_contract",
+        "waves": _waves(report, status, by_component),
         "next": status["next"],
     }
     out = json.loads(json.dumps(out))
@@ -333,5 +444,23 @@ def _markdown(review, status):
             f"- {name}: edits {', '.join(part['edits']) or 'none'}, "
             f"{part['open_places']} open place(s){owners}"
         )
-    lines += ["", f"Owners: {review['owners']}. Waves: {review['waves']}.", ""]
+    lines += ["", "## Waves", ""]
+    for wave in review["waves"]:
+        lines.append(
+            f"{wave['wave']}. {wave['name']}: {', '.join(wave['edits']) or 'none'}"
+            f" ({wave['why']})"
+        )
+        for shard in wave.get("shards", ()):
+            owners = (
+                f", owners {', '.join(shard['owners'])}" if shard.get("owners") else ""
+            )
+            lines.append(
+                f"   - {shard['component']}: {', '.join(shard['edits'])}{owners}"
+            )
+        if wave.get("unplanned", {}).get("places"):
+            lines.append(
+                f"   - not yet moved: {wave['unplanned']['places']} user(s), first "
+                + ", ".join(wave["unplanned"]["first"])
+            )
+    lines += ["", f"Owners: {review['owners']}.", ""]
     return "\n".join(lines)

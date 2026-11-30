@@ -40,8 +40,12 @@ PLAN_A_CHANGE = (
     "Follow each answer's next step. When coverage says the graph is not "
     "complete here, search the code for the names it lists and add edits "
     "for real users, or accept them as blind spots.\n"
+    "For a migration or a replacement, start from the top: add a replace "
+    "edit for the old contract or declaration with its replacement, then "
+    "close its gaps layer by layer as above.\n"
     "5. Finish with reviewPlan and report its verdict, open gaps, blind "
-    "spots and risks with the plan."
+    "spots, risks and waves (expand, migrate by component, contract) with "
+    "the plan."
 )
 
 
@@ -378,9 +382,12 @@ def create_server(instructions=None):
 
         ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
         optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
-        ``change_signature``, ``remove``, ``rename`` or ``move`` (its users
-        must change), ``change_behaviour`` (its users need re-testing) or
-        ``add`` (recorded, not checked). ``target`` is a qualified name, a
+        ``change_signature``, ``remove``, ``rename``, ``move`` or
+        ``replace`` (its users must change; ``replace`` also names its
+        ``replacement``, and its users move to it), ``change_behaviour``
+        (its users need re-testing), ``deprecate`` (its users are listed to
+        move later) or ``add`` (recorded, not checked). ``target`` is a
+        qualified name, a
         place (``file:line``), a file path or a contract (``GET /api/x``, a
         gRPC method, a table). The plan is checked against the snapshot and
         never stored in it.
@@ -436,11 +443,14 @@ def create_server(instructions=None):
             "remove",
             "rename",
             "move",
+            "replace",
             "change_behaviour",
+            "deprecate",
             "add",
         ],
         target: str,
         ctx: Context,
+        replacement: str | None = None,
         id: str | None = None,
         note: str | None = None,
     ) -> dict:
@@ -457,6 +467,8 @@ def create_server(instructions=None):
         ``next``, the one step to take now.
         """
         edit = {"op": op, "target": target}
+        if replacement:
+            edit["replacement"] = replacement
         if id:
             edit["id"] = id
         if note:

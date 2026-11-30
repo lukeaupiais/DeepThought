@@ -33,8 +33,11 @@ from .blast_radius import _CONTRACT_KINDS, _rows, _seeds, blast_radius
 
 # Edits whose users must change with them; ``change_behaviour`` only needs
 # its users re-tested, and ``add`` creates something nothing uses yet.
-BREAKING = ("change_signature", "remove", "rename", "move")
-OPS = BREAKING + ("change_behaviour", "add")
+# ``replace`` is an intent: every user of the target moves to its
+# ``replacement``, then the target goes. ``deprecate`` keeps the target, and its users are to move
+# later: they are listed, not forced.
+BREAKING = ("change_signature", "remove", "rename", "move", "replace")
+OPS = BREAKING + ("change_behaviour", "deprecate", "add")
 _EVIDENCE = ("resolved", "pattern_matched", "name_matched")
 # From a dependent to what it depends on (as ``get_impact`` follows them).
 _USES = (
@@ -76,7 +79,9 @@ def parse_plan(plan):
     """The plan's edits, checked: ``plan`` is a JSON object (or its text)
     with ``edits``, each an object with ``op`` (one of ``OPS``) and
     ``target`` (a qualified name, ``file:line``, a file path or a contract),
-    and optionally ``id`` (default ``e1``, ``e2``, ...) and ``note``."""
+    and optionally ``id`` (default ``e1``, ``e2``, ...) and ``note``. A
+    ``replace`` edit also names what replaces its target in ``replacement``: a
+    name in the snapshot, or a new one."""
     if isinstance(plan, str):
         try:
             plan = json.loads(plan)
@@ -95,7 +100,7 @@ def parse_plan(plan):
     for number, edit in enumerate(edits, 1):
         if not isinstance(edit, dict):
             raise ValueError(f"edit {number} must be an object")
-        unknown = sorted(set(edit) - {"id", "op", "target", "note"})
+        unknown = sorted(set(edit) - {"id", "op", "target", "note", "replacement"})
         if unknown:
             raise ValueError(f"edit {number} has unknown fields: {', '.join(unknown)}")
         op = edit.get("op")
@@ -111,8 +116,15 @@ def parse_plan(plan):
         note = edit.get("note")
         if note is not None and not isinstance(note, str):
             raise ValueError(f"edit {number}: note must be a string")
+        replacement = edit.get("replacement")
+        if op == "replace":
+            if not isinstance(replacement, str) or not replacement.strip():
+                raise ValueError(f"edit {number}: replace needs a nonempty replacement")
+        elif replacement is not None:
+            raise ValueError(f"edit {number}: only replace takes a replacement")
         parsed.append(
             {"id": ident, "op": op, "target": target.strip()}
+            | ({"replacement": replacement.strip()} if replacement else {})
             | ({"note": note} if note else {})
         )
     title = plan.get("title")
@@ -251,7 +263,10 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     changed_by.setdefault(node, set()).add(ident)
             sites = {}
             for edit in edits:
-                if edit["op"] not in BREAKING or edit["id"] not in resolved:
+                later = edit["op"] == "deprecate"
+                if edit["op"] not in BREAKING and not later:
+                    continue
+                if edit["id"] not in resolved:
                     continue
                 _, _, seeds = resolved[edit["id"]]
                 rows = await _rows(
@@ -264,6 +279,11 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     contract_kinds=_CONTRACT_KINDS,
                 )
                 found = _sites(rows, edit["id"])
+                if later:
+                    # Users of a deprecated target move later: listed, not
+                    # forced.
+                    edit["_later"] = found
+                    continue
                 edit["_must_change"] = set(found)
                 for node, site in found.items():
                     if node in sites:
@@ -315,8 +335,9 @@ async def check_plan(
     report_edits = []
     for edit in edits:
         out = {"id": edit["id"], "op": edit["op"], "target": edit["target"]}
-        if edit.get("note"):
-            out["note"] = edit["note"]
+        for key in ("replacement", "note"):
+            if edit.get(key):
+                out[key] = edit[key]
         if edit["op"] == "add":
             out["status"] = "not_checked"
             out["reason"] = "nothing in the snapshot depends on an addition yet"
@@ -340,6 +361,12 @@ async def check_plan(
                 "places": len(must),
                 "covered": covered,
                 "not_covered": len(must) - covered,
+            }
+        if "_later" in edit:
+            later = sorted(edit["_later"].values(), key=_order)
+            out["to_migrate_later"] = {
+                "places": len(later),
+                "items": [_site_out(s) for s in later[:10]],
             }
         radius = await blast_radius(
             service,
