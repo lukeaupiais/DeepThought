@@ -163,6 +163,7 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "entry_points": entries,
         "coverage": [decode_properties(row["c"]) for row in coverage],
         "unresolved_calls": {row["reason"]: row["n"] for row in unresolved},
+        "go_dynamic_calls": metrics.get("go_dynamic_calls"),
     }
 
 
@@ -256,8 +257,35 @@ def render(facts):
     lines.append("Nodes: " + _counts(facts["declarations"], 16) + ".")
     lines.append("Edges: " + _counts(facts["edges"], 20) + ".")
     lines.extend(_link_lines(facts))
+    lines.extend(_go_dynamic_lines(facts.get("go_dynamic_calls")))
     lines.extend(_system_lines(facts))
     return "\n".join(lines)
+
+
+def _go_dynamic_lines(metric):
+    """Go calls through interfaces and function values, which only the call
+    graph analysis links, and the packages it could not load."""
+    if not metric or not metric.get("packages", metric.get("failed_packages")):
+        return []
+    failed = metric.get("failed_packages") or {}
+    text = (
+        "Go calls through interfaces and function values (call graph "
+        f"analysis): {_n(metric.get('edges', 0))} edges at "
+        f"{_n(metric.get('sites', 0))} sites"
+    )
+    if failed:
+        first = next(iter(sorted(failed.items())))
+        reason = (first[1] or "").strip().splitlines()
+        text += (
+            f"; {_n(len(failed))}"
+            + (f" of {_n(metric['packages'])}" if metric.get("packages") else "")
+            + " packages not loaded, so their dynamic calls are missing: search "
+            "those as text ("
+            + _names(sorted(failed)[:5], len(failed))
+            + (f"; first error: {reason[0][:160]}" if reason else "")
+            + ")"
+        )
+    return [text + "."]
 
 
 def _link_lines(facts):

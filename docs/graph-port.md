@@ -1856,12 +1856,12 @@ implementation (see "Impact").
 
 Each call through an interface method or a function value also gets the
 targets the Go toolchain itself computes: the pinned `golang.org/x/tools`
-call graph (`callgraph@v0.31.0 -algo=vta -test`, run per package offline from
+call graph (`callgraph@v0.53.0 -algo=vta -test`, run per package offline from
 the module cache, `deepthought.go_callgraph`; `gocallgraph/main.go` runs its
 analyses in one process) gives, for each dynamic call
 site, the functions and methods that variable type analysis says may run
 there. Each becomes a CALLS edge from the caller with rule `go.call-vta`,
-`dispatch: vta` and `producer: callgraph@v0.31.0`; the site is the parsed
+`dispatch: vta` and `producer: callgraph@v0.53.0`; the site is the parsed
 call whose callee's last name ends at the call's opening parenthesis, and the
 target the parsed function or method of the callee's name whose span holds
 the callee's position. Calls of function values (handlers, callbacks) are
@@ -1869,9 +1869,9 @@ linked this way only. The tool is required where the analyzed files include a
 `go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else
 `deepthought-gocallgraph` on PATH (`go install .` in
 `src/deepthought/gocallgraph`, as offline hosts need) if built from that
-module with x/tools v0.31.0 (`go version -m`), else the engine builds it into
+module with x/tools v0.53.0 (`go version -m`), else the engine builds it into
 its cache (see "Pinned tools" under JavaScript); a binary it cannot have, or
-one not built from that source and version, fails the run. Each
+one not built from that source and version, fails the run. (x/tools v0.31.0, pinned before, panicked building Go 1.27's standard library into SSA, so every package failed there; v0.53.0 builds it and gives the same edges on Gitpod.) Each
 package of an analyzed Go file is its own program, loaded with its tests,
 since a Go binary is one main package or one package's tests and what they
 import: values of two programs never meet, so a type of one example's main

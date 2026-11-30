@@ -25,7 +25,7 @@ import subprocess
 from .go_facts import _environment
 
 GO_CALLGRAPH_MODULE = "golang.org/x/tools"
-GO_CALLGRAPH_VERSION = "v0.31.0"
+GO_CALLGRAPH_VERSION = "v0.53.0"
 # The producer named on each edge: the x/tools release whose analyses (those
 # of its ``callgraph`` command, -algo=vta and -algo=rta) found it.
 GO_CALLGRAPH_TOOL = f"callgraph@{GO_CALLGRAPH_VERSION}"

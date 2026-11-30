@@ -146,7 +146,7 @@ class LocateTests(unittest.TestCase):
             )
         self.assertEqual(
             output.metadata.custom_metrics["go_dynamic_calls"],
-            {"sites": 0, "edges": 0, "failed_packages": {}},
+            {"sites": 0, "edges": 0, "packages": 0, "failed_packages": {}},
         )
 
 
@@ -303,7 +303,7 @@ class CallgraphToolTests(unittest.TestCase):
         )
         self.assertEqual(
             (properties["producer"], properties["dispatch"]),
-            ("callgraph@v0.31.0", "vta"),
+            ("callgraph@v0.53.0", "vta"),
         )
         metrics = output.metadata.custom_metrics["go_dynamic_calls"]
         self.assertEqual((metrics["sites"], metrics["edges"]), (5, 6))
