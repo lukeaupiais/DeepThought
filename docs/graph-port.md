@@ -1302,8 +1302,35 @@ places of the value:
 | service -> CONNECTS_TO -> service | `components.compose-service-name`: another service of the same Compose project, which the project's network resolves by name | resolved |
 | workload -> CONNECTS_TO -> Service | `components.kubernetes-service-name`: a Service of the same rendering or manifest directory, as `name` in the workload's namespace or `name.namespace[.svc[.cluster.local]]`, as cluster DNS resolves them; a Service that selects the workload itself is not counted | resolved |
 
+**Services that mounted configuration names.** Services often take their
+addresses from a configuration file rather than the environment: a
+ConfigMap carries it and the workload mounts it as a volume. Each string of
+such a file (JSON or YAML, else its whole text) is read as an environment
+value is, except that a bare word is not taken for a host (only a URL,
+`host:port` or a dotted name: a config file's labels and help strings are
+words), and a host that names a Service gives a `CONNECTS_TO` edge with
+`config` (`ConfigMap/key path`, as `usage/config.json redis.address`)
+instead of `environment_variable`, placed at the ConfigMap:
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| workload -> CONNECTS_TO -> Service | `components.kubernetes-config-service-name`: a string of a file a ConfigMap carries, the ConfigMap being of the same rendering, manifest or Go program and namespace and mounted by a container of the workload (as a volume or a projected source, only its listed items when it lists them), names the Service as for `kubernetes-service-name` | resolved |
+
+A ConfigMap that Go code builds (see "Objects a Go program builds") carries
+the text `encoding/json` writes: `json.Marshal`/`MarshalIndent` of a value
+gofacts evaluates (struct fields by their json tags, `json:"-"` left out),
+through module functions that return it and `string(...)`, with `b, err :=
+...` read as `b`. In such objects a namespace the program does not fix
+(`redis.<namespace>.svc.cluster.local` with the installer's namespace
+parameter) is the workload's own, as unfixed namespaces are left out of
+every object alike. On Gitpod's installer this gives 15 links (none
+before): server, usage and ws-manager-bridge to `Service/redis` through
+the Redis address in their config files, and server, usage,
+public-api-server, ws-manager-mk2, ws-proxy, agent-smith and
+image-builder-mk3 to the services their config files address.
+
 `get_component_impact` follows CONNECTS_TO backwards, so a service's impact
-reaches the units whose environment names it.
+reaches the units whose environment or mounted configuration names it.
 
 **Environment variables code reads.** The service-contracts tool links the
 innermost declaration around each read (else the file) to the
