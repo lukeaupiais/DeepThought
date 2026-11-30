@@ -1,0 +1,407 @@
+"""A short map of what a snapshot's graph holds, read before the first question.
+
+The tools' descriptions say what the graph can hold in general. An agent also
+needs to know what this repository's graph does hold: which languages were
+analysed, how many of each kind of declaration and edge there are, whether
+calls were linked by a compiler, which services, contracts and entry points
+were found, and which files were not analysed. Without that, it cannot tell
+an empty answer ("nothing calls this") from a fact the graph never had
+("no HTTP routes were extracted"). ``graph_map`` collects those facts for the
+latest complete snapshot of each repository, and ``render`` writes them as a
+few hundred tokens of text, which the MCP server sends as its instructions.
+"""
+
+from collections import Counter
+from datetime import datetime, timezone
+import json
+from pathlib import PurePosixPath
+import subprocess
+
+from .edge_coverage import EXTERNAL_REASONS
+from .graph_queries import CONTRACT_KINDS, INTERNAL_LABEL
+from .storage.graph.encoding import decode_properties
+
+# Labels that every node of a kind carries beside a more specific one, and
+# bookkeeping nodes the text describes in its own words.
+_GROUP_LABELS = [
+    INTERNAL_LABEL,
+    "Symbol",
+    "Contract",
+    "EdgeCoverage",
+    "Repository",
+    "UnresolvedCall",
+]
+# Edges to bookkeeping nodes.
+_BOOKKEEPING_EDGES = ["HAS_UNRESOLVED_CALL"]
+# Contracts a request handler serves; the rest are messages and tables.
+_API = ["HttpRoute", "GrpcMethod", "GraphqlField"]
+# How many entries a list in the text names before "and N more".
+_TOP = 12
+
+
+async def _rows(tx, query, **parameters):
+    result = await tx.run(query, **parameters)
+    return [record.data() async for record in result]
+
+
+async def latest_snapshots(tx):
+    """The latest complete snapshot of each repository, newest first, with
+    how many complete snapshots the repository has."""
+    return await _rows(
+        tx,
+        "MATCH (s:AnalysisSnapshot {status:'complete'}) "
+        "WITH s ORDER BY s.completed_at DESC, s.snapshot_id "
+        "WITH s.repo_url AS repo_url, collect(s) AS found "
+        "RETURN repo_url, found[0].snapshot_id AS snapshot_id, size(found) AS snapshots, "
+        "found[0].completed_at AS completed_at "
+        "ORDER BY completed_at DESC, repo_url",
+    )
+
+
+async def snapshot_facts(tx, repo_url, snapshot_id):
+    """What one complete snapshot holds, as plain data (see ``render``)."""
+    scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+    (snapshot,) = await _rows(
+        tx,
+        "MATCH (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+        "status:'complete'}) RETURN s.metadata_json AS metadata, "
+        "s.completed_at AS completed_at, coalesce(s.source_commits, []) AS commits",
+        **scope,
+    )
+    metrics = json.loads(snapshot["metadata"] or "{}").get("custom_metrics", {})
+    declared = await _rows(
+        tx,
+        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "UNWIND labels(n) AS label WITH label WHERE NOT label IN $group "
+        "RETURN label, count(*) AS n ORDER BY n DESC, label",
+        group=_GROUP_LABELS,
+        **scope,
+    )
+    edges = await _rows(
+        tx,
+        "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})-[r]->() "
+        "WITH type(r) AS type WHERE NOT type IN $bookkeeping "
+        "RETURN type, count(*) AS n ORDER BY n DESC, type",
+        bookkeeping=_BOOKKEEPING_EDGES,
+        **scope,
+    )
+    files = await _rows(
+        tx,
+        "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "RETURN coalesce(f.language, 'unknown') AS language, count(*) AS n "
+        "ORDER BY n DESC, language",
+        **scope,
+    )
+    components = await _rows(
+        tx,
+        "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WITH c ORDER BY c.name "
+        "RETURN coalesce(c.kind, 'component') AS kind, count(*) AS n, "
+        "collect(c.name)[..$top] AS names ORDER BY n DESC, kind",
+        top=_TOP,
+        **scope,
+    )
+    contracts = await _rows(
+        tx,
+        "MATCH (c:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WITH c, [label IN labels(c) WHERE label IN $kinds][0] AS kind "
+        "RETURN kind, count(*) AS n, "
+        "sum(CASE WHEN EXISTS { ()-[:HANDLES|PUBLISHES|WRITES|MAPS_TO|DECLARES]->(c) } "
+        "THEN 1 ELSE 0 END) AS provided, "
+        "sum(CASE WHEN EXISTS { ()-[:REQUESTS|CONSUMES|READS]->(c) } "
+        "THEN 1 ELSE 0 END) AS used ORDER BY n DESC, kind",
+        kinds=list(CONTRACT_KINDS),
+        **scope,
+    )
+    (entries,) = await _rows(
+        tx,
+        "CALL { MATCH (h:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+        "-[:HANDLES]->(c:Contract) WHERE any(label IN labels(c) WHERE label IN $api) "
+        "RETURN count(DISTINCT h) AS api } "
+        "CALL { MATCH (h:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+        "-[:CONSUMES]->(:Contract) RETURN count(DISTINCT h) AS consumers } "
+        "CALL { MATCH (m:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WHERE (m:Function OR m:Method) AND (m.name = 'main' OR m.name ENDS WITH '.main') "
+        "RETURN count(m) AS main } "
+        "RETURN api, consumers, main",
+        api=_API,
+        **scope,
+    )
+    coverage = await _rows(
+        tx,
+        "MATCH (c:EdgeCoverage {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "RETURN properties(c) AS c ORDER BY c.family, c.language",
+        **scope,
+    )
+    unresolved = await _rows(
+        tx,
+        "MATCH (u:UnresolvedCall {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "RETURN coalesce(u.reason, 'unknown') AS reason, count(*) AS n",
+        **scope,
+    )
+    statuses = Counter()
+    not_analysed = []
+    for item in metrics.get("coverage", []):
+        statuses[item.get("status")] += 1
+        if item.get("status") != "analyzed":
+            not_analysed.append(item.get("file"))
+    return {
+        "repo_url": repo_url,
+        "snapshot_id": snapshot_id,
+        "completed_at": snapshot["completed_at"],
+        "commits": list(snapshot["commits"]),
+        "files": {row["language"]: row["n"] for row in files},
+        "file_statuses": dict(statuses),
+        "not_analysed": sorted(not_analysed),
+        "diagnostics": dict(
+            Counter(d.get("code") for d in metrics.get("diagnostics", []))
+        ),
+        "declarations": {row["label"]: row["n"] for row in declared},
+        "edges": {row["type"]: row["n"] for row in edges},
+        "components": components,
+        "contracts": contracts,
+        "entry_points": entries,
+        "coverage": [decode_properties(row["c"]) for row in coverage],
+        "unresolved_calls": {row["reason"]: row["n"] for row in unresolved},
+    }
+
+
+def outside_graph(workspace, analysed):
+    """Files git tracks in ``workspace`` that are not File nodes, counted by
+    extension (or by name when they have none), or None without git."""
+    try:
+        listed = subprocess.run(
+            ["git", "-C", str(workspace), "ls-files", "-z"],
+            capture_output=True,
+            check=True,
+            timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    counts = Counter()
+    for raw in listed.split(b"\0"):
+        path = raw.decode("utf-8", "replace")
+        if path and path not in analysed:
+            name = PurePosixPath(path)
+            counts[name.suffix.lower() or name.name] += 1
+    return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
+async def analysed_paths(tx, repo_url, snapshot_id):
+    rows = await _rows(
+        tx,
+        "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "RETURN f.path AS path",
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    return {row["path"] for row in rows}
+
+
+def _n(value):
+    return f"{value:,}"
+
+
+def _counts(counts, top=_TOP):
+    items = list(counts.items())
+    text = ", ".join(f"{key} {_n(value)}" for key, value in items[:top])
+    if len(items) > top:
+        text += f" and {len(items) - top} more"
+    return text
+
+
+def _names(names, total):
+    text = ", ".join(names)
+    return text + (f" and {total - len(names)} more" if total > len(names) else "")
+
+
+def render(facts):
+    """The facts of ``snapshot_facts`` as compact text for an agent."""
+    lines = [
+        f"repository_id: {facts['repo_url']}",
+        f"snapshot_id: {facts['snapshot_id']}",
+    ]
+    when = facts["completed_at"]
+    analysed = (
+        datetime.fromtimestamp(when / 1000, timezone.utc).strftime("%Y-%m-%d")
+        if isinstance(when, int)
+        else "at an unrecorded time"
+    )
+    commit = facts["commits"][0][:12] if facts["commits"] else "not recorded"
+    lines.append(f"Analysed {analysed}; commit {commit}.")
+    files = facts["files"]
+    total = sum(files.values())
+    statuses = {k: v for k, v in facts["file_statuses"].items() if k != "analyzed"}
+    text = f"Files: {_n(total)} ({_counts(files)})"
+    if statuses:
+        text += "; not fully analysed: " + _counts(statuses)
+        text += " (" + _names(facts["not_analysed"][:5], len(facts["not_analysed"]))
+        text += ")"
+    else:
+        text += ", all analysed"
+    outside = facts.get("outside_graph")
+    if outside is None:
+        lines.append(
+            text + ". Source in other languages, and files no tool reads, "
+            "are not in the graph: search those as text."
+        )
+    else:
+        lines.append(text + ".")
+        lines.append(
+            f"Tracked files not in the graph, so search them as text: "
+            f"{_n(sum(outside.values()))} ({_counts(outside, 10)})."
+        )
+    if facts["diagnostics"]:
+        lines.append("Analysis diagnostics: " + _counts(facts["diagnostics"]) + ".")
+    lines.append("Nodes: " + _counts(facts["declarations"], 16) + ".")
+    lines.append("Edges: " + _counts(facts["edges"], 20) + ".")
+    lines.extend(_link_lines(facts))
+    lines.extend(_system_lines(facts))
+    return "\n".join(lines)
+
+
+def _link_lines(facts):
+    """How each family of edges was linked, per language."""
+    lines = []
+    calls, other = [], []
+    for c in facts["coverage"]:
+        if c.get("status") == "no_sites":
+            continue
+        resolver = ", ".join(c.get("resolver") or []) or "no resolver"
+        files = f"{_n(c.get('files_linked', 0))}/{_n(c.get('files', 0))} files"
+        if c.get("family") == "CALLS":
+            text = (
+                f"{c.get('language')} {c.get('status')} by {resolver} in {files} "
+                f"({_n(c.get('linked', 0))} linked, {_n(c.get('unresolved', 0))} "
+                f"unresolved, {_n(c.get('ambiguous', 0))} ambiguous)"
+            )
+            calls.append(text)
+        elif c.get("status") != "linked":
+            reason = f", {c['reason']}" if c.get("reason") else ""
+            other.append(
+                f"{c.get('family')} {c.get('language')} {c.get('status')} "
+                f"({resolver}{reason})"
+            )
+    if calls:
+        lines.append("Calls: " + "; ".join(calls) + ".")
+    if other:
+        lines.append(
+            "Not compiler-linked, so read as candidates: " + "; ".join(other) + "."
+        )
+    unresolved = facts["unresolved_calls"]
+    if unresolved:
+        external = sum(v for k, v in unresolved.items() if k in EXTERNAL_REASONS)
+        inside = {k: v for k, v in unresolved.items() if k not in EXTERNAL_REASONS}
+        text = (
+            f"Unresolved call sites (UnresolvedCall nodes): {_n(external)} into "
+            "code outside the repository"
+        )
+        if inside:
+            text += "; " + _counts(dict(sorted(inside.items(), key=lambda i: -i[1])))
+        lines.append(text + ".")
+    return lines
+
+
+def _system_lines(facts):
+    """Services, contracts and entry points, and saying so when there are none."""
+    lines = []
+    components = facts["components"]
+    if components:
+        lines.append(
+            "Components: "
+            + "; ".join(
+                f"{_n(c['n'])} {c['kind']} ({_names(c['names'], c['n'])})"
+                for c in components
+            )
+            + "."
+        )
+    else:
+        lines.append("Components: none declared by manifests or deploy files.")
+    contracts = facts["contracts"]
+    if contracts:
+        lines.append(
+            "Contracts: "
+            + "; ".join(
+                f"{c['kind']} {_n(c['n'])} ({_n(c['provided'])} with a provider, "
+                f"{_n(c['used'])} with a client)"
+                for c in contracts
+            )
+            + "."
+        )
+    present = {c["kind"] for c in contracts}
+    absent = [k for k in CONTRACT_KINDS if k not in present and k != "DbColumn"]
+    if absent:
+        lines.append(
+            "None extracted: "
+            + ", ".join(absent)
+            + ". Links of those kinds between services are not in the graph."
+        )
+    e = facts["entry_points"]
+    tests = facts["declarations"].get("Test", 0)
+    lines.append(
+        f"Entry points: API handlers {_n(e['api'])}, message consumers "
+        f"{_n(e['consumers'])}, main functions {_n(e['main'])}, tests {_n(tests)}."
+    )
+    return lines
+
+
+def guidance(*, query_tool=False):
+    """Which tool answers which kind of question."""
+    text = (
+        "For what a change can reach, call getBlastRadius first: it walks "
+        "callers transitively, across contracts, to the entry points that run "
+        "the change, with chains and what the walk could not see. getImpact, "
+        "getContractImpact and getFileImpact list direct dependents and what "
+        "each must do. describeSnapshot has the full coverage record."
+    )
+    if query_tool:
+        text += " queryGraph runs read-only Cypher; its description holds the schema."
+    return text
+
+
+def instructions(maps, *, query_tool=False, more=()):
+    """The MCP server's instructions: the maps, then the guidance."""
+    if not maps:
+        return (
+            "DeepThought answers questions from a code graph. No complete "
+            "snapshot is stored yet.\n" + guidance(query_tool=query_tool)
+        )
+    head = (
+        "DeepThought answers questions from the code graph of "
+        + ("this repository" if len(maps) == 1 else f"{len(maps)} repositories")
+        + ". Every tool takes the repository_id and snapshot_id below. "
+        "What the graph holds:"
+    )
+    parts = [head] + [render(m) for m in maps]
+    if more:
+        parts.append("Other repositories with complete snapshots: " + ", ".join(more))
+    parts.append(guidance(query_tool=query_tool))
+    return "\n\n".join(parts)
+
+
+async def graph_map(service, *, query_tool=False, max_repositories=3, timeout=30):
+    """The instructions text for every repository the database holds."""
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        # Labels and types a snapshot has none of are expected here.
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction(timeout=timeout)
+        try:
+            latest = await latest_snapshots(tx)
+            maps = [
+                await snapshot_facts(tx, row["repo_url"], row["snapshot_id"])
+                for row in latest[:max_repositories]
+            ]
+            if service.workspace is not None and len(latest) == 1:
+                # The working copy is the one repository's.
+                (facts,) = maps
+                facts["outside_graph"] = outside_graph(
+                    service.workspace,
+                    await analysed_paths(tx, facts["repo_url"], facts["snapshot_id"]),
+                )
+        finally:
+            await tx.close()
+    more = [row["repo_url"] for row in latest[max_repositories:]]
+    return instructions(maps, query_tool=query_tool, more=more)

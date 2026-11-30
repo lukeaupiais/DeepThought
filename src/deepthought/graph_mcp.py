@@ -6,6 +6,9 @@ HTTP Cypher capability. The call, base type, member/owner, impact, import, refer
 dependency and explainEdge
 tools expose the ported repository queries with each edge's evidence type and rule. It runs on stdio; raw Cypher is opt-in and
 requires a dedicated snapshot database and database-enforced read-only access.
+At startup the server reads what the stored graph holds (``graph_map``) and
+sends it as its instructions, so the agent knows before its first call which
+languages, edges, services and contracts are in the graph, and which are not.
 """
 
 import asyncio
@@ -16,7 +19,42 @@ from typing import Annotated, Literal
 from .graph_cli import connection_settings, query_observer, workspace_setting
 
 
-def create_server():
+# Sent when the graph could not be read at startup.
+FALLBACK_INSTRUCTIONS = (
+    "DeepThought answers questions from a code graph. Call listSnapshots and "
+    "describeSnapshot to see what it holds. For what a change can reach, call "
+    "getBlastRadius first."
+)
+
+
+async def startup_instructions(timeout=30):
+    """The map of what the database's graph holds (``graph_map``), which the
+    server sends to the client as its instructions before the first call."""
+    from .graph_map import graph_map
+    from .graph_queries import GraphQueryService
+    from .storage.graph.connection import Neo4jConnectionManager
+
+    settings = connection_settings()
+    manager = Neo4jConnectionManager(**settings)
+    driver = await manager.connect()
+    try:
+        service = GraphQueryService(
+            driver, database=settings["database"], workspace=workspace_setting()
+        )
+        return await asyncio.wait_for(
+            graph_map(
+                service,
+                query_tool=os.environ.get("DEEPTHOUGHT_ALLOW_DATABASE_SCOPE_CYPHER")
+                == "1",
+                timeout=timeout,
+            ),
+            timeout,
+        )
+    finally:
+        await manager.close()
+
+
+def create_server(instructions=None):
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.types import CallToolResult, TextContent
     import pydantic_core
@@ -44,7 +82,11 @@ def create_server():
             warming.cancel()
             await manager.close()
 
-    server = FastMCP("DeepThought", lifespan=lifespan)
+    server = FastMCP(
+        "DeepThought",
+        instructions=instructions or FALLBACK_INSTRUCTIONS,
+        lifespan=lifespan,
+    )
 
     @server.tool()
     async def getCodeContext(
@@ -886,7 +928,14 @@ def create_server():
 
 
 def main():
-    create_server().run(transport="stdio")
+    try:
+        instructions = asyncio.run(startup_instructions())
+    except Exception as error:  # The tools still work; say why there is no map.
+        import sys
+
+        print(f"DeepThought: no graph map at startup: {error}", file=sys.stderr)
+        instructions = None
+    create_server(instructions).run(transport="stdio")
 
 
 if __name__ == "__main__":

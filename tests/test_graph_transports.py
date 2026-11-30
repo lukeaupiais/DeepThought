@@ -202,6 +202,9 @@ class GraphTransportIntegrationTests(unittest.TestCase):
         # Only the answer; the snapshot's facts are read once, below.
         self.assertEqual(sorted(message), ["items", "returned", "status", "truncated"])
         self.assert_described(self.command("snapshot", *self.scope_args()))
+        graph_map = self.command("map")["map"]
+        self.assertIn("snapshot_id: " + self.snapshot, graph_map)
+        self.assertIn("None extracted: DbTable, GraphqlField", graph_map)
         denied = self.command(
             "cypher",
             *self.scope_args(),
@@ -261,6 +264,13 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                     ) as session:
                         initialized = await session.initialize()
                         self.assertEqual(initialized.serverInfo.name, "DeepThought")
+                        # The map of what the graph holds comes before any call.
+                        map_ = initialized.instructions
+                        self.assertIn("repository_id: " + self.repo, map_)
+                        self.assertIn("snapshot_id: " + self.snapshot, map_)
+                        self.assertIn("Files: 1 (python 1), all analysed", map_)
+                        self.assertIn("getBlastRadius", map_)
+                        self.assertEqual("queryGraph" in map_, raw_enabled)
                         tools = (await session.list_tools()).tools
                         expected = {
                             "describeSnapshot",
