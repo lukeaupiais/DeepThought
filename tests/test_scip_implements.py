@@ -248,7 +248,9 @@ class ScipTypeScriptDispatchTest(unittest.TestCase):
 
 # Sibling workspace packages imported through their unbuilt lib/ output.
 MONOREPO_FILES = {
-    "package.json": '{"name": "mono", "private": true, "workspaces": ["packages/*"]}\n',
+    # Not private, so each tsconfig project is indexed on its own and the test
+    # needs no Yarn (--yarn-workspaces runs `yarn workspaces info`).
+    "package.json": '{"name": "mono", "workspaces": ["packages/*"]}\n',
     "packages/a/package.json": (
         '{"name": "@x/a", "version": "1.0.0", "main": "./lib/index.js", '
         '"types": "./lib/index.d.ts"}\n'
