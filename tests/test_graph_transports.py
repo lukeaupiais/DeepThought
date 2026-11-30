@@ -295,6 +295,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             "getMembers",
                             "getImpact",
                             "getBlastRadius",
+                            "checkPlan",
                             "getFileImpact",
                             "getOwner",
                             "getSubtypes",
@@ -319,6 +320,11 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 # entry points instead of pages of elements.
                                 bounds = tool.inputSchema["properties"]["max_entries"]
                                 self.assertEqual(bounds["maximum"], 200)
+                                continue
+                            if tool.name == "checkPlan":
+                                # Lists places, not elements: max_sites.
+                                bounds = tool.inputSchema["properties"]["max_sites"]
+                                self.assertEqual(bounds["maximum"], 500)
                                 continue
                             if tool.name in {"explainEdge", "describeSnapshot"}:
                                 # One edge per identity; no element bound applies.

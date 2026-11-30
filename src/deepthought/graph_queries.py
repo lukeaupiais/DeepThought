@@ -1658,6 +1658,17 @@ class GraphQueryService:
             self, subject, repo_url, snapshot_id=snapshot_id, **options
         )
 
+    async def check_plan(self, plan, repo_url, *, snapshot_id, **options):
+        """What a proposed plan of typed edits misses: the places that must
+        change with its breaking edits that no edit covers, its first
+        unplanned break, and each edit's retest scope
+        (``plan_check.check_plan``)."""
+        from .plan_check import check_plan
+
+        return await check_plan(
+            self, plan, repo_url, snapshot_id=snapshot_id, **options
+        )
+
     async def search_contracts(
         self,
         query,

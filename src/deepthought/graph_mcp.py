@@ -348,6 +348,43 @@ def create_server(instructions=None):
         )
 
     @server.tool()
+    async def checkPlan(
+        edits: list[dict],
+        repository_id: str,
+        snapshot_id: str,
+        ctx: Context,
+        title: str | None = None,
+        max_sites: Annotated[int, Field(ge=1, le=500)] = 50,
+    ) -> dict:
+        """Check a proposed change plan before writing code: what it misses.
+
+        ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
+        optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
+        ``change_signature``, ``remove``, ``rename`` or ``move`` (its users
+        must change), ``change_behaviour`` (its users need re-testing) or
+        ``add`` (recorded, not checked). ``target`` is a qualified name, a
+        place (``file:line``), a file path or a contract (``GET /api/x``, a
+        gRPC method, a table). The plan is checked against the snapshot and
+        never stored in it.
+
+        Answers in one call: ``scope_gap`` lists every place that must change
+        with a breaking edit but that no edit of the plan changes (strongest
+        evidence first), ``first_unplanned_break`` is its first entry,
+        ``covered`` lists the places the plan already changes, and each edit
+        has its ``must_change`` counts, its ``retest`` scope (dependents and
+        entry points by role, transitively) and its ``completeness``. Add
+        edits for the places in the gap and check again. ``verdict`` is
+        ``gaps``, ``not_fully_checked``, ``no_known_gaps`` or
+        ``invalid_plan``.
+        """
+        return await ctx.request_context.lifespan_context.check_plan(
+            {"title": title, "edits": edits},
+            repository_id,
+            snapshot_id=snapshot_id,
+            max_sites=max_sites,
+        )
+
+    @server.tool()
     async def searchContracts(
         query: str,
         repository_id: str,
