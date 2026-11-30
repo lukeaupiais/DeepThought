@@ -489,6 +489,12 @@ class CallSite:
     # caller's own parameter ``name`` passed on as it is. None when there is
     # none.
     forwards: tuple[str, ...] | None = None
+    # The same calls inside a function literal passed as an argument
+    # (``lock.using(k, async () => job.run())``): where each call that such
+    # a literal around this one is passed to starts, ``"line:column"``,
+    # innermost first, within the caller. That call runs this one. None
+    # when there is none.
+    runs_in: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if self.callee_at is not None and (
@@ -978,6 +984,8 @@ class AnalysisResult:
                 del item["result_use"]
             if item["forwards"] is None:
                 del item["forwards"]
+            if item["runs_in"] is None:
+                del item["runs_in"]
             if item["type_qualified"] is None:
                 del item["type_qualified"]
             if item["receiver_inherits"] is None:
@@ -1110,6 +1118,11 @@ class AnalysisResult:
                         **(
                             {"forwards": tuple(item["forwards"])}
                             if isinstance(item.get("forwards"), list)
+                            else {}
+                        ),
+                        **(
+                            {"runs_in": tuple(item["runs_in"])}
+                            if isinstance(item.get("runs_in"), list)
                             else {}
                         ),
                         **(

@@ -949,15 +949,18 @@ def _evidence(rule):
 
 
 def _flow(site):
-    """Where a call's value goes and which of the caller's parameters it
-    passes on, from the syntax around the call: ``result_use`` and
-    ``forwards`` (``CallSite``). Nothing where the parser does not read
+    """Where a call's value goes, which of the caller's parameters it
+    passes on and which calls run it through a function literal, from the
+    syntax around the call: ``result_use``, ``forwards`` and ``runs_in``
+    (``CallSite``). Nothing where the parser does not read
     them."""
     found = {}
     if site.result_use is not None:
         found["result_use"] = site.result_use
     if site.forwards:
         found["forwards"] = list(site.forwards)
+    if site.runs_in:
+        found["runs_in"] = list(site.runs_in)
     return found
 
 
