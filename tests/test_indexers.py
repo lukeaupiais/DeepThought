@@ -185,6 +185,9 @@ class IndexersTest(unittest.TestCase):
             environ=self.environ(FAKE_EXIT="2"),
         )
         self.assertEqual(report["runs"][0]["reason"], "indexer_failed")
+        # The error alone names the run that failed and why.
+        failure = indexers.IndexerFailure(report, indexers.failed_files(report))
+        self.assertIn("failed: scip-python: indexer_failed", str(failure))
 
     def test_time_budget_grows_with_the_workspace_and_can_be_set(self):
         self.assertEqual(indexers.indexer_timeout(0, {}), 600)
