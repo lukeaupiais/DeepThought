@@ -6857,6 +6857,27 @@ environment. The three original context/search/file tools and the edge tools
 `findReferences`, `findImplementations`, `getSupertypes`, `getFileDependencies`, `getFileDependents`, `explainEdge`), the component tools (`listComponents`, `getFileComponents`, `getComponentFiles`, `getComponentDependencies`, `getComponentImpact`), `getSharedTables`, `getCallSites`, `listSnapshots`, `describeSnapshot` and `diffSnapshots` are available by default. CLI and MCP results carry actual stored facts and bounded relationships;
 they do not dump the complete graph into the agent prompt.
 
+Before the first call, the server tells the agent what the stored graph holds.
+At startup it reads the latest complete snapshot of each repository (up to
+three) and sends a map of a few hundred tokens as its MCP instructions
+(`graph_map.py`; CLI `map` prints the same text). The map gives:
+- the repository_id and snapshot_id;
+- files by language and any not fully analysed;
+- with `DEEPTHOUGHT_WORKSPACE`, the tracked files that are not in the graph,
+  by extension;
+- node and edge counts by type;
+- how calls were linked per language, and which edge families are not
+  compiler-linked;
+- unresolved call sites by reason;
+- components, contracts by kind, and the contract kinds that were not
+  extracted;
+- entry-point counts;
+- which tool to call for impact questions (getBlastRadius first).
+
+Without that, an agent cannot tell an empty answer from a fact the graph never
+had. If the graph cannot be read at startup, the server says why on stderr and
+sends a short pointer to listSnapshots and describeSnapshot instead.
+
 `searchCodeElements` (CLI `search`) queries the `code_search` fulltext index.
 The index keeps a member's dotted name (`Command.Flags`) as one token, so a
 query that is one identifier also returns, first and marked `name_match`, the

@@ -313,6 +313,10 @@ def parser():
                 action="store_true",
                 help="Explicitly permit raw reads of a dedicated snapshot database",
             )
+    commands.add_parser(
+        "map",
+        help="What the stored graph holds, as the MCP server tells the agent at startup",
+    )
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -581,6 +585,10 @@ async def _execute(args, scip_report, scip_indexes):
                 snapshot_id=args.snapshot,
                 max_output_bytes=args.max_output_bytes,
             )
+        if args.command == "map":
+            from .graph_map import graph_map
+
+            return {"map": await graph_map(service)}
         if args.command == "blast-radius":
             return await service.get_blast_radius(
                 args.subject,

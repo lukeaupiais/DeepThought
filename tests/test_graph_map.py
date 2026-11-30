@@ -1,0 +1,101 @@
+"""The startup map of what a snapshot's graph holds (graph_map.render)."""
+
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+from deepthought.graph_map import instructions, outside_graph, render
+
+FACTS = {
+    "repo_url": "https://example.test/shop",
+    "snapshot_id": "s1",
+    "completed_at": 1796000000000,
+    "commits": ["0123456789abcdef0123"],
+    "files": {"go": 3, "python": 2},
+    "file_statuses": {"analyzed": 4, "skipped": 1},
+    "not_analysed": ["big.py"],
+    "diagnostics": {"file_limit": 1},
+    "declarations": {"Function": 9, "File": 5, "HttpRoute": 2},
+    "edges": {"CALLS": 7, "HANDLES": 2},
+    "components": [{"kind": "go_module", "n": 1, "names": ["shop"]}],
+    "contracts": [{"kind": "HttpRoute", "n": 2, "provided": 2, "used": 1}],
+    "entry_points": {"api": 2, "consumers": 0, "main": 1},
+    "coverage": [
+        {
+            "family": "CALLS",
+            "language": "go",
+            "status": "linked",
+            "resolver": ["scip-go@0.1"],
+            "files": 3,
+            "files_linked": 3,
+            "linked": 7,
+            "unresolved": 1,
+            "ambiguous": 0,
+        },
+        {"family": "CALLS", "language": "python", "status": "no_sites"},
+        {
+            "family": "IMPORTS",
+            "language": "python",
+            "status": "not_linked",
+            "resolver": ["tree-sitter"],
+            "reason": "parser_rules",
+        },
+    ],
+    "unresolved_calls": {"scip_external": 4, "scip_no_occurrence": 1},
+}
+
+
+class RenderTests(unittest.TestCase):
+    def test_says_what_is_there_and_what_is_not(self):
+        text = render(FACTS)
+        for expected in (
+            "repository_id: https://example.test/shop",
+            "snapshot_id: s1",
+            "commit 0123456789ab.",
+            "Files: 5 (go 3, python 2); not fully analysed: skipped 1 (big.py).",
+            "Analysis diagnostics: file_limit 1.",
+            "Nodes: Function 9, File 5, HttpRoute 2.",
+            "Edges: CALLS 7, HANDLES 2.",
+            "Calls: go linked by scip-go@0.1 in 3/3 files",
+            "IMPORTS python not_linked (tree-sitter, parser_rules)",
+            "4 into code outside the repository; scip_no_occurrence 1.",
+            "Components: 1 go_module (shop).",
+            "HttpRoute 2 (2 with a provider, 1 with a client)",
+            "None extracted: DbTable, GraphqlField, GrpcMethod, MessageDestination.",
+            "API handlers 2, message consumers 0, main functions 1, tests 0.",
+            "search those as text",
+        ):
+            self.assertIn(expected, text)
+        self.assertNotIn("python no_sites", text)
+
+    def test_instructions_point_to_the_tools(self):
+        text = instructions([FACTS], query_tool=False, more=["https://x.test/y"])
+        self.assertIn("getBlastRadius", text)
+        self.assertNotIn("queryGraph", text)
+        self.assertIn(
+            "Other repositories with complete snapshots: https://x.test/y", text
+        )
+        self.assertIn("queryGraph", instructions([FACTS], query_tool=True))
+        self.assertIn("No complete snapshot", instructions([]))
+
+    def test_names_tracked_files_the_graph_lacks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("a.go", "b.go", "c.py", "Dockerfile", "d.yaml"):
+                (root / name).write_text("x\n")
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(["git", "-C", directory, "add", "."], check=True)
+            outside = outside_graph(root, {"c.py"})
+            self.assertEqual(outside, {".go": 2, "Dockerfile": 1, ".yaml": 1})
+            text = render({**FACTS, "outside_graph": outside})
+            self.assertIn(
+                "Tracked files not in the graph, so search them as text: 4 "
+                "(.go 2, .yaml 1, Dockerfile 1).",
+                text,
+            )
+        self.assertIsNone(outside_graph(Path(directory), set()))
+
+
+if __name__ == "__main__":
+    unittest.main()
