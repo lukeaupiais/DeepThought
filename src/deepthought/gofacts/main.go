@@ -61,6 +61,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -2524,6 +2525,11 @@ const unknownText = Placeholder
 // where its literal is written, until it is emitted.
 const literalKey = "\x00literal"
 
+// encodedKey marks the value encoding/json writes for a value (a config
+// file a ConfigMap carries): {encodedKey: value} until string(...) turns
+// it into the JSON text.
+const encodedKey = "\x00json"
+
 // objectSource is a function declaration and the type information of the
 // package that declares it.
 type objectSource struct {
@@ -2619,6 +2625,13 @@ func (ev *objectEval) add(files []*ast.File, info *types.Info) {
 							record(id, n.Rhs[i])
 						}
 					}
+				} else if len(n.Rhs) == 1 && (n.Tok == token.ASSIGN || n.Tok == token.DEFINE) {
+					// b, err := f(...): b is f's first result.
+					if _, ok := ast.Unparen(n.Rhs[0]).(*ast.CallExpr); ok {
+						if id, ok := n.Lhs[0].(*ast.Ident); ok {
+							record(id, n.Rhs[0])
+						}
+					}
 				}
 			case *ast.ValueSpec:
 				if len(n.Names) == len(n.Values) {
@@ -2666,6 +2679,17 @@ func constantJSON(v constant.Value) any {
 func isString(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsString != 0
+}
+
+// isBytes says whether t is a byte slice, which holds encoded text rather
+// than a list of values.
+func isBytes(t types.Type) bool {
+	s, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return false
+	}
+	b, ok := s.Elem().Underlying().(*types.Basic)
+	return ok && b.Kind() == types.Byte
 }
 
 func (ev *objectEval) frameKey() string {
@@ -2864,7 +2888,7 @@ func (ev *objectEval) variableValue(v *types.Var, depth int) any {
 	if len(found) == 0 {
 		return nil
 	}
-	if _, ok := v.Type().Underlying().(*types.Slice); ok {
+	if _, ok := v.Type().Underlying().(*types.Slice); ok && !isBytes(v.Type()) {
 		out := []any{}
 		for _, a := range found {
 			if a.value != nil {
@@ -2889,6 +2913,18 @@ func (ev *objectEval) variableValue(v *types.Var, depth int) any {
 }
 
 func (ev *objectEval) call(x *ast.CallExpr, info *types.Info, depth int) any {
+	if tv, ok := info.Types[x.Fun]; ok && tv.IsType() && len(x.Args) == 1 {
+		// A conversion: string(b) of encoded JSON is its text.
+		v := ev.eval(x.Args[0], info, depth+1)
+		if isString(tv.Type) {
+			if m, ok := v.(map[string]any); ok {
+				if inner, ok := m[encodedKey]; ok {
+					return encodedText(inner)
+				}
+			}
+		}
+		return v
+	}
 	switch fn := info.Uses[identOf(x.Fun)].(type) {
 	case *types.Builtin:
 		if fn.Name() != "append" || len(x.Args) == 0 {
@@ -2924,6 +2960,38 @@ func (ev *objectEval) call(x *ast.CallExpr, info *types.Info, depth int) any {
 			}
 			return fmt.Sprintf(format, args...)
 		}
+		if fn.Pkg() != nil && fn.Pkg().Path() == "net" && fn.Name() == "JoinHostPort" && len(x.Args) == 2 {
+			host, ok := ev.eval(x.Args[0], info, depth+1).(string)
+			if !ok {
+				host = unknownText
+			}
+			port, ok := ev.eval(x.Args[1], info, depth+1).(string)
+			if !ok {
+				port = unknownText
+			}
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			return host + ":" + port
+		}
+		if fn.Pkg() != nil && fn.Pkg().Path() == "strconv" && fn.Name() == "Itoa" && len(x.Args) == 1 {
+			switch n := ev.eval(x.Args[0], info, depth+1).(type) {
+			case int64:
+				return strconv.FormatInt(n, 10)
+			case float64:
+				if n == float64(int64(n)) {
+					return strconv.FormatInt(int64(n), 10)
+				}
+			}
+			return unknownText
+		}
+		if fn.Pkg() != nil && fn.Pkg().Path() == "encoding/json" && (fn.Name() == "Marshal" || fn.Name() == "MarshalIndent") && len(x.Args) > 0 {
+			v := ev.eval(x.Args[0], info, depth+1)
+			if v == nil {
+				return nil
+			}
+			return map[string]any{encodedKey: v}
+		}
 		sig, _ := fn.Type().(*types.Signature)
 		if sig == nil {
 			return nil
@@ -2933,7 +3001,7 @@ func (ev *objectEval) call(x *ast.CallExpr, info *types.Info, depth int) any {
 			return result
 		}
 		slice, ok := sig.Results().At(0).Type().Underlying().(*types.Slice)
-		if !ok || len(asList(result)) > 0 {
+		if !ok || isBytes(slice) || len(asList(result)) > 0 {
 			return result
 		}
 		// A function the evaluator cannot follow that takes slices of the
@@ -3028,6 +3096,7 @@ func (ev *objectEval) returnedValue(fn *types.Func, source objectSource, depth i
 	var named *types.Var
 	if sig, ok := fn.Type().(*types.Signature); ok && sig.Results().Len() > 0 {
 		_, slice = sig.Results().At(0).Type().Underlying().(*types.Slice)
+		slice = slice && !isBytes(sig.Results().At(0).Type())
 		results := source.decl.Type.Results
 		if results != nil && len(results.List[0].Names) > 0 {
 			named, _ = source.info.Defs[results.List[0].Names[0]].(*types.Var)
@@ -3128,6 +3197,18 @@ func strip(value any) {
 			strip(w)
 		}
 	}
+}
+
+// encodedText is the JSON text of an evaluated value, without the literal
+// positions it keeps.
+func encodedText(value any) string {
+	value = copyValue(value)
+	strip(value)
+	data, err := json.Marshal(value)
+	if err != nil {
+		return unknownText
+	}
+	return string(data)
 }
 
 // collectObjects appends the outermost Kubernetes objects in value.

@@ -46,6 +46,14 @@ KUSTOMIZE = "kustomize-env"
 
 COMPOSE_DNS = "compose-service-name"
 KUBERNETES_DNS = "kubernetes-service-name"
+# A Service named in a configuration file a ConfigMap the workload mounts
+# carries (ConfigSetting).
+KUBERNETES_CONFIG_DNS = "kubernetes-config-service-name"
+MOUNTED_CONFIG = "kubernetes-mounted-config"
+# The namespace label of a host whose namespace the program that builds the
+# objects does not fix (an installer's ctx.Namespace): the workload's own,
+# as the objects' unfixed namespaces are all dropped alike.
+_UNFIXED_LABEL = "deepthought-unfixed-namespace"
 
 _WORKLOADS = {
     "Deployment": ("spec", "template"),
@@ -87,6 +95,30 @@ class EnvSetting:
     value_at: tuple  # Places
     rule: str
     namespace: str | None = None  # Kubernetes: the workload's namespace
+
+
+@dataclass(frozen=True)
+class ConfigSetting:
+    """A text value of a configuration file that a ConfigMap carries and a
+    Kubernetes workload mounts: the file's text, or one string of it when
+    it is JSON or YAML (``path`` names it, as ``a.b[0].c``)."""
+
+    unit: tuple  # (component kind, manifest, component name)
+    config_map: str
+    key: str
+    path: str
+    value: str
+    value_at: tuple  # Places of the ConfigMap
+    rule: str
+    namespace: str | None = None
+
+    @property
+    def name(self):
+        return f"{self.config_map}/{self.key}" + (f" {self.path}" if self.path else "")
+
+    @property
+    def name_at(self):
+        return self.value_at
 
 
 @dataclass(frozen=True)
@@ -365,6 +397,104 @@ def kubernetes_settings(manifest, documents, locate):
     return settings
 
 
+def _strings(value, path=""):
+    """(path, text) of each string in a parsed JSON or YAML value."""
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                yield from _strings(item, f"{path}.{key}" if path else key)
+    elif isinstance(value, list):
+        for position, item in enumerate(value):
+            yield from _strings(item, f"{path}[{position}]")
+
+
+def _config_values(text):
+    """(path, text) of each value of a configuration file that names a
+    host: its strings when it is a JSON or YAML mapping or list, else the
+    whole text."""
+    import yaml
+
+    try:
+        # The JSON a Go program writes escapes PLACEHOLDER as \u0000, which
+        # YAML does not read raw.
+        parsed = yaml.safe_load(text.replace(PLACEHOLDER, _UNFIXED_LABEL))
+    except yaml.YAMLError:
+        parsed = None
+    found = list(_strings(parsed)) if isinstance(parsed, (dict, list)) else [("", text)]
+    found = [
+        (path, value.replace(PLACEHOLDER, _UNFIXED_LABEL)) for path, value in found
+    ]
+    return [(path, value) for path, value in found if hosts(value, qualified=True)]
+
+
+def mounted_settings(manifest, documents, place):
+    """ConfigSettings of the ConfigMaps the Kubernetes workloads of
+    ``documents`` (declared under ``manifest``) mount as volumes, from a
+    ConfigMap of the same documents and namespace. ``place(index)`` gives
+    the Places of a document."""
+    maps = {}
+    for index, document in enumerate(documents):
+        if isinstance(document, dict) and document.get("kind") == "ConfigMap":
+            name = _path(document, ("metadata", "name"))
+            namespace = _path(document, ("metadata", "namespace")) or None
+            if isinstance(name, str) and name:
+                maps[(namespace, name)] = (index, document)
+    if not maps:
+        return []
+    settings = []
+    for _, _, _, label, namespace, template, _ in _workloads(documents):
+        mounted = {
+            mount.get("name")
+            for _, _, container in _containers(template)
+            for mount in (container.get("volumeMounts") or ())
+            if isinstance(mount, dict)
+        }
+        volumes = _path(template, ("spec", "volumes"))
+        for volume in volumes if isinstance(volumes, list) else ():
+            if not isinstance(volume, dict) or volume.get("name") not in mounted:
+                continue
+            sources = [volume.get("configMap")] + [
+                source.get("configMap")
+                for source in _path(volume, ("projected", "sources")) or ()
+                if isinstance(source, dict)
+            ]
+            for source in sources:
+                if not isinstance(source, dict):
+                    continue
+                found = maps.get((namespace, source.get("name")))
+                if found is None:
+                    continue
+                index, document = found
+                data = document.get("data")
+                data = data if isinstance(data, dict) else {}
+                items = source.get("items")
+                keys = (
+                    [i.get("key") for i in items if isinstance(i, dict)]
+                    if isinstance(items, list)
+                    else sorted(data)
+                )
+                for key in keys:
+                    text = data.get(key)
+                    if not isinstance(text, str):
+                        continue
+                    for path, value in _config_values(text):
+                        settings.append(
+                            ConfigSetting(
+                                ("k8s_workload", manifest, label),
+                                source["name"],
+                                key,
+                                path,
+                                value,
+                                tuple(dict.fromkeys(place(index))),
+                                MOUNTED_CONFIG,
+                                namespace,
+                            )
+                        )
+    return list(dict.fromkeys(settings))
+
+
 def manifest_locator(file, nodes):
     """locate for a plain manifest file whose documents' nodes are given."""
 
@@ -473,15 +603,21 @@ def kustomize_locator(root, rendering, inputs):
 # -- Services named by values -------------------------------------------------
 
 
-def hosts(value):
+def hosts(value, qualified=False):
     """The host names a literal value names: a URL's host, ``host:port``, a
-    bare host, or each item of a comma- or space-separated list of these."""
+    bare host, or each item of a comma- or space-separated list of these.
+    ``qualified`` leaves out a bare host without a dot, which in free text
+    (a configuration file's labels and help strings) is a word, not an
+    address."""
     from urllib.parse import urlsplit
 
     found = []
     for token in re.split(r"[,\s]+", value.strip()):
         if not token:
             continue
+        if qualified and "://" not in token and "." not in token.split(":", 1)[0]:
+            if not re.fullmatch(r"[^:/]+:\d+", token):
+                continue
         if "://" in token:
             try:
                 host = urlsplit(token).hostname
@@ -515,7 +651,7 @@ def service_references(settings, services):
         if setting.value is None:
             continue
         kind, manifest, unit = setting.unit
-        for host in hosts(setting.value):
+        for host in hosts(setting.value, isinstance(setting, ConfigSetting)):
             if kind == "compose_service":
                 target = compose.get(manifest, {}).get(host)
                 if target is not None and target[2] != unit:
@@ -532,11 +668,20 @@ def service_references(settings, services):
                 if parts[0] != short:
                     continue
                 wanted = parts[1] if len(parts) > 1 else setting.namespace
+                if wanted == _UNFIXED_LABEL:
+                    wanted = setting.namespace
                 if (namespace or None) == (wanted or None) or (
                     len(parts) > 1 and namespace is None and wanted == "default"
                 ):
                     found.append(
-                        ServiceReference(setting, target, host, KUBERNETES_DNS)
+                        ServiceReference(
+                            setting,
+                            target,
+                            host,
+                            KUBERNETES_CONFIG_DNS
+                            if isinstance(setting, ConfigSetting)
+                            else KUBERNETES_DNS,
+                        )
                     )
     return found
 
@@ -583,6 +728,44 @@ def repository_settings(root, facts, manifests):
     return settings
 
 
+def repository_configs(root, facts, manifests):
+    """ConfigSettings of every rendering and plain manifest (see
+    ``repository_settings``), placed at the ConfigMap: its template in a
+    chart, the kustomization, or its document in a manifest."""
+    root = Path(root)
+    settings = []
+    for rendering in sorted(facts.renderings, key=lambda r: r.source):
+
+        def place(index, rendering=rendering):
+            template = (
+                rendering.templates[index]
+                if rendering.tool == "helm" and index < len(rendering.templates)
+                else ""
+            )
+            if template and not template.startswith("/"):
+                return [Place(template)]
+            return [Place(rendering.source)]
+
+        settings += mounted_settings(rendering.source, list(rendering.documents), place)
+    import yaml
+
+    for file in sorted(manifests):
+        nodes = _load_nodes(root / file)
+        try:
+            documents = list(
+                yaml.safe_load_all((root / file).read_text(encoding="utf-8"))
+            )
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+
+        def place(index, file=file, nodes=nodes):
+            node = nodes[index] if index < len(nodes) else None
+            return [Place(file, _line(node) if node is not None else None)]
+
+        settings += mounted_settings(file, documents, place)
+    return settings
+
+
 GO_KUBERNETES = "go-kubernetes-env"
 
 
@@ -602,15 +785,33 @@ def go_settings(objects):
     return settings
 
 
+def go_configs(objects):
+    """ConfigSettings of the Kubernetes objects Go code builds, placed where
+    the ConfigMap is built."""
+    settings = []
+    for manifest, items in sorted(objects.items()):
+        documents = [document for _, document in items]
+
+        def place(index, items=items):
+            return [Place(items[index][0].file, items[index][0].line)]
+
+        settings += mounted_settings(manifest, documents, place)
+    return settings
+
+
 __all__ = [
+    "ConfigSetting",
     "EnvSetting",
     "Place",
     "ServiceReference",
     "compose_settings",
     "deploy_facts",
+    "go_configs",
     "go_settings",
     "hosts",
     "kubernetes_settings",
+    "mounted_settings",
+    "repository_configs",
     "repository_settings",
     "service_references",
 ]

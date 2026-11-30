@@ -175,6 +175,79 @@ CHART = {
 }
 
 
+MOUNTED = {
+    "k8s/app.yaml": """\
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: usage
+  namespace: shop
+data:
+  config.json: |
+    {"redis": {"address": "redis.shop.svc.cluster.local:6379"},
+     "server": "http://server:3000", "name": "usage"}
+  unmounted.txt: "billing:8080"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: shop
+data:
+  hosts: "billing:8080"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: usage
+  namespace: shop
+spec:
+  template:
+    spec:
+      containers:
+        - name: usage
+          volumeMounts:
+            - name: config
+              mountPath: /config.json
+              subPath: config.json
+      volumes:
+        - name: config
+          configMap:
+            name: usage
+            items:
+              - key: config.json
+                path: config.json
+        - name: unused
+          configMap:
+            name: settings
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: shop
+spec:
+  ports: [{port: 6379}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server
+  namespace: shop
+spec:
+  ports: [{port: 3000}]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: billing
+  namespace: shop
+spec:
+  ports: [{port: 8080}]
+""",
+}
+
+
 @needs_deploy_tools
 class EnvironmentTests(unittest.TestCase):
     def setUp(self):
@@ -227,6 +300,35 @@ class EnvironmentTests(unittest.TestCase):
                 ("checkout", "KAFKA_ADDR", "kafka", "kafka", "compose-service-name"),
             ],
         )
+
+    def test_services_a_mounted_config_file_names(self):
+        _write(self.root, MOUNTED)
+        scan = scan_components(self.root)
+        # Only the mounted ConfigMap's listed item: not the volume no
+        # container mounts, nor the key the items leave out.
+        self.assertEqual(
+            _references(scan),
+            [
+                (
+                    "Deployment/shop/usage",
+                    "usage/config.json redis.address",
+                    "Service/shop/redis",
+                    "redis.shop.svc.cluster.local",
+                    "kubernetes-config-service-name",
+                ),
+                (
+                    "Deployment/shop/usage",
+                    "usage/config.json server",
+                    "Service/shop/server",
+                    "server",
+                    "kubernetes-config-service-name",
+                ),
+            ],
+        )
+        (redis,) = [r for r in scan.references if r.target[2].endswith("redis")]
+        self.assertEqual([str(p) for p in redis.setting.value_at], ["k8s/app.yaml:1"])
+        # A config value is not an environment variable.
+        self.assertFalse(any("config.json" in s.name for s in scan.settings))
 
     def test_kubernetes_manifest_settings(self):
         _write(self.root, MANIFESTS)

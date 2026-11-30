@@ -453,9 +453,17 @@ def scan_components(
             ((w.kind, w.manifest, w.name), (v.kind, v.manifest, v.name))
             for v, w in deployments.resolve_selectors(components)
         }
+        configs = tuple(
+            s
+            for s in (
+                *environment.repository_configs(root, facts, plain_manifests),
+                *environment.go_configs(go_objects),
+            )
+            if s.unit in units
+        )
         references = tuple(
             r
-            for r in environment.service_references(settings, services)
+            for r in environment.service_references(settings + configs, services)
             if (r.setting.unit, r.target) not in own
         )
     return ManifestScan(

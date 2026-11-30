@@ -522,14 +522,39 @@ type ContainerPort struct {
 \tName          string `json:"name,omitempty"`
 \tContainerPort int32  `json:"containerPort"`
 }
+type VolumeMount struct {
+\tName      string `json:"name"`
+\tMountPath string `json:"mountPath"`
+\tSubPath   string `json:"subPath,omitempty"`
+}
 type Container struct {
-\tName  string          `json:"name"`
-\tImage string          `json:"image,omitempty"`
-\tEnv   []EnvVar        `json:"env,omitempty"`
-\tPorts []ContainerPort `json:"ports,omitempty"`
+\tName         string          `json:"name"`
+\tImage        string          `json:"image,omitempty"`
+\tEnv          []EnvVar        `json:"env,omitempty"`
+\tPorts        []ContainerPort `json:"ports,omitempty"`
+\tVolumeMounts []VolumeMount   `json:"volumeMounts,omitempty"`
+}
+type LocalObjectReference struct {
+\tName string `json:"name,omitempty"`
+}
+type ConfigMapVolumeSource struct {
+\tLocalObjectReference `json:",inline"`
+}
+type VolumeSource struct {
+\tConfigMap *ConfigMapVolumeSource `json:"configMap,omitempty"`
+}
+type Volume struct {
+\tName         string `json:"name"`
+\tVolumeSource `json:",inline"`
 }
 type PodSpec struct {
 \tContainers []Container `json:"containers"`
+\tVolumes    []Volume    `json:"volumes,omitempty"`
+}
+type ConfigMap struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+\tData              map[string]string `json:"data,omitempty"`
 }
 type PodTemplateSpec struct {
 \tmetav1.ObjectMeta `json:"metadata,omitempty"`
