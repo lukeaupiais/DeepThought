@@ -8018,10 +8018,82 @@ def read_tsconfig_out(path, content):
     return None if out is None or source is None else (out, source)
 
 
-def resolve_workspace_module(file, source, files, packages, outputs):
+def workspace_links(manifests):
+    """{package directory: version} of the packages that npm and Yarn
+    workspaces link: those whose directory a ``workspaces`` glob of a
+    package.json above them names. ``manifests`` is [(path, content)]."""
+    import json
+
+    globs, versions = [], {}
+    for path, content in manifests:
+        try:
+            manifest = json.loads(content)
+        except ValueError:
+            continue
+        if not isinstance(manifest, dict):
+            continue
+        directory = path.rpartition("/")[0]
+        if isinstance(manifest.get("version"), str):
+            versions[directory] = manifest["version"]
+        listed = manifest.get("workspaces")
+        if isinstance(listed, dict):
+            listed = listed.get("packages")
+        if isinstance(listed, list):
+            for glob in listed:
+                if isinstance(glob, str) and not glob.startswith("!"):
+                    joined = _join(directory, glob)
+                    if joined:
+                        globs.append(joined.split("/"))
+    from fnmatch import fnmatchcase
+
+    def named(directory):
+        parts = directory.split("/")
+        return any(
+            len(parts) == len(glob)
+            and all(fnmatchcase(p, g) for p, g in zip(parts, glob))
+            for glob in globs
+            if "**" not in glob
+        )
+
+    return {d: v for d, v in versions.items() if d and named(d)}
+
+
+def _version(text):
+    parts = text.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    return tuple(int(p) for p in parts)
+
+
+def satisfies(spec, version):
+    """Whether an exact, ``^``, ``~`` or ``*`` version range takes
+    ``version``; None when the range is of another form."""
+    spec = spec.strip()
+    if spec in ("*", "", "latest"):
+        return True
+    have = _version(version)
+    if have is None:
+        return spec == version
+    kind = spec[0] if spec[:1] in "^~" else "="
+    want = _version(spec.lstrip("^~="))
+    if want is None:
+        return None
+    if have < want:
+        return False
+    if kind == "=":
+        return have == want
+    if kind == "~":
+        return have[:2] == want[:2]
+    # ^: the first non-zero part is fixed.
+    fixed = next((i for i, part in enumerate(want) if part), 2) + 1
+    return have[:fixed] == want[:fixed]
+
+
+def resolve_workspace_module(file, source, files, packages, outputs, linked=None):
     """The repository file a workspace package import (``@scope/name``)
     names. The importing file's nearest package.json must depend on the
-    name through the ``workspace:`` protocol, and exactly one package.json
+    name through the ``workspace:`` protocol, or by a range
+    the member's version satisfies when ``linked`` names it, and exactly one package.json
     of the repository must carry it. An entry point that is a repository
     file is that file; one under a tsconfig's ``outDir`` in the package's
     directory is the source the compiler writes it from, under ``rootDir``
@@ -8030,7 +8102,9 @@ def resolve_workspace_module(file, source, files, packages, outputs):
     package's ``exports`` map when it has one, else to that path in the
     package. ``packages`` is [(name, directory, entries, dependencies,
     subpaths)];
-    ``outputs`` is {tsconfig directory: [(outDir, rootDir)]}."""
+    ``outputs`` is {tsconfig directory: [(outDir, rootDir)]}; ``linked``
+    is ``workspace_links``: a dependency on a linked member by a version
+    range it satisfies resolves too."""
     if source.startswith(".") or source.startswith("/"):
         return None
     parts = source.split("/")
@@ -8043,10 +8117,16 @@ def resolve_workspace_module(file, source, files, packages, outputs):
             owner is None or len(directory) > len(owner[1])
         ):
             owner = package
-    if owner is None or not owner[3].get(name, "").startswith("workspace:"):
+    if owner is None:
         return None
+    spec = owner[3].get(name, "")
     members = [p for p in packages if p[0] == name]
     if len(members) != 1:
+        return None
+    if not spec.startswith("workspace:") and not (
+        # npm and Yarn workspaces link a member whose version the range takes.
+        linked and members[0][1] in linked and satisfies(spec, linked[members[0][1]])
+    ):
         return None
     _, directory, entries, _, subpaths = members[0]
     if rest and subpaths is not None:

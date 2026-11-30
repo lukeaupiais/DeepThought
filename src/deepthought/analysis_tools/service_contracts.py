@@ -1430,6 +1430,24 @@ ENV_READ_RULES = {
         for function in ("process.env", "import.meta.env")
     },
 }
+GRPC_CONNECT_CALL_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.grpc-connect-client-call",
+        "pattern_matched",
+        "A TypeScript or JavaScript method call on a Connect or nice-grpc "
+        "client of service X: a createPromiseClient/createClient/"
+        "createCallbackClient/factory.create call whose first argument is "
+        "the generated descriptor of X (protoc-gen-connect-es typeName or "
+        "ts-proto fullName), a call of a repository function that returns "
+        "such a factory call on its first parameter, or a value declared "
+        "PromiseClient<typeof X>, Client<typeof X>, CallbackClient<typeof X> "
+        "or ts-proto's XClient; descriptors, wrappers and exported clients "
+        "are followed through relative, tsconfig-path and workspace-package "
+        "imports, and the receiver is a name bound in its file only to "
+        "clients of X. The method names one of X's rpcs. The transport's "
+        "address is not read.",
+    )
+)
 GRPC_CALL_RULE = register_rule(
     EvidenceRule(
         grpc_contracts.STUB_CALL,
@@ -5065,7 +5083,11 @@ class ServiceContractTool(AnalysisTool):
                         "line": call.line,
                         "column": call.column,
                         **({"test_source": True} if call.test_source else {}),
-                        **_evidence(GRPC_CALL_RULE),
+                        **_evidence(
+                            GRPC_CONNECT_CALL_RULE
+                            if call.rule == GRPC_CONNECT_CALL_RULE.rule_id
+                            else GRPC_CALL_RULE
+                        ),
                     },
                 )
             )

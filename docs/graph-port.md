@@ -5434,6 +5434,30 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   injected `Basket.BasketClient` and the MAUI ClientApp's
   `GetBasketClient()` give 6 of 6 calls, linked to `BasketApi.Basket`.
 
+- **Connect and nice-grpc clients (TypeScript, JavaScript).**
+  `service-contracts.grpc-connect-client-call` reads the client by its
+  generated descriptor, which names the service in full, so two packages
+  that declare the same simple name stay apart. A descriptor is a top-level
+  `export const X = { typeName: "pkg.X", methods }` (protoc-gen-connect-es)
+  or `{ name, fullName: "pkg.X", methods }` (ts-proto's nice-grpc output,
+  whose `XClient` interface names the same service). A client is
+  `createPromiseClient`, `createClient`, `createCallbackClient` or
+  `factory.create` called with a descriptor first; a call of a repository
+  function that returns such a call on its first parameter (a
+  `createServiceClient(type)` wrapper, `new Proxy(...)` around it included);
+  or a value declared `PromiseClient<typeof X>`, `Client<typeof X>`,
+  `CallbackClient<typeof X>` or `XClient` (an injected constructor parameter
+  reads as `this.name`). Descriptors, wrappers and exported clients
+  (`export const workspaceClient = ...`) are followed through relative,
+  tsconfig `paths` and workspace-package imports. A workspace package
+  resolves through the `workspace:` protocol, or, under npm and Yarn
+  `workspaces`, through a version range (exact, `^`, `~`, `*`) the member's
+  version satisfies; a `lib/` import maps back to the `src/` file the
+  package's tsconfig `outDir`/`rootDir` compiles it from. Gitpod `main`: 140
+  calls across the dashboard and server, all linked, to 105 distinct rpcs
+  (before: 4 rpcs had a client). protobuf-es v2 descriptors
+  (`serviceDesc(file, 0)`) carry no name and are not read.
+
 A simple service name must belong to one proto package and the written
 method must be one of its rpcs (exactly, or as the only lowerCamel match);
 otherwise there is no edge, and File nodes list the call in
@@ -6584,7 +6608,8 @@ variables, Typegoose and the raw MongoDB driver are not read yet.
 Repository classes are followed across files and across workspace
 packages. An import of a sibling package by name (`@novu/dal`) resolves
 when the importing file's nearest `package.json` depends on it through the
-`workspace:` protocol and exactly one `package.json` of the repository
+`workspace:` protocol (or, for a member of npm or Yarn `workspaces`, by a
+version range its version satisfies) and exactly one `package.json` of the repository
 carries the name. The package's entry points (`exports["."]`, `types`,
 `main`, `module`) give its file, either directly or, for a built entry
 under a tsconfig's `outDir` in the package's directory, as the source under
