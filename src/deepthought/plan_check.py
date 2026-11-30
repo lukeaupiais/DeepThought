@@ -215,26 +215,13 @@ def _unseen(completeness):
     )
 
 
-async def check_plan(
-    service,
-    plan,
-    repo_url,
-    *,
-    snapshot_id,
-    max_sites=50,
-    max_depth=12,
-    timeout=30,
-):
-    """Check ``plan`` (see ``parse_plan``) against one complete snapshot.
-
-    Returns the verdict and a one-sentence summary, each edit with what its
-    target resolved to, how many places must change with it (covered by the
-    plan or not) and its retest scope, the scope gap (the uncovered places,
-    at most ``max_sites``, strongest evidence first), the first unplanned
-    break, and the places the plan covers."""
-    if type(max_sites) is not int or not 1 <= max_sites <= 500:
-        raise ValueError("max_sites must be an integer from 1 to 500")
-    title, edits = parse_plan(plan)
+async def _scope(service, edits, repo_url, snapshot_id, timeout):
+    """Resolve each edit's target to its changed nodes (``resolved``, by
+    edit id: the target, its root node and its seeds by element id), list
+    the edits whose target names nothing (``unknown``), and collect the
+    must-change places of the breaking edits (``sites``, by element id, each
+    with the edits that cover it). Each breaking edit gets ``_must_change``,
+    the element ids of its own places."""
     resolved, unknown = {}, []
     async with service.driver.session(
         database=service.database,
@@ -296,6 +283,33 @@ async def check_plan(
                 site["covered_by"] = changed_by.get(node, set())
         finally:
             await tx.rollback()
+
+    return resolved, unknown, sites
+
+
+async def check_plan(
+    service,
+    plan,
+    repo_url,
+    *,
+    snapshot_id,
+    max_sites=50,
+    max_depth=12,
+    timeout=30,
+):
+    """Check ``plan`` (see ``parse_plan``) against one complete snapshot.
+
+    Returns the verdict and a one-sentence summary, each edit with what its
+    target resolved to, how many places must change with it (covered by the
+    plan or not) and its retest scope, the scope gap (the uncovered places,
+    at most ``max_sites``, strongest evidence first), the first unplanned
+    break, and the places the plan covers."""
+    if type(max_sites) is not int or not 1 <= max_sites <= 500:
+        raise ValueError("max_sites must be an integer from 1 to 500")
+    title, edits = parse_plan(plan)
+    resolved, unknown, sites = await _scope(
+        service, edits, repo_url, snapshot_id, timeout
+    )
 
     unseen = []
     report_edits = []

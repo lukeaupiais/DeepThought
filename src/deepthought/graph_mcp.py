@@ -385,6 +385,54 @@ def create_server(instructions=None):
         )
 
     @server.tool()
+    async def checkPlanImplementation(
+        edits: list[dict],
+        repository_id: str,
+        snapshot_id: str,
+        ctx: Context,
+        diff: str = "",
+        title: str | None = None,
+        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
+    ) -> dict:
+        """Check code written for a plan against that plan.
+
+        ``edits`` is the plan, as for checkPlan. ``diff`` is the
+        implementation as a unified diff against the snapshot's source
+        (paths relative to the repository root, as `git diff` writes them).
+        With no diff and a workspace configured, the implementation is the
+        workspace's edits since its HEAD commit. Each changed line is
+        mapped to the innermost declaration of the snapshot that holds it.
+
+        ``planned_not_done`` lists edits whose target the diff leaves as it
+        was; ``done_not_planned`` lists changed declarations and files no
+        edit names (``in_plan_scope`` when checkPlan had listed the place as
+        one that must change); ``users_left_unchanged`` lists the direct
+        users of breaking edits that were carried out which the diff does
+        not touch. With a workspace, the language checkers also run on the
+        diff and their breaks are under ``compiler``. ``verdict`` is
+        ``matches_plan``, ``diverges``, ``not_fully_checked`` (changed files
+        the snapshot did not analyze, or a compiler check that did not cover
+        every file) or ``invalid_plan``.
+        """
+        workspace = workspace_setting()
+        try:
+            return await ctx.request_context.lifespan_context.gate_plan(
+                {"title": title, "edits": edits},
+                diff,
+                repository_id,
+                snapshot_id=snapshot_id,
+                workspace=workspace,
+                git_dir=(
+                    os.environ.get("DEEPTHOUGHT_WORKSPACE_GIT_DIR") or None
+                    if workspace
+                    else None
+                ),
+                max_items=max_elements,
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
     async def searchContracts(
         query: str,
         repository_id: str,

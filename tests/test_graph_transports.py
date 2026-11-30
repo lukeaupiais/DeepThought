@@ -296,6 +296,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             "getImpact",
                             "getBlastRadius",
                             "checkPlan",
+                            "checkPlanImplementation",
                             "getFileImpact",
                             "getOwner",
                             "getSubtypes",
@@ -324,6 +325,10 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             if tool.name == "checkPlan":
                                 # Lists places, not elements: max_sites.
                                 bounds = tool.inputSchema["properties"]["max_sites"]
+                                self.assertEqual(bounds["maximum"], 500)
+                                continue
+                            if tool.name == "checkPlanImplementation":
+                                bounds = tool.inputSchema["properties"]["max_elements"]
                                 self.assertEqual(bounds["maximum"], 500)
                                 continue
                             if tool.name in {"explainEdge", "describeSnapshot"}:
