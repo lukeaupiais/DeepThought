@@ -1,0 +1,225 @@
+"""Redis pub/sub channels: ioredis calls the TypeScript checker resolves
+(service_contracts.redis_pubsub)."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+import deepthought
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.analysis_tools.evidence import get_rule
+
+READY = (
+    importlib.util.find_spec("tree_sitter")
+    and importlib.util.find_spec("tree_sitter_typescript")
+    and importlib.util.find_spec("google.protobuf")
+)
+
+# The part of ioredis's declarations the code calls.
+IOREDIS = """
+export default class Redis {
+  constructor(url?: string);
+  publish(channel: string, message: string): Promise<number>;
+  subscribe(...channels: string[]): Promise<unknown>;
+  psubscribe(...patterns: string[]): Promise<unknown>;
+}
+export { Redis };
+"""
+
+CHANNELS = """
+export const InstanceUpdates = "chan:instance-updates";
+export const PrebuildUpdates = "chan:prebuild-updates";
+"""
+
+PUBLISHER = """
+import { Redis } from "ioredis";
+import { InstanceUpdates } from "@shop/protocol/lib/channels";
+
+export class Publisher {
+  constructor(private readonly redis: Redis) {}
+
+  async instance(update: string) {
+    await this.redis.publish(InstanceUpdates, update);
+  }
+}
+"""
+
+SUBSCRIBER = """
+import Redis from "ioredis";
+import { InstanceUpdates, PrebuildUpdates } from "@shop/protocol/lib/channels";
+
+export class Subscriber {
+  private readonly redis = new Redis();
+
+  async start(topic: string) {
+    const channels = [InstanceUpdates, PrebuildUpdates];
+    for (const chan of channels) {
+      await this.redis.subscribe(chan);
+    }
+    await this.redis.subscribe(topic);
+    await this.redis.psubscribe("chan:*");
+  }
+}
+"""
+
+# Not a Redis client: the same call names nothing.
+LOOKALIKE = """
+class Bus { publish(channel: string, message: string) {} }
+new Bus().publish("chan:instance-updates", "x");
+"""
+
+TSCONFIG = '{"compilerOptions": {"strict": true, "esModuleInterop": true}}'
+FILES = {
+    "protocol/package.json": '{"name": "@shop/protocol"}',
+    "protocol/lib/channels.ts": CHANNELS,
+    "server/package.json": '{"name": "server", "dependencies": {"ioredis": "5"}}',
+    "server/tsconfig.json": TSCONFIG,
+    "server/src/publisher.ts": PUBLISHER,
+    "server/src/subscriber.ts": SUBSCRIBER,
+    "server/src/lookalike.ts": LOOKALIKE,
+}
+
+
+IOREDIS_SYMBOL = "scip-typescript npm ioredis 5.3.2 `built/Redis.d.ts`/Redis#"
+PROTOCOL = "scip-typescript npm @shop/protocol 1.0.0 lib/`channels.ts`/"
+# (file, line text, name, symbol, definition, nth occurrence on the line)
+OCCURRENCES = [
+    ("protocol/lib/channels.ts", "InstanceUpdates =", "InstanceUpdates",
+     PROTOCOL + "InstanceUpdates.", True, 0),
+    ("protocol/lib/channels.ts", "PrebuildUpdates =", "PrebuildUpdates",
+     PROTOCOL + "PrebuildUpdates.", True, 0),
+    ("server/src/publisher.ts", ".publish(", "publish",
+     IOREDIS_SYMBOL + "publish().", False, 0),
+    ("server/src/publisher.ts", ".publish(", "InstanceUpdates",
+     PROTOCOL + "InstanceUpdates.", False, 0),
+    ("server/src/subscriber.ts", "const channels", "channels", "local 1", True, 0),
+    ("server/src/subscriber.ts", "const channels", "InstanceUpdates",
+     PROTOCOL + "InstanceUpdates.", False, 0),
+    ("server/src/subscriber.ts", "const channels", "PrebuildUpdates",
+     PROTOCOL + "PrebuildUpdates.", False, 0),
+    ("server/src/subscriber.ts", "for (const chan", "chan", "local 2", True, 0),
+    ("server/src/subscriber.ts", "for (const chan", "channels", "local 1", False, 0),
+    ("server/src/subscriber.ts", "subscribe(chan)", "subscribe",
+     IOREDIS_SYMBOL + "subscribe().", False, 0),
+    ("server/src/subscriber.ts", "subscribe(chan)", "chan", "local 2", False, 0),
+    ("server/src/subscriber.ts", "async start(", "topic", "local 3", True, 0),
+    ("server/src/subscriber.ts", "subscribe(topic)", "subscribe",
+     IOREDIS_SYMBOL + "subscribe().", False, 0),
+    ("server/src/subscriber.ts", "subscribe(topic)", "topic", "local 3", False, 0),
+    ("server/src/subscriber.ts", "psubscribe(", "psubscribe",
+     IOREDIS_SYMBOL + "psubscribe().", False, 0),
+    ("server/src/lookalike.ts", ".publish(", "publish",
+     "scip-typescript npm server 1 src/`lookalike.ts`/Bus#publish().", False, 0),
+]  # fmt: skip
+
+
+def _index(root, directory):
+    """A scip-typescript index of OCCURRENCES."""
+    from deepthought._scip import scip_pb2 as wire
+
+    index = wire.Index()
+    index.metadata.tool_info.name = "scip-typescript"
+    index.metadata.tool_info.version = "0.4.0"
+    documents = {}
+    for file, marker, text, symbol, definition, nth in OCCURRENCES:
+        lines = (root / file).read_text().split("\n")
+        row = next(i for i, line in enumerate(lines) if marker in line)
+        column = -1
+        for _ in range(nth + 1):
+            column = lines[row].index(text, column + 1)
+        if file not in documents:
+            documents[file] = index.documents.add(relative_path=file)
+            documents[file].position_encoding = 2
+        documents[file].occurrences.add(
+            symbol=symbol,
+            range=[row, column, column + len(text)],
+            symbol_roles=wire.Definition if definition else 0,
+        )
+    for file in FILES:
+        if file.endswith(".ts") and file not in documents:
+            documents[file] = index.documents.add(relative_path=file)
+    path = Path(directory) / "index.scip"
+    path.write_bytes(index.SerializeToString())
+    return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or protobuf are not installed")
+class RedisPubSubTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name) / "ws"
+        for name, text in FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        indexes = [_index(root, cls.directory.name)]
+        cls.output = asyncio.run(
+            ServiceContractTool(root).analyze("r", scip_indexes=indexes)
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_channels(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"]
+                .split("::", 1)[-1]
+                .replace("::message-destination::", " "),
+                r.type,
+                r.properties["client"],
+                r.source_match["qualified_name"].split("::")[1],
+                r.properties["line"],
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "redis chan:instance-updates",
+                    "CONSUMES",
+                    "ioredis",
+                    "server/src/subscriber.ts",
+                    11,
+                ),
+                (
+                    "redis chan:instance-updates",
+                    "PUBLISHES",
+                    "ioredis",
+                    "server/src/publisher.ts",
+                    9,
+                ),
+                (
+                    "redis chan:prebuild-updates",
+                    "CONSUMES",
+                    "ioredis",
+                    "server/src/subscriber.ts",
+                    11,
+                ),
+            ],
+        )
+
+    def test_unread(self):
+        unread = self.output.metadata.custom_metrics["unread"]
+        self.assertEqual(unread.get("consume:channel_pattern"), 1)
+        self.assertEqual(unread.get("consume:destination_not_literal"), 1)
+
+    def test_rules(self):
+        for rule_id in (
+            "service-contracts.ioredis-publish",
+            "service-contracts.ioredis-subscribe",
+            "service-contracts.node-redis-publish",
+            "service-contracts.go-redis-publish",
+            "service-contracts.go-redis-subscribe",
+        ):
+            self.assertEqual(get_rule(rule_id).evidence_type, "pattern_matched")
+
+
+if __name__ == "__main__":
+    unittest.main()

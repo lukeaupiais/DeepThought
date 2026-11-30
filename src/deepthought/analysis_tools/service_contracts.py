@@ -46,6 +46,8 @@ from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 from .components import environment_name
 from ..service_contracts import go_routes as go_routes_module
+from ..service_contracts import redis_pubsub
+from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
@@ -919,6 +921,45 @@ MESSAGE_RULES = {
         "subscribe(channel, ...) on a name that every assignment in the file "
         "binds to a graphql-redis-subscriptions RedisPubSub names this Redis "
         "channel; an array names each channel." + _SAME_NAME,
+    ),
+    ("ioredis", "publish"): _message_rule(
+        "service-contracts.ioredis-publish",
+        "The TypeScript checker resolves publish(channel, ...) (or spublish) "
+        "to the method of ioredis's client, and fixes the strings its first "
+        "argument holds by their literal types (a constant, a union of "
+        "literals, a for-of over an array of them): this Redis channel." + _SAME_NAME,
+    ),
+    ("ioredis", "consume"): _message_rule(
+        "service-contracts.ioredis-subscribe",
+        "The TypeScript checker resolves subscribe(channel) (or ssubscribe) "
+        "to the method of ioredis's client, and fixes the strings its first "
+        "argument holds by their literal types: this Redis channel." + _SAME_NAME,
+    ),
+    ("node-redis", "publish"): _message_rule(
+        "service-contracts.node-redis-publish",
+        "The TypeScript checker resolves publish(channel, ...) to the method "
+        "of node-redis's client (redis, @redis/client), and fixes the strings "
+        "its first argument holds by their literal types: this Redis channel."
+        + _SAME_NAME,
+    ),
+    ("node-redis", "consume"): _message_rule(
+        "service-contracts.node-redis-subscribe",
+        "The TypeScript checker resolves subscribe(channel, ...) to the method "
+        "of node-redis's client (redis, @redis/client), and fixes the strings "
+        "its first argument holds by their literal types: this Redis channel."
+        + _SAME_NAME,
+    ),
+    ("go-redis", "publish"): _message_rule(
+        "service-contracts.go-redis-publish",
+        "go/types resolves Publish(ctx, channel, message) (or SPublish) to "
+        "the method of go-redis's client, and the channel argument folds to "
+        "this text: this Redis channel." + _SAME_NAME,
+    ),
+    ("go-redis", "consume"): _message_rule(
+        "service-contracts.go-redis-subscribe",
+        "go/types resolves Subscribe(ctx, channel) (or SSubscribe) to the "
+        "method of go-redis's client, and the channel argument folds to this "
+        "text: this Redis channel." + _SAME_NAME,
     ),
     ("spring-cloud-stream", "publish"): _message_rule(
         "service-contracts.spring-cloud-stream-output",
@@ -3509,6 +3550,8 @@ class ServiceContractTool(AnalysisTool):
         result = ts_modules.with_compiler_modules(result, root)
         routes, requests, unread = [], [], []
         endpoints, messaging_unread, stream_sites = [], [], []
+        # Redis pub/sub calls the TypeScript checker resolves after the loop.
+        redis_candidates, redis_packages = [], {}
         graphql_resolvers = []
         graphql_declared = []
         resolver_map_packages = {}
@@ -3966,6 +4009,22 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+            if (
+                coverage.language in ("javascript", "typescript")
+                and coverage.file not in tests
+                and (b"publish" in content or b"subscribe" in content)
+            ):
+                package = _node_package(root, coverage.file)
+                if package not in redis_packages:
+                    redis_packages[package] = bool(
+                        _package_dependencies(root, package) & REDIS_PACKAGES
+                    )
+                if redis_packages[package]:
+                    redis_candidates.extend(
+                        redis_pubsub.candidates(
+                            tree, content, repo_url, coverage.file, result.definitions
+                        )
+                    )
             if coverage.language == "typescript" and b"@nestjs/graphql" in content:
                 found = extract_nest_resolvers(
                     tree,
@@ -4090,6 +4149,20 @@ class ServiceContractTool(AnalysisTool):
         found = _stream_endpoints(root, config, stream_sites, repo_url)
         endpoints.extend(found[0])
         messaging_unread.extend(found[1])
+        if redis_candidates:
+            found = redis_pubsub.endpoints(
+                root,
+                redis_candidates,
+                indexed,
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in sources
+                    if c.language in ("javascript", "typescript")
+                },
+            )
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
+            redis_candidates = []
         if changed:
             raise ValueError(
                 "Files changed during analysis: " + ", ".join(sorted(changed))

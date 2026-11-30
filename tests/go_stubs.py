@@ -524,3 +524,28 @@ def go_mod(module, *requires, depth=1):
     lines += [f"require {path} {_version(path)}" for path in requires]
     lines += [f"replace {path} => {up}{stub_directory(path)}" for path in requires]
     return "\n".join(lines) + "\n"
+
+
+STUBS["github.com/redis/go-redis/v9"] = {
+    "redis.go": """package redis
+
+import "context"
+
+type IntCmd struct{}
+type PubSub struct{}
+type cmdable func(ctx context.Context, args ...interface{}) error
+
+func (c cmdable) Publish(ctx context.Context, channel string, message interface{}) *IntCmd {
+\treturn nil
+}
+
+type Client struct{ cmdable }
+
+func NewClient(opt *Options) *Client { return &Client{} }
+
+type Options struct{ Addr string }
+
+func (c *Client) Subscribe(ctx context.Context, channels ...string) *PubSub { return nil }
+func (c *Client) PSubscribe(ctx context.Context, channels ...string) *PubSub { return nil }
+""",
+}

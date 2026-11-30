@@ -672,8 +672,18 @@ _GO_AMQP_PUBLISH = frozenset(
 _KAFKA_GO = "github.com/segmentio/kafka-go"
 _SARAMA = ("github.com/IBM/sarama", "github.com/Shopify/sarama")
 _CONFLUENT = re.compile(r"github\.com/confluentinc/confluent-kafka-go(?:/v\d+)?/kafka")
+# go-redis, by its module paths (github.com/redis/go-redis/v9,
+# github.com/go-redis/redis/v8).
+_GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?")
 # Import paths whose files go_facts must check for messaging to be read.
-GO_BROKER_IMPORTS = (*_GO_AMQP, _KAFKA_GO, *_SARAMA, "confluent-kafka-go")
+GO_BROKER_IMPORTS = (
+    *_GO_AMQP,
+    _KAFKA_GO,
+    *_SARAMA,
+    "confluent-kafka-go",
+    "redis/go-redis",
+    "go-redis/redis",
+)
 
 
 def _go_kafka_client(path):
@@ -821,6 +831,22 @@ def extract_go(sites, facts):
     ]
     for node, call in sited:
         method = call.method
+        if call.declared and _GO_REDIS.fullmatch(call.declared):
+            # Publish(ctx, channel, message); Subscribe(ctx, channels...),
+            # of which go_facts reads the first.
+            if method in ("Publish", "SPublish"):
+                sites.add(
+                    node, "publish", "redis", value(argument(call, 1)), "go-redis"
+                )
+            elif method in ("Subscribe", "SSubscribe"):
+                sites.add(
+                    node, "consume", "redis", value(argument(call, 1)), "go-redis"
+                )
+            elif method == "PSubscribe":
+                sites.unread.append(
+                    MessageUnread(sites.file, call.line, "consume", "channel_pattern")
+                )
+            continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
                 offset = 1 if method.endswith("WithContext") else 0

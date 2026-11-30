@@ -5435,7 +5435,7 @@ read.
 The same tool reads where code publishes messages and where it consumes them
 (`deepthought.service_contracts.messaging`). Each destination is one
 `MessageDestination` node (labels `MessageDestination`, `Contract`;
-`protocol` is `kafka` or `amqp`), and publishers link to it by `PUBLISHES`
+`protocol` is `kafka`, `amqp` or `redis`), and publishers link to it by `PUBLISHES`
 and consumers by `CONSUMES`, from the enclosing declaration (a listener
 method is its own) or the file. Publishers and consumers of one destination
 meet at its node: the link between them is the shared broker and name, not
@@ -5453,6 +5453,8 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | segmentio/kafka-go | a `Writer`, `WriterConfig` or `Message` literal with `Topic` | a `ReaderConfig` literal with `Topic` or `GroupTopics` |
 | sarama (IBM, Shopify) | a `ProducerMessage` literal with `Topic` | `ConsumePartition(topic, ...)`, or a group's `Consume(ctx, []string{...}, handler)` |
 | confluent-kafka-go | a `TopicPartition` literal with `Topic` (`&name` is read as `name`) | `Subscribe(topic, ...)`, `SubscribeTopics([]string{...}, ...)` |
+| ioredis, node-redis | `publish(channel, ...)`, `spublish(channel, ...)` | `subscribe(channel, ...)`, `ssubscribe(channel, ...)` |
+| go-redis (`redis/go-redis`, `go-redis/redis`) | `Publish(ctx, channel, ...)`, `SPublish` | `Subscribe(ctx, channel, ...)`, `SSubscribe` |
 
 Each publish rule is `service-contracts.<client>-send`/`-publish` and each
 consume rule `-listener`/`-consumer`/`-consume`; all are pattern_matched.
@@ -5483,6 +5485,19 @@ that imports `amqplib` or `amqplib/callback_api`, of one of these kinds:
   `createConfirmChannel()`, awaited or not;
 - the channel parameter of the callback of either call;
 - the parameter of its `.then`.
+
+A Redis pub/sub site in JavaScript or TypeScript is a `publish` or
+`subscribe` call whose method the scip-typescript index (run with the
+project's dependencies installed) names as an `ioredis`, `redis` or
+`@redis/*` client method, however the client reached the caller (an
+injected constructor parameter, a factory's result). Its channel is a
+string literal, a `const` holding one (followed through the index into
+other files and workspace packages), an array of them, or the variable of a
+`for (const c of ...)` over such an array. A Go go-redis site is read from
+go/types facts. `psubscribe`/`PSubscribe` is `consume:channel_pattern`; any
+other channel not fixed this way is `destination_not_literal`. The rules are
+`service-contracts.ioredis-publish`/`-subscribe`, `node-redis-...` and
+`go-redis-...`.
 
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
