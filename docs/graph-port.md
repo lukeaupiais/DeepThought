@@ -1977,7 +1977,8 @@ every edge, static calls included (gigabytes for a large program). On Gitpod
 packages the edges are the same and a package takes a third to a half of the
 time. Programs run side by side, one per CPU
 (`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
-while free memory holds 4 GB for it and the room each running one may still
+while free memory (the kernel's `MemAvailable`, or less under a
+container's cgroup v1 or v2 memory limit) holds 4 GB for it and the room each running one may still
 grow into up to 4 GB, which is also each one's Go memory limit
 (`GOMEMLIMIT`). The kernel is told to stop a call graph program before the
 analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
