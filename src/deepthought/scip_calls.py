@@ -770,6 +770,11 @@ def _innermost(in_file, file, point, name):
 
 def _choose(site, targets, local, by_symbol) -> CallResolution:
     rule = SCIP_CALL_LOCAL_SYMBOL if local else SCIP_CALL_OCCURRENCE
+    # A TypeScript namespace merged with a class, function or enum of the same
+    # name shares its symbol, but a namespace is never what a call runs.
+    callable_targets = [d for d in targets if d.kind != "Namespace"]
+    if callable_targets:
+        targets = callable_targets
     if len(targets) == 1:
         (target,) = targets
         if target.kind == "Class" and site.kind == "new":

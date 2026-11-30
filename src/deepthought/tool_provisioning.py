@@ -1,8 +1,9 @@
 """Installing the engine's pinned tools into its cache.
 
 The engine needs some tools at exact versions: Vue's parser
-(``@vue/compiler-sfc``), Jelly (``@cs-au-dk/jelly``) and the Go toolchain's
-``callgraph`` (``golang.org/x/tools``). Each module that runs one looks for
+(``@vue/compiler-sfc``), Jelly (``@cs-au-dk/jelly``), Yarn 1 (``yarn``, which
+lists and installs Yarn workspaces) and the Go toolchain's ``callgraph``
+(``golang.org/x/tools``). Each module that runs one looks for
 it where it is configured or installed; when it is not there at the pinned
 version, the engine installs it itself, with npm or ``go install``, into
 ``<cache>/tools`` (the cache is ``$DEEPTHOUGHT_CACHE``, else
@@ -141,3 +142,41 @@ def go_command(module, command, version, environ=None, go="go"):
         )
         / name
     )
+
+
+YARN_PACKAGE = "yarn"
+YARN_VERSION = "1.22.22"
+
+
+def _version(binary, environ):
+    try:
+        return subprocess.run(
+            [str(binary), "--version"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            env={**environ},
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def locate_yarn(environ=None):
+    """The ``yarn`` executable at ``YARN_VERSION``: PATH's when it is that
+    version, else the one the engine installs into its cache. scip-typescript
+    lists a Yarn workspace's packages with it (``yarn workspaces info``, a
+    Yarn 1 command), and a ``yarn.lock`` without ``__metadata`` is installed
+    with it. Raises ``ToolInstallFailed`` when it cannot be had."""
+    environ = os.environ if environ is None else environ
+    on_path = shutil.which("yarn", path=environ.get("PATH"))
+    if on_path and _version(on_path, environ) == YARN_VERSION:
+        return Path(on_path)
+    installed = npm_package(YARN_PACKAGE, YARN_VERSION, environ)
+    found = installed / "node_modules" / YARN_PACKAGE / "bin" / "yarn"
+    version = _version(found, environ)
+    if version != YARN_VERSION:
+        raise ToolInstallFailed(
+            f"{found} is Yarn {version or 'of unknown version'}, "
+            f"{YARN_VERSION} is required"
+        )
+    return found

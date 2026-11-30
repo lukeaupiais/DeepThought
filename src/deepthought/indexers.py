@@ -820,6 +820,20 @@ def run_indexer(
                     "provided",
                 )
             }
+        env = _environment(spec, root, environ, platform, dependencies, base)
+        if "--yarn-workspaces" in argv:
+            # scip-typescript runs `yarn workspaces info`: the pinned Yarn,
+            # which the engine installs itself when it is not on PATH.
+            from .tool_provisioning import ToolInstallFailed, locate_yarn
+
+            try:
+                yarn = locate_yarn(env)
+            except ToolInstallFailed as error:
+                run.reason = "indexer_failed"
+                run.detail = f"Yarn workspaces need Yarn: {error}"
+                run.wall_seconds = time.monotonic() - started
+                return run
+            env["PATH"] = str(yarn.parent) + os.pathsep + env.get("PATH", "")
         while True:
             try:
                 result = subprocess.run(
@@ -829,7 +843,7 @@ def run_indexer(
                     text=True,
                     timeout=timeout,
                     check=False,
-                    env=_environment(spec, root, environ, platform, dependencies, base),
+                    env=env,
                 )
             except subprocess.TimeoutExpired:
                 run.reason = "indexer_timeout"
