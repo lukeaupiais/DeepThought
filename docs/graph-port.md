@@ -1550,11 +1550,10 @@ gain an edge, each to one class.
 
 The engine installs the pinned tools it runs when they are not configured or
 installed at the pinned version: `@vue/compiler-sfc` 3.5.45 and
-`@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`,
-and x/tools
-`callgraph` v0.31.0 with `go install` (`GOFLAGS` cleared, so the analysis
-environment's `-mod=readonly` does not reach it), into `<cache>/tools`
-(`src/deepthought/tool_provisioning.py`). The cache is `$DEEPTHOUGHT_CACHE`,
+`@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
+into `<cache>/tools` (`src/deepthought/tool_provisioning.py`); the Go
+programs it runs (gofacts, genfiles, gocallgraph) are built from their
+source into the cache with `go build`, downloading their pinned modules once. The cache is `$DEEPTHOUGHT_CACHE`,
 else `$XDG_CACHE_HOME/deepthought`, else `~/.cache/deepthought`. An install
 goes into a scratch directory and is renamed into place, so concurrent runs
 never see half of one, and a second run reuses it. A tool named by its
@@ -1894,30 +1893,37 @@ implementation (see "Impact").
 
 Each call through an interface method or a function value also gets the
 targets the Go toolchain itself computes: the pinned `golang.org/x/tools`
-call graph (`callgraph@v0.31.0 -algo=vta -test`, run per package offline from
-the module cache, `deepthought.go_callgraph`) gives, for each dynamic call
+call graph (`callgraph@v0.53.0 -algo=vta -test`, run per package offline from
+the module cache, `deepthought.go_callgraph`; `gocallgraph/main.go` runs its
+analyses in one process) gives, for each dynamic call
 site, the functions and methods that variable type analysis says may run
 there. Each becomes a CALLS edge from the caller with rule `go.call-vta`,
-`dispatch: vta` and `producer: callgraph@v0.31.0`; the site is the parsed
+`dispatch: vta` and `producer: callgraph@v0.53.0`; the site is the parsed
 call whose callee's last name ends at the call's opening parenthesis, and the
 target the parsed function or method of the callee's name whose span holds
 the callee's position. Calls of function values (handlers, callbacks) are
 linked this way only. The tool is required where the analyzed files include a
-`go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else `callgraph` on PATH if
-built from x/tools v0.31.0 (`go version -m`), else the engine builds it itself
-(see "Pinned tools" under JavaScript); a binary it cannot have, or one not
-built from that version, fails the run. Each
+`go.mod`. `$DEEPTHOUGHT_GO_CALLGRAPH` names it, else
+`deepthought-gocallgraph` on PATH (`go install .` in
+`src/deepthought/gocallgraph`, as offline hosts need) if built from that
+module with x/tools v0.53.0 (`go version -m`), else the engine builds it into
+its cache (see "Pinned tools" under JavaScript); a binary it cannot have, or
+one not built from that source and version, fails the run. (x/tools v0.31.0, pinned before, panicked building Go 1.27's standard library into SSA, so every package failed there; v0.53.0 builds it and gives the same edges on Gitpod.) Each
 package of an analyzed Go file is its own program, loaded with its tests,
 since a Go binary is one main package or one package's tests and what they
 import: values of two programs never meet, so a type of one example's main
 package cannot reach a call in another package's tests. VTA follows values
 through every function of a program, code nothing calls included, so each
-package is also run with `-algo=rta` (rapid type analysis from the program's
-main or its tests) and only the edges both report are kept: on chi this drops
+package is also analyzed with rapid type analysis (`-algo=rta`, from the
+program's main or its tests) and only the edges both report are kept: on chi this drops
 the example handlers' writes into the Compress middleware, which no example
 installs. A library package with neither a main nor tests has nothing to
-reach it from and keeps the VTA edges; any other RTA failure fails the
-package. Packages are named
+reach it from and keeps the VTA edges. Both analyses run on one load and
+SSA build of the program, which prints only its dynamic calls under the
+analyzed root: two `callgraph` runs loaded and built it twice and formatted
+every edge, static calls included (gigabytes for a large program). On Gitpod
+packages the edges are the same and a package takes a third to a half of the
+time. Packages are named
 one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the

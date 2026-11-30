@@ -132,20 +132,6 @@ class ProvisioningTests(unittest.TestCase):
         on_path.write_text(f"#!/bin/sh\necho {tool_provisioning.YARN_VERSION}\n")
         self.assertEqual(tool_provisioning.locate_yarn(self.environ), on_path)
 
-    def test_callgraph_is_built_once_into_the_cache(self):
-        binary = go_callgraph.locate_go_callgraph(self.environ)
-        self.assertEqual(binary.name, "callgraph")
-        self.assertTrue(str(binary).startswith(str(self.cache / "tools" / "go")))
-        self.assertEqual(go_callgraph.locate_go_callgraph(self.environ), binary)
-        installs = [r for r in self.runs() if r.startswith("go install")]
-        self.assertEqual(
-            installs,
-            [
-                "go install golang.org/x/tools/cmd/callgraph@"
-                f"{go_callgraph.GO_CALLGRAPH_VERSION} GOFLAGS="
-            ],
-        )
-
     def test_a_failed_install_is_an_error_and_leaves_nothing(self):
         environ = {**self.environ, "NPM_FAIL": "1"}
         with self.assertRaisesRegex(vue_sfc.VueUnavailable, "network is unreachable"):

@@ -147,10 +147,10 @@ jobs:
           (cd src/deepthought/scipgo && GOBIN="$RUNNER_TEMP/bin" go install github.com/scip-code/scip-go/cmd/scip-go)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "DEEPTHOUGHT_PYRIGHT=$(npm prefix -g)/bin/pyright" >> "$GITHUB_ENV"
-      - name: Install the pinned Go callgraph into the full installation
+      - name: Install the Go call graph program into the full installation
         run: |
           # Offline acceptance clears the environment and keeps only the venv on PATH.
-          GOBIN="$RUNNER_TEMP/deepthought-full/bin" go install golang.org/x/tools/cmd/callgraph@v0.31.0
+          (cd src/deepthought/gocallgraph && GOBIN="$RUNNER_TEMP/deepthought-full/bin" go install .)
           (cd src/deepthought/genfiles && GOBIN="$RUNNER_TEMP/deepthought-full/bin" go install .)
           ln -s "$(go env GOROOT)/bin/go" "$RUNNER_TEMP/deepthought-full/bin/go"
       - name: Accept full installation offline
@@ -210,11 +210,11 @@ jobs:
         with:
           go-version: ${{ matrix.go }}
           cache: false
-      - name: Install the pinned SCIP indexers, pyright and callgraph
+      - name: Install the pinned SCIP indexers, pyright and gocallgraph
         run: |
           npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 @cs-au-dk/jelly@0.13.0 yarn@1.22.22
           (cd src/deepthought/scipgo && GOBIN="$RUNNER_TEMP/bin" go install github.com/scip-code/scip-go/cmd/scip-go)
-          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/tools/cmd/callgraph@v0.31.0
+          (cd src/deepthought/gocallgraph && GOBIN="$RUNNER_TEMP/bin" go install .)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "DEEPTHOUGHT_PYRIGHT=$(npm prefix -g)/bin/pyright" >> "$GITHUB_ENV"
       - name: Check the indexers are found
@@ -268,7 +268,7 @@ jobs:
           # corpus's packageManager version, which it would try to download.
           echo "npm_config_manage_package_manager_versions=false" >> "$GITHUB_ENV"
           (cd src/deepthought/scipgo && GOBIN="$RUNNER_TEMP/bin" go install github.com/scip-code/scip-go/cmd/scip-go)
-          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/tools/cmd/callgraph@v0.31.0
+          (cd src/deepthought/gocallgraph && GOBIN="$RUNNER_TEMP/bin" go install .)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "DEEPTHOUGHT_PYRIGHT=$(npm prefix -g)/bin/pyright" >> "$GITHUB_ENV"
       - name: Check the indexers are found
@@ -309,7 +309,7 @@ jobs:
           # corpus's packageManager version, which it would try to download.
           echo "npm_config_manage_package_manager_versions=false" >> "$GITHUB_ENV"
           (cd src/deepthought/scipgo && GOBIN="$RUNNER_TEMP/bin" go install github.com/scip-code/scip-go/cmd/scip-go)
-          GOBIN="$RUNNER_TEMP/bin" go install golang.org/x/tools/cmd/callgraph@v0.31.0
+          (cd src/deepthought/gocallgraph && GOBIN="$RUNNER_TEMP/bin" go install .)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "DEEPTHOUGHT_PYRIGHT=$(npm prefix -g)/bin/pyright" >> "$GITHUB_ENV"
       - name: Check the indexers are found

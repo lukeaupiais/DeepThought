@@ -1,16 +1,15 @@
 """Installing the engine's pinned tools into its cache.
 
 The engine needs some tools at exact versions: Vue's parser
-(``@vue/compiler-sfc``), Jelly (``@cs-au-dk/jelly``), Yarn 1 (``yarn``, which
-lists and installs Yarn workspaces) and the Go toolchain's ``callgraph``
-(``golang.org/x/tools``). Each module that runs one looks for
+(``@vue/compiler-sfc``), Jelly (``@cs-au-dk/jelly``) and Yarn 1 (``yarn``, which
+lists and installs Yarn workspaces). Each module that runs one looks for
 it where it is configured or installed; when it is not there at the pinned
-version, the engine installs it itself, with npm or ``go install``, into
+version, the engine installs it itself, with npm, into
 ``<cache>/tools`` (the cache is ``$DEEPTHOUGHT_CACHE``, else
 ``$XDG_CACHE_HOME/deepthought``, else ``~/.cache/deepthought``). An install
 goes into a scratch directory beside its place and is renamed into place, so
 a concurrent run never sees half of one. An install that cannot run (no npm,
-no go, no network, a failed build) raises ``ToolInstallFailed``: the engine
+no network, a failed build) raises ``ToolInstallFailed``: the engine
 never goes on without a tool it needs.
 """
 
@@ -103,44 +102,6 @@ def npm_package(package, version, environ=None):
         ],
         environ,
         what,
-    )
-
-
-def go_command(module, command, version, environ=None, go="go"):
-    """The ``command`` binary built from ``module`` at ``version`` (``go
-    install <module>/cmd/<command>@<version>``), installed into the cache
-    when missing."""
-    environ = os.environ if environ is None else environ
-    if not _VERSION.fullmatch(version):
-        raise ToolInstallFailed(f"not a version: {version!r}")
-    found = shutil.which(go, path=environ.get("PATH"))
-    what = f"{module}/cmd/{command}@{version}"
-    if found is None:
-        raise ToolInstallFailed(f"installing {what} needs go, which is not on PATH")
-    target = (
-        tools_directory(environ)
-        / "go"
-        / f"{module}/cmd/{command}".replace("/", "__")
-        / version
-    )
-    name = command + (".exe" if os.name == "nt" else "")
-
-    def ready(directory):
-        return (Path(directory) / name).is_file()
-
-    # GOBIN is the scratch directory; GOFLAGS is dropped, so the analysis
-    # environment's flags (-mod=readonly) do not reach the install.
-    environ = {k: v for k, v in environ.items() if k != "GOFLAGS"}
-    return (
-        _install(
-            target,
-            ready,
-            lambda scratch: [found, "install", what],
-            environ,
-            what,
-            extra=lambda scratch: {"GOBIN": scratch},
-        )
-        / name
     )
 
 

@@ -871,7 +871,7 @@ def _go_dynamic_calls(result, root):
         if p.kind == "module" and p.file.endswith("go.mod")
     )
     if not modules:
-        return {"targets": {}, "failures": {}}
+        return {"targets": {}, "failures": {}, "packages": 0}
     # Each module's packages are the directories of its analyzed Go files,
     # named one by one: ``./...`` skips directories starting with "_" or
     # ".", which the go tool still builds when named (chi's _examples).
@@ -894,6 +894,7 @@ def _go_dynamic_calls(result, root):
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
         "failures": failures,
+        "packages": sum(len(p) for p in packages.values()),
     }
 
 
@@ -2033,6 +2034,7 @@ class TreeSitterTool(AnalysisTool):
                 "go_dynamic_calls": {
                     "sites": len(go_dynamic["targets"]),
                     "edges": sum(len(t) for t in go_dynamic["targets"].values()),
+                    "packages": go_dynamic["packages"],
                     "failed_packages": go_dynamic["failures"],
                 },
                 "scip_uses": dict(sorted(use_counts.items())),
