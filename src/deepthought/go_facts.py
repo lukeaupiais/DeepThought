@@ -474,12 +474,14 @@ def _cache_directory():
     return Path(base) / "deepthought"
 
 
-def build(go, timeout=300, program="gofacts"):
+def build(go, timeout=300, program="gofacts", package=None):
     """(path of the ``program`` binary (a directory of this package holding
     main.go) for this source and toolchain, built into the cache directory
-    when missing; the toolchain's GOROOT)."""
+    when missing; the toolchain's GOROOT). With ``package``, the directory
+    holds only a go.mod (and go.sum) pinning another module's command, and
+    that package is built with the go.mod's versions."""
     directory = resources.files(__package__).joinpath(program)
-    source = directory.joinpath("main.go").read_bytes()
+    source = b"" if package else directory.joinpath("main.go").read_bytes()
     # A program with its own go.mod pins its dependencies there (go.sum
     # holds their checksums); building it downloads them once into the
     # module cache. Programs without one use the standard library only.
@@ -506,13 +508,14 @@ def build(go, timeout=300, program="gofacts"):
         return binary, version[3]
     binary.parent.mkdir(parents=True, exist_ok=True)
     with scratch_directories.temporary_directory(f"deepthought-{program}-") as scratch:
-        (Path(scratch) / "main.go").write_bytes(source)
+        if not package:
+            (Path(scratch) / "main.go").write_bytes(source)
         for name, content in module.items():
             (Path(scratch) / name).write_bytes(content)
         output = Path(scratch) / program
         subprocess.run(
             [go, "build", "-trimpath", "-o", str(output)]
-            + (["."] if module else ["main.go"]),
+            + ([package] if package else ["."] if module else ["main.go"]),
             cwd=scratch,
             capture_output=True,
             text=True,

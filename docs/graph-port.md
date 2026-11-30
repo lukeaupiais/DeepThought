@@ -3077,8 +3077,19 @@ indexers are required dependencies, not optional tools:
 | TypeScript, JavaScript | scip-typescript | 0.6.2 | `DEEPTHOUGHT_SCIP_TYPESCRIPT` | UTF-16 |
 | Go | scip-go | 0.2.7 | `DEEPTHOUGHT_SCIP_GO` | UTF-8 |
 
-scip-go is installed as `go install github.com/scip-code/scip-go/cmd/scip-go@v0.2.7`
-and run as `scip-go index`. 0.1.26 knew the standard library from a list built
+scip-go is run as `scip-go index`. It is installed from
+`src/deepthought/scipgo`, a go.mod that pins scip-go 0.2.7 with
+golang.org/x/tools v0.53.0 (`cd src/deepthought/scipgo && go install
+github.com/scip-code/scip-go/cmd/scip-go`). scip-go reads each imported
+package from the export data the go command writes, through x/tools'
+go/packages; the released 0.2.7 is built with x/tools 0.45, which cannot read
+the export data Go 1.27 writes (version 5), so under Go 1.27 every call into
+another package of the module or a dependency had no symbol. A scip-go on
+PATH that `go version -m` says was built with an older x/tools is not used:
+the engine builds the pinned one into its cache (`go_facts.build`), and
+`deepthought indexers` reports it as not installed. A binary go cannot read
+(and `DEEPTHOUGHT_SCIP_GO`) is used as is. CI runs the test suite on Go 1.26
+and 1.27. 0.1.26 knew the standard library from a list built
 into it, so the `uuid` package Go 1.27 added (imported by
 `database/sql/driver`) was taken for a module's package without a module, and
 every module importing `database/sql` failed with "Should not be possible to

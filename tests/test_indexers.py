@@ -640,3 +640,44 @@ class DefaultIndexTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ScipGoBuildTest(unittest.TestCase):
+    """scip-go built with an x/tools that cannot read Go 1.27's export data
+    is replaced by the build ``scipgo/go.mod`` pins."""
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.found = Path(scratch.name) / "scip-go"
+        self.found.write_text("#!/bin/sh\n")
+        self.found.chmod(0o755)
+        self.environ = {"PATH": scratch.name}
+        self.spec = indexers.INDEXERS["scip-go"]
+
+    def locate(self, tools, install=True):
+        from unittest.mock import patch
+
+        with (
+            patch.object(indexers, "_tools_version", return_value=tools),
+            patch.object(indexers, "_scip_go_build", return_value=Path("/built")),
+        ):
+            return indexers.locate(self.spec, self.environ, install=install)
+
+    def test_an_old_x_tools_build_is_replaced_by_the_pinned_one(self):
+        self.assertEqual(self.locate((0, 45, 0)), Path("/built"))
+        self.assertIsNone(self.locate((0, 45, 0), install=False))
+
+    def test_a_current_build_or_a_binary_go_cannot_read_is_used_as_is(self):
+        self.assertEqual(self.locate(indexers.SCIP_GO_TOOLS), self.found)
+        self.assertEqual(self.locate(None), self.found)
+
+    def test_the_pin_module_builds_scip_go_with_the_required_x_tools(self):
+        from importlib import resources
+
+        go_mod = resources.files("deepthought").joinpath("scipgo", "go.mod").read_text()
+        self.assertIn(f"tool {indexers.SCIP_GO_PACKAGE}\n", go_mod)
+        self.assertIn(f"github.com/scip-code/scip-go v{self.spec.version} ", go_mod)
+        self.assertIn(
+            "golang.org/x/tools v{}.{}.{} ".format(*indexers.SCIP_GO_TOOLS), go_mod
+        )
