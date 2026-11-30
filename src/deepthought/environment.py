@@ -583,12 +583,32 @@ def repository_settings(root, facts, manifests):
     return settings
 
 
+GO_KUBERNETES = "go-kubernetes-env"
+
+
+def go_settings(objects):
+    """EnvSettings of the Kubernetes objects Go code builds
+    (``deployments.go_kubernetes``: {manifest: [(GoObject, document)]}),
+    placed where each object is built."""
+    settings = []
+    for manifest, items in sorted(objects.items()):
+        documents = [document for _, document in items]
+
+        def locate(index, document, path, item, items=items):
+            place = [Place(items[index][0].file, items[index][0].line)]
+            return place, place if "value" in item else [], GO_KUBERNETES
+
+        settings += kubernetes_settings(manifest, documents, locate)
+    return settings
+
+
 __all__ = [
     "EnvSetting",
     "Place",
     "ServiceReference",
     "compose_settings",
     "deploy_facts",
+    "go_settings",
     "hosts",
     "kubernetes_settings",
     "repository_settings",

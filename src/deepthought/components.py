@@ -73,7 +73,12 @@ class Component:
         if self.kind == "compose_service":
             valid = bool(COMPOSE_FILE.match(file_name))
         elif self.kind in DEPLOYMENT_KINDS:
-            valid = bool(YAML_FILE.search(file_name)) or file_name == "Kustomization"
+            # A Go module's objects are declared under its go.mod
+            # (deployments.go_kubernetes).
+            valid = bool(YAML_FILE.search(file_name)) or file_name in (
+                "Kustomization",
+                "go.mod",
+            )
         else:
             valid = MANIFESTS.get(file_name) == self.kind
         if not valid:
@@ -393,6 +398,30 @@ def scan_components(
                 group, artifact = maven_coordinates(ElementTree.fromstring(content))
                 if group and artifact:
                     coordinates.append((relative, group + ":" + artifact))
+    # Objects a Go installer or operator of the repository builds.
+    go_objects = {}
+    if kubernetes:
+        go_objects, go_diagnostics = deployments.go_kubernetes(
+            root, SKIPPED_DIRECTORIES
+        )
+        go_objects = {
+            manifest: items
+            for manifest, items in go_objects.items()
+            if any(fnmatchcase(manifest, p) for p in include)
+            and not any(fnmatchcase(manifest, p) for p in exclude)
+        }
+        diagnostics.extend(go_diagnostics)
+        for manifest, items in sorted(go_objects.items()):
+            found = deployments.kubernetes_objects(
+                manifest, [document for _, document in items]
+            )
+            if found is None:
+                continue
+            if manifest not in dict(manifests):  # read above as a go_module's
+                content = (root / manifest).read_bytes()
+                manifests.append((manifest, sha256(content).hexdigest()))
+            components.extend(found[0])
+            artifacts.extend(found[1])
     components = deployments.place_workloads(components, artifacts)
     settings, references = (), ()
     if kubernetes:
@@ -402,7 +431,10 @@ def scan_components(
         units = {(c.kind, c.manifest, c.name) for c in components}
         settings = tuple(
             s
-            for s in environment.repository_settings(root, facts, plain_manifests)
+            for s in (
+                *environment.repository_settings(root, facts, plain_manifests),
+                *environment.go_settings(go_objects),
+            )
             if s.unit in units
         )
         services = [

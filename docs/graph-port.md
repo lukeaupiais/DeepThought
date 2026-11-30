@@ -1174,6 +1174,27 @@ chart dependency that cannot be fetched, a resource outside the
 kustomization's tree) is a diagnostic, and the plain files next to that
 kustomization are not read.
 
+**Objects a Go program builds.** An installer or operator written in Go
+often builds its manifests in code (`&appsv1.Deployment{...}`) and renders
+them when it runs, so no YAML of them is in the repository. Each Go module
+whose go.mod requires `k8s.io/api` is type-checked from source by `gofacts`
+(nothing of it is built or run), which evaluates every outermost literal of
+a `k8s.io/api` object type (one that embeds `TypeMeta`) to the JSON it
+serializes to, as far as the source fixes it: constants, nested literals
+(fields named by their json tags), local variables (every value assigned
+and every element appended in the function), `append`, `fmt.Sprintf`, and
+calls of the module's own functions and the closures they return, with
+their parameters bound to the call's arguments. A merge or filter it cannot
+follow (`MergeEnv(a, b)`) gives the elements of its slice arguments. Text
+the source does not fix is a placeholder. A literal whose name comes from
+its function's parameters (a `GenerateService(component, ...)` helper) is
+given at each call that names it instead. The objects of a module are
+declared under its `go.mod`, as a chart's are under its `Chart.yaml`; an
+object whose name is not fixed is left out, and a namespace that is not
+fixed is dropped. On Gitpod's installer (`install/installer`) this gives 22
+workloads with their containers' environment variables, where its YAML gave
+7.
+
 - `k8s_workload`: Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob
   and Pod, named `Kind/namespace/name` (or `Kind/name`), with the pod
   template's labels and the container images. Its root is the build context
@@ -1211,6 +1232,7 @@ nothing sets, a `valueFrom`, which `value_from` gives as
 | Compose service | the service's `environment` entry in each file of the project that writes it (a file and its override); a value written with `${VAR}`, or a bare name the loader takes from `.env`, is written on the `.env` lines of those variables and of the variables their `.env` values use | `components.env-compose-environment` |
 | Compose service | the line of the `env_file` that sets it, for a name no `environment` entry writes | `components.env-compose-env-file` |
 | Kubernetes manifest | the container's `env` item | `components.env-kubernetes-env` |
+| Go program's object | the line of the literal (or of the helper call) that builds the object | `components.env-go-kubernetes-env` |
 | Helm chart | the `values.yaml` defaults whose text the rendered name and value hold (below) | `components.env-helm-values` |
 | Helm chart | a name no default holds (written in a template): the template the object came from, as Helm's `# Source:` line names it | `components.env-helm-template` |
 | kustomization | the container's `env` items in the files kustomize read that declare the object by kind and name: resources and patches | `components.env-kustomize-env` |
