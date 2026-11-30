@@ -39,10 +39,10 @@ import posixpath
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+from . import scratch as scratch_directories
 from .component_dependencies import _go_directives
 
 PLACEHOLDER = "\x00"  # gofacts' stand-in for text the code does not fix
@@ -489,7 +489,7 @@ def build(go, timeout=300, program="gofacts"):
     if binary.is_file():
         return binary, version[3]
     binary.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f"deepthought-{program}-") as scratch:
+    with scratch_directories.temporary_directory(f"deepthought-{program}-") as scratch:
         (Path(scratch) / "main.go").write_bytes(source)
         for name, content in module.items():
             (Path(scratch) / name).write_bytes(content)
@@ -710,7 +710,7 @@ def _run_key(root, directory, gopath):
 def _check_gopath(root, directory, go, built, lock, timeout):
     """Check a GOPATH-era package as a module of its own whose imports
     resolve to their latest versions (what `go get` gave such a package)."""
-    with tempfile.TemporaryDirectory(prefix="deepthought-gopath-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-gopath-") as scratch:
         copy = Path(scratch) / "package"
         target = copy / directory if directory else copy
         target.mkdir(parents=True)
@@ -731,7 +731,7 @@ def _check_gopath(root, directory, go, built, lock, timeout):
 def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False):
     """Download one module's dependencies and run gofacts on it. For a
     GOPATH-era package (``gopath``), what the download resolved is kept."""
-    with tempfile.TemporaryDirectory(prefix="deepthought-gomod-") as scratch:
+    with scratch_directories.temporary_directory("deepthought-gomod-") as scratch:
         resolved = None
         try:
             modfile = module_files(Path(root) / directory, scratch)

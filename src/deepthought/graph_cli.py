@@ -383,14 +383,11 @@ def _report_coverage(report):
                 f"({run['reason']})" + (f": {run['detail']}" if run["detail"] else ""),
                 file=sys.stderr,
             )
-        dependencies = run.get("dependencies") or {}
-        if dependencies.get("failed"):
-            print(
-                f"{run['indexer']}: no wheel installed for "
-                + ", ".join(dependencies["failed"])
-                + "; calls into them bind nowhere",
-                file=sys.stderr,
-            )
+        from .indexers import missing_dependencies
+
+        missing = missing_dependencies(run)
+        if missing is not None:
+            print(missing.message, file=sys.stderr)
     for path, entry in sorted(report["coverage"].items()):
         if entry["status"] != "covered":
             print(f"{path}: no SCIP index ({entry['reason']})", file=sys.stderr)
@@ -402,11 +399,14 @@ async def execute(args):
 
     scip_report, scip_indexes, scratch = None, [], None
     if args.command == "index":
-        import tempfile
+        from .scratch import make_directory, remove_abandoned
 
+        # Scratch left by killed runs can fill the disk this run needs.
+        for path in remove_abandoned():
+            print(f"removed abandoned scratch directory {path}", file=sys.stderr)
         directory = args.scip_output_dir
         if directory is None:
-            directory = scratch = tempfile.mkdtemp(prefix="deepthought-scip-")
+            directory = scratch = make_directory("deepthought-scip-")
         try:
             scip_report, scip_indexes = index_scip(args, directory)
         except BaseException:

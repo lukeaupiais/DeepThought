@@ -383,7 +383,22 @@ the producer and receipt, and a reason: `scip_no_occurrence` (no reference at
 the name), `scip_external` (a symbol defined outside the index),
 `scip_target_not_declaration` (a definition no parsed declaration names, such
 as a variable) or `multiple_declarations` (more than one target, with the
-candidates). The parser's rules are not used for it. Three scip-python 0.6.8
+candidates). In a Go file, a call with no reference is named for why:
+`go_builtin` (a predeclared function or conversion such as `len`, `append`
+or `string(b)`, or `Error()` of the predeclared `error` interface: the
+universe scope has no package, so scip-go records nothing there, and is
+counted as external), `scip_package_not_loaded` (`pkg.Name` where the index
+names the package at `pkg` but nothing at `Name`: scip-go could not load
+the package's types). In any non-Python file whose indexer ran without some
+of the project's dependencies (`go mod download` failed or was partial, the
+run's `dependencies` record), the reason is `scip_dependencies_unavailable`;
+the index carries a `dependencies_unavailable` diagnostic naming the module
+and what failed, which goes into the snapshot's diagnostics, and the
+startup map opens an `INCOMPLETE CALL GRAPH` line for both causes. The
+parser's rules are not used for it. An index run first removes the scratch
+directories (`deepthought-*` in the temporary directory, each marked with
+its owning process) of runs that were killed, since gigabytes of abandoned
+module caches leave the next run's `go mod download` without disk. Three scip-python 0.6.8
 faults are guarded: in a Python file, a target whose name is not the name
 written at the call, unless an import binds that name to it (the index may
 follow a star re-export to the wrong function), an external target for
@@ -6741,7 +6756,7 @@ compiler link stands over the index):
 | `files`, `files_linked` | files of the language with such sites, and those a deterministic resolver decided wholly |
 | `linked`, `ambiguous`, `unresolved` | the sites by outcome; `unresolved` leaves out `external` sites |
 | `external` | sites a resolver placed outside the repository (`scip_external`, `pyright_external`, `compiler_external_module`): library and standard-library calls and imports. They are decided, and link to nothing here by design |
-| `unresolved_reasons` | the reasons of the ambiguous and unresolved sites, by count (`unknown` when none was recorded), so a gap in the repository's own code (`scip_target_not_declaration`, `receiver_type_unknown`, ...) can be told apart from a site the index has no symbol for (`scip_no_occurrence`, which includes Go builtins such as `len`) |
+| `unresolved_reasons` | the reasons of the ambiguous and unresolved sites, by count (`unknown` when none was recorded), so a gap in the repository's own code (`scip_target_not_declaration`, `receiver_type_unknown`, ...) can be told apart from a site the index has no symbol for (`scip_no_occurrence`; Go builtins such as `len` are `go_builtin`, counted as external) |
 
 `linked` therefore means that every site of the family was decided by a
 deterministic resolver: linked to its declaration here, placed outside the
