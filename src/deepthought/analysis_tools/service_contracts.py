@@ -1335,10 +1335,12 @@ GRPC_SERVER_RULES = {
         ),
     )
 }
-# Read by the Go type checker, not by name.
+# The registration is matched by its generated name; the Go type checker
+# gives the serving value's type. Contract coverage reports sites as
+# parser_rules, so these are pattern_matched like the other site rules.
 GRPC_SERVER_RULES.update(
     {
-        rule_id: register_rule(EvidenceRule(rule_id, "resolved", description))
+        rule_id: register_rule(EvidenceRule(rule_id, "pattern_matched", description))
         for rule_id, description in (
             (
                 grpc_contracts.GO_REGISTER_TYPED,
