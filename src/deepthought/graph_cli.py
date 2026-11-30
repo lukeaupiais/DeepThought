@@ -8,9 +8,12 @@ configuration and are never accepted as command-line arguments or emitted.
 import argparse
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 import sys
+
+logger = logging.getLogger(__name__)
 
 
 # What ``index`` runs when no --tool is given: declarations, calls and types
@@ -449,7 +452,7 @@ async def _execute(args, scip_report, scip_indexes):
 
             # Read HEAD before any file so a commit that moves mid-run is caught.
             commit_before = head_commit(args.workspace)
-            outputs = []
+            outputs, failed_tools = [], []
             if (
                 args.previous_artifact or args.write_artifact
             ) and "tree-sitter" not in names:
@@ -511,6 +514,16 @@ async def _execute(args, scip_report, scip_indexes):
                     )
                     if name == "tree-sitter":
                         analysis, reuse = tool.last_analysis, dict(tool.last_reuse)
+                except Exception as error:
+                    # The source graph (the first tool) is what every other
+                    # tool's facts attach to; any other tool that crashes
+                    # leaves its facts out and is named in the snapshot.
+                    if name == names[0] or len(names) == 1:
+                        raise
+                    logger.exception("AnalysisTool %s failed", name)
+                    failed_tools.append(
+                        {"tool": name, "error": f"{type(error).__name__}: {error}"}
+                    )
                 finally:
                     await tool.cleanup()
             coordinator = WriteCoordinator(
@@ -521,13 +534,16 @@ async def _execute(args, scip_report, scip_indexes):
                 # The source analysis names the revision every tool's facts
                 # belong to.
                 snapshot = outputs[0].metadata.custom_metrics["snapshot_id"]
-            if len(outputs) == 1 and not args.snapshot:
+            if len(outputs) == 1 and not args.snapshot and not failed_tools:
                 result = await coordinator.write_tool_output(
                     names[0], outputs[0], args.repository_id
                 )
             else:
                 result = await coordinator.write_outputs(
-                    outputs, args.repository_id, snapshot_id=snapshot
+                    outputs,
+                    args.repository_id,
+                    snapshot_id=snapshot,
+                    failed_tools=failed_tools,
                 )
             if not result.success:
                 raise ValueError(
@@ -551,6 +567,8 @@ async def _execute(args, scip_report, scip_indexes):
             if args.write_artifact is not None:
                 args.write_artifact.write_text(analysis.to_json() + "\n")
             report = {**asdict(result), "source_revision": link.to_dict()}
+            if failed_tools:
+                report["failed_tools"] = failed_tools
             if earlier is not None:
                 report["reuse"] = reuse
             if scip_report is not None:

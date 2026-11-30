@@ -286,6 +286,41 @@ DEPENDENCIES = {
 
 
 class DependencyTests(unittest.TestCase):
+    def test_code_built_kubernetes_objects_take_no_module_dependencies(self):
+        # A Go program that builds Kubernetes objects gives them its go.mod
+        # as their manifest and no root; the module's replace directories
+        # and requirements are the module's, not theirs.
+        from deepthought.component_dependencies import (
+            Dependency,
+            resolve_dependencies,
+        )
+        from deepthought.components import Component
+
+        app = Component("go_module", "install/installer/go.mod", "example/installer")
+        lib = Component("go_module", "common/go.mod", "example/common")
+        objects = [
+            Component("k8s_workload", "install/installer/go.mod", "Deployment/server"),
+            Component("k8s_service", "install/installer/go.mod", "Service/server"),
+        ]
+        self.assertIsNone(objects[0].root)
+        links, counts = resolve_dependencies(
+            [app, lib, *objects],
+            [
+                Dependency(
+                    "install/installer/go.mod",
+                    "replace",
+                    "example/common",
+                    "../../common",
+                ),
+                Dependency("install/installer/go.mod", "require", "example/common"),
+            ],
+        )
+        self.assertEqual(
+            sorted((k.source.name, k.target.name) for k in links),
+            [("example/installer", "example/common")] * 2,
+        )
+        self.assertEqual(counts["external"], 0)
+
     def test_each_rule_and_external_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, DEPENDENCIES)

@@ -92,7 +92,7 @@ def _merge_properties(previous, incoming, config):
     return merged
 
 
-def _combine(outputs, repo_url, snapshot_id, config):
+def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     if not outputs:
         raise ValueError("At least one AnalysisTool output is required")
     names = [output.metadata.tool_name for output in outputs]
@@ -266,6 +266,12 @@ def _combine(outputs, repo_url, snapshot_id, config):
             "declaration_binding": binding_counts,
             **({"component_membership": membership} if part_of else {}),
             **({"component_contracts": consumers} if consumes else {}),
+            # Tools that crashed: the snapshot holds the others' facts.
+            **(
+                {"failed_tools": [dict(f) for f in failed_tools]}
+                if failed_tools
+                else {}
+            ),
             "model_tokens": sum(
                 output.metadata.custom_metrics["model_tokens"] for output in outputs
             )
@@ -310,18 +316,24 @@ class WriteCoordinator:
             return result
         return await self.write_outputs([output], repo_url)
 
-    async def write_outputs(self, outputs, repo_url, *, snapshot_id=None):
+    async def write_outputs(
+        self, outputs, repo_url, *, snapshot_id=None, failed_tools=()
+    ):
         """Atomically publish ordered primary/supplemental outputs as one graph.
 
         Multi-tool callers must provide a graph revision; per-tool source snapshots
         remain metadata, not separate graphs. Any failed/partial contribution or
-        unresolved endpoint rejects the whole publication. No tools are skipped.
+        unresolved endpoint rejects the whole publication. ``failed_tools``
+        ([{"tool", "error"}]) names tools that crashed before giving an
+        output; the snapshot records them.
         """
         outputs = list(outputs)
         revision = snapshot_id
         name = "+".join(output.metadata.tool_name for output in outputs)
         try:
-            merged, revision = _combine(outputs, repo_url, snapshot_id, self.config)
+            merged, revision = _combine(
+                outputs, repo_url, snapshot_id, self.config, failed_tools
+            )
             stats = await self.graph_writer.write(
                 merged, repo_url=repo_url, snapshot_id=revision
             )
