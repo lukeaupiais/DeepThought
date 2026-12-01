@@ -32,10 +32,30 @@ func Run(ctx context.Context, rdb *redis.Client, topic string) {
 }
 """
 
+STORE = """package events
+
+import "github.com/redis/go-redis/v9"
+
+type Store struct{ rdb *redis.Client }
+"""
+
+# Uses the client through a field, without importing go-redis.
+CACHE = """package events
+
+import "context"
+
+func (s *Store) Lookup(ctx context.Context) string {
+\tvalue, _ := s.rdb.Get(ctx, "k").Result()
+\treturn value
+}
+"""
+
 FILES = {
     **go_stub_files(),
     "events/go.mod": go_mod("events", "github.com/redis/go-redis/v9"),
     "events/events.go": EVENTS,
+    "events/store.go": STORE,
+    "events/cache.go": CACHE,
 }
 
 
@@ -78,6 +98,34 @@ class GoRedisTests(unittest.TestCase):
                 ("redis chan:updates", "PUBLISHES", "go-redis", 12),
             ],
         )
+
+    def test_datastore_uses(self):
+        uses = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2].rsplit(".", 1)[-1],
+                r.target_match["qualified_name"],
+                r.properties["method"],
+                r.properties["line"],
+                r.properties["evidence_type"],
+            )
+            for r in self.output.relationships
+            if r.type == "USES_DATASTORE"
+        )
+        self.assertEqual(
+            [(name, method, line) for name, _, method, line, _ in uses],
+            [
+                ("Lookup", "Get", 6),
+                ("Run", "PSubscribe", 15),
+                ("Run", "Publish", 12),
+                ("Run", "Publish", 16),
+                ("Run", "Subscribe", 13),
+                ("Run", "Subscribe", 14),
+            ],
+        )
+        self.assertEqual({u[1] for u in uses}, {"r::datastore::redis"})
+        self.assertEqual({u[4] for u in uses}, {"resolved"})
+        (store,) = [n for n in self.output.nodes if "Datastore" in n.labels]
+        self.assertEqual(store.properties["name"], "redis")
 
     def test_unread(self):
         unread = self.output.metadata.custom_metrics["unread"]

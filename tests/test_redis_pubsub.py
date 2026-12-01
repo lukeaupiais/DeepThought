@@ -191,6 +191,29 @@ class RedisPubSubTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.directory.cleanup()
 
+    def test_datastore_uses(self):
+        uses = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[1],
+                r.properties["method"],
+                r.properties["line"],
+                r.properties["client"],
+            )
+            for r in self.output.relationships
+            if r.type == "USES_DATASTORE"
+        )
+        self.assertEqual(
+            uses,
+            [
+                ("server/src/other.ts", "publish", 8, "ioredis"),
+                ("server/src/other.ts", "publish", 11, "ioredis"),
+                ("server/src/publisher.ts", "publish", 9, "ioredis"),
+                ("server/src/subscriber.ts", "psubscribe", 14, "ioredis"),
+                ("server/src/subscriber.ts", "subscribe", 11, "ioredis"),
+                ("server/src/subscriber.ts", "subscribe", 13, "ioredis"),
+            ],
+        )
+
     def test_channels(self):
         edges = sorted(
             (

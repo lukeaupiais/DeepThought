@@ -108,7 +108,7 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "RETURN kind, count(*) AS n, "
         "sum(CASE WHEN EXISTS { ()-[:HANDLES|PUBLISHES|WRITES|MAPS_TO|DECLARES]->(c) } "
         "THEN 1 ELSE 0 END) AS provided, "
-        "sum(CASE WHEN EXISTS { ()-[:REQUESTS|CONSUMES|READS]->(c) } "
+        "sum(CASE WHEN EXISTS { ()-[:REQUESTS|CONSUMES|READS|USES_DATASTORE]->(c) } "
         "THEN 1 ELSE 0 END) AS used ORDER BY n DESC, kind",
         kinds=list(CONTRACT_KINDS),
         **scope,
@@ -423,7 +423,11 @@ def _system_lines(facts):
             + "."
         )
     present = {c["kind"] for c in contracts}
-    absent = [k for k in CONTRACT_KINDS if k not in present and k != "DbColumn"]
+    absent = [
+        k
+        for k in CONTRACT_KINDS
+        if k not in present and k not in ("DbColumn", "Datastore")
+    ]
     if absent:
         lines.append(
             "None extracted: "

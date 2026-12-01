@@ -46,7 +46,7 @@ from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 from .components import environment_name
 from ..service_contracts import go_routes as go_routes_module
-from ..service_contracts import redis_pubsub
+from ..service_contracts import datastores, redis_pubsub
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
@@ -1430,6 +1430,33 @@ _JS_ENV_TEXT = (
     "the name written or folded from string literals and names assigned "
     "once. process is Node's global: the file binds no other process."
 )
+DATASTORE_RULES = {
+    client: register_rule(
+        EvidenceRule(
+            f"service-contracts.datastore-{client}",
+            "resolved",
+            text,
+        )
+    )
+    for client, text in (
+        (
+            "go-redis",
+            "The Go type checker resolves the call to a go-redis client method.",
+        ),
+        (
+            "go-redsync",
+            "The Go type checker resolves the call to a go-redsync method, "
+            "a lock held in Redis.",
+        ),
+        *(
+            (
+                client,
+                f"The SCIP index resolves the call to a {client} method.",
+            )
+            for client in ("ioredis", "node-redis", "redlock")
+        ),
+    )
+}
 ENV_READ_RULES = {
     **{
         function: register_rule(
@@ -1634,6 +1661,9 @@ NON_SITE_RULES = frozenset(
         PROTO_TS_PROTO_RULE.rule_id,
         # Environment reads link code to a variable, not to a contract.
         *(rule.rule_id for rule in ENV_READ_RULES.values()),
+        # Datastore uses link code to its datastore, not to another
+        # service's contract site; no coverage family counts them.
+        *(rule.rule_id for rule in DATASTORE_RULES.values()),
     }
     | {rule.rule_id for rule in PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in MESSAGE_PAYLOAD_RULES.values()}
@@ -2693,11 +2723,43 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and (b"Getenv" in content or b"LookupEnv" in content)
     ]
-    if not files and not handlers and not routing and not generated and not environment:
-        return {}, {}, {}, ([], []), {}, set(), (), (), []
+    # Datastore clients (go-redis): every file of a module that requires
+    # one, since a client travels through the module's fields and
+    # parameters into files that do not import it.
+    datastore_modules = []
+    for directory in _go_modules(root, sources).values():
+        try:
+            text = (root / directory / "go.mod").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            continue
+        if datastores.go_module_uses_datastore(text):
+            datastore_modules.append(directory)
+    datastore_files = [
+        c.file
+        for c, _, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and any(
+            not directory or c.file.startswith(directory + "/")
+            for directory in datastore_modules
+        )
+    ]
+    if (
+        not files
+        and not handlers
+        and not routing
+        and not generated
+        and not environment
+        and not datastore_files
+    ):
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], []
     facts = go_facts.collect(
         root,
-        sorted({*files, *handlers, *routing, *generated, *environment}),
+        sorted(
+            {*files, *handlers, *routing, *generated, *environment, *datastore_files}
+        ),
         list(_go_modules(root, sources).values()),
     )
     calls, literals = defaultdict(list), defaultdict(list)
@@ -2750,6 +2812,7 @@ def _go_messaging_facts(root, sources):
         environment_reads.go_reads(
             c for c in facts.calls if c.file in set(environment)
         ),
+        datastores.go_uses(c for c in facts.calls if c.file in set(datastore_files)),
     )
 
 
@@ -3627,6 +3690,7 @@ class ServiceContractTool(AnalysisTool):
         endpoints, messaging_unread, stream_sites = [], [], []
         # Redis pub/sub calls the TypeScript checker resolves after the loop.
         redis_candidates, redis_packages = [], {}
+        datastore_candidates, datastore_packages = [], {}
         graphql_resolvers = []
         graphql_declared = []
         resolver_map_packages = {}
@@ -3796,6 +3860,7 @@ class ServiceContractTool(AnalysisTool):
             go_structs,
             go_proto_files,
             go_environment_reads,
+            datastore_uses,
         ) = _go_messaging_facts(root, sources)
         # Environment variables the code reads.
         environment_found = list(go_environment_reads)
@@ -4084,6 +4149,17 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+            if coverage.language in ("javascript", "typescript"):
+                package = _node_package(root, coverage.file)
+                if package not in datastore_packages:
+                    datastore_packages[package] = bool(
+                        _package_dependencies(root, package)
+                        & datastores.SCRIPT_PACKAGES
+                    )
+                if datastore_packages[package]:
+                    datastore_candidates.extend(
+                        datastores.script_candidates(tree, content, coverage.file)
+                    )
             if (
                 coverage.language in ("javascript", "typescript")
                 and coverage.file not in tests
@@ -4224,6 +4300,9 @@ class ServiceContractTool(AnalysisTool):
         found = _stream_endpoints(root, config, stream_sites, repo_url)
         endpoints.extend(found[0])
         messaging_unread.extend(found[1])
+        if datastore_candidates:
+            datastore_uses.extend(datastores.script_uses(datastore_candidates, indexed))
+            datastore_candidates = []
         if redis_candidates:
             found = redis_pubsub.endpoints(
                 root,
@@ -5213,6 +5292,60 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
+        # Calls on a datastore's client, from the innermost declaration
+        # around the call (else the file), to the repository's datastore.
+        stores = {}
+        used = set()
+        for use in sorted(
+            set(datastore_uses), key=lambda u: (u.file, u.line, u.column, u.method)
+        ):
+            if use.file not in languages_by_file:
+                continue
+            point = (use.line, use.column)
+            around = [
+                d
+                for d in enclosing[use.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            else:
+                source = file_node(use.file)
+            name = f"{repo_url}::datastore::{use.store}"
+            stores.setdefault(
+                name,
+                NodeData(
+                    ["Datastore", "Contract"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "protocol": use.store,
+                        "name": use.store,
+                        "display_name": use.store,
+                    },
+                ),
+            )
+            if (source[1], use.file, use.line) in used:
+                continue
+            used.add((source[1], use.file, use.line))
+            relationships.append(
+                RelationshipData(
+                    "USES_DATASTORE",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["Datastore", "Contract"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {
+                        "line": use.line,
+                        "column": use.column,
+                        "method": use.method,
+                        "client": use.client,
+                        "file_path": use.file,
+                        **_evidence(DATASTORE_RULES[use.client]),
+                    },
+                )
+            )
+        nodes.extend(stores[k] for k in sorted(stores))
         topics = {}
         for endpoint in endpoints:
             name = (

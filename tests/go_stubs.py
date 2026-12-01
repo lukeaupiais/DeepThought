@@ -647,5 +647,10 @@ type Options struct{ Addr string }
 
 func (c *Client) Subscribe(ctx context.Context, channels ...string) *PubSub { return nil }
 func (c *Client) PSubscribe(ctx context.Context, channels ...string) *PubSub { return nil }
+
+type StringCmd struct{}
+
+func (c cmdable) Get(ctx context.Context, key string) *StringCmd { return nil }
+func (c *StringCmd) Result() (string, error)                    { return "", nil }
 """,
 }

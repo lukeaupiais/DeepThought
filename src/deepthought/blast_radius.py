@@ -46,6 +46,7 @@ BACKWARD = (
     "REQUESTS",
     "CONSUMES",
     "READS",
+    "USES_DATASTORE",
 )
 # From the changed side to what then depends on it: a handler's route, a
 # publisher's destination, a writer's table.
@@ -111,6 +112,7 @@ _NODE = (
     "contract_kind: [l IN labels(s) WHERE l IN $contract_kinds][0]}"
 )
 _CONTRACT_KINDS = [
+    "Datastore",
     "DbColumn",
     "DbTable",
     "GraphqlField",

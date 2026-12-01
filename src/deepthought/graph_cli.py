@@ -203,6 +203,7 @@ def parser():
             q.add_argument(
                 "--kind",
                 choices=(
+                    "Datastore",
                     "DbColumn",
                     "DbTable",
                     "GraphqlField",
