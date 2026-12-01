@@ -32,6 +32,7 @@ from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
 from .. import go_facts, ts_facts
 from ..service_contracts import grpc as grpc_contracts
+from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -1682,6 +1683,27 @@ METADATA_RULE = register_rule(
         "literal or a constant declared once in the repository's Go code.",
     )
 )
+JSONRPC_GO_CALL_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.jsonrpc-go-call",
+        "pattern_matched",
+        "The type checker (go/types) resolves the call to Call, Notify or "
+        "DispatchCall of github.com/sourcegraph/jsonrpc2 and folds its method "
+        "argument (constants, locals assigned once) to this JSON-RPC method.",
+    )
+)
+JSONRPC_PROXY_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.jsonrpc-proxy-interface",
+        "pattern_matched",
+        "A TypeScript file names the interface (or a type parameter bound by "
+        "it) as the type argument of JsonRpcProxy, JsonRpcProxyFactory, "
+        "RpcProxy or RpcProxyFactory, the vscode-jsonrpc proxies that call a "
+        "target's methods by name; this method of it, or of an interface it "
+        "extends, serves the JSON-RPC method of its name. The interface is "
+        "found by name, declared once in the repository.",
+    )
+)
 GRPC_GO_TYPED_CALL_RULE = register_rule(
     EvidenceRule(
         grpc_contracts.GO_TYPED_CLIENT_RULE,
@@ -2972,6 +2994,14 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and (b"Getenv" in content or b"LookupEnv" in content or b"EnvVar" in content)
     ]
+    # JSON-RPC clients (sourcegraph/jsonrpc2).
+    jsonrpc = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and f'"{jsonrpc_contracts.GO_PACKAGE}"'.encode() in content
+    ]
     # Datastore clients (go-redis): every file of a module that requires
     # one, since a client travels through the module's fields and
     # parameters into files that do not import it.
@@ -3002,15 +3032,25 @@ def _go_messaging_facts(root, sources):
         and not generated
         and not environment
         and not datastore_files
+        and not jsonrpc
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), []
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], []
     facts = go_facts.collect(
         root,
         sorted(
-            {*files, *handlers, *routing, *generated, *environment, *datastore_files}
+            {
+                *files,
+                *handlers,
+                *routing,
+                *generated,
+                *environment,
+                *datastore_files,
+                *jsonrpc,
+            }
         ),
         list(_go_modules(root, sources).values()),
     )
+    jsonrpc_files = set(jsonrpc)
     calls, literals = defaultdict(list), defaultdict(list)
     for call in facts.calls:
         calls[call.file].append(call)
@@ -3071,6 +3111,9 @@ def _go_messaging_facts(root, sources):
             ),
         ),
         facts.config_reads,
+        jsonrpc_contracts.go_requests(
+            c for c in facts.calls if c.file in jsonrpc_files
+        ),
     )
 
 
@@ -4166,6 +4209,7 @@ class ServiceContractTool(AnalysisTool):
             go_environment_reads,
             (datastore_uses, datastore_addresses),
             go_config_reads,
+            go_jsonrpc_requests,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -5744,6 +5788,107 @@ class ServiceContractTool(AnalysisTool):
                     )
                 )
         nodes.extend(metadata_nodes[k] for k in sorted(metadata_nodes))
+
+        # JSON-RPC methods: Go clients calling one by name, and the methods
+        # of interfaces a TypeScript JSON-RPC proxy serves.
+        proxied = set()
+        for coverage, content, tree in sources:
+            if coverage.language == "typescript" and b"Proxy" in content:
+                proxied |= jsonrpc_contracts.proxied_interfaces(tree, content)
+        lines_of = {}
+
+        def interface_header(definition):
+            if definition.file not in lines_of:
+                try:
+                    lines_of[definition.file] = (
+                        (root / definition.file)
+                        .read_text(encoding="utf-8", errors="replace")
+                        .splitlines()
+                    )
+                except OSError:
+                    lines_of[definition.file] = []
+            text = "\n".join(
+                lines_of[definition.file][definition.line - 1 : definition.end_line]
+            )
+            return text.split("{", 1)[0]
+
+        served = jsonrpc_contracts.served_methods(
+            proxied,
+            [d for d in result.definitions if d.file.endswith((".ts", ".tsx"))],
+            interface_header,
+        )
+        jsonrpc_nodes = {}
+
+        def jsonrpc_node(method):
+            name = f"{repo_url}::jsonrpc::{method}"
+            jsonrpc_nodes.setdefault(
+                name,
+                NodeData(
+                    ["JsonRpcMethod", "Contract"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "name": method,
+                        "display_name": method,
+                        "protocol": "jsonrpc",
+                    },
+                ),
+            )
+            return name
+
+        served_names = {method for _, method in served}
+        for definition, method in served:
+            labels, source = symbol_node(definition.id)
+            relationships.append(
+                RelationshipData(
+                    "HANDLES",
+                    labels,
+                    {"qualified_name": source, "repo_url": repo_url},
+                    ["JsonRpcMethod", "Contract"],
+                    {"qualified_name": jsonrpc_node(method), "repo_url": repo_url},
+                    {"line": definition.line, **_evidence(JSONRPC_PROXY_RULE)},
+                )
+            )
+        jsonrpc_unserved = 0
+        for request in sorted(
+            set(go_jsonrpc_requests), key=lambda r: (r.file, r.line, r.column, r.name)
+        ):
+            if request.name not in served_names:
+                # A method no repository interface serves: another
+                # program's, or a server the rules do not read.
+                jsonrpc_unserved += 1
+                continue
+            point = (request.line, request.column)
+            around = [
+                d
+                for d in enclosing[request.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            else:
+                source = file_node(request.file)
+            relationships.append(
+                RelationshipData(
+                    "REQUESTS",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["JsonRpcMethod", "Contract"],
+                    {
+                        "qualified_name": jsonrpc_node(request.name),
+                        "repo_url": repo_url,
+                    },
+                    {
+                        "request": request.name,
+                        "function": request.function,
+                        "line": request.line,
+                        "column": request.column,
+                        "file_path": request.file,
+                        **_evidence(JSONRPC_GO_CALL_RULE),
+                    },
+                )
+            )
+        nodes.extend(jsonrpc_nodes[k] for k in sorted(jsonrpc_nodes))
         # Typed error codes: the code that raises one and the code that
         # reacts to it meet at the code's node.
         codes = {}
@@ -6274,6 +6419,9 @@ class ServiceContractTool(AnalysisTool):
                 "grpc_handlers": len(grpc.handlers),
                 "grpc_calls": len(grpc.calls),
                 "grpc_call_resolution": dict(sorted(grpc_counts.items())),
+                "jsonrpc_methods_served": len(served_names),
+                "jsonrpc_requests": len(set(go_jsonrpc_requests)),
+                "jsonrpc_requests_unserved": jsonrpc_unserved,
                 "grpc_methods_with_message_types": len(grpc_messages),
                 "grpc_message_carriers": len(grpc_carriers),
                 "proto_types": dict(

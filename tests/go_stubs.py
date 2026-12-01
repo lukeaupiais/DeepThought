@@ -654,3 +654,28 @@ func (c cmdable) Get(ctx context.Context, key string) *StringCmd { return nil }
 func (c *StringCmd) Result() (string, error)                    { return "", nil }
 """,
 }
+
+
+STUBS["github.com/sourcegraph/jsonrpc2"] = {
+    "jsonrpc2.go": """package jsonrpc2
+
+import "context"
+
+type CallOption interface{}
+
+type Conn struct{}
+
+func (c *Conn) Call(ctx context.Context, method string, params, result interface{}, opts ...CallOption) error {
+\treturn nil
+}
+func (c *Conn) Notify(ctx context.Context, method string, params interface{}, opts ...CallOption) error {
+\treturn nil
+}
+
+type JSONRPC2 interface {
+\tCall(ctx context.Context, method string, params, result interface{}, opts ...CallOption) error
+\tNotify(ctx context.Context, method string, params interface{}, opts ...CallOption) error
+\tClose() error
+}
+""",
+}

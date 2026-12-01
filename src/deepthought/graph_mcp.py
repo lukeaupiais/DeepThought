@@ -238,6 +238,7 @@ def create_server(instructions=None):
             "GraphqlField",
             "GrpcMethod",
             "HttpRoute",
+            "JsonRpcMethod",
             "MessageDestination",
         ]
         | None

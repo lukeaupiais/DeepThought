@@ -34,7 +34,7 @@ _GROUP_LABELS = [
 # Edges to bookkeeping nodes.
 _BOOKKEEPING_EDGES = ["HAS_UNRESOLVED_CALL"]
 # Contracts a request handler serves; the rest are messages and tables.
-_API = ["HttpRoute", "GrpcMethod", "GraphqlField"]
+_API = ["HttpRoute", "GrpcMethod", "GraphqlField", "JsonRpcMethod"]
 # How many entries a list in the text names before "and N more".
 _TOP = 12
 
