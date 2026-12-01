@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .blast_radius import _CONTRACT_KINDS, _rows
 from .plan_check import BREAKING, check_plan
-from .plan_session import _sessions, open_plan, plan_status
+from .plan_session import _sessions, _status, open_plan
 
 # Relations by which a dependent reaches code across a contract or a store.
 _ACROSS = {
@@ -305,7 +305,7 @@ async def review_plan(
         )
         temporary = session_id = opened["session_id"]
     try:
-        status = plan_status(service, session_id, max_items=max_items)
+        status = _status(service, session_id)
         session = _sessions(service)[session_id]
         repo_url, snapshot_id = session["repo_url"], session["snapshot_id"]
     finally:
