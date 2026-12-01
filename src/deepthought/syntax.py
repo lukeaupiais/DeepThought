@@ -2783,52 +2783,88 @@ def _result_use(node):
     return "used"
 
 
-def _parameter_names(function, content):
-    """The names a function's own parameter list declares (not a Go
-    receiver, not Python's ``self`` or ``cls``)."""
+def _parameter_list(function, content):
+    """The names a function's own parameter list declares, in order (not a
+    Go receiver, not Python's ``self`` or ``cls``): None for a parameter
+    without a plain name (a pattern, an unnamed Go parameter) and for a Go
+    ``context.Context``."""
     parameters = function.child_by_field_name("parameters")
     if parameters is None and function.type == "arrow_function":
         single = function.child_by_field_name("parameter")
-        return {_text(single, content)} if single is not None else set()
+        return [_text(single, content)] if single is not None else []
     if parameters is None:
-        return set()
+        return []
     names = []
     for item in parameters.named_children:
+        if item.type in {"comment", "keyword_separator", "positional_separator"}:
+            continue
         if item.type in {"parameter_declaration", "variadic_parameter_declaration"}:
-            names.extend(_text(n, content) for n in item.children_by_field_name("name"))
-        elif item.type == "identifier":
-            names.append(_text(item, content))
+            declared = item.children_by_field_name("name")
+            kind = item.child_by_field_name("type")
+            context = kind is not None and _text(kind, content) == "context.Context"
+            names.extend(
+                None if context or n is None else _text(n, content)
+                for n in declared or [None]
+            )
+            continue
+        name = None
+        if item.type == "identifier":
+            name = item
         elif item.type in {"required_parameter", "optional_parameter"}:
             pattern = item.child_by_field_name("pattern")
             if pattern is not None and pattern.type == "rest_pattern":
                 pattern = next(iter(pattern.named_children), None)
             if pattern is not None and pattern.type == "identifier":
-                names.append(_text(pattern, content))
+                name = pattern
         elif item.type == "assignment_pattern":
             left = item.child_by_field_name("left")
             if left is not None and left.type == "identifier":
-                names.append(_text(left, content))
+                name = left
         elif item.type == "rest_pattern":
             inner = next(iter(item.named_children), None)
             if inner is not None and inner.type == "identifier":
-                names.append(_text(inner, content))
+                name = inner
         elif item.type in {"default_parameter", "typed_default_parameter"}:
             name = item.child_by_field_name("name")
-            if name is not None:
-                names.append(_text(name, content))
         elif item.type in {
             "typed_parameter",
             "list_splat_pattern",
             "dictionary_splat_pattern",
         }:
-            inner = next(
+            name = next(
                 (c for c in item.named_children if c.type == "identifier"), None
             )
-            if inner is not None:
-                names.append(_text(inner, content))
+        names.append(None if name is None else _text(name, content))
     if function.type == "function_definition" and names[:1] in (["self"], ["cls"]):
         names = names[1:]
-    return set(names)
+    return names
+
+
+def _parameter_names(function, content):
+    """The names a function's own parameter list declares (not a Go
+    receiver, not Python's ``self`` or ``cls``)."""
+    return {
+        name for name in _parameter_list(function, content) if name is not None
+    } | _context_parameters(function, content)
+
+
+def _context_parameters(function, content):
+    """A Go function's ``context.Context`` parameters, by name."""
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None or function.type not in {
+        "function_declaration",
+        "method_declaration",
+        "func_literal",
+    }:
+        return set()
+    return {
+        _text(n, content)
+        for item in parameters.named_children
+        if item.type == "parameter_declaration"
+        and item.child_by_field_name("type") is not None
+        and _text(item.child_by_field_name("type"), content) == "context.Context"
+        for n in item.children_by_field_name("name")
+    }
 
 
 def _redeclared(function, content, names):
@@ -2901,11 +2937,194 @@ def _runs_in(node, caller_line):
     return tuple(found) or None
 
 
-def _caught(node):
-    """``CallSite.caught`` of the call ``node``: ``"try"`` when it sits in
-    the body of a try statement with a catch (``except``) clause, inside the
-    same function; ``"catch"`` when a promise's ``.catch(...)`` is chained on
-    it. None otherwise: a failure there reaches the caller."""
+# Assignments whose right side's value reaches the names on their left:
+# (node type, left field, right field).
+_VALUE_ASSIGNMENTS = {
+    "short_var_declaration": ("left", "right"),
+    "assignment_statement": ("left", "right"),
+    "var_spec": ("name", "value"),
+    "range_clause": ("left", "right"),
+    "variable_declarator": ("name", "value"),
+    "assignment_expression": ("left", "right"),
+    "augmented_assignment_expression": ("left", "right"),
+    "for_in_statement": ("left", "right"),
+    "assignment": ("left", "right"),
+    "augmented_assignment": ("left", "right"),
+    "for_statement": ("left", "right"),
+    "named_expression": ("name", "value"),
+}
+# Targets that store into a value (a field, an element, a pointee): the
+# value they are part of takes it. The field holding that value.
+_VALUE_PARTS = {
+    "selector_expression": "operand",
+    "member_expression": "object",
+    "attribute": "object",
+    "subscript": "value",
+    "subscript_expression": "object",
+    "index_expression": "operand",
+}
+_VALUE_NAMES = {"identifier", "shorthand_property_identifier_pattern"}
+# At most this many lines a call's arguments take their value from.
+_VALUE_LINES = 200
+
+
+def _value_targets(node, content):
+    """The local names an assignment's left side ``node`` gives a value."""
+    found, stack = [], [node]
+    while stack:
+        current = stack.pop()
+        if current.type in _VALUE_NAMES:
+            found.append(_text(current, content))
+        elif current.type in _VALUE_PARTS:
+            part = current.child_by_field_name(_VALUE_PARTS[current.type])
+            if part is not None:
+                stack.append(part)
+        elif current.type in {"unary_expression", "pointer_expression"}:
+            stack.extend(current.named_children[-1:])
+        elif current.type not in {"type_annotation", "field_identifier"}:
+            stack.extend(current.named_children)
+    return found
+
+
+def _value_names(node, content):
+    """The names an expression ``node`` reads (not a field's or a keyword
+    argument's own name)."""
+    found, stack = set(), [node]
+    while stack:
+        current = stack.pop()
+        if current.type == "identifier":
+            found.add(_text(current, content))
+        elif current.type == "attribute":
+            stack.extend(
+                c for c in (current.child_by_field_name("object"),) if c is not None
+            )
+        elif current.type == "keyword_argument":
+            stack.extend(
+                c for c in (current.child_by_field_name("value"),) if c is not None
+            )
+        else:
+            stack.extend(current.named_children)
+    return found
+
+
+def _value_lines(node):
+    return set(range(node.start_point.row + 1, node.end_point.row + 2))
+
+
+def _declaration_around(node, caller_line):
+    """The function around ``node`` that is the caller's declaration
+    (starting on ``caller_line``, or whose declaration around it does)."""
+    function = node.parent
+    while function is not None:
+        if function.type in _FUNCTION_NODES:
+            starts = {function.start_point.row + 1}
+            outer = function.parent
+            for _ in range(2):
+                if outer is None:
+                    break
+                starts.add(outer.start_point.row + 1)
+                outer = outer.parent
+            if caller_line in starts:
+                return function
+        function = function.parent
+    return None
+
+
+def _value_sources(function, content):
+    """{local name: where its value comes from}: the lines whose values
+    reach it, and ``pN`` when the function's own parameter N does, from its
+    assignments (in closures in it too), regardless of order."""
+    sources = {
+        name: {f"p{index}"}
+        for index, name in enumerate(_parameter_list(function, content))
+        if name is not None
+    }
+    assignments = []
+    body = function.child_by_field_name("body")
+    stack = [] if body is None else [body]
+    while stack:
+        current = stack.pop()
+        fields = _VALUE_ASSIGNMENTS.get(current.type)
+        if fields is not None:
+            left = current.children_by_field_name(fields[0])
+            right = current.child_by_field_name(fields[1])
+            if left and right is not None:
+                targets = [n for item in left for n in _value_targets(item, content)]
+                if targets:
+                    assignments.append(
+                        (targets, _value_lines(right), _value_names(right, content))
+                    )
+        stack.extend(current.named_children)
+    for _ in range(20):
+        changed = False
+        for targets, lines, names in assignments:
+            value = set(lines)
+            for name in names:
+                value |= sources.get(name, set())
+            for target in targets:
+                held = sources.setdefault(target, set())
+                if not value <= held:
+                    held |= value
+                    changed = True
+        if not changed:
+            break
+    return sources
+
+
+def _value_token_order(token):
+    return (0, token, "") if type(token) is int else (1, 0, token)
+
+
+def _value_from(node, content, caller_line, cache):
+    """``CallSite.value_from`` of the call ``node``."""
+    if caller_line is None:
+        return None
+    arguments = node.child_by_field_name("arguments")
+    if arguments is None:
+        return None
+    items = [
+        a
+        for a in arguments.named_children
+        if a.type not in {"comment", "type_arguments"}
+    ]
+    if not items:
+        return None
+    function = _declaration_around(node, caller_line)
+    if function is None:
+        return None
+    if function.id not in cache:
+        cache[function.id] = _value_sources(function, content)
+    sources = cache[function.id]
+    found, position = [], 0
+    for item in items:
+        keyword = item.type in {
+            "keyword_argument",
+            "spread_element",
+            "list_splat",
+            "dictionary_splat",
+        } or (item.type == "variadic_argument")
+        tokens = _value_lines(item)
+        for name in _value_names(item, content):
+            tokens |= sources.get(name, set())
+        listed = sorted(tokens, key=_value_token_order)[:_VALUE_LINES]
+        found.append(
+            ("*" if keyword else str(position)) + ":" + ",".join(str(t) for t in listed)
+        )
+        if not keyword:
+            position += 1
+    return tuple(found)
+
+
+def _catch_site(node):
+    """(kind, handler) of the call ``node``: ``("try", catch clause)`` when
+    it sits in the body of a try statement with a catch (``except``) clause,
+    inside the same function; ``("catch", the .catch call's argument)``
+    when a promise's ``.catch(...)`` is chained on it; ``("err", the if
+    statement)`` when a Go call's error result is checked by an ``if err !=
+    nil`` (``_go_error_check``); None otherwise."""
+    checked = _go_error_check(node)
+    if checked is not None:
+        return "err", checked
     parent = node.parent
     if (
         parent is not None
@@ -2919,27 +3138,281 @@ def _caught(node):
             and parent.parent is not None
             and parent.parent.type == "call_expression"
         ):
-            return "catch"
+            arguments = parent.parent.child_by_field_name("arguments")
+            handler = (
+                next(iter(arguments.named_children), None)
+                if arguments is not None
+                else None
+            )
+            return "catch", handler
     inner, outer = node, node.parent
     while outer is not None and outer.type not in _FUNCTION_NODES:
         if outer.type == "try_statement":
             body = outer.child_by_field_name("body")
-            handled = (
-                any(
-                    c.type in {"catch_clause", "except_clause", "except_group_clause"}
-                    for c in outer.children
-                )
-                or outer.child_by_field_name("handler") is not None
-            )
+            clauses = [
+                c
+                for c in outer.children
+                if c.type in {"catch_clause", "except_clause", "except_group_clause"}
+            ]
+            handler = outer.child_by_field_name("handler")
+            if handler is not None and handler not in clauses:
+                clauses.insert(0, handler)
             if (
-                handled
+                clauses
                 and body is not None
                 and body.start_byte <= inner.start_byte
                 and inner.end_byte <= body.end_byte
             ):
-                return "try"
+                return "try", clauses[0]
         inner, outer = outer, outer.parent
     return None
+
+
+def _go_error_check(node):
+    """The ``if`` statement that checks the error a Go call ``node``
+    returns: the call is the whole right side of ``v, err := f()`` (or
+    ``err = f()``), and the declaration is the initializer of ``if ...;
+    err != nil`` or is followed by ``if err != nil``. None otherwise."""
+    if node.type != "call_expression":
+        return None
+    values = node.parent
+    if values is None or values.type != "expression_list":
+        return None
+    if len(values.named_children) != 1:
+        return None
+    statement = values.parent
+    if statement is None or statement.type not in {
+        "short_var_declaration",
+        "assignment_statement",
+    }:
+        return None
+    if statement.child_by_field_name("right") != values:
+        return None
+    left = statement.child_by_field_name("left")
+    names = [c for c in (left.named_children if left else ()) if c.type == "identifier"]
+    if not names or names[-1].text == b"_":
+        return None
+    name = re.escape(names[-1].text.decode("utf-8", "replace"))
+    check = re.compile(rf"(?<![\w.]){name}\s*!=\s*nil\b|\bnil\s*!=\s*{name}\b")
+    parent = statement.parent
+    if (
+        parent is not None
+        and parent.type == "if_statement"
+        and parent.child_by_field_name("initializer") == statement
+    ):
+        found = parent
+    else:
+        found = statement.next_named_sibling
+        while found is not None and found.type == "comment":
+            found = found.next_named_sibling
+        if found is None or found.type != "if_statement":
+            return None
+    condition = found.child_by_field_name("condition")
+    if condition is None or not check.search(
+        (condition.text or b"").decode("utf-8", "replace")
+    ):
+        return None
+    return found
+
+
+# Go calls that end the process or the goroutine with the failure.
+_GO_PANICS = re.compile(r"^(panic|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln|Exit)$")
+# Go calls that make an error value.
+_GO_ERRORS = re.compile(r"(?i)(err|error|errorf|new|wrap|wrapf|withstack|withmessage)$")
+
+
+def _go_error_handling(check):
+    """``_catch_handling`` for a Go ``if err != nil`` statement ``check``:
+    what its block does with the error."""
+    block = check.child_by_field_name("consequence")
+    condition = check.child_by_field_name("condition")
+    name = None
+    if condition is not None:
+        found = re.search(rb"(\w+)\s*!=\s*nil|nil\s*!=\s*(\w+)", condition.text or b"")
+        if found:
+            name = (found.group(1) or found.group(2)).decode("utf-8", "replace")
+    if block is None:
+        return "ignores it (silent)"
+    found = {"throw": [], "return": [], "continue": [], "break": [], "call": []}
+    _handler_parts(block, found)
+    for call in found["call"]:
+        if _GO_PANICS.match(_call_name(call)):
+            return "panics"
+    if found["return"]:
+        values = next(iter(found["return"][0].named_children), None)
+        items = (
+            list(values.named_children)
+            if values is not None and values.type == "expression_list"
+            else [values]
+            if values is not None
+            else []
+        )
+        mentions = (
+            re.compile(rf"(?<![\w.]){re.escape(name)}\b".encode()) if name else None
+        )
+        for item in items:
+            if item.type == "call_expression" and _GO_ERRORS.search(_call_name(item)):
+                callee = _call_name(item)
+                if callee in {"Errorf", "Wrap", "Wrapf", "WithStack", "WithMessage"}:
+                    return "returns the error"
+                function = item.child_by_field_name("function")
+                shown = (function.text if function is not None else b"").decode(
+                    "utf-8", "replace"
+                )
+                return f"returns the error as {shown or callee}"
+            if mentions is not None and mentions.search(item.text or b""):
+                return "returns the error"
+        if not items or all(i.type == "nil" for i in items):
+            return "returns nothing (silent)"
+        kept = [i for i in items if i.type != "nil"]
+        return _value_class(kept[0])
+    if found["continue"]:
+        return "skips this iteration (silent)"
+    if found["break"]:
+        return "stops the loop (silent)"
+    calls = [_call_name(c) for c in found["call"]]
+    handling = [c for c in calls if c and not _LOGGING.match(c)]
+    if handling:
+        return f"handles with {handling[0]}"
+    if calls:
+        return "logs and continues (silent)"
+    return "ignores it (silent)"
+
+
+def _caught(node):
+    """``CallSite.caught`` of the call ``node``: ``"try"`` when it sits in
+    the body of a try statement with a catch (``except``) clause, inside the
+    same function; ``"catch"`` when a promise's ``.catch(...)`` is chained on
+    it; ``"err"`` when an ``if err != nil`` checks the Go call's error. None
+    otherwise: a failure there reaches the caller."""
+    site = _catch_site(node)
+    return site[0] if site else None
+
+
+# Calls that only report a failure.
+_LOGGING = re.compile(
+    r"(?i)^(log|logs|logger|warn|warning|error|errorf|info|infof|debug|"
+    r"debugf|trace|exception|fatal|print|println|printf|console|report|"
+    r"reporterror|captureexception|capturemessage|notify|log[a-z]*)$"
+)
+_EMPTY_VALUES = {
+    b"nil",
+    b"null",
+    b"undefined",
+    b"None",
+    b"void 0",
+}
+_FALSE_VALUES = {b"false", b"False", b"0", b'""', b"''", b"[]", b"{}", b"()"}
+
+
+def _handler_parts(node, found):
+    """The throw, return, continue and call nodes in ``node``, not inside
+    a function literal it holds."""
+    for child in node.named_children:
+        if child.type in _FUNCTION_NODES:
+            continue
+        if child.type in {"throw_statement", "raise_statement"}:
+            found["throw"].append(child)
+        elif child.type == "return_statement":
+            found["return"].append(child)
+        elif child.type in {"continue_statement", "break_statement"}:
+            found[child.type.split("_")[0]].append(child)
+        elif child.type in {"call_expression", "call", "await_expression"}:
+            if child.type != "await_expression":
+                found["call"].append(child)
+        _handler_parts(child, found)
+
+
+def _call_name(call):
+    callee = call.child_by_field_name("function")
+    if callee is None:
+        return ""
+    while callee.type in _MEMBER_NAMES:
+        last = callee.child_by_field_name(_MEMBER_NAMES[callee.type])
+        if last is None:
+            break
+        callee = last
+    return callee.text.decode("utf-8", "replace")
+
+
+def _value_class(value):
+    """What returning ``value`` from a handler means."""
+    text = b" ".join((value.text or b"").split()) if value is not None else b""
+    if not text or text in _EMPTY_VALUES:
+        return "returns nothing (silent)"
+    if text in _FALSE_VALUES or text in {b"[ ]", b"{ }"}:
+        return f"returns {text.decode()} (silent)"
+    if value.type in {"call_expression", "call"} and _LOGGING.match(_call_name(value)):
+        return "logs and continues (silent)"
+    shown = text.decode("utf-8", "replace")
+    return "falls back to " + (shown if len(shown) <= 40 else shown[:37] + "...")
+
+
+def _thrown(statement):
+    """``rethrows`` or ``rethrows as X`` for a throw or raise statement."""
+    value = next(iter(statement.named_children), None)
+    while value is not None and value.type in {
+        "new_expression",
+        "call",
+        "await_expression",
+    }:
+        target = value.child_by_field_name("constructor") or value.child_by_field_name(
+            "function"
+        )
+        if target is None:
+            break
+        name = target.text.decode("utf-8", "replace").split(".")[-1]
+        return f"rethrows as {name}"
+    return "rethrows"
+
+
+def _catch_handling(node):
+    """What the handler around the call ``node`` does with its failure:
+    ``rethrows [as X]``, ``returns nothing``, ``returns false`` (or another
+    empty value), ``falls back to <value>``, ``skips this iteration``,
+    ``logs and continues``, ``ignores it``, ``handles with <call>``, or
+    ``passes to <function>`` for a named ``.catch`` handler; a silent
+    failure (the caller sees no error and gets nothing) is marked
+    ``(silent)``. None where the call is not caught."""
+    site = _catch_site(node)
+    if site is None:
+        return None
+    kind, handler = site
+    if kind == "err":
+        return _go_error_handling(handler)
+    if handler is None:
+        return "ignores it (silent)"
+    if kind == "catch":
+        if handler.type not in _FUNCTION_NODES:
+            name = handler.text.decode("utf-8", "replace").split(".")[-1]
+            return f"passes to {name}"
+        body = handler.child_by_field_name("body")
+        if body is None:
+            return "ignores it (silent)"
+        if body.type != "statement_block":
+            if body.type in {"call_expression", "call"} and not _LOGGING.match(
+                _call_name(body)
+            ):
+                return f"handles with {_call_name(body)}"
+            return _value_class(body)
+        handler = body
+    found = {"throw": [], "return": [], "continue": [], "break": [], "call": []}
+    _handler_parts(handler, found)
+    if found["throw"]:
+        return _thrown(found["throw"][0])
+    if found["return"]:
+        return _value_class(next(iter(found["return"][0].named_children), None))
+    if found["continue"]:
+        return "skips this iteration (silent)"
+    if found["break"]:
+        return "stops the loop (silent)"
+    calls = [_call_name(c) for c in found["call"]]
+    handling = [c for c in calls if c and not _LOGGING.match(c)]
+    if handling:
+        return f"handles with {handling[0]}"
+    if calls:
+        return "logs and continues (silent)"
+    return "ignores it (silent)"
 
 
 def _forwards(node, content, caller_line):
@@ -5871,6 +6344,7 @@ def extract_call_sites(
     )
     script = file.endswith((*LANGUAGES["javascript"][0], *LANGUAGES["typescript"][0]))
     sites, ordinals, bindings, receivers, scopes = [], {}, {}, {}, {}
+    value_sources = {}
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
@@ -5985,7 +6459,15 @@ def extract_call_sites(
                         runs_in=_runs_in(node, lines.get(caller))
                         if (script or python or go) and caller is not None
                         else None,
-                        caught=_caught(node) if script or python else None,
+                        caught=_caught(node) if script or python or go else None,
+                        value_from=_value_from(
+                            node, content, lines.get(caller), value_sources
+                        )
+                        if script or python or go
+                        else None,
+                        catch_handling=_catch_handling(node)
+                        if script or python or go
+                        else None,
                         **(
                             _js_receiver(node, content, callee, scopes, tree.root_node)
                             if script

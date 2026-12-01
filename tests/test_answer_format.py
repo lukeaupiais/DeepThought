@@ -1,0 +1,95 @@
+"""The shared answer format: place lines, groups, completeness, suggestions."""
+
+import unittest
+
+from deepthought import answer_format as fmt
+
+
+def place(file, line, name, relation="CALLS", target="helper", **extra):
+    words, rank = fmt.mechanism({relation}, {target})
+    return fmt.Place(file, line, name, words, rank, **extra)
+
+
+class AnswerFormatTests(unittest.TestCase):
+    def test_a_place_reads_as_where_name_how_and_outcome(self):
+        line = place("app.py", 4, "use", outcome="throws to caller").line_text()
+        self.assertEqual(line, "app.py:4 use: calls helper, throws to caller")
+        self.assertEqual(
+            fmt.mechanism({"USES_PACKAGE", "CALLS"}, {"x::go-package::grpc::v1"}),
+            ("calls grpc", 40),
+        )
+        self.assertEqual(
+            fmt.mechanism({"IMPLEMENTS"}, {"Server"})[0], "implements Server"
+        )
+
+    def test_short_names_drop_repositories_and_hashes(self):
+        self.assertEqual(fmt.short_name("r::a.py::Base.run::" + "a" * 64), "Base.run")
+        self.assertEqual(
+            fmt.short_name("r::go-package::google.golang.org/grpc::v1.8"),
+            "google.golang.org/grpc",
+        )
+        self.assertEqual(fmt.short_name("r::grpc::v1.Svc/Call"), "v1.Svc/Call")
+        self.assertEqual(
+            fmt.short_name("r::go.mod::db-table::job::column::id"), "job.id"
+        )
+
+    def test_groups_list_every_place_and_set_generated_code_apart(self):
+        places = [
+            place("svc/a.py", 3, "a", component="svc"),
+            place("svc/b.py", 1, "b", relation="IMPLEMENTS", component="svc"),
+            place("web/c.ts", 9, "c", component="web"),
+            place("svc/d.py", 2, "d", component="svc", passes_on=True),
+            place("gen/x_pb.go", 5, "X", component="gen", generated=True),
+        ]
+        answer = fmt.grouped(places, ask=lambda g: f"ask {g}")
+        svc, web = answer["by_component"]
+        self.assertEqual(svc["component"], "svc")
+        self.assertEqual(svc["says"], "3 places in 3 files")
+        # Implementations before calls; pass-through places as a count and a call.
+        self.assertEqual(
+            svc["places"],
+            ["svc/b.py:1 b: implements helper", "svc/a.py:3 a: calls helper"],
+        )
+        self.assertEqual(
+            svc["only_pass_it_on"], "1 place in svc only pass it on: ask svc"
+        )
+        self.assertEqual(web["places"], ["web/c.ts:9 c: calls helper"])
+        self.assertEqual(answer["generated"]["files"], ["gen/x_pb.go"])
+        whole = fmt.grouped(places, ask=str, group="svc")
+        self.assertEqual(len(whole["by_component"]), 1)
+        self.assertEqual(len(whole["by_component"][0]["only_pass_it_on"]), 1)
+        self.assertEqual(
+            fmt.copy_list(places),
+            ["svc/a.py:3", "svc/b.py:1", "svc/d.py:2", "web/c.ts:9"],
+        )
+        self.assertEqual(
+            fmt.counted(places[:3]), "3 places in 3 files across 2 components"
+        )
+
+    def test_a_big_component_splits_by_directory_and_offers_the_rest(self):
+        places = [
+            place(f"pkg/client/f{i}.go", i + 1, f"F{i}", component="mod")
+            for i in range(5)
+        ]
+        places.append(place("internal/svc/s.go", 1, "S", component="mod"))
+        answer = fmt.grouped(places, ask=lambda g: f"ask {g}", per_group=3)
+        first = answer["by_component"][0]
+        self.assertEqual(first["component"], "mod › pkg/client/")
+        self.assertEqual(len(first["places"]), 3)
+        self.assertEqual(
+            first["more"], "2 more in mod › pkg/client/: ask mod › pkg/client/"
+        )
+
+    def test_completeness_and_suggestions_read_as_sentences(self):
+        self.assertTrue(fmt.completeness().startswith("Complete:"))
+        text = fmt.completeness(unlinked={"helper": 2}, ambiguous=1)
+        self.assertIn("2 calls named helper could not be linked", text)
+        self.assertIn("1 call could be this or another", text)
+        self.assertEqual(
+            fmt.did_you_mean("x", ["a (b)", "a (b)"])["did_you_mean"], ["a (b)"]
+        )
+        self.assertIn("Nothing named x", fmt.did_you_mean("x", [])["says"])
+
+
+if __name__ == "__main__":
+    unittest.main()
