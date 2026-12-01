@@ -748,8 +748,10 @@ the chat model. The port answers from stored edges only:
   declaration is reached once, by a shortest chain, and the walk is linear in
   what it reaches (default 12 hops, at most 30). A hop is CALLS,
   DISPATCHES_TO, REFERENCES_FUNCTION, USES_FIXTURE or USES_DEPENDENCY, and
-  across services forwards over HANDLES, PUBLISHES and WRITES and then
-  backwards over REQUESTS, CONSUMES and READS.
+  across services forwards over HANDLES, PUBLISHES, WRITES and WRITES_COLUMN
+  and then backwards over REQUESTS, CONSUMES, READS and READS_COLUMN: code
+  that writes a table or a column reaches the code that reads it, in any
+  service, and that code's callers.
 
   One more hop runs forwards, into work the change runs. A caller that
   passes a function literal to a reached declaration (`lock.using(k, async
@@ -788,10 +790,60 @@ the chat model. The port answers from stored edges only:
   There are `max_entries` examples in all, given out one per group in turn,
   so a small limit still shows every listed group.
 
-  The largest group of every role is always listed, and the others follow up
-  to `max_groups` (default 12). The rest are counted by role in
-  `more_groups`. `by_component` counts dependents, files and entry points per
-  component.
+  The largest group of every role is always listed; then the largest group
+  of each role in each component, so the generic groups of one service do
+  not crowd out another service's; then the rest by size, up to `max_groups`
+  (default 12). The rest are counted by role in `more_groups`.
+  `by_component` counts dependents, files and entry points for every
+  component reached.
+
+  A subject can be a shared resource: a datastore (`redis`), a message
+  destination, a configuration key or a deployed service. One call on it
+  reaches every place that uses it, where a call per file would need one for
+  each user. A code subject's answer lists, under `shared_resources`, the
+  datastores, message destinations and configuration keys the changed code
+  itself uses (USES_DATASTORE, PUBLISHES, CONSUMES, READS_CONFIG), each with
+  how many places use it, the deployed services its client address names, and
+  the subject to pass (its name, or its qualified name when another contract
+  or key has the same name). The startup map's "Shared resources" line names
+  the most used datastores, message destinations and configuration keys
+  (only keys the deployment sets and code reads, not code names like `id`),
+  and the deployed services client addresses name, those a datastore client
+  points at first (Gitpod's redis). Its example call is a datastore, else a
+  message destination, else a deployed service, else a key. On Gitpod, G5's agent
+  walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
+  one at a time and never the `redis` datastore that reaches them all.
+
+  A Redis pub/sub channel lives on the datastore: service-contracts links
+  each MessageDestination whose broker is a datastore it reads (`redis`) to
+  that Datastore with ON_DATASTORE (rule `service-contracts.datastore-channel`).
+  From a datastore the walk reaches its channels, their subscribers
+  (CONSUMES) and their publishers (`PUBLISHES_ON`). From a subscriber, the
+  other methods of its class are dependents too (`DELIVERS`): a listener
+  registry's `listen*` methods hand out what its subscription receives, so
+  the streams that call them stop with it. On Gitpod, "redis down" had
+  missed the watch/listen streams and dashboard live views registered with
+  `RedisSubscriber`.
+
+  `via` lists the code between the change and its entry points: each
+  declaration 1 to 3 code hops from the change (contracts crossed are not
+  hops) that is not an entry point, with how many entry points reach the
+  change through it. The most used of each hop are listed in turn, up to 40,
+  nearest first; `more_via` counts the rest. Agents named entry points but
+  not the wrappers on the way (`TokenService.getTokenForHost`, the SCM token
+  helpers, `ScmService.getToken`).
+
+  How a failure of the change reaches each entry point: a JavaScript,
+  TypeScript or Python call inside the body of a try with a catch (except)
+  clause, or with a promise `.catch(...)` chained on it, carries `caught`
+  (`"try"`, `"catch"`) on its CALLS edge (`CallSite.caught`; the handler, a
+  finally block and a function literal's body are not guarded by the try).
+  An example whose chain crosses such a call names the declaration that
+  handles the failure, nearest the change, as `caught_at`: that entry point
+  sees a fallback, not the error. `failure` counts the entry points whose
+  chain is caught (`caught_on_chain`) and those it reaches (`propagates`).
+  Only the shortest chain shown is judged; another path to the same entry
+  point may not be guarded.
 
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.
@@ -1357,6 +1409,13 @@ the gofacts binary, the Go version, go.mod and go.sum, and every directory
 `go list -deps -test` loads (a repository directory by its files' bytes). A
 later run with the same inputs reads it instead of type-checking again.
 
+gofacts type-checks a package under the module's own path from the module's
+tree, except a path a `replace` directive maps elsewhere
+(`github.com/gitpod-io/gitpod/registry-facade/api => ../registry-facade-api/go`),
+which the go command resolves. Before, Gitpod's registry-facade looked for
+`registry-facade/api` inside its own tree, so every package importing it
+was only partly typed and its Redis client's address was unread.
+
 - `k8s_workload`: Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob
   and Pod, named `Kind/namespace/name` (or `Kind/name`), with the pod
   template's labels and the container images. Its root is the build context
@@ -1560,7 +1619,7 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct named as configuration (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
 | an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
@@ -1587,6 +1646,25 @@ walks NAMES_SERVICE, ADDRESSED_BY and USES_DATASTORE back from it, so
 deployment points at it. A key the code and the files both name joins
 them however many services use it; a Go client whose address is a local
 variable or a parameter gives no ADDRESSED_BY yet.
+
+**One Datastore per address.** Separate deployments run separate Redis
+servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;
+registry-facade an optional cache of its own; server, usage and
+public-api-server the shared `Service/redis`). When projects (the nearest
+build manifest above a file) build clients from different addresses, each
+address is a Datastore of its own, `redis <key>` (`address`: the key),
+ADDRESSED_BY its key and holding the uses (USES_DATASTORE) and channels
+(ON_DATASTORE) of the projects that build their client from it. A
+project that builds no client (gitpod-db, handed one) has its uses on
+`redis (address unknown)`, ADDRESSED_BY every address (`possible`), since
+its client may be any of them. Each is INSTANCE_OF the store's `redis`
+Datastore (rule `service-contracts.datastore-instance`), which stays the
+subject reaching every client, and the startup map counts its users
+through them. A walk from a deployed service goes back through the keys
+that name it to their Datastores only, so `Service/redis` no longer
+reaches the sidecar's or the registry cache's clients. With one address,
+or several in one project (which tell no use apart), the store keeps its
+single `redis` Datastore.
 
 ### Deployed configuration keys
 
@@ -3684,13 +3762,19 @@ copied to a scratch directory (without `.git` and `node_modules`) and each
 directory with a lockfile installs exactly what it pins, with scripts off:
 `pnpm install --frozen-lockfile --ignore-scripts` (`pnpm-lock.yaml`), `bun
 install --frozen-lockfile --ignore-scripts` (`bun.lock`, `bun.lockb`), `yarn
-install --frozen-lockfile --ignore-scripts` (a Yarn 1 `yarn.lock`) or `npm ci
+install --frozen-lockfile --ignore-scripts --ignore-engines` (a Yarn 1
+`yarn.lock`) or `npm ci
 --ignore-scripts` (`npm-shrinkwrap.json`, `package-lock.json`). A `yarn.lock`
 with `__metadata` is Yarn 2 or later: the project's own release runs (the
 `yarnPath` of `.yarnrc.yml`, else the `packageManager` version through
 corepack, which reads `COREPACK_NPM_REGISTRY`) as `yarn install --immutable
 --mode=skip-build`, with `YARN_ENABLE_SCRIPTS=false` and the `node-modules`
-linker, since the compiler cannot read Plug'n'Play. A directory inside a
+linker, since the compiler cannot read Plug'n'Play. A repository's own
+policy never stops an install: Yarn 2+ runs with
+`YARN_ENABLE_CONSTRAINTS_CHECKS=false` (twenty's `yarn.config.cjs` fails
+post-install validation on any Node but the release its `engines` names),
+Yarn 1 with `--ignore-engines`, and npm and pnpm with
+`npm_config_engine_strict=false`; none of these changes what is installed. A directory inside a
 directory with a lockfile, or inside a workspace root (`workspaces` in its
 package.json, or `pnpm-workspace.yaml`), installs from there; any other
 directory whose package.json declares packages installs where it is, so a
@@ -5739,7 +5823,8 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   |---|---|
   | `service-contracts.grpc-go-register` | `pb.RegisterXServer(s, impl)` where `impl` is `&T{}`, `new(T)` or a name bound once to one of those; the methods of `T` named as X's rpcs, declared in the same package directory |
   | `service-contracts.grpc-go-register-constructor` | `pb.RegisterXServer(s, f(...))` (or a name bound once to that call), where `f` is declared in one file of the same package directory and its only result is `T` or `*T` for a struct type `T` of that package; the methods of `T` as above |
-  | `service-contracts.grpc-go-register-typed` | `pb.RegisterXServer(s, v)`, read by the Go type checker (gofacts "grpc_server" facts): `v`'s static type `T`, however `v` was made (a constructor of another package, `v, err := ...`, a field); the method of `T`'s method set (with `*T`'s, so promoted from an embedded type too) named as each of X's rpcs, wherever the module declares it. A `v` whose static type is an interface is unread as `implementation_interface` |
+  | `service-contracts.grpc-go-register-typed` | `pb.RegisterXServer(s, v)`, read by the Go type checker (gofacts "grpc_server" facts): `v`'s static type `T`, however `v` was made (a constructor of another package, `v, err := ...`, a field); the method of `T`'s method set (with `*T`'s, so promoted from an embedded type too) named as each of X's rpcs, wherever the module declares it. A `v` whose static type is an interface goes to `service-contracts.grpc-go-server-implementer` |
+  | `service-contracts.grpc-go-server-implementer` | `pb.RegisterXServer(s, v)` or `xconnect.NewXHandler(v, ...)` where `v`'s static type is an interface `I` (a struct field or option of type `dispatcher.Dispatcher`): every concrete type the module declares, outside tests and generated files and other than generated `Unimplemented...` stubs, whose value or pointer implements `I` (go/types `Implements`, once every package is checked) serves each rpc by its method of that name. Several implementers each serve it; an implementer also read as a registered type serves once, under the typed rule. With no implementer the site is unread as `implementation_interface`. hatchet registers every Connect service from fields of interface type: 0 rpcs had a Go handler before, 41 after (DispatcherImpl.Listen serves Dispatcher/Listen) |
   | `service-contracts.connect-go-handler` | `xconnect.NewXHandler(v, ...)`, the handler protoc-gen-connect-go generates (a function of a package whose name ends in `connect`, whose first parameter is the interface `XHandler`), read as above; Connect serves the same proto rpcs |
   | `service-contracts.grpc-python-servicer` | methods named as X's rpcs of a class inheriting `XServicer`, or of a class of the same file inheriting such a class |
   | `service-contracts.grpc-java-impl-base` | methods named `lowerCamel(rpc)` of a class extending `XGrpc.XImplBase` |
@@ -5810,15 +5895,25 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   that declare the same simple name stay apart. A descriptor is a top-level
   `export const X = { typeName: "pkg.X", methods }` (protoc-gen-connect-es)
   or `{ name, fullName: "pkg.X", methods }` (ts-proto's nice-grpc output,
-  whose `XClient` interface names the same service). A client is
+  whose `XClient` interface names the same service; a proto without a
+  package gives the bare `fullName: "X"`). A client is
   `createPromiseClient`, `createClient`, `createCallbackClient` or
   `factory.create` called with a descriptor first; a call of a repository
   function that returns such a call on its first parameter (a
   `createServiceClient(type)` wrapper, `new Proxy(...)` around it included);
   or a value declared `PromiseClient<typeof X>`, `Client<typeof X>`,
   `CallbackClient<typeof X>` or `XClient` (an injected constructor parameter
-  reads as `this.name`). Descriptors, wrappers and exported clients
-  (`export const workspaceClient = ...`) are followed through relative,
+  reads as `this.name`); a call of a repository function declared to
+  return one of these types (`function createEventsRpc(t):
+  EventsServiceClient`); or `this.x` and `this.x.y` where the enclosing
+  class declares field `x` (or a `private`/`readonly` constructor
+  parameter) with such a type, or with a repository class type whose field
+  `y` has one. The declared field type holds whatever is assigned to it
+  (`this.client = worker.client`), so the field is read even when the file
+  binds the same name otherwise. Descriptors, wrappers and exported clients
+  (`export const workspaceClient = ...`) are followed through barrel
+  re-exports (`export * from "./x"`, `export { a as b } from "./x"`) and
+  through relative,
   tsconfig `paths` and workspace-package imports. A workspace package
   resolves through the `workspace:` protocol, or, under npm and Yarn
   `workspaces`, through a version range (exact, `^`, `~`, `*`) the member's
@@ -5826,7 +5921,12 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   package's tsconfig `outDir`/`rootDir` compiles it from. Gitpod `main`: 140
   calls across the dashboard and server, all linked, to 105 distinct rpcs
   (before: 4 rpcs had a client). protobuf-es v2 descriptors
-  (`serviceDesc(file, 0)`) carry no name and are not read.
+  (`serviceDesc(file, 0)`) carry no name and are not read. hatchet's
+  TypeScript SDK (package-less protos, barrel `index.ts` files, clients
+  held in typed fields): linked (file, rpc) pairs outside tests went from 1 to 40,
+  covering the Dispatcher, V1Dispatcher, EventsService, WorkflowService
+  and AdminService clients, streams (`listen`, `subscribeToWorkflowRuns`)
+  included.
 
 - **TypeScript servers.** `service-contracts.grpc-ts-service-impl`: a class
   declared `implements ServiceImpl<typeof X>` (the value a Connect router's
@@ -5838,6 +5938,15 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   registered is not checked. Gitpod `main` (server, dashboard, public API):
   107 rpcs gain a server handler, and 81 of them now link a dashboard or
   server client to the server method that answers it.
+  `service-contracts.grpc-js-server-interface` (pattern_matched): a class
+  declared to implement an imported grpc-js server interface, `IXServer`
+  (grpc-tools' typings) or `XServer` (ts-proto's grpc-js output), with X a
+  service of the repository's protos in one package, serves X the same way:
+  the value `server.addService(XService, impl)` takes. The generated typings
+  are not read (generated files are skipped), so the name is the evidence.
+  Gitpod: ws-manager-bridge's `ClusterService implements
+  IClusterServiceServer` now handles ClusterService's 4 rpcs, the provider
+  the Go clients' REQUESTS had lacked.
 
 A simple service name must belong to one proto package and the written
 method must be one of its rpcs (exactly, or as the only lowerCamel match);

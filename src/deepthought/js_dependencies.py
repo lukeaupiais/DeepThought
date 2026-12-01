@@ -42,7 +42,11 @@ LOCKFILES = (
     ("pnpm-lock.yaml", "pnpm", ["install", "--frozen-lockfile", "--ignore-scripts"]),
     ("bun.lock", "bun", ["install", "--frozen-lockfile", "--ignore-scripts"]),
     ("bun.lockb", "bun", ["install", "--frozen-lockfile", "--ignore-scripts"]),
-    ("yarn.lock", "yarn", ["install", "--frozen-lockfile", "--ignore-scripts"]),
+    (
+        "yarn.lock",
+        "yarn",
+        ["install", "--frozen-lockfile", "--ignore-scripts", "--ignore-engines"],
+    ),
     (
         "npm-shrinkwrap.json",
         "npm",
@@ -57,9 +61,13 @@ LOCKFILES = (
 # Yarn 2 and later (a yarn.lock with __metadata): --immutable keeps the
 # lockfile, skip-build and enableScripts run no package's scripts, and the
 # node-modules linker writes node_modules instead of Plug'n'Play, which the
-# TypeScript compiler cannot read.
+# TypeScript compiler cannot read. A repository's constraints
+# (yarn.config.cjs, enableConstraintsChecks) are its own policy, such as
+# twenty's demand for its exact Node release, and are not checked: they
+# change nothing installed.
 YARN_BERRY = ["install", "--immutable", "--mode=skip-build"]
 YARN_BERRY_ENVIRONMENT = {
+    "YARN_ENABLE_CONSTRAINTS_CHECKS": "false",
     "YARN_NODE_LINKER": "node-modules",
     "YARN_ENABLE_SCRIPTS": "false",
     "YARN_ENABLE_TELEMETRY": "0",
@@ -75,7 +83,7 @@ _COPY_SKIP = {".git", ".hg", ".svn", "node_modules"}
 # longer matches it.
 _UNFROZEN = {
     "pnpm": ["install", "--no-frozen-lockfile", "--ignore-scripts"],
-    "yarn": ["install", "--ignore-scripts"],
+    "yarn": ["install", "--ignore-scripts", "--ignore-engines"],
     "bun": ["install", "--ignore-scripts"],
     "npm": ["install", "--ignore-scripts", "--no-audit", "--no-fund"],
 }
@@ -153,6 +161,10 @@ def _no_scripts():
         # pnpm would otherwise download and run the release packageManager
         # names (hono pins pnpm@12.6.0); the pnpm on PATH installs.
         "npm_config_manage_package_manager_versions": "false",
+        # A repository's engines (engine-strict in its .npmrc) name the
+        # Node release it runs on; installing its declarations does not
+        # need that release, so a mismatch never stops the install.
+        "npm_config_engine_strict": "false",
     }
     noop = shutil.which("true")
     if noop is not None:

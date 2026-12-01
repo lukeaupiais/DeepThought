@@ -11,6 +11,7 @@ from deepthought.analysis_tools import ServiceContractTool
 from deepthought.service_contracts.grpc import (
     GO_CONNECT_HANDLER,
     GO_REGISTER_TYPED,
+    GO_SERVER_IMPLEMENTER,
     GO_TYPED_CLIENT_RULE,
 )
 from go_stubs import go_mod, needs_go, stub_directory
@@ -74,6 +75,12 @@ type UserServiceHandler interface {
 \tFind(context.Context, *pb.Req) (*pb.Res, error)
 }
 
+type UnimplementedUserServiceHandler struct{}
+
+func (UnimplementedUserServiceHandler) Find(context.Context, *pb.Req) (*pb.Res, error) {
+\treturn nil, nil
+}
+
 func NewUserServiceHandler(svc UserServiceHandler, opts ...any) (string, any) {
 \treturn "/shop.v1.UserService/", nil
 }
@@ -86,6 +93,7 @@ import (
 \t"context"
 
 \t"example.test/gen/pb"
+\t"example.test/gen/pb/pbconnect"
 )
 
 type Cart struct{ base }
@@ -103,6 +111,18 @@ type Users struct{}
 func (*Users) Find(context.Context, *pb.Req) (*pb.Res, error) { return nil, nil }
 
 func NewUsers() pb.CartServiceServer { return nil }
+
+// UsersAPI is what the server holds: the handler and a start method.
+type UsersAPI interface {
+\tpbconnect.UserServiceHandler
+\tStart() error
+}
+
+type UsersV2 struct{ pbconnect.UnimplementedUserServiceHandler }
+
+func (UsersV2) Find(context.Context, *pb.Req) (*pb.Res, error) { return nil, nil }
+
+func (UsersV2) Start() error { return nil }
 """
 
 MAIN = """package main
@@ -112,6 +132,12 @@ import (
 \t"example.test/gen/pb/pbconnect"
 \t"example.test/server/impl"
 )
+
+type server struct{ users impl.UsersAPI }
+
+func (s *server) serve() {
+\tpbconnect.NewUserServiceHandler(s.users)
+}
 
 func main() {
 \tcart, err := impl.NewCart("x")
@@ -184,21 +210,24 @@ class GoTypedServerTests(unittest.TestCase):
             for r in self.output.relationships
             if r.type == "HANDLES"
         )
-        # A method promoted from an embedded type serves too; the value
-        # whose static type is an interface serves nothing known.
+        # A method promoted from an embedded type serves too. A value
+        # whose static type is an interface is served by the module's types
+        # that implement it (UsersV2, not Users, which lacks Start); Cart,
+        # which implements CartServiceServer, serves under the typed rule
+        # alone.
         self.assertEqual(
             handles,
             [
                 ("Cart.Add", "shop.v1.CartService/Add", GO_REGISTER_TYPED),
                 ("Users.Find", "shop.v1.UserService/Find", GO_CONNECT_HANDLER),
+                ("UsersV2.Find", "shop.v1.UserService/Find", GO_SERVER_IMPLEMENTER),
                 ("base.Get", "shop.v1.CartService/Get", GO_REGISTER_TYPED),
             ],
         )
-        self.assertEqual(
+        self.assertIsNone(
             self.output.metadata.custom_metrics["unread"].get(
                 "grpc_server:implementation_interface"
-            ),
-            1,
+            )
         )
 
     def test_calls_on_the_generated_client_type(self):

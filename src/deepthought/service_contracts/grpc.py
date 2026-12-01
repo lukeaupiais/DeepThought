@@ -619,7 +619,9 @@ GO_REGISTER = "service-contracts.grpc-go-register"
 GO_REGISTER_CONSTRUCTOR = "service-contracts.grpc-go-register-constructor"
 GO_REGISTER_TYPED = "service-contracts.grpc-go-register-typed"
 GO_CONNECT_HANDLER = "service-contracts.connect-go-handler"
+GO_SERVER_IMPLEMENTER = "service-contracts.grpc-go-server-implementer"
 CONNECT_TS_IMPL = "service-contracts.grpc-ts-service-impl"
+GRPC_JS_SERVER = "service-contracts.grpc-js-server-interface"
 PYTHON_SERVICER = "service-contracts.grpc-python-servicer"
 JAVA_IMPL_BASE = "service-contracts.grpc-java-impl-base"
 CSHARP_SERVICE_BASE = "service-contracts.grpc-csharp-service-base"
@@ -1073,7 +1075,7 @@ def typed_handlers(servers, definitions, index):
         if is_test(server.file) or is_generated(server.file):
             continue
         sites.add((server.file, server.line))
-        if server.type is None:
+        if server.type is None and not server.methods:
             unread.append(
                 (server.file, server.line, "server", "implementation_interface")
             )
@@ -1082,14 +1084,37 @@ def typed_handlers(servers, definitions, index):
         if service is None:
             unread.append((server.file, server.line, "server", reason))
             continue
-        declared = {name: (file, line) for name, file, line in server.methods}
-        rule = GO_CONNECT_HANDLER if server.protocol == "connect" else GO_REGISTER_TYPED
+        declared = {}
+        for name, file, line in server.methods:
+            declared.setdefault(name, []).append((file, line))
+        if server.type is None:
+            rule = GO_SERVER_IMPLEMENTER
+        elif server.protocol == "connect":
+            rule = GO_CONNECT_HANDLER
+        else:
+            rule = GO_REGISTER_TYPED
         for rpc in sorted({m for s, m in index.methods if s == service}):
-            found = methods.get(declared.get(rpc))
-            if found is not None:
-                handlers.add(
-                    GrpcHandler(found.file, found.line, found.id, service, rpc, rule)
-                )
+            for at in declared.get(rpc, ()):
+                found = methods.get(at)
+                if found is not None and not is_test(found.file):
+                    handlers.add(
+                        GrpcHandler(
+                            found.file, found.line, found.id, service, rpc, rule
+                        )
+                    )
+    # An implementer the type checker also reads as a registered type
+    # serves once, under the typed rule.
+    typed = {
+        (h.handler_id, h.service, h.method)
+        for h in handlers
+        if h.rule != GO_SERVER_IMPLEMENTER
+    }
+    handlers = {
+        h
+        for h in handlers
+        if h.rule != GO_SERVER_IMPLEMENTER
+        or (h.handler_id, h.service, h.method) not in typed
+    }
     return handlers, unread, sites
 
 

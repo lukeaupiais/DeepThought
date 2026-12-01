@@ -1314,6 +1314,255 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             [e["chain"] for g in store["groups"] for e in g["examples"]],
             ["main > Lookup > [Datastore redis]"],
         )
+        # A file's answer names the shared resource it uses: one call on it
+        # reaches every user.
+        source = await self.service.get_blast_radius(
+            "app/main.go", repo, snapshot_id=snapshot
+        )
+        self.assertEqual(
+            source["shared_resources"],
+            [
+                {
+                    "kind": "Datastore",
+                    "subject": "redis",
+                    "users": 1,
+                    "used_by_change_as": ["USES_DATASTORE"],
+                    "services": [cache],
+                }
+            ],
+        )
+        self.assertNotIn("shared_resources", store)
+        # The startup map names it as a subject too.
+        from deepthought.graph_map import snapshot_facts
+
+        async with self.service.driver.session(
+            database=self.service.database
+        ) as session:
+            facts = await session.execute_read(
+                lambda tx: snapshot_facts(tx, repo, snapshot)
+            )
+        self.assertEqual(
+            facts["shared"],
+            [{"kind": "Datastore", "n": 1, "top": [{"name": "redis", "users": 1}]}],
+        )
+        self.assertEqual(
+            facts["named_services"], [{"name": cache, "keys": 1, "datastore": True}]
+        )
+
+    async def test_datastores_at_different_addresses_are_told_apart(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # app talks to the shared cache; side to its own sidecar; lib is
+        # handed a client of unknown address.
+        side = REDIS_APP.replace("REDIS_ADDR", "SIDE_ADDR").replace(
+            "Lookup", "SideLookup"
+        )
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("app", "github.com/redis/go-redis/v9"),
+            "app/main.go": REDIS_APP,
+            "side/go.mod": go_mod("side", "github.com/redis/go-redis/v9"),
+            "side/main.go": side,
+            "lib/go.mod": go_mod("lib", "github.com/redis/go-redis/v9"),
+            "lib/lib.go": (
+                "package lib\n\n"
+                'import (\n\t"context"\n\n\t"github.com/redis/go-redis/v9"\n)\n\n'
+                "func Count(ctx context.Context, rdb *redis.Client) {\n"
+                '\trdb.Get(ctx, "n")\n}\n'
+            ),
+            "compose.yaml": (
+                "services:\n"
+                "  app:\n"
+                "    build: ./app\n"
+                "    environment:\n"
+                "      REDIS_ADDR: cache:6379\n"
+                "  side:\n"
+                "    build: ./side\n"
+                "    environment:\n"
+                "      SIDE_ADDR: localhost:6379\n"
+                "  cache:\n"
+                "    image: redis:7\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        stores = sorted(
+            n.properties["name"] for n in contracts.nodes if "Datastore" in n.labels
+        )
+        self.assertEqual(
+            stores,
+            ["redis", "redis (address unknown)", "redis REDIS_ADDR", "redis SIDE_ADDR"],
+        )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (cache,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels and n.properties.get("name") == "cache"
+        ]
+
+        async def reached(subject):
+            radius = await self.service.get_blast_radius(
+                subject, repo, snapshot_id=snapshot
+            )
+            return sorted(
+                e["chain"].split(" > ")[0]
+                for g in radius["groups"]
+                for e in g["examples"]
+            )
+
+        # The shared cache going down reaches its clients and the library
+        # whose client may be one of them, not the sidecar's.
+        self.assertEqual(await reached(cache), ["Count", "main"])
+        # The store reaches every client.
+        self.assertEqual(await reached("redis"), ["Count", "main", "main"])
+
+    @unittest.skipUnless(TS_READY and SCIP_READY, "Provision typescript and protobuf")
+    async def test_blast_radius_reaches_channels_on_a_datastore(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        import test_redis_pubsub as pubsub
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # The subscriber keeps listeners that a stream registers.
+        files = {
+            **pubsub.FILES,
+            "server/src/subscriber.ts": pubsub.SUBSCRIBER.rstrip()[:-1]
+            + "  listen(l: (m: string) => void) {\n    this.listeners.push(l);\n"
+            "  }\n  private listeners: ((m: string) => void)[] = [];\n}\n",
+            "server/src/stream.ts": (
+                'import { Subscriber } from "./subscriber";\n'
+                "export function stream(s: Subscriber) {\n"
+                "  s.listen((m) => m);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ws"
+            for path, content in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(content)
+            indexes = [pubsub._index(root, directory)]
+            trees = await TreeSitterTool(str(root)).analyze(
+                repo, languages={"typescript"}
+            )
+            contracts = await ServiceContractTool(root).analyze(
+                repo, scip_indexes=indexes
+            )
+        on = sorted(
+            r.source_match["qualified_name"].rpartition("::")[2]
+            for r in contracts.relationships
+            if r.type == "ON_DATASTORE"
+        )
+        self.assertEqual(
+            on,
+            [
+                "chan:*",
+                "chan:headless",
+                "chan:instance-updates",
+                "chan:prebuild-updates",
+                "chan:workspace",
+            ],
+        )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "redis", repo, snapshot_id=snapshot
+        )
+        chains = {e["chain"] for g in radius["groups"] for e in g["examples"]}
+        # The stream registers with the subscriber, which receives from a
+        # channel on the datastore.
+        self.assertIn(
+            "stream > Subscriber.listen > Subscriber.start > [Datastore redis]",
+            chains,
+        )
+        self.assertIn(
+            "MessageDestination redis chan:instance-updates",
+            radius["crosses_contracts"],
+        )
+        # The wrapper the stream reaches the datastore through.
+        self.assertEqual(
+            radius["via"],
+            [
+                {
+                    "at": "Subscriber.listen (server/src/subscriber.ts:16)",
+                    "hop": 2,
+                    "entry_points": 1,
+                }
+            ],
+        )
+
+    @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
+    async def test_blast_radius_says_where_a_failure_is_caught(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "lib/cache.ts": (
+                "export async function readCache(key: string) {\n  return key;\n}\n"
+            ),
+            "app/live.ts": (
+                'import { readCache } from "../lib/cache";\n'
+                "export async function liveView(key: string) {\n"
+                "  try {\n"
+                "    return await readCache(key);\n"
+                "  } catch (e) {\n"
+                "    return null;\n"
+                "  }\n"
+                "}\n"
+                "export async function render(key: string) {\n"
+                "  return liveView(key);\n"
+                "}\n"
+            ),
+            "app/job.ts": (
+                'import { readCache } from "../lib/cache";\n'
+                "export async function runJob(key: string) {\n"
+                "  return readCache(key);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "lib/cache.ts:1", repo, snapshot_id=snapshot
+        )
+        examples = {
+            e["chain"]: e.get("caught_at")
+            for g in radius["groups"]
+            for e in g["examples"]
+        }
+        self.assertEqual(
+            examples,
+            {
+                "render > liveView > readCache": "liveView",
+                "runJob > readCache": None,
+            },
+        )
+        self.assertEqual(radius["failure"], {"caught_on_chain": 1, "propagates": 1})
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_reaches_code_reacting_to_an_error_code(self):
@@ -1708,6 +1957,69 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             [("odd", ["READS"])],
         )
         self.assertFalse(impact["unresolved_users_truncated"])
+
+    async def test_blast_radius_follows_a_written_column_to_its_readers(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        snapshot = "s-" + uuid4().hex
+
+        def node(labels, name, **extra):
+            return NodeData(
+                labels,
+                {
+                    "qualified_name": f"{repo}::{name}",
+                    "repo_url": repo,
+                    "name": name,
+                    **extra,
+                },
+            )
+
+        def edge(kind, source, target):
+            return RelationshipData(
+                kind,
+                source.labels,
+                {
+                    "qualified_name": source.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                target.labels,
+                {
+                    "qualified_name": target.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                {**FIXTURE_EVIDENCE, "line": 1},
+            )
+
+        column = node(["DbColumn", "Contract"], "users.email")
+        writer = node(["Function", "Symbol"], "set_email", file_path="a/store.go")
+        reader = node(["Function", "Symbol"], "find", file_path="b/query.ts")
+        page = node(["Function", "Symbol"], "page", file_path="b/page.ts")
+        edges = [
+            edge("WRITES_COLUMN", writer, column),
+            edge("READS_COLUMN", reader, column),
+            edge("CALLS", page, reader),
+        ]
+        meta = ToolExecutionMetadata(
+            "fixture",
+            "1",
+            0,
+            custom_metrics={"snapshot_id": snapshot, "analysis_status": "succeeded"},
+        )
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_tool_output(
+            "fixture",
+            StandardizedOutput([column, writer, reader, page], edges, meta),
+            repo,
+        )
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            writer.properties["qualified_name"], repo, snapshot_id=snapshot
+        )
+        self.assertIn(
+            "page > find > [DbColumn users.email] > set_email",
+            [e.get("chain") for g in radius["groups"] for e in g["examples"]],
+        )
 
     async def test_column_impact_reaches_the_payloads_holding_it(self):
         repo = "impact-" + uuid4().hex

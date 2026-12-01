@@ -173,7 +173,8 @@ class GoServer:
     service's simple name, "grpc" or "connect", the static type of the
     value serving it (None when it is an interface, whose dynamic type is
     not known), and (method name, file, line) of each method of its method
-    set the module declares."""
+    set the module declares. When the type is an interface, the methods
+    are those of the module's types that implement it (``implemented``)."""
 
     file: str
     line: int
@@ -182,6 +183,7 @@ class GoServer:
     protocol: str
     type: tuple | None
     methods: tuple = ()
+    implemented: bool = False
 
 
 @dataclass(frozen=True)
@@ -1112,7 +1114,8 @@ def _read(text, directory, members, facts):
                     item["method"],
                     item.get("declared", ""),
                     _type(item.get("type")),
-                    tuple(sorted(methods)),
+                    tuple(sorted(set(methods))),
+                    item.get("via") == "implements",
                 )
             )
         elif kind == "pass":

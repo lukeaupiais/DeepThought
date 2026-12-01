@@ -7,7 +7,8 @@ it as a value (REFERENCES_FUNCTION), a pytest test or fixture requesting it
 (USES_FIXTURE) or a FastAPI endpoint depending on it (USES_DEPENDENCY). Across
 services, a handler's route and its clients (HANDLES, then REQUESTS), a
 publisher's destination and its consumers (PUBLISHES, then CONSUMES) and a
-writer's table and its readers (WRITES, then READS) are hops too, and a
+writer's table or column and its readers (WRITES, then READS;
+WRITES_COLUMN, then READS_COLUMN) are hops too, and a
 datastore's users (USES_DATASTORE) and the client address that points it at
 a deployed service (ADDRESSED_BY a configuration key or environment
 variable, which NAMES_SERVICE), and the code that raises a typed error code
@@ -50,7 +51,15 @@ BACKWARD = (
     "REQUESTS",
     "CONSUMES",
     "READS",
+    # A column's readers (from a column the change writes).
+    "READS_COLUMN",
     "USES_DATASTORE",
+    # A pub/sub channel on a datastore: its subscribers (CONSUMES) and,
+    # from the datastore, its publishers (PUBLISHES_ON) depend on it.
+    "ON_DATASTORE",
+    # The store's Datastore at one address, or of unknown address: from the
+    # store, every one of them.
+    "INSTANCE_OF",
     # A datastore client built from a configuration key or an environment
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
@@ -63,8 +72,8 @@ BACKWARD = (
 # Nodes that are not code: never entry points, listed as crossed.
 _NOT_CODE = "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable)"
 # From the changed side to what then depends on it: a handler's route, a
-# publisher's destination, a writer's table.
-FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "RAISES")
+# publisher's destination, a writer's table or column.
+FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "WRITES_COLUMN", "RAISES")
 # Contracts whose handler is an API entry point.
 _API = ("HttpRoute", "GrpcMethod", "GraphqlField")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")
@@ -99,6 +108,12 @@ _HERITAGE = re.compile(r"\b(?:extends|implements)\b")
 # an interface method called there reaches each implementation it
 # dispatches to, the jobs that run inside the lock.
 RUNS = "RUNS"
+# A publisher on a channel that lives on a reached datastore: down with it.
+PUBLISHES_ON = "PUBLISHES_ON"
+# The other methods of a class that subscribes to a destination: what it
+# receives reaches their callers through them (a listener registry's
+# listen and on-message methods), so they depend on the subscription.
+DELIVERS = "DELIVERS"
 _STEP = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
@@ -107,6 +122,14 @@ _STEP = (
     "UNION WITH t "
     "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
+    "MATCH (t:Datastore)<-[:ON_DATASTORE]-(:MessageDestination)<-[r:PUBLISHES]-(d) "
+    "RETURN d, r, '" + PUBLISHES_ON + "' AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[:CONSUMES]->(:MessageDestination) "
+    "MATCH (o:Symbol)-[:CONTAINS]->(t) WHERE o:Class OR o:Struct "
+    "MATCH (o)-[:CONTAINS]->(d:Method) WHERE d <> t "
+    "RETURN d, null AS r, '" + DELIVERS + "' AS kind "
+    "UNION WITH t "
     "MATCH (c)-[k:CALLS]->(t) "
     "MATCH (c)-[r:CALLS]->(i)-[:DISPATCHES_TO]->(d) "
     "WHERE toString(k.line) + ':' + toString(k.column) IN coalesce(r.runs_in, []) "
@@ -114,7 +137,7 @@ _STEP = (
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
-    "r.line AS line, r.evidence_type AS evidence, "
+    "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -350,7 +373,13 @@ async def _walk(
                 break
             depth[dependent] = level
             nodes[dependent] = row["node"]
-            parent[dependent] = (target, row["type"], row["line"], row["evidence"])
+            parent[dependent] = (
+                target,
+                row["type"],
+                row["line"],
+                row["evidence"],
+                row["caught"],
+            )
             found.append(dependent)
         if capped:
             break
@@ -410,8 +439,61 @@ async def _walk(
         tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
     )
     view = _View(nodes, depth, parent, owners, components)
-    return view.answer(
+    answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
+    )
+    if group is None:
+        shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
+        if shared:
+            answer["shared_resources"] = [
+                {
+                    "kind": row["kind"],
+                    "subject": row["subject"],
+                    "users": row["users"],
+                    "used_by_change_as": sorted(row["how"]),
+                    **(
+                        {"services": sorted(row["services"])} if row["services"] else {}
+                    ),
+                }
+                for row in shared
+            ]
+    return answer
+
+
+# What code uses that many places share: one call on it reaches them all.
+_SHARED_USES = ("USES_DATASTORE", "PUBLISHES", "CONSUMES", "READS_CONFIG")
+_SHARED_KINDS = ["Datastore", "MessageDestination", "ConfigKey"]
+
+
+async def _shared_resources(tx, seeds, repo_url, snapshot_id):
+    """The datastores, message destinations and configuration keys the
+    changed code itself uses: each with how many places in the graph use it,
+    the deployed services its address names, and the subject that walks from
+    it (its name when no other contract or key has that name)."""
+    uses = "|".join(_SHARED_USES)
+    return await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+        "MATCH (s)-[r:" + uses + "]->(c) "
+        "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+        "AND any(l IN labels(c) WHERE l IN $kinds) "
+        "WITH c, collect(DISTINCT type(r)) AS how "
+        "CALL { WITH c MATCH (u)-[:" + uses + "]->(c) "
+        "RETURN count(DISTINCT u) AS users } "
+        "CALL { WITH c OPTIONAL MATCH (c)-[:ADDRESSED_BY]->()-[:NAMES_SERVICE]->(v) "
+        "RETURN [q IN collect(DISTINCT v.qualified_name) WHERE q IS NOT NULL] "
+        "AS services } "
+        "CALL { WITH c MATCH (o {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE (o:Contract OR o:ConfigKey OR o:EnvironmentVariable) "
+        "AND o.name = c.name RETURN count(o) AS same } "
+        "RETURN [l IN labels(c) WHERE l IN $kinds][0] AS kind, "
+        "CASE WHEN same = 1 THEN c.name ELSE c.qualified_name END AS subject, "
+        "users, how, services "
+        "ORDER BY users DESC, kind, subject LIMIT 10",
+        ids=list(seeds),
+        kinds=_SHARED_KINDS,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
     )
 
 
@@ -591,6 +673,12 @@ def _header(owner):
     return text if len(text) <= 100 else text[:97] + "..."
 
 
+# The "via" layer: declarations up to this many code hops from the change,
+# at most this many listed.
+_VIA_HOPS = 3
+_VIA_LISTED = 40
+
+
 class _View:
     """The answer: counts, groups of entry points with examples, and
     components, or one group's entry points."""
@@ -616,6 +704,73 @@ class _View:
             return (name.rsplit(".", 1)[0], info.get("file")), None
         return (None, info.get("file") or "?"), None
 
+    def caught_at(self, node):
+        """The declaration on ``node``'s chain that handles a failure of the
+        change (a try with a catch or except clause around its call, or a
+        promise ``.catch``), nearest the change; None when the failure
+        reaches ``node``."""
+        found = None
+        while node in self.parent:
+            hop = self.parent[node]
+            if len(hop) > 4 and hop[4]:
+                found = node
+            node = hop[0]
+        return found
+
+    def via(self, entries, hops=_VIA_HOPS, limit=_VIA_LISTED):
+        """The code between the change and its entry points: each
+        declaration one to ``hops`` code hops from the change (contracts on
+        the way are not hops) that is not itself an entry point, with how
+        many entry points reach the change through it. The most used of
+        each hop are listed, nearest first."""
+        entry_nodes = {node for _, _, node in entries}
+        through = defaultdict(int)
+        for node in entry_nodes:
+            seen = set()
+            current = self.parent.get(node, (None,))[0]
+            while current is not None and current not in seen:
+                seen.add(current)
+                through[current] += 1
+                current = self.parent.get(current, (None,))[0]
+        hop = {}
+
+        def code_hops(node):
+            if node not in hop:
+                chain, current = [], node
+                while current in self.parent and current not in hop:
+                    chain.append(current)
+                    current = self.parent[current][0]
+                base = hop.get(current, 0)
+                for n in reversed(chain):
+                    base += 0 if self.nodes[n].get("contract") else 1
+                    hop[n] = base
+            return hop.get(node, 0)
+
+        found = [
+            (code_hops(n), -count, _short(self.nodes[n]))
+            for n, count in through.items()
+            if self.depth.get(n)
+            and n not in entry_nodes
+            and not self.nodes[n].get("contract")
+            and 1 <= code_hops(n) <= hops
+        ]
+        # The most used of each hop in turn, so the first hop's many users
+        # do not crowd out the wrappers further up.
+        by_hop = defaultdict(list)
+        for item in sorted(found):
+            by_hop[item[0]].append(item)
+        chosen, rank = [], 0
+        while len(chosen) < limit and any(rank < len(v) for v in by_hop.values()):
+            for h in sorted(by_hop):
+                if rank < len(by_hop[h]) and len(chosen) < limit:
+                    chosen.append(by_hop[h][rank])
+            rank += 1
+        listed = [
+            {"at": name, "hop": h, "entry_points": -count}
+            for h, count, name in sorted(chosen)
+        ]
+        return listed, len(found) - len(listed)
+
     def item(self, kind, label, node, in_file=False):
         """An entry point and its chain. In a group of one file, the line
         says where it is (the chain starts with its name)."""
@@ -628,6 +783,9 @@ class _View:
             item["serves"] = label
         if self.depth[node]:
             item["chain"] = _chain(node, self.nodes, self.parent, self.shown)
+        caught = self.caught_at(node)
+        if caught is not None:
+            item["caught_at"] = _hop_name(self.nodes[caught])
         return item
 
     def groups(self, entries):
@@ -670,6 +828,13 @@ class _View:
                 )
             )
         return ordered
+
+    def group_component(self, group):
+        """The component holding most of a group's entry points."""
+        counts = defaultdict(int)
+        for _, _, node in group["members"]:
+            counts[self.component(node)] += 1
+        return max(sorted(counts), key=lambda c: counts[c])
 
     def by_component(self, entries):
         code = [
@@ -725,6 +890,15 @@ class _View:
             "by_depth": {str(k): by_depth[k] for k in sorted(by_depth)},
             "entry_points": {kind: counts[kind] for kind in KINDS if counts[kind]},
         }
+        # How a failure of the change reaches each entry point, on its
+        # chain: handled on the way (a try/catch or .catch around a call),
+        # or not.
+        caught = sum(1 for _, _, node in entries if self.caught_at(node) is not None)
+        if caught:
+            answer["failure"] = {
+                "caught_on_chain": caught,
+                "propagates": len(entries) - caught,
+            }
         if group is not None:
             return json.loads(
                 json.dumps(
@@ -737,10 +911,23 @@ class _View:
             )
         # The largest group of every role first, so no role is hidden, then
         # the rest in order.
+        # Then one group per component and role before a second of the same
+        # role from one component, so generic groups of one service do not
+        # crowd out the others.
         first = {}
         for g in groups:
             first.setdefault(g["role"], g["id"])
         picked = set(first.values())
+        covered = {
+            (g["role"], self.group_component(g)) for g in groups if g["id"] in picked
+        }
+        for g in groups:
+            if len(picked) >= max_groups:
+                break
+            where = (g["role"], self.group_component(g))
+            if where not in covered:
+                covered.add(where)
+                picked.add(g["id"])
         for g in groups:
             if len(picked) >= max_groups:
                 break
@@ -783,9 +970,15 @@ class _View:
                     sorted(by_role.items(), key=lambda kv: KINDS.index(kv[0]))
                 ),
             }
-        answer["by_component"] = components[:10]
-        if len(components) > 10:
-            answer["more_components"] = len(components) - 10
+        # The wrappers between the change and the entry points: the
+        # functions that callers reach the resource through.
+        via, unlisted = self.via(entries)
+        if via:
+            answer["via"] = via
+            if unlisted:
+                answer["more_via"] = unlisted
+        # Every component, so no service the change reaches goes unseen.
+        answer["by_component"] = components
         answer["completeness"] = completeness
         contracts = sorted(
             {
@@ -852,5 +1045,15 @@ _READING = (
     "managed is an uncalled method of a class with decorators or base types "
     "(header shows them), run by a framework, container or interface caller; "
     "uncalled: nothing in the graph calls it. Pass group=<id> for all of a "
-    "group's entry points."
+    "group's entry points. shared_resources: datastores, message "
+    "destinations and configuration keys the change itself uses; "
+    "getBlastRadius with one's subject reaches every place that uses it, "
+    "across files and services, in one call. "
+    "caught_at: a declaration on the chain calls the "
+    "next one inside a try with a catch (or chains .catch), so a failure of "
+    "the change is handled there and the entry point sees a fallback, not "
+    "the error; failure counts the entry points each way. via: the "
+    "declarations 1 to 3 code hops from the change that are not entry "
+    "points (the wrappers callers reach it through), nearest first, with "
+    "how many entry points reach the change through each."
 )

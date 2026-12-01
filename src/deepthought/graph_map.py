@@ -146,6 +146,38 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "RETURN keys, deployed, read, files",
         **scope,
     )
+    # Shared resources: the subjects one getBlastRadius call walks from to
+    # every place that uses them, across files and services.
+    shared = await _rows(
+        tx,
+        "MATCH (c {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WHERE c:Datastore OR c:MessageDestination OR c:ConfigKey "
+        "WITH c, [l IN labels(c) WHERE l IN ['Datastore','MessageDestination',"
+        "'ConfigKey']][0] AS kind "
+        # A store's users are those of its Datastores at each address.
+        "CALL { WITH c OPTIONAL MATCH (x)-[:INSTANCE_OF]->(c) "
+        "WITH c, [c] + collect(x) AS at UNWIND at AS x "
+        "MATCH (u)-[:USES_DATASTORE|PUBLISHES|CONSUMES|READS_CONFIG]"
+        "->(x) RETURN count(DISTINCT u) AS users } "
+        # A configuration key counts when the deployment sets it and code
+        # reads it; a key only code reads (id, hosturl) is a code name.
+        "WITH kind, c, users WHERE users > 0 "
+        "AND (NOT c:ConfigKey OR EXISTS { ()-[:SETS_CONFIG]->(c) }) "
+        "ORDER BY users DESC, c.name "
+        "RETURN kind, count(c) AS n, collect({name: c.name, users: users})[..3] "
+        "AS top ORDER BY kind",
+        **scope,
+    )
+    services = await _rows(
+        tx,
+        "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[:NAMES_SERVICE]"
+        "->(v:Component) "
+        "RETURN v.qualified_name AS name, count(DISTINCT k) AS keys, "
+        # Infrastructure: a service a datastore client's address names.
+        "EXISTS { (:Datastore)-[:ADDRESSED_BY]->(:GraphNode)-[:NAMES_SERVICE]->(v) } "
+        "AS datastore ORDER BY datastore DESC, keys DESC, name",
+        **scope,
+    )
     unresolved = await _rows(
         tx,
         "MATCH (u:UnresolvedCall {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -177,6 +209,8 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "coverage": [decode_properties(row["c"]) for row in coverage],
         "unresolved_calls": {row["reason"]: row["n"] for row in unresolved},
         "configuration": dict(configuration),
+        "shared": shared,
+        "named_services": services,
         "go_dynamic_calls": metrics.get("go_dynamic_calls"),
         "failed_tools": metrics.get("failed_tools", []),
     }
@@ -481,6 +515,7 @@ def _system_lines(facts):
             + ", ".join(absent)
             + ". Links of those kinds between services are not in the graph."
         )
+    lines.extend(_shared_lines(facts))
     e = facts["entry_points"]
     tests = facts["declarations"].get("Test", 0)
     lines.append(
@@ -490,12 +525,72 @@ def _system_lines(facts):
     return lines
 
 
+# Shared resources in the order the map names them: infrastructure first.
+_SHARED_ORDER = ("Datastore", "MessageDestination", "ConfigKey")
+_SERVICES_SHOWN = 8
+
+
+def _shared_lines(facts):
+    """The shared resources, each a getBlastRadius subject that reaches
+    every place using it in one call."""
+    shared = sorted(
+        facts.get("shared", []),
+        key=lambda row: (
+            _SHARED_ORDER.index(row["kind"])
+            if row["kind"] in _SHARED_ORDER
+            else len(_SHARED_ORDER)
+        ),
+    )
+    parts = []
+    for row in shared:
+        name = row["kind"]
+        if name == "ConfigKey":
+            name = "ConfigKey set by the deployment and read by code"
+        parts.append(
+            f"{name} {_n(row['n'])} ("
+            + ", ".join(f"{t['name']} used by {_n(t['users'])}" for t in row["top"])
+            + ")"
+        )
+    services = facts.get("named_services", [])
+    if services:
+        shown = [s["name"] for s in services[:_SERVICES_SHOWN]]
+        parts.insert(
+            sum(1 for row in shared if row["kind"] != "ConfigKey"),
+            "deployed Service named by a client address ("
+            + _names(shown, len(services))
+            + ")",
+        )
+    if not parts:
+        return []
+    # The example is infrastructure when there is any: a datastore, then a
+    # message destination, then a deployed service, then a key.
+    tops = {row["kind"]: row["top"][0]["name"] for row in shared if row["top"]}
+    example = (
+        tops.get("Datastore")
+        or tops.get("MessageDestination")
+        or (services[0]["name"] if services else None)
+        or tops.get("ConfigKey")
+    )
+    return [
+        "Shared resources (a getBlastRadius subject that reaches every place "
+        "using it, across files and services, in one call, instead of one "
+        "call per file): "
+        + "; ".join(parts)
+        + "."
+        + (f' Example: getBlastRadius(subject="{example}").' if example else "")
+    ]
+
+
 def guidance(*, query_tool=False):
     """Which tool answers which kind of question."""
     text = (
         "For what a change can reach, call getBlastRadius first: it walks "
         "callers transitively, across contracts, to the entry points that run "
-        "the change, with chains and what the walk could not see. getImpact, "
+        "the change, with chains and what the walk could not see. When the "
+        "change is to something many places share (a datastore, a message "
+        "destination, a configuration key, a deployed service), pass that "
+        "as the subject: one call reaches every user; a file subject's answer "
+        "names the shared resources it uses under shared_resources. getImpact, "
         "getContractImpact and getFileImpact list direct dependents and what "
         "each must do. describeSnapshot has the full coverage record."
         "\n\nTo plan a change, open a plan (openPlan) and add one edit at a "

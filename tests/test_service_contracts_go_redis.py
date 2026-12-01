@@ -72,6 +72,16 @@ func Clients(cfg *Config) (*redis.Client, *redis.Client) {
 \tfromEnv := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR")})
 \treturn fromConfig, fromEnv
 }
+
+// One tagged field of a configuration struct.
+type CacheConfig struct {
+\tSingleHostAddress string `json:"singleHostAddr"`
+}
+
+func Cache(cfg *CacheConfig) *redis.Client {
+\topts := &redis.Options{Addr: cfg.SingleHostAddress}
+\treturn redis.NewClient(opts)
+}
 """
 
 FILES = {
@@ -176,6 +186,13 @@ class GoRedisTests(unittest.TestCase):
                 ),
                 (
                     "r::datastore::redis",
+                    ["ConfigKey"],
+                    "r::config-key::singlehostaddr",
+                    29,
+                    "name_matched",
+                ),
+                (
+                    "r::datastore::redis",
                     ["EnvironmentVariable"],
                     "r::environment-variable::REDIS_ADDR",
                     19,
@@ -199,11 +216,17 @@ class GoRedisTests(unittest.TestCase):
             reads,
             [
                 (
+                    "Cache",
+                    "r::config-key::singlehostaddr",
+                    29,
+                    "service-contracts.config-read-go",
+                ),
+                (
                     "Clients",
                     "r::config-key::redis.address",
                     18,
                     "service-contracts.config-read-go",
-                )
+                ),
             ],
         )
 
