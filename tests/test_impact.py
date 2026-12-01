@@ -1427,6 +1427,93 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "EnvironmentVariable WORKSPACE_CLASS", radius["crosses_contracts"]
         )
 
+    async def test_blast_radius_follows_a_changed_value_downstream(self):
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "fleet"\n',
+            "db/schema.sql": "CREATE TABLE instances (id int, status text);\n",
+            "agent/report.py": "import os\n"
+            "import requests\n"
+            "\n"
+            "def publish(status):\n"
+            '    body = {"status": status}\n'
+            '    requests.post("http://api/status", json=body)\n'
+            "\n"
+            "def log_start(name):\n"
+            "    print(name)\n"
+            "\n"
+            "def report():\n"
+            '    phase = os.environ.get("WORKSPACE_PHASE")\n'
+            '    status = "ready" if phase == "running" else "down"\n'
+            '    log_start("agent")\n'
+            "    publish(status)\n"
+            "\n"
+            "def main():\n"
+            "    report()\n",
+            "api/app.py": "import sqlite3\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def save(conn, status):\n"
+            '    conn.execute("UPDATE instances SET status = ?", (status,))\n'
+            "\n"
+            '@app.post("/status")\n'
+            "def store(payload: dict):\n"
+            '    conn = sqlite3.connect("fleet.db")\n'
+            '    save(conn, payload["status"])\n'
+            "\n"
+            "def repair(conn):\n"
+            '    save(conn, "down")\n',
+            "jobs/sweep.py": "import sqlite3\n"
+            "\n"
+            "def sweep(conn):\n"
+            "    return conn.execute(\"SELECT id FROM instances WHERE status = 'down'\")\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "WORKSPACE_PHASE", repo, snapshot_id=snapshot
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # report reads the variable and passes the status it derives to
+        # publish, which sends it to the route; the route's handler stores it
+        # through save, and the sweep job reads what save writes. log_start
+        # gets none of it, and save's other caller does not change.
+        self.assertEqual(
+            chains,
+            [
+                "main > report ...",
+                "save (receives value from) store (receives value from) "
+                "[HttpRoute POST /status] (receives value from) publish "
+                "(receives value from) report > "
+                "[EnvironmentVariable WORKSPACE_PHASE]",
+                "sweep > [DbTable instances] > save (receives value from) store ...",
+            ],
+        )
+        self.assertEqual(radius["entry_points"].get("receives_value"), 1)
+        self.assertFalse(
+            any(w in c for c in chains for w in ("log_start", "repair")), chains
+        )
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

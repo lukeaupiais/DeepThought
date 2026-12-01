@@ -499,6 +499,15 @@ class CallSite:
     # handles: ``"try"`` (inside a try body with a catch or except clause) or
     # ``"catch"`` (a promise ``.catch(...)`` chained on it). None elsewhere.
     caught: str | None = None
+    # Python, JavaScript, TypeScript and Go calls in a declaration: where
+    # each argument's value comes from, from the syntax: ``"i:tokens"`` for
+    # the argument at position ``i`` (``*`` for a keyword or spread
+    # argument), the tokens comma-separated: the lines of the declaration
+    # whose values reach it (its own lines, and the right sides of the
+    # assignments to the names it reads, transitively, in any order) and
+    # ``pN`` when the declaration's own parameter N does (not a Go
+    # ``context.Context``). None when the call has no arguments.
+    value_from: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if self.callee_at is not None and (
@@ -525,6 +534,12 @@ class CallSite:
             raise ValueError(
                 "receiver_binding must be (line, column) or () with a receiver_type"
             )
+        if self.value_from is not None and (
+            type(self.value_from) is not tuple
+            or not self.value_from
+            or not all(isinstance(v, str) and ":" in v for v in self.value_from)
+        ):
+            raise ValueError("value_from must be argument sources or None")
         if self.receiver_call is not None and (
             type(self.receiver_call) is not tuple
             or len(self.receiver_call) != 4
@@ -992,6 +1007,8 @@ class AnalysisResult:
                 del item["runs_in"]
             if item["caught"] is None:
                 del item["caught"]
+            if item["value_from"] is None:
+                del item["value_from"]
             if item["type_qualified"] is None:
                 del item["type_qualified"]
             if item["receiver_inherits"] is None:
@@ -1129,6 +1146,11 @@ class AnalysisResult:
                         **(
                             {"runs_in": tuple(item["runs_in"])}
                             if isinstance(item.get("runs_in"), list)
+                            else {}
+                        ),
+                        **(
+                            {"value_from": tuple(item["value_from"])}
+                            if isinstance(item.get("value_from"), list)
                             else {}
                         ),
                         **(

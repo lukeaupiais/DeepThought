@@ -102,6 +102,76 @@ class FlowTextTests(unittest.TestCase):
         )
 
 
+def value_from(language, suffix, source):
+    content = source.encode()
+    tree = make_parser(language, suffix).parse(content)
+    definitions = extract(tree, content, "r", "x" + suffix)
+    return {
+        (s.line, s.callee): s.value_from
+        for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+    }
+
+
+class ValueFromTests(unittest.TestCase):
+    """Where each argument's value comes from (``CallSite.value_from``)."""
+
+    def test_go(self):
+        found = value_from(
+            "go",
+            ".go",
+            """package p
+func (r *R) Report(ctx context.Context, other int) error {
+	phase := r.cfg.Phase
+	status := compute(phase)
+	req := &Req{}
+	req.Status = status
+	log(other)
+	go func() { send(ctx, req) }()
+	return r.client.Update(ctx, req)
+}
+""",
+        )
+        self.assertEqual(found[(4, "compute")], ("0:3,4",))
+        # The parameter's position; a context.Context is no value.
+        self.assertEqual(found[(7, "log")], ("0:7,p1",))
+        # A value stored into a field of a local reaches it, in closures too.
+        self.assertEqual(found[(8, "send")], ("0:8", "1:3,4,5,6,8"))
+        self.assertEqual(found[(9, "r.client.Update")], ("0:9", "1:3,4,5,6,9"))
+
+    def test_typescript(self):
+        found = value_from(
+            "typescript",
+            ".ts",
+            """function f(a: number) {
+  const s = process.env.X;
+  let y = { v: s };
+  g(y);
+  h(a);
+  k(2);
+}
+""",
+        )
+        self.assertEqual(found[(4, "g")], ("0:2,3,4",))
+        self.assertEqual(found[(5, "h")], ("0:5,p0",))
+        self.assertEqual(found[(6, "k")], ("0:6",))
+
+    def test_python(self):
+        found = value_from(
+            "python",
+            ".py",
+            """def f(self, a, *, b):
+    s = os.environ["X"]
+    t = [s]
+    g(t, key=a)
+    h(b)
+    k()
+""",
+        )
+        self.assertEqual(found[(4, "g")], ("0:2,3,4", "*:4,p0"))
+        self.assertEqual(found[(5, "h")], ("0:5,p1",))
+        self.assertIsNone(found[(6, "k")])
+
+
 if __name__ == "__main__":
     unittest.main()
 

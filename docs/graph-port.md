@@ -795,10 +795,34 @@ the chat model. The port answers from stored edges only:
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
+  A changed value also flows forwards. When the walk reaches a value as
+  changed (the subject is an environment variable, a configuration key, a
+  field, a column or a table, or the change sets or writes one, or it is
+  read from such a value), its readers are not the end. Each Python,
+  JavaScript, TypeScript and Go call records `value_from` on its CALLS (and
+  HAS_UNRESOLVED_CALL) edge: for each argument (`i:` by position, `*:` for
+  a keyword or spread argument), the lines of its declaration whose values
+  reach it (its own lines, and the right sides of the assignments to the
+  names it reads, transitively, in any order) and `pN` when the
+  declaration's own parameter N does (a Go `context.Context` is no value).
+  A call of a reader with an argument from a line where it reads the value
+  passes the value on (PASSES_VALUE): the callee receives it in that
+  argument, and passes it on through the calls whose arguments come from
+  that parameter. A request a declaration sends from such a call (or from
+  the line it reads the value on) carries the value to its contract
+  (SENDS_VALUE), and the contract's handlers receive it (RECEIVES_VALUE).
+  What receives the value changes with it, so the walk goes on from it only
+  by value hops and into what it writes, publishes or sets (whose readers
+  then change); not to its other callers, nor to the contract's other
+  clients. Chains show these hops as `(receives value from)`, and an end of
+  them is the entry role `receives_value`.
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
   - `consumer`: consumes a message destination.
+  - `receives_value`: downstream of a changed value (the forward value flow
+    above); for a handler, the contract it receives the value through.
   - `run`: a job or callback that runs inside the change (the forward hop
     above), listed whoever else calls it.
   - `interface`: an interface method nothing calls; its implementations run
@@ -814,7 +838,7 @@ the chat model. The port answers from stored edges only:
   - `test`.
 
   `groups` gathers the entry points by role and by where they are: the class,
-  or the file of a function, for api, consumer, run, interface and managed; the
+  or the file of a function, for api, consumer, receives_value, run, interface and managed; the
   component for the rest. A component is the innermost one a manifest
   declares, else the directory two levels down. Each group has an id, its
   count, the class header (cut to 100 characters) and examples with their

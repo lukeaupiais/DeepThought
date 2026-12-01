@@ -2783,52 +2783,87 @@ def _result_use(node):
     return "used"
 
 
-def _parameter_names(function, content):
-    """The names a function's own parameter list declares (not a Go
-    receiver, not Python's ``self`` or ``cls``)."""
+def _parameter_list(function, content):
+    """The names a function's own parameter list declares, in order (not a
+    Go receiver, not Python's ``self`` or ``cls``): None for a parameter
+    without a plain name (a pattern, an unnamed Go parameter) and for a Go
+    ``context.Context``."""
     parameters = function.child_by_field_name("parameters")
     if parameters is None and function.type == "arrow_function":
         single = function.child_by_field_name("parameter")
-        return {_text(single, content)} if single is not None else set()
+        return [_text(single, content)] if single is not None else []
     if parameters is None:
-        return set()
+        return []
     names = []
     for item in parameters.named_children:
+        if item.type in {"comment", "keyword_separator", "positional_separator"}:
+            continue
         if item.type in {"parameter_declaration", "variadic_parameter_declaration"}:
-            names.extend(_text(n, content) for n in item.children_by_field_name("name"))
-        elif item.type == "identifier":
-            names.append(_text(item, content))
+            declared = item.children_by_field_name("name")
+            kind = item.child_by_field_name("type")
+            context = kind is not None and _text(kind, content) == "context.Context"
+            names.extend(
+                None if context else _text(n, content) for n in declared or [None]
+            )
+            continue
+        name = None
+        if item.type == "identifier":
+            name = item
         elif item.type in {"required_parameter", "optional_parameter"}:
             pattern = item.child_by_field_name("pattern")
             if pattern is not None and pattern.type == "rest_pattern":
                 pattern = next(iter(pattern.named_children), None)
             if pattern is not None and pattern.type == "identifier":
-                names.append(_text(pattern, content))
+                name = pattern
         elif item.type == "assignment_pattern":
             left = item.child_by_field_name("left")
             if left is not None and left.type == "identifier":
-                names.append(_text(left, content))
+                name = left
         elif item.type == "rest_pattern":
             inner = next(iter(item.named_children), None)
             if inner is not None and inner.type == "identifier":
-                names.append(_text(inner, content))
+                name = inner
         elif item.type in {"default_parameter", "typed_default_parameter"}:
             name = item.child_by_field_name("name")
-            if name is not None:
-                names.append(_text(name, content))
         elif item.type in {
             "typed_parameter",
             "list_splat_pattern",
             "dictionary_splat_pattern",
         }:
-            inner = next(
+            name = next(
                 (c for c in item.named_children if c.type == "identifier"), None
             )
-            if inner is not None:
-                names.append(_text(inner, content))
+        names.append(None if name is None else _text(name, content))
     if function.type == "function_definition" and names[:1] in (["self"], ["cls"]):
         names = names[1:]
-    return set(names)
+    return names
+
+
+def _parameter_names(function, content):
+    """The names a function's own parameter list declares (not a Go
+    receiver, not Python's ``self`` or ``cls``)."""
+    return {
+        name for name in _parameter_list(function, content) if name is not None
+    } | _context_parameters(function, content)
+
+
+def _context_parameters(function, content):
+    """A Go function's ``context.Context`` parameters, by name."""
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None or function.type not in {
+        "function_declaration",
+        "method_declaration",
+        "func_literal",
+    }:
+        return set()
+    return {
+        _text(n, content)
+        for item in parameters.named_children
+        if item.type == "parameter_declaration"
+        and item.child_by_field_name("type") is not None
+        and _text(item.child_by_field_name("type"), content) == "context.Context"
+        for n in item.children_by_field_name("name")
+    }
 
 
 def _redeclared(function, content, names):
@@ -2899,6 +2934,184 @@ def _runs_in(node, caller_line):
                 break  # a literal stored or returned: not run by a call here
         outer = outer.parent
     return tuple(found) or None
+
+
+# Assignments whose right side's value reaches the names on their left:
+# (node type, left field, right field).
+_VALUE_ASSIGNMENTS = {
+    "short_var_declaration": ("left", "right"),
+    "assignment_statement": ("left", "right"),
+    "var_spec": ("name", "value"),
+    "range_clause": ("left", "right"),
+    "variable_declarator": ("name", "value"),
+    "assignment_expression": ("left", "right"),
+    "augmented_assignment_expression": ("left", "right"),
+    "for_in_statement": ("left", "right"),
+    "assignment": ("left", "right"),
+    "augmented_assignment": ("left", "right"),
+    "for_statement": ("left", "right"),
+    "named_expression": ("name", "value"),
+}
+# Targets that store into a value (a field, an element, a pointee): the
+# value they are part of takes it. The field holding that value.
+_VALUE_PARTS = {
+    "selector_expression": "operand",
+    "member_expression": "object",
+    "attribute": "object",
+    "subscript": "value",
+    "subscript_expression": "object",
+    "index_expression": "operand",
+}
+_VALUE_NAMES = {"identifier", "shorthand_property_identifier_pattern"}
+# At most this many lines a call's arguments take their value from.
+_VALUE_LINES = 200
+
+
+def _value_targets(node, content):
+    """The local names an assignment's left side ``node`` gives a value."""
+    found, stack = [], [node]
+    while stack:
+        current = stack.pop()
+        if current.type in _VALUE_NAMES:
+            found.append(_text(current, content))
+        elif current.type in _VALUE_PARTS:
+            part = current.child_by_field_name(_VALUE_PARTS[current.type])
+            if part is not None:
+                stack.append(part)
+        elif current.type in {"unary_expression", "pointer_expression"}:
+            stack.extend(current.named_children[-1:])
+        elif current.type not in {"type_annotation", "field_identifier"}:
+            stack.extend(current.named_children)
+    return found
+
+
+def _value_names(node, content):
+    """The names an expression ``node`` reads (not a field's or a keyword
+    argument's own name)."""
+    found, stack = set(), [node]
+    while stack:
+        current = stack.pop()
+        if current.type == "identifier":
+            found.add(_text(current, content))
+        elif current.type == "attribute":
+            stack.extend(
+                c for c in (current.child_by_field_name("object"),) if c is not None
+            )
+        elif current.type == "keyword_argument":
+            stack.extend(
+                c for c in (current.child_by_field_name("value"),) if c is not None
+            )
+        else:
+            stack.extend(current.named_children)
+    return found
+
+
+def _value_lines(node):
+    return set(range(node.start_point.row + 1, node.end_point.row + 2))
+
+
+def _declaration_around(node, caller_line):
+    """The function around ``node`` that is the caller's declaration
+    (starting on ``caller_line``, or whose declaration around it does)."""
+    function = node.parent
+    while function is not None:
+        if function.type in _FUNCTION_NODES:
+            starts = {function.start_point.row + 1}
+            outer = function.parent
+            for _ in range(2):
+                if outer is None:
+                    break
+                starts.add(outer.start_point.row + 1)
+                outer = outer.parent
+            if caller_line in starts:
+                return function
+        function = function.parent
+    return None
+
+
+def _value_sources(function, content):
+    """{local name: where its value comes from}: the lines whose values
+    reach it, and ``pN`` when the function's own parameter N does, from its
+    assignments (in closures in it too), regardless of order."""
+    sources = {
+        name: {f"p{index}"}
+        for index, name in enumerate(_parameter_list(function, content))
+        if name is not None
+    }
+    assignments = []
+    body = function.child_by_field_name("body")
+    stack = [] if body is None else [body]
+    while stack:
+        current = stack.pop()
+        fields = _VALUE_ASSIGNMENTS.get(current.type)
+        if fields is not None:
+            left = current.children_by_field_name(fields[0])
+            right = current.child_by_field_name(fields[1])
+            if left and right is not None:
+                targets = [n for item in left for n in _value_targets(item, content)]
+                if targets:
+                    assignments.append(
+                        (targets, _value_lines(right), _value_names(right, content))
+                    )
+        stack.extend(current.named_children)
+    for _ in range(20):
+        changed = False
+        for targets, lines, names in assignments:
+            value = set(lines)
+            for name in names:
+                value |= sources.get(name, set())
+            for target in targets:
+                held = sources.setdefault(target, set())
+                if not value <= held:
+                    held |= value
+                    changed = True
+        if not changed:
+            break
+    return sources
+
+
+def _value_token_order(token):
+    return (0, token, "") if type(token) is int else (1, 0, token)
+
+
+def _value_from(node, content, caller_line, cache):
+    """``CallSite.value_from`` of the call ``node``."""
+    if caller_line is None:
+        return None
+    arguments = node.child_by_field_name("arguments")
+    if arguments is None:
+        return None
+    items = [
+        a
+        for a in arguments.named_children
+        if a.type not in {"comment", "type_arguments"}
+    ]
+    if not items:
+        return None
+    function = _declaration_around(node, caller_line)
+    if function is None:
+        return None
+    if function.id not in cache:
+        cache[function.id] = _value_sources(function, content)
+    sources = cache[function.id]
+    found, position = [], 0
+    for item in items:
+        keyword = item.type in {
+            "keyword_argument",
+            "spread_element",
+            "list_splat",
+            "dictionary_splat",
+        } or (item.type == "variadic_argument")
+        tokens = _value_lines(item)
+        for name in _value_names(item, content):
+            tokens |= sources.get(name, set())
+        listed = sorted(tokens, key=_value_token_order)[:_VALUE_LINES]
+        found.append(
+            ("*" if keyword else str(position)) + ":" + ",".join(str(t) for t in listed)
+        )
+        if not keyword:
+            position += 1
+    return tuple(found)
 
 
 def _caught(node):
@@ -5871,6 +6084,7 @@ def extract_call_sites(
     )
     script = file.endswith((*LANGUAGES["javascript"][0], *LANGUAGES["typescript"][0]))
     sites, ordinals, bindings, receivers, scopes = [], {}, {}, {}, {}
+    value_sources = {}
     stack = [tree.root_node]
     while stack:
         node = stack.pop()
@@ -5986,6 +6200,11 @@ def extract_call_sites(
                         if (script or python or go) and caller is not None
                         else None,
                         caught=_caught(node) if script or python else None,
+                        value_from=_value_from(
+                            node, content, lines.get(caller), value_sources
+                        )
+                        if script or python or go
+                        else None,
                         **(
                             _js_receiver(node, content, callee, scopes, tree.root_node)
                             if script

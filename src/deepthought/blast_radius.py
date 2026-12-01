@@ -100,6 +100,7 @@ _PLACE = re.compile(r"(?P<file>[^:]+):(?P<line>[1-9][0-9]*)")
 KINDS = (
     "api",
     "consumer",
+    "receives_value",
     "run",
     "interface",
     "managed",
@@ -111,7 +112,7 @@ KINDS = (
 )
 # Roles grouped by the class (or file) holding the entry point; the others
 # by component.
-_BY_OWNER = ("api", "consumer", "run", "interface", "managed")
+_BY_OWNER = ("api", "consumer", "receives_value", "run", "interface", "managed")
 # A declaration header's decorators or annotations (``@injectable()``), and
 # its named base types: the text the parser stored for the declaration.
 _DECORATOR = re.compile(r"^\s*@([A-Za-z_][\w.]*)", re.MULTILINE)
@@ -128,6 +129,51 @@ PUBLISHES_ON = "PUBLISHES_ON"
 # receives reaches their callers through them (a listener registry's
 # listen and on-message methods), so they depend on the subscription.
 DELIVERS = "DELIVERS"
+# Forward value flow. When a value changes (the subject is a variable, a
+# configuration key, a field, a column or a table, or the change writes or
+# sets one), its readers are not the end: a reader passes what it derives
+# from the value on, as arguments of its calls (``value_from`` on CALLS:
+# where each argument's value comes from) and in the requests it sends. The
+# callee receives the value (PASSES_VALUE), a request carrying it reaches
+# its contract (SENDS_VALUE) and the contract's handlers receive it
+# (RECEIVES_VALUE); from there it goes on the same way, and into what they
+# write. A declaration that receives the value changes with it, not its
+# other callers.
+VALUE_READS = ("READS_ENV", "READS_CONFIG", "READS_COLUMN", "READS_FIELD", "READS")
+VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG")
+PASSES_VALUE = "PASSES_VALUE"
+SENDS_VALUE = "SENDS_VALUE"
+RECEIVES_VALUE = "RECEIVES_VALUE"
+VALUE_HOPS = (PASSES_VALUE, SENDS_VALUE, RECEIVES_VALUE)
+# What a declaration that receives the value still leads to: what it writes,
+# publishes or sets.
+_VALUE_ONWARD = ("WRITES", "WRITES_COLUMN", "PUBLISHES", "SETS_ENV")
+_VALUE_READ_LINES = (
+    "UNWIND $pairs AS x "
+    "MATCH (t) WHERE elementId(t) = x.id "
+    "MATCH (v) WHERE elementId(v) = x.value "
+    "MATCH (t)-[r]->(v) WHERE type(r) IN $reads AND r.line IS NOT NULL "
+    "RETURN x.id AS id, collect(DISTINCT r.line) AS lines"
+)
+_VALUE_OUT = (
+    "UNWIND $ids AS id "
+    "MATCH (t) WHERE elementId(t) = id "
+    "CALL { WITH t "
+    "MATCH (t)-[r:CALLS|HAS_UNRESOLVED_CALL]->(d) WHERE r.value_from IS NOT NULL "
+    "RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[r:REQUESTS]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind } "
+    "WITH t, d, r, kind "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
+    "r.line AS line, r.value_from AS value_from, r.evidence_type AS evidence, "
+    "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
+    ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
+    "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
+    "ORDER BY target, node.qualified_name, kind, line"
+)
 _STEP = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
@@ -334,6 +380,112 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     return found[0]["node"], seeds
 
 
+def _carries(entry, lines, received):
+    """Whether a call argument's sources (``"i:tokens"``) carry the value:
+    one of the value's read ``lines``, or a parameter in ``received``
+    (positions, ``"*"`` for any)."""
+    for token in entry.split(":", 1)[1].split(","):
+        if token.startswith("p"):
+            if "*" in received or token[1:] in received:
+                return True
+        elif token and int(token) in lines:
+            return True
+    return False
+
+
+def _value_changes(value, parent, depth):
+    """Whether the walk reached the data node ``value`` as changed: the
+    change is it, writes or sets it, or it is read from such a node (a
+    field a decoder fills from a variable the change sets)."""
+    seen = set()
+    while value not in seen:
+        seen.add(value)
+        if depth.get(value) == 0:
+            return True
+        hop = parent.get(value)
+        if hop is None:
+            return False
+        if hop[1] in VALUE_CHANGES:
+            return True
+        if hop[1] not in VALUE_READS:
+            return False
+        value = hop[0]
+    return False
+
+
+async def _value_rows(tx, frontier, parent, depth, received, scope):
+    """The value hops from ``frontier``: rows as the walk step gives them,
+    with ``received``, the parameter positions each callee gets the value
+    in."""
+    reads, receivers, contracts = [], set(), set()
+    for node in frontier:
+        hop = parent.get(node)
+        if hop is None:
+            continue
+        if hop[1] in VALUE_READS:
+            value = hop[0]
+            if _value_changes(value, parent, depth):
+                reads.append({"id": node, "value": value})
+        elif hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
+            receivers.add(node)
+        elif hop[1] == SENDS_VALUE:
+            contracts.add(node)
+    if not (reads or receivers or contracts):
+        return []
+    lines = defaultdict(set)
+    if reads:
+        for row in await _rows(
+            tx, _VALUE_READ_LINES, pairs=reads, reads=list(VALUE_READS)
+        ):
+            lines[row["id"]].update(row["lines"])
+    ids = sorted({x["id"] for x in reads} | receivers | contracts)
+    found = []
+    out = defaultdict(list)
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(tx, _VALUE_OUT, ids=ids[start : start + 2000], **scope):
+            out[row["target"]].append(row)
+    for target in ids:
+        rows = out.get(target, [])
+        if target in contracts:
+            for row in rows:
+                if row["kind"] == "HANDLES" and not row["node"].get("contract"):
+                    found.append((row, RECEIVES_VALUE, ("*",)))
+            continue
+        read, got = lines.get(target, set()), received.get(target, set())
+        carrying = set(read)
+        for row in rows:
+            if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
+                continue
+            positions = sorted(
+                {
+                    entry.split(":", 1)[0]
+                    for entry in row["value_from"] or ()
+                    if _carries(entry, read, got)
+                }
+            )
+            if not positions:
+                continue
+            carrying.add(row["line"])
+            if row["kind"] == "CALLS" and not row["node"].get("contract"):
+                found.append((row, PASSES_VALUE, tuple(positions)))
+        for row in rows:
+            if row["kind"] == "REQUESTS" and row["line"] in carrying:
+                found.append((row, SENDS_VALUE, ()))
+    return [
+        {
+            "target": row["target"],
+            "dependent": row["dependent"],
+            "type": kind,
+            "line": row["line"],
+            "evidence": row["evidence"],
+            "caught": None,
+            "node": row["node"],
+            "received": positions,
+        }
+        for row, kind, positions in found
+    ]
+
+
 async def _walk(
     tx,
     subject,
@@ -354,6 +506,9 @@ async def _walk(
     parent = {}
     depth = {node: 0 for node in seeds}
     called = set()
+    # Declarations a value hop leaves: they pass the value on.
+    passed_on = set()
+    received = {}
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
@@ -371,9 +526,28 @@ async def _walk(
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
             )
+        rows += await _value_rows(
+            tx,
+            frontier,
+            parent,
+            depth,
+            received,
+            dict(
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+                contract_kinds=_CONTRACT_KINDS,
+            ),
+        )
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
+            if (
+                parent.get(target, (None, None))[1] in VALUE_HOPS
+                and row["type"] not in VALUE_HOPS + _VALUE_ONWARD
+            ):
+                # What receives the value changes with it; its callers, a
+                # contract's other clients, do not.
+                continue
             if row["type"] == "RAISES" and depth.get(target) != 0:
                 # Only the changed code's own raises: a caller's other error
                 # codes do not change with it.
@@ -385,7 +559,9 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in FORWARD or row["type"] in (RUNS, "SETS_ENV"):
+            if row["type"] in VALUE_HOPS:
+                passed_on.add(target)
+            elif row["type"] in FORWARD or row["type"] in (RUNS, "SETS_ENV"):
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])
             else:
@@ -399,6 +575,8 @@ async def _walk(
                 break
             depth[dependent] = level
             nodes[dependent] = row["node"]
+            if row.get("received"):
+                received[dependent] = set(row["received"])
             parent[dependent] = (
                 target,
                 row["type"],
@@ -437,7 +615,14 @@ async def _walk(
     for node, info in nodes.items():
         if info.get("contract"):
             continue
-        kind, label = _entry(node, info, handles, consumers, called, parent.get(node))
+        hop = parent.get(node)
+        if hop is not None and hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
+            # Downstream of the change: it receives the value.
+            if node not in passed_on:
+                label = nodes[hop[0]].get("name") if hop[1] == RECEIVES_VALUE else None
+                entries.append(("receives_value", label, node))
+            continue
+        kind, label = _entry(node, info, handles, consumers, called, hop)
         if kind is None:
             continue
         entries.append((kind, label, node))
@@ -446,7 +631,7 @@ async def _walk(
         [
             node
             for kind, _, node in entries
-            if kind in ("api", "consumer", "run", "uncalled")
+            if kind in ("api", "consumer", "receives_value", "run", "uncalled")
         ],
         repo_url,
         snapshot_id,
@@ -682,15 +867,17 @@ def _chain(node, nodes, parent, shown):
     """``entry > ... > changed``, by name, crossing contracts in brackets.
     A chain that joins one listed before stops there, at ``name ...``: the
     rest is as that chain has it."""
-    hops = [_hop_name(nodes[node])]
+    text = _hop_name(nodes[node])
     while node in parent:
-        node = parent[node][0]
+        hop = parent[node]
+        text += " (receives value from) " if hop[1] in VALUE_HOPS else " > "
+        node = hop[0]
         if node in shown and node in parent:
-            hops.append(_hop_name(nodes[node]) + " ...")
+            text += _hop_name(nodes[node]) + " ..."
             break
         shown.add(node)
-        hops.append(_hop_name(nodes[node]))
-    return " > ".join(hops)
+        text += _hop_name(nodes[node])
+    return text
 
 
 def _header(owner):
@@ -1065,7 +1252,11 @@ _READING = (
     "chain: entry > ... > change, shortest; 'X ...' continues as an earlier "
     "chain; [brackets] are routes, messages or tables between services. "
     "Roles: api handles a route, RPC or GraphQL field; consumer reads a "
-    "queue; run is a job or callback that runs inside the change (an "
+    "queue; receives_value is downstream of a changed value (a variable, "
+    "configuration key, field or column the change sets, writes or is): a "
+    "declaration its readers pass what they derive from it to, or the "
+    "handler of a request carrying it, '(receives value from)' on the chain; "
+    "run is a job or callback that runs inside the change (an "
     "implementation of an interface method a caller calls in a function it "
     "passes to the change, such as a job inside a lock); interface is an interface method nothing calls, run through it; "
     "managed is an uncalled method of a class with decorators or base types "
