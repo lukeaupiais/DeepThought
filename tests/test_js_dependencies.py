@@ -311,6 +311,21 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertIn('"sdk"', (self.root / "package.json").read_text())
 
+    def test_a_link_dependency_installs_with_npm(self):
+        # Hatchet's cloudflare-workers example has no lockfile and depends
+        # on "link:../sdk": npm, the manager without a lockfile, stops on
+        # link: with EUNSUPPORTEDPROTOCOL and nothing installs.
+        _, run, symbols = self.index({"tinylib": "link:./vendor/tinylib"})
+        self.assertEqual(
+            run["dependencies"]["status"], "installed", run["dependencies"]
+        )
+        self.assertEqual(
+            run["dependencies"]["rewritten_links"],
+            [{"package": ".", "name": "tinylib", "spec": "link:./vendor/tinylib"}],
+        )
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+        self.assertIn("link:", (self.root / "package.json").read_text())
+
     def test_a_file_dependency_on_a_siblings_unbuilt_output_installs(self):
         # Hatchet's sdks depend on "file:../typescript/dist", which the
         # SDK's build writes (package.json included): unbuilt, npm stops
