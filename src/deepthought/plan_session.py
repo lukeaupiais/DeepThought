@@ -35,6 +35,7 @@ from .plan_check import (
     _order,
     _short,
     _sites,
+    check_plan,
     parse_plan,
 )
 
@@ -759,6 +760,137 @@ def _status(service, session_id):
                     "edits": [s["edit"] for s in session["edits"].values()],
                 },
                 "next": _next(gap, [], _merged(session), key=_gap_key(session)),
+                # The open places as an agent reads them, in gap order.
+                "open": [p.line_text() for p in (_place(s) for s in gap)],
+                "complete": _complete(session),
             }
         )
     )
+
+
+_VERDICT_WORDS = {
+    "gaps": "The plan misses places that must change.",
+    "not_fully_checked": "No missed place was found, but some calls could not be linked.",
+    "no_known_gaps": "The plan covers every place that must change.",
+    "invalid_plan": "Some edits name nothing in this snapshot.",
+}
+
+
+def _retest_words(retest):
+    """``re-test 412 places in 61 files; reaches 3 HTTP routes, 1 job``."""
+    if not retest or not retest.get("dependents"):
+        return None
+    text = (
+        f"re-test {fmt._plural(retest['dependents'], 'place')} in "
+        f"{fmt._plural(retest.get('files', 0), 'file')}"
+    )
+    entry = retest.get("entry_points") or {}
+    if entry:
+        text += "; reaches " + ", ".join(
+            fmt._plural(n, kind.replace("_", " ")) for kind, n in entry.items()
+        )
+    return text
+
+
+async def check(
+    service, plan, repo_url, *, snapshot_id, group=None, max_items=50, timeout=30
+):
+    """checkPlan as an agent reads it: whether the plan misses anything, each
+    edit in one line with its re-test scope, the missed places by component,
+    whether that is complete, the next edit to add and the places to copy.
+
+    The plan is read in a throwaway session and never stored."""
+    title, edits = parse_plan(plan)
+    opened = await open_plan(
+        service,
+        repo_url,
+        snapshot_id=snapshot_id,
+        title=title,
+        edits=edits,
+        timeout=timeout,
+    )
+    ident = opened["session_id"]
+    try:
+        session = _session(service, ident)
+        places = _state(session)
+        key = _gap_key(session)
+        gap = sorted((s for s in places.values() if not s["covered_by"]), key=key)
+        lines = {i: _edit_line(i, state) for i, state in session["edits"].items()}
+        merged = _merged(session)
+        complete = _complete(session)
+        step = _step(session, places) if gap else None
+        nxt = _next(gap, [], merged, key=key)
+        kept = [state["edit"] for state in session["edits"].values()]
+    finally:
+        _sessions(service).pop(ident, None)
+
+    def ask(name):
+        return f'checkPlan(the same edits, group="{name}")'
+
+    report = None
+    if kept:
+        report = await check_plan(
+            service,
+            {"title": title, "edits": kept},
+            repo_url,
+            snapshot_id=snapshot_id,
+            max_sites=1,
+            timeout=timeout,
+        )
+    retest = {e["id"]: e.get("retest") for e in (report or {}).get("edits", ())}
+    edit_lines = []
+    for edit in edits:
+        if edit["id"] in lines:
+            text = lines[edit["id"]]
+            words = (
+                _retest_words(retest.get(edit["id"]))
+                if edit["op"] not in BREAKING
+                else None
+            )
+            if words:
+                # The walk's scope replaces the one-hop count.
+                text = re.sub(r": [^:]* to re-test$", "", text) + f": {words}"
+            edit_lines.append(text)
+        elif edit["op"] == "add":
+            edit_lines.append(f"{edit['id']}: add {edit['target']} (new, not checked)")
+    not_added = opened.get("not_added", [])
+    if not_added:
+        verdict = "invalid_plan"
+    elif gap:
+        verdict = "gaps"
+    elif _unseen(merged):
+        verdict = "not_fully_checked"
+    else:
+        verdict = "no_known_gaps"
+    must = len(places)
+    if verdict == "gaps":
+        says = (
+            f"{fmt.counted(_places(gap))} must change and no edit covers them; "
+            f"the plan's edits cover {must - len(gap)} of {must}."
+        )
+        says = says[0].upper() + says[1:]
+    elif must:
+        says = f"{_VERDICT_WORDS[verdict]} Its edits cover all {must}."
+    else:
+        says = _VERDICT_WORDS[verdict]
+    out = {"verdict": verdict, "says": says}
+    if title:
+        out["title"] = title
+    out["edits"] = edit_lines
+    if not_added:
+        out["not_added"] = not_added
+    if gap:
+        out["missed"] = fmt.grouped(
+            _places(gap), ask=ask, per_group=max_items, group=group
+        )
+        out["step"] = step
+    out["complete"] = complete
+    # Without a session the next edit goes into the plan's own list.
+    out["next"] = re.sub(
+        r'addPlanEdit\(op="(\w+)", target="([^"]*)"\)',
+        r'Add {"op": "\1", "target": "\2"} to the edits and check again',
+        nxt,
+    ).replace("run checkPlan for", "read the re-test scope above for")
+    if gap:
+        out["copy"] = fmt.copy_list(_places(gap))
+    return json.loads(json.dumps(out))

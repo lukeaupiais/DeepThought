@@ -88,6 +88,31 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["scope_gap"]["places"], 1)
         self.assertEqual(report["first_unplanned_break"]["name"], "Base.run")
 
+    async def test_check_plan_reads_like_the_session(self):
+        repo, snapshot, names, _ = await self.open()
+        sessions = len(self.service._plan_sessions)
+        answer = await self.service.check_plan_answer(
+            [
+                {"id": "sig", "op": "change_signature", "target": names["helper"]},
+                {"op": "change_behaviour", "target": "app.py:4"},
+            ],
+            repo,
+            snapshot_id=snapshot,
+        )
+        self.assertEqual(answer["verdict"], "gaps")
+        self.assertTrue(answer["says"].startswith("2 places in 2 files"))
+        self.assertIn("no edit covers them", answer["says"])
+        self.assertIn("cover 1 of 3", answer["says"])
+        self.assertTrue(answer["edits"][0].startswith("sig: change the signature"))
+        self.assertIn("re-test 2 places", answer["edits"][1])
+        self.assertEqual(answer["edits"][1].count("re-test"), 1)
+        self.assertEqual(names_in(answer["missed"]), ["Base.run", "test_helper"])
+        self.assertTrue(answer["next"].startswith('Add {"op": "change_'))
+        self.assertNotIn("addPlanEdit", answer["next"])
+        self.assertNotIn("qualified_name", str(answer))
+        # The check leaves no session behind.
+        self.assertEqual(len(self.service._plan_sessions), sessions)
+
     async def test_unlinked_calls_keep_coverage_from_reading_complete(self):
         _, _, names, plan = await self.open(
             {**SOURCES, "dyn.py": "def dyn(obj):\n    return obj.helper()\n"}
