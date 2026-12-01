@@ -385,6 +385,98 @@ def create_server(instructions=None):
         )
 
     @server.tool()
+    async def openPlan(
+        repository_id: str,
+        snapshot_id: str,
+        ctx: Context,
+        title: str | None = None,
+        edits: list[dict] | None = None,
+    ) -> dict:
+        """Start a plan you build one edit at a time, with an answer to each.
+
+        Returns a ``session_id``. Add edits with addPlanEdit: each answer
+        says at once what that edit forces, what it covers and what to do
+        next, so plan step by step instead of checking a finished plan.
+        Work top down when you can: first the contracts and services that
+        change (a route, RPC, topic or table as target), then the files or
+        components, then the declarations, closing each layer's gaps before
+        the next. ``edits`` optionally starts the plan with edits (as for
+        checkPlan).
+        """
+        try:
+            return await ctx.request_context.lifespan_context.open_plan(
+                repository_id, snapshot_id=snapshot_id, title=title, edits=edits
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
+    async def addPlanEdit(
+        session_id: str,
+        op: Literal[
+            "change_signature",
+            "remove",
+            "rename",
+            "move",
+            "change_behaviour",
+            "add",
+        ],
+        target: str,
+        ctx: Context,
+        id: str | None = None,
+        note: str | None = None,
+    ) -> dict:
+        """Add one typed edit to an open plan and get its effect at once.
+
+        ``op`` and ``target`` are as for checkPlan. The answer, in order:
+        ``added`` (what the target resolved to, its layer, how many places
+        it forces), ``coverage`` (forced places covered so far, and whether
+        the graph saw every call naming the changed code), ``new_gaps``
+        (places this edit forces that no edit covers, strongest evidence
+        first) and ``first_unplanned_break``, ``now_covered`` (earlier
+        gaps this edit closes), ``retest`` (direct users of a behaviour
+        change), ``unknowns`` (calls naming it that no rule linked) and
+        ``next``, the one step to take now.
+        """
+        edit = {"op": op, "target": target}
+        if id:
+            edit["id"] = id
+        if note:
+            edit["note"] = note
+        try:
+            return await ctx.request_context.lifespan_context.add_plan_edit(
+                session_id, edit
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
+    async def dropPlanEdit(session_id: str, edit_id: str, ctx: Context) -> dict:
+        """Drop one edit from an open plan; the answer lists what reopens."""
+        try:
+            return await ctx.request_context.lifespan_context.drop_plan_edit(
+                session_id, edit_id
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
+    async def getPlan(
+        session_id: str,
+        ctx: Context,
+        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
+    ) -> dict:
+        """The whole plan an open session holds: its edits, coverage, gap
+        and next step, and ``plan`` (the edits as checkPlan and
+        checkPlanImplementation take them)."""
+        try:
+            return ctx.request_context.lifespan_context.plan_status(
+                session_id, max_items=max_elements
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
     async def checkPlanImplementation(
         edits: list[dict],
         repository_id: str,
