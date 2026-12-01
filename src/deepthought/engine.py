@@ -296,10 +296,13 @@ def analyze_repository(
     supertypes = []
     packages = []
     impls = []
-    parsers, versions = {}, {
-        "deepthought-analysis-engine": __version__,
-        "deepthought-facts": FACTS_REVISION,
-    }
+    parsers, versions = (
+        {},
+        {
+            "deepthought-analysis-engine": __version__,
+            "deepthought-facts": FACTS_REVISION,
+        },
+    )
     vue_read = False
     if "rust" in languages:
         try:
