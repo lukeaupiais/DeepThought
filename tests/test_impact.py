@@ -2245,6 +2245,75 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             any(c.startswith("show (receives value from) tick") for c in chains), chains
         )
 
+    async def test_a_parameter_stored_in_a_field_carries_the_value(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "agent"\n',
+            "agent/holder.py": "import os\n"
+            "\n"
+            "class Holder:\n"
+            "    def __init__(self):\n"
+            '        self.root = ""\n'
+            '        self.name = ""\n'
+            "\n"
+            "    def describe(self):\n"
+            "        return self.root\n"
+            "\n"
+            "    def label(self):\n"
+            "        return self.name\n"
+            "\n"
+            "def fill(holder: Holder, root, name):\n"
+            "    kept = root\n"
+            "    holder.root = kept\n"
+            "    holder.name = name\n"
+            "\n"
+            "def start():\n"
+            "    fill(\n"
+            "        Holder(),\n"
+            '        os.environ.get("REPO_ROOT"),\n'
+            '        "agent",\n'
+            "    )\n"
+            "\n"
+            "def show(text):\n"
+            "    print(text)\n"
+            "\n"
+            "def tick(holder: Holder):\n"
+            "    show(holder.describe())\n"
+            "\n"
+            "def tag(holder: Holder):\n"
+            "    show(holder.label())\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "REPO_ROOT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # fill receives the value in root and stores it (through kept) in
+        # Holder.root, which describe reads; Holder.name holds the other
+        # argument, so label and tag are not reached.
+        self.assertTrue(
+            any(c.startswith("show (receives value from) tick") for c in chains),
+            chains,
+        )
+        self.assertFalse(any("tag" in c or "label" in c for c in chains), chains)
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

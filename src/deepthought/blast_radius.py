@@ -183,7 +183,7 @@ VALUE_HOPS = (
 # receives_value when it passes nothing on).
 _RECEIVED = (PASSES_VALUE, RECEIVES_VALUE, RECEIVES_RESPONSE)
 # What a declaration that receives the value still leads to: what it writes,
-# publishes or sets.
+# publishes or sets (and the fields it stores the value in).
 _VALUE_ONWARD = ("WRITES", "WRITES_COLUMN", "PUBLISHES", "SETS_ENV")
 _VALUE_READ_LINES = (
     "UNWIND $pairs AS x "
@@ -192,6 +192,11 @@ _VALUE_READ_LINES = (
     "MATCH (t)-[r]->(v) WHERE type(r) IN $reads AND r.line IS NOT NULL "
     "UNWIND coalesce(r.lines, [r.line]) AS line "
     "RETURN x.id AS id, collect(DISTINCT line) AS lines"
+)
+_PARAMETER_LINES = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "AND n.parameter_lines IS NOT NULL "
+    "RETURN id, n.parameter_lines AS used"
 )
 _VALUE_OUT = (
     "UNWIND $ids AS id "
@@ -574,7 +579,7 @@ def _value_changes(value, parent, depth):
 
 
 async def _value_rows(
-    tx, frontier, parent, depth, received, carriers, sinks, responding, scope
+    tx, frontier, parent, depth, received, carriers, sinks, responding, fielded, scope
 ):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
@@ -583,7 +588,8 @@ async def _value_rows(
     the frontier's are added. ``sinks``: {node: the lines it passes the
     value to code outside the repository on}; the frontier's are added.
     ``responding``: the contracts whose handlers answer with the value; the
-    frontier's are added."""
+    frontier's are added. ``fielded``: the declarations that store the
+    value in a field; the frontier's are added."""
     reads, receivers, contracts, answering = [], set(), set(), set()
     lines = defaultdict(set)
     for node in frontier:
@@ -614,7 +620,9 @@ async def _value_rows(
             receivers.add(node)
         elif hop[1] == SENDS_VALUE:
             contracts.add(node)
-        elif hop[1] == RESPONDS_VALUE or (hop[1] == "HANDLES" and carriers.get(hop[0])):
+        elif hop[1] == RESPONDS_VALUE or (
+            hop[1] == "HANDLES" and carriers.get(hop[0]) and hop[0] not in fielded
+        ):
             # A contract whose handler holds the value answers with it.
             responding.add(node)
             answering.add(node)
@@ -628,6 +636,16 @@ async def _value_rows(
     ids = sorted(
         {x["id"] for x in reads} | set(lines) | receivers | contracts | answering
     )
+    # The lines a receiver reads the parameters it gets the value in on
+    # (``parameter_lines``): a field it stores one of them in holds it.
+    stored = defaultdict(set)
+    if receivers:
+        for row in await _rows(tx, _PARAMETER_LINES, ids=sorted(receivers)):
+            got = received.get(row["id"], set())
+            for entry in row["used"] or ():
+                line, _, positions = entry.partition(":")
+                if "*" in got or got & set(positions.split(",")):
+                    stored[row["id"]].add(int(line))
     for node, held in lines.items():
         carriers.setdefault(node, set()).update(held)
     found = []
@@ -675,9 +693,18 @@ async def _value_rows(
         for row in rows:
             if row["kind"] == "REQUESTS" and row["line"] in carrying:
                 found.append((row, SENDS_VALUE, ()))
-            elif row["kind"] == "WRITES_FIELD" and row["line"] in read:
+            elif row["kind"] == "WRITES_FIELD" and (
+                row["line"] in read or row["line"] in stored.get(target, ())
+            ):
                 found.append((row, STORES_VALUE, ()))
-            elif row["kind"] == "SERVES" and read and row["node"].get("contract"):
+                fielded.add(target)
+        if target in fielded:
+            # A handler that puts the value in a field (of its response
+            # message) answers with it there: the field's readers get it,
+            # not everything a client does with the whole response.
+            continue
+        for row in rows:
+            if row["kind"] == "SERVES" and read and row["node"].get("contract"):
                 # A handler that reads the value, or takes it from what it
                 # calls, answers with it.
                 found.append((row, RESPONDS_VALUE, ()))
@@ -823,7 +850,7 @@ async def _walk(
     received = {}
     carriers = {}
     sinks = {}
-    responding = set()
+    responding, fielded = set(), set()
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
@@ -860,6 +887,7 @@ async def _walk(
             carriers,
             sinks,
             responding,
+            fielded,
             dict(
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
@@ -879,10 +907,9 @@ async def _walk(
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
-            if (
-                parent.get(target, (None, None))[1] in VALUE_HOPS
-                and row["type"] not in VALUE_HOPS + _VALUE_ONWARD
-            ):
+            if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
+                "type"
+            ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE,):
                 # What receives the value changes with it; its callers, a
                 # contract's other clients, do not.
                 continue

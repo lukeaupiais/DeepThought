@@ -3,6 +3,7 @@
 # See licenses/deepthought-original-MIT.txt. Graph/ML/database coupling removed.
 """Explicit selected grammars and structural definitions; no semantic guessing."""
 
+from collections import defaultdict
 import importlib
 from hashlib import sha256
 import json
@@ -2952,6 +2953,7 @@ _VALUE_ASSIGNMENTS = {
     "augmented_assignment": ("left", "right"),
     "for_statement": ("left", "right"),
     "named_expression": ("name", "value"),
+    "receive_statement": ("left", "right"),
 }
 # Targets that store into a value (a field, an element, a pointee): the
 # value they are part of takes it. The field holding that value.
@@ -3069,6 +3071,49 @@ def _value_sources(function, content):
         if not changed:
             break
     return sources
+
+
+def _parameter_lines(function, content):
+    """``"line:N,M"`` for each line of ``function``'s body that reads its
+    own parameters N and M, or a local that holds their value
+    (``_value_sources``), whole (not a field or element of it, nor where
+    an assignment stores into it), in line order; None when there is
+    none."""
+    body = function.child_by_field_name("body")
+    if body is None:
+        return None
+    sources = _value_sources(function, content)
+    held = {
+        name: {t[1:] for t in tokens if isinstance(t, str) and t.startswith("p")}
+        for name, tokens in sources.items()
+    }
+    found = defaultdict(set)
+    stack = [body]
+    while stack:
+        current = stack.pop()
+        if current.type in _VALUE_NAMES or current.type == (
+            "shorthand_property_identifier"
+        ):
+            outer = current.parent
+            positions = held.get(_text(current, content))
+            if positions and not (
+                outer is not None
+                and outer.type in _VALUE_PARTS
+                and outer.child_by_field_name(_VALUE_PARTS[outer.type]) == current
+            ):
+                # Only the parameter itself: a field or element of it
+                # (``o.Title``) is another value.
+                found[current.start_point.row + 1] |= positions
+        fields = _VALUE_ASSIGNMENTS.get(current.type)
+        right = None if fields is None else current.child_by_field_name(fields[1])
+        # What an assignment stores into is no read of it.
+        stack.extend(current.named_children if right is None else [right])
+    if not found:
+        return None
+    return [
+        f"{line}:" + ",".join(sorted(found[line], key=int))
+        for line in sorted(found)[:_VALUE_LINES]
+    ]
 
 
 def _value_token_order(token):
@@ -7216,6 +7261,7 @@ def declaration_sources(
         # comment after it (``type R = [A, B] // ...``) is not part of it.
         end = _end_before_comments(node)
         declared = node.start_byte
+        declared_node = node
         while node.parent is not None and node.parent.type in _SOURCE_WRAPPERS:
             node = node.parent
         text = content[node.start_byte : node.end_byte].decode("utf-8")
@@ -7238,7 +7284,16 @@ def declaration_sources(
         ].decode("utf-8")
         start = _columns(lines[name.start_point.row], name.start_point.column)
         end = _columns(lines[name.end_point.row], name.end_point.column)
+        function = declared_node
+        if function.type not in _FUNCTION_NODES:
+            function = function.child_by_field_name("value")
+        used = (
+            _parameter_lines(function, content)
+            if function is not None and function.type in _FUNCTION_NODES
+            else None
+        )
         sources[definition_id] = {
+            **({"parameter_lines": used} if used else {}),
             # Where the declaration starts after its decorators, in characters.
             "signature": _signature(
                 head,

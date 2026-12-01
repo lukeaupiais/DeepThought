@@ -823,8 +823,21 @@ the chat model. The port answers from stored edges only:
   what it calls) answers its contract with it (RESPONDS_VALUE), and the
   contract's clients get it back on the line of their request
   (RECEIVES_RESPONSE) and pass it on from there: a CLI that lists what a
-  server's route returns. Chains show these hops as `(receives value from)`, and an end of
+  server's route returns. A handler that stores the value in a field
+  (of its response message) answers with it there instead: the field's
+  readers get it, not everything a client does with the whole response.
+  Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
+
+  A receiver that stores the parameter it gets the value in (or a local
+  holding it) in a field, as a constructor does (`return &Manager{C:
+  config}`, `self.x = value`; the whole parameter, not a field of it such
+  as `o.Title`), makes the field hold the value, and the
+  field's readers read it. Each Python, JavaScript, TypeScript and Go
+  function's Symbol node keeps `parameter_lines` for this: `"line:N,M"` for
+  each line of its body that reads its parameters N and M or a local
+  holding their value (as `value_from` traces locals). A Go
+  `case x := <-ch` takes the value of the channel it receives from.
 
   Receivers that only observe the value are counted, not listed
   (`left_out`): a declaration whose every call that passes the value out
