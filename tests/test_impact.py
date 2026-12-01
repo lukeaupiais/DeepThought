@@ -2035,6 +2035,82 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_blast_radius_follows_data_written_through_a_helper(self):
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "billing"\n',
+            "db/schema.sql": (
+                "CREATE TABLE instances (id int, stopped int);\n"
+                "CREATE TABLE usage (id int, credits int);\n"
+                "CREATE TABLE audit (id int);\n"
+            ),
+            "billing/jobs.py": "import sqlite3\n"
+            "\n"
+            "def stop(conn):\n"
+            '    conn.execute("UPDATE instances SET stopped = 1")\n'
+            "\n"
+            "def find_stopped(conn):\n"
+            '    return conn.execute("SELECT id FROM instances WHERE stopped = 1")\n'
+            "\n"
+            "def insert_usage(conn):\n"
+            '    conn.execute("INSERT INTO usage (id, credits) VALUES (1, 2)")\n'
+            "\n"
+            "def log(conn):\n"
+            '    conn.execute("INSERT INTO audit (id) VALUES (1)")\n'
+            "\n"
+            "def reconcile(conn):\n"
+            "    find_stopped(conn)\n"
+            "    insert_usage(conn)\n"
+            "\n"
+            "def balance(conn):\n"
+            '    return conn.execute("SELECT sum(credits) FROM usage")\n'
+            "\n"
+            "def audit_count(conn):\n"
+            '    return conn.execute("SELECT count(id) FROM audit")\n'
+            "\n"
+            "def handler(conn):\n"
+            "    stop(conn)\n"
+            "    log(conn)\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (stop,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "stop"
+        ]
+        radius = await self.service.get_blast_radius(stop, repo, snapshot_id=snapshot)
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # reconcile reads the stopped instances and writes usage through a
+        # helper, so usage's readers change too. The handler that calls stop
+        # also writes audit, but reads nothing stop writes: audit's readers
+        # are not reached.
+        self.assertEqual(
+            chains,
+            [
+                "balance > [DbTable usage] > reconcile > find_stopped ...",
+                "handler > stop",
+                "reconcile > find_stopped > [DbTable instances] > stop",
+            ],
+        )
+        self.assertFalse(any("audit_count" in chain for chain in chains), chains)
+
     async def test_column_impact_separates_readers_writers_and_unknown(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
 
