@@ -24,6 +24,7 @@ from deepthought.storage.graph import (
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 from go_stubs import needs_go
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -1405,6 +1406,66 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
+    async def test_a_dev_tool_that_looks_a_service_up_by_name_connects_to_it(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "bridge/package.json": '{"name": "@acme/bridge", "version": "1.0.0"}\n',
+            "bridge/index.js": "module.exports = {};\n",
+            # A client package of the same name: the directory decides.
+            "api/typescript/package.json": (
+                '{"name": "@acme/bridge", "version": "1.0.0"}\n'
+            ),
+            "ctl/go.mod": go_mod("example.test/ctl"),
+            "ctl/util/kube.go": (
+                "package util\n\n"
+                "func FindAnyPodForComponent(namespace, label string) string "
+                "{ return label }\n\n"
+                "func ForwardPort(namespace, pod, port string) {}\n"
+            ),
+            "ctl/cmd/clusters.go": (
+                "package cmd\n\n"
+                'import "example.test/ctl/util"\n\n'
+                "func connect() {\n"
+                '\tpod := util.FindAnyPodForComponent("default", "bridge")\n'
+                '\tutil.ForwardPort("default", pod, "8080")\n'
+                "}\n\n"
+                "func List() { connect() }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(
+                repo, languages=["go"]
+            )
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (bridge,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels and n.properties.get("root") == "bridge"
+        ]
+        radius = await self.service.get_blast_radius(
+            bridge, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        self.assertEqual(
+            sorted(e["chain"] for g in radius["groups"] for e in g["examples"]),
+            ["List > connect > [Component @acme/bridge]"],
+        )
+
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    @needs_go
     async def test_blast_radius_reaches_redis_users_from_the_deployed_service(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
@@ -1977,6 +2038,146 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         self.assertIn("page > running > [DbTable instances]", chains)
+
+    @needs_typescript
+    async def test_receivers_that_only_log_a_value_or_are_mocks_are_counted(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "package.json": (
+                '{"name": "agent", "dependencies": {"winston": "3.0.0"}}\n'
+            ),
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+            "node_modules/winston/package.json": (
+                '{"name": "winston", "version": "3.0.0", "types": "index.d.ts"}\n'
+            ),
+            "node_modules/winston/index.d.ts": (
+                "export declare function info(message: string, meta?: unknown): void;\n"
+            ),
+            "src/fake.ts": (
+                "export function record(where: string): number {\n"
+                "  return where.length;\n"
+                "}\n"
+            ),
+            "src/app.ts": (
+                'import { info } from "winston";\n'
+                'import { record } from "./fake";\n'
+                "export function note(where: string): void {\n"
+                '  info("root", where);\n'
+                "}\n"
+                "export function trace(where: string): void {\n"
+                "  note(where);\n"
+                "}\n"
+                "export function apply(where: string): void {\n"
+                "  process.chdir(where);\n"
+                "}\n"
+                "export function run(): void {\n"
+                '  const where = process.env.REPO_ROOT ?? "";\n'
+                "  trace(where);\n"
+                "  apply(where);\n"
+                "  record(where);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "REPO_ROOT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # apply changes the directory; note only logs the value, and trace
+        # only passes it to note; record is a fake.
+        self.assertTrue(
+            any(c.startswith("apply (receives value from) run") for c in chains), chains
+        )
+        self.assertFalse(
+            any(c.startswith(("note", "trace", "record")) for c in chains), chains
+        )
+        self.assertEqual(
+            radius["left_out"],
+            "Not listed: 2 declarations that only log, count or trace the "
+            "changed value and 1 test double (mocks and fakes) that receive it.",
+        )
+
+    async def test_a_changed_value_flows_through_returns_and_fields(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "agent"\n',
+            "agent/status.py": "import os\n"
+            "\n"
+            "class Client:\n"
+            "    def __init__(self):\n"
+            '        self.location = ""\n'
+            "\n"
+            "    def describe(self):\n"
+            "        return self.location\n"
+            "\n"
+            "def root():\n"
+            '    return os.environ.get("REPO_ROOT")\n'
+            "\n"
+            "def publish(status):\n"
+            "    print(status)\n"
+            "\n"
+            "def report():\n"
+            "    where = root()\n"
+            "    publish(where)\n"
+            "\n"
+            "def configure(client: Client):\n"
+            '    client.location = os.environ.get("REPO_ROOT")\n'
+            "\n"
+            "def show(text):\n"
+            "    print(text)\n"
+            "\n"
+            "def tick(client: Client):\n"
+            "    text = client.describe()\n"
+            "    show(text)\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "REPO_ROOT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # report takes what root returns and passes it on; configure stores
+        # it in a field, which describe reads and tick passes on.
+        self.assertTrue(
+            any(c.startswith("publish (receives value from) report") for c in chains),
+            chains,
+        )
+        self.assertTrue(
+            any(c.startswith("show (receives value from) tick") for c in chains), chains
+        )
 
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool

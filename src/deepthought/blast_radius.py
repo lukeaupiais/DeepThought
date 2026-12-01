@@ -40,6 +40,7 @@ from pathlib import PurePosixPath
 
 from . import answer_format as fmt
 from .edge_coverage import EXTERNAL_REASONS
+from . import observability
 from .source_roles import source_roles
 
 # From the dependent's side to what it depends on.
@@ -65,6 +66,9 @@ BACKWARD = (
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
     "NAMES_SERVICE",
+    # A unit whose environment names a service, and code that looks a
+    # deployed unit up by name (a dev tool forwarding a port to its pods).
+    "CONNECTS_TO",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
     # Code that reads a Kubernetes annotation or label another program sets.
@@ -156,7 +160,10 @@ DELIVERS = "DELIVERS"
 # write. A declaration that receives the value changes with it, not its
 # other callers.
 VALUE_READS = ("READS_ENV", "READS_CONFIG", "READS_COLUMN", "READS_FIELD", "READS")
-VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG")
+# A reader of a changed value that stores it in a field, on a line where it
+# reads it: the field holds the changed value, and its readers read it.
+STORES_VALUE = "STORES_VALUE"
+VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG", STORES_VALUE)
 PASSES_VALUE = "PASSES_VALUE"
 SENDS_VALUE = "SENDS_VALUE"
 RECEIVES_VALUE = "RECEIVES_VALUE"
@@ -169,7 +176,8 @@ _VALUE_READ_LINES = (
     "MATCH (t) WHERE elementId(t) = x.id "
     "MATCH (v) WHERE elementId(v) = x.value "
     "MATCH (t)-[r]->(v) WHERE type(r) IN $reads AND r.line IS NOT NULL "
-    "RETURN x.id AS id, collect(DISTINCT r.line) AS lines"
+    "UNWIND coalesce(r.lines, [r.line]) AS line "
+    "RETURN x.id AS id, collect(DISTINCT line) AS lines"
 )
 _VALUE_OUT = (
     "UNWIND $ids AS id "
@@ -181,6 +189,8 @@ _VALUE_OUT = (
     "MATCH (t)-[r:REQUESTS]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t)-[r:DISPATCHES_TO]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[r:WRITES_FIELD]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind } "
     "WITH t, d, r, kind "
@@ -222,7 +232,7 @@ _STEP = (
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
-    "r.catch_handling AS handling, "
+    "r.catch_handling AS handling, r.result_use AS result_use, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -545,11 +555,15 @@ def _value_changes(value, parent, depth):
     return False
 
 
-async def _value_rows(tx, frontier, parent, depth, received, scope):
+async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, scope):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
-    in."""
+    in. ``carriers``: {node: the lines it holds the changed value on}, the
+    readers of the value and the callers that take what a carrier returns;
+    the frontier's are added. ``sinks``: {node: the lines it passes the
+    value to code outside the repository on}; the frontier's are added."""
     reads, receivers, contracts = [], set(), set()
+    lines = defaultdict(set)
     for node in frontier:
         hop = parent.get(node)
         if hop is None:
@@ -558,19 +572,30 @@ async def _value_rows(tx, frontier, parent, depth, received, scope):
             value = hop[0]
             if _value_changes(value, parent, depth):
                 reads.append({"id": node, "value": value})
+        elif (
+            hop[1] == "CALLS"
+            and hop[0] in carriers
+            and len(hop) > 6
+            and hop[6] not in (None, "dropped")
+            and isinstance(hop[2], int)
+        ):
+            # A caller that takes what a carrier returns holds the value on
+            # the line of the call.
+            lines[node].add(hop[2])
         elif hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
             receivers.add(node)
         elif hop[1] == SENDS_VALUE:
             contracts.add(node)
-    if not (reads or receivers or contracts):
+    if not (reads or receivers or contracts or lines):
         return []
-    lines = defaultdict(set)
     if reads:
         for row in await _rows(
             tx, _VALUE_READ_LINES, pairs=reads, reads=list(VALUE_READS)
         ):
             lines[row["id"]].update(row["lines"])
-    ids = sorted({x["id"] for x in reads} | receivers | contracts)
+    ids = sorted({x["id"] for x in reads} | set(lines) | receivers | contracts)
+    for node, held in lines.items():
+        carriers.setdefault(node, set()).update(held)
     found = []
     out = defaultdict(list)
     for start in range(0, len(ids), 2000):
@@ -604,11 +629,15 @@ async def _value_rows(tx, frontier, parent, depth, received, scope):
             if not positions:
                 continue
             carrying.add(row["line"])
+            if row["kind"] == "HAS_UNRESOLVED_CALL" and isinstance(row["line"], int):
+                sinks.setdefault(target, set()).add(row["line"])
             if row["kind"] == "CALLS" and not row["node"].get("contract"):
                 found.append((row, PASSES_VALUE, tuple(positions)))
         for row in rows:
             if row["kind"] == "REQUESTS" and row["line"] in carrying:
                 found.append((row, SENDS_VALUE, ()))
+            elif row["kind"] == "WRITES_FIELD" and row["line"] in read:
+                found.append((row, STORES_VALUE, ()))
     return [
         {
             "target": row["target"],
@@ -623,6 +652,75 @@ async def _value_rows(tx, frontier, parent, depth, received, scope):
         }
         for row, kind, positions in found
     ]
+
+
+_PACKAGE_LINES = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "MATCH (n)-[r:USES_PACKAGE]->(p:ExternalPackage) "
+    "RETURN id, p.ecosystem AS ecosystem, p.name AS name, "
+    "coalesce(r.lines, [r.line]) AS lines"
+)
+
+
+def _is_double(path):
+    roles = source_roles(path)
+    return "test" in roles or "mock" in roles
+
+
+async def _observers(tx, nodes, parent, sinks, entries):
+    """(quiet, doubles): the declarations that receive the changed value and
+    only log, count or trace it (``observability``): every line they pass
+    it out of the repository on uses such a library, and what they pass it
+    to in the repository does the same; and the receivers that are test
+    doubles (``test`` or ``mock`` source roles)."""
+    receivers = {
+        node for node, hop in parent.items() if hop[1] in (PASSES_VALUE, RECEIVES_VALUE)
+    }
+    doubles = {
+        node
+        for kind, _, node in entries
+        if kind == "receives_value" and _is_double(nodes[node].get("file"))
+    }
+    observed = defaultdict(set)
+    ids = sorted(node for node in receivers if sinks.get(node))
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(tx, _PACKAGE_LINES, ids=ids[start : start + 2000]):
+            if observability.purpose(row["ecosystem"], row["name"]):
+                observed[row["id"]].update(row["lines"])
+    children = defaultdict(list)
+    for node, hop in parent.items():
+        children[hop[0]].append(node)
+    known = {}
+
+    def observes(node):
+        if node not in known:
+            known[node] = False  # a cycle observes nothing
+            out, below = sinks.get(node, set()), children.get(node, ())
+            known[node] = bool(
+                (out or below)
+                and out <= observed.get(node, set())
+                and all(n in receivers and observes(n) for n in below)
+            )
+        return known[node]
+
+    quiet = {node for node in receivers if node not in doubles and observes(node)}
+    return quiet, doubles - quiet
+
+
+def _left_out(quiet, doubles, entries):
+    """The line that counts the receivers left out, or None."""
+    parts = []
+    if quiet:
+        parts.append(
+            f"{len(quiet):,} declaration{'s' if len(quiet) != 1 else ''} that only "
+            "log, count or trace the changed value"
+        )
+    if doubles:
+        parts.append(
+            f"{len(doubles):,} test double{'s' if len(doubles) != 1 else ''} "
+            "(mocks and fakes) that receive it"
+        )
+    return ("Not listed: " + " and ".join(parts) + ".") if parts else None
 
 
 _DATA_READS = ("READS", "READS_COLUMN")
@@ -678,6 +776,8 @@ async def _walk(
     # Declarations a value hop leaves: they pass the value on.
     passed_on = set()
     received = {}
+    carriers = {}
+    sinks = {}
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
@@ -711,6 +811,8 @@ async def _walk(
             parent,
             depth,
             received,
+            carriers,
+            sinks,
             dict(
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
@@ -737,6 +839,12 @@ async def _walk(
                 # What receives the value changes with it; its callers, a
                 # contract's other clients, do not.
                 continue
+            if (
+                parent.get(target, (None, None))[1] == STORES_VALUE
+                and row["type"] != "READS_FIELD"
+            ):
+                # A field that holds the changed value: its readers read it.
+                continue
             if row["type"] == "RAISES" and depth.get(target) != 0:
                 # Only the changed code's own raises: a caller's other error
                 # codes do not change with it.
@@ -754,7 +862,7 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in VALUE_HOPS:
+            if row["type"] in VALUE_HOPS + (STORES_VALUE,):
                 passed_on.add(target)
             elif row["type"] in FORWARD or row["type"] in (
                 RUNS,
@@ -783,6 +891,7 @@ async def _walk(
                 row["evidence"],
                 row["caught"],
                 row.get("handling"),
+                row.get("result_use"),
             )
             if walking_behind:
                 behind[dependent] = behind.get(target, target)
@@ -832,6 +941,14 @@ async def _walk(
         if kind is None:
             continue
         entries.append((kind, label, node))
+    # Receivers that only log, count or trace the value, and test doubles
+    # that receive it, are counted, not listed.
+    quiet, doubles = await _observers(tx, nodes, parent, sinks, entries)
+    for node in quiet | doubles:
+        for held_in in (nodes, depth, parent):
+            held_in.pop(node, None)
+    entries = [e for e in entries if e[2] not in quiet and e[2] not in doubles]
+    left_out = _left_out(quiet, doubles, entries)
     owners = await _owners(
         tx,
         [
@@ -872,6 +989,8 @@ async def _walk(
             failure,
             group,
         )
+        if left_out:
+            answer["left_out"] = left_out
         if group is None:
             shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
             if shared:
@@ -886,6 +1005,8 @@ async def _walk(
     answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
     )
+    if left_out:
+        answer["left_out"] = left_out
     if group is None:
         shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
         if shared:
@@ -1103,7 +1224,11 @@ def _chain(node, nodes, parent, shown):
     text = _hop_name(nodes[node])
     while node in parent:
         hop = parent[node]
-        text += " (receives value from) " if hop[1] in VALUE_HOPS else " > "
+        text += (
+            " (receives value from) "
+            if hop[1] in VALUE_HOPS + (STORES_VALUE,)
+            else " > "
+        )
         node = hop[0]
         if node in shown and node in parent:
             text += _hop_name(nodes[node]) + " ..."
@@ -1163,6 +1288,7 @@ _PASS_ON = (
 # The walk's own hops, in words (the rest are the shared format's).
 _HOP_WORDS = {
     PASSES_VALUE: ("gets the changed value from {t}", 35),
+    STORES_VALUE: ("holds the changed value {t} stores in it", 40),
     SENDS_VALUE: ("sends the changed value to {t}", 23),
     RECEIVES_VALUE: ("receives the changed value from {t}", 24),
     PUBLISHES_ON: ("publishes on a channel of {t}", 12),

@@ -54,11 +54,13 @@ _WORDING = {
     "READS_ENV": ("reads environment variable {t}", 81),
     "SETS_ENV": ("sets environment variable {t}", 82),
     "ADDRESSED_BY": ("is addressed by {t}", 83),
+    "CONNECTS_TO": ("connects to {t}", 84),
     "USES_FIXTURE": ("uses test fixture {t}", 90),
     "IMPORTS": ("imports {t}", 91),
     "IMPORTS_PACKAGE": ("imports package {t}", 92),
 }
 _HASH = re.compile(r"[0-9a-f]{64}")
+_UNIT_KINDS = ("compose_service", "k8s_workload", "k8s_service")
 _PACKAGE_KINDS = ("go-package", "npm-package", "python-package", "package")
 # Lines listed per group before the rest becomes a count with its call.
 PER_GROUP = 40
@@ -79,6 +81,13 @@ def short_name(qualified_name):
         return parts[1]
     if parts[-1] == "file" and len(parts) > 1:
         return parts[-2]
+    if parts[-1] == "component" and len(parts) > 2:
+        # manifest::kind::name::component (a deployment unit) or
+        # manifest::kind::component (a package: its directory).
+        if len(parts) > 3 and parts[-3] in _UNIT_KINDS:
+            return parts[-2]
+        directory = parts[-3].rsplit("/", 1)[0] if "/" in parts[-3] else ""
+        return directory.rsplit("/", 1)[-1] or parts[-3]
     if "column" in parts[:-1] and "db-table" in parts:
         table = parts[parts.index("db-table") + 1]
         return f"{table}.{parts[-1]}"
