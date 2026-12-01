@@ -718,6 +718,10 @@ async def _walk(
     held = []
     behind = {}
     walking_behind = False
+    # Reached across data (a reader of what the change writes or sends): a
+    # failure leaves it stale or missing data, not an error, so its catches
+    # do not hold the walk.
+    crossed = set()
     depth = {node: 0 for node in seeds}
     called = set()
     # Declarations a value hop leaves: they pass the value on.
@@ -840,9 +844,16 @@ async def _walk(
                 row.get("handling"),
                 row.get("result_use"),
             )
+            if row["type"] in DATA_HOPS or target in crossed:
+                crossed.add(dependent)
             if walking_behind:
                 behind[dependent] = behind.get(target, target)
-            elif failure and row["type"] == "CALLS" and absorbs(row.get("handling")):
+            elif (
+                failure
+                and dependent not in crossed
+                and row["type"] == "CALLS"
+                and absorbs(row.get("handling"))
+            ):
                 held.append(dependent)
                 continue
             found.append(dependent)
@@ -935,6 +946,8 @@ async def _walk(
             behind,
             failure,
             group,
+            crossed,
+            passed_on,
         )
         if left_out:
             answer["left_out"] = left_out
@@ -1192,8 +1205,26 @@ def _header(owner):
 
 
 # A failure of these subjects is the usual question: walked as a failure by
-# default.
-_FAILS = ("Datastore", "MessageDestination", "Component")
+# default. A message destination's failure is stale data, walked as a
+# change.
+_FAILS = ("Datastore", "Component")
+# Hops over data: what lies past one sees stale or missing data when the
+# change fails, not its error.
+DATA_HOPS = (
+    "READS",
+    "READS_COLUMN",
+    "READS_FIELD",
+    "READS_METADATA",
+    "CONSUMES",
+    DELIVERS,
+    *VALUE_HOPS,
+    # A field a reader of the changed value stores it in.
+    "STORES_VALUE",
+)
+_STALE = "works on stale or missing data"
+# Answers longer than this many place lines list fewer per group.
+_LINES = 150
+_PASS_EXAMPLES = 3
 # What a catch does that hands the failure on to the caller after all.
 _PASSES_FAILURE = ("rethrows", "returns the error", "panics", "passes to")
 
@@ -1290,11 +1321,13 @@ def _hop_target(info):
     return _place_name(info)
 
 
-def _outcome(failure, hop, entry):
+def _outcome(failure, hop, entry, stale=False):
     """What happens at a place: what its catch does with the failure, or
     what a failure or change does at an entry point."""
     caught, handling = (hop[4], hop[5]) if len(hop) > 5 else (None, None)
     kind, label = entry if entry else (None, None)
+    if failure and stale:
+        return _STALE
     if failure:
         if handling:
             if handling == "returns the error":
@@ -1328,6 +1361,8 @@ def _places(
     behind,
     failure,
     group,
+    crossed=frozenset(),
+    passed_on=frozenset(),
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
@@ -1347,10 +1382,14 @@ def _places(
             node = parent[node][0]
         return found
 
-    def ask(name):
+    def call(name):
         return f"getBlastRadius(subject={subject!r}, group={name!r})"
 
-    places, tests, held = [], [], defaultdict(list)
+    def ask(name):
+        # The subject is said once, in ``list_a_group``.
+        return f"group={name!r}"
+
+    places, tests, noise, held = [], [], [], defaultdict(list)
     for node, info in nodes.items():
         if not depth.get(node) or info.get("contract"):
             continue
@@ -1360,7 +1399,12 @@ def _places(
         hop = parent[node]
         target = nodes[hop[0]]
         entry = entry_of.get(node)
-        caught = bool(len(hop) > 4 and hop[4])
+        stale = node in crossed
+        # A catch matters to a failure that reaches it as an error.
+        # A caught call decides what happens next: a place either way, and
+        # in a failure, where the error stops.
+        guarded = bool(not (failure and stale) and len(hop) > 4 and hop[4])
+        caught = failure and guarded
         if hop[1] in _HOP_WORDS:
             words, rank = _HOP_WORDS[hop[1]]
             words = words.format(t=_hop_target(target))
@@ -1377,6 +1421,14 @@ def _places(
             words += f" (through {_place_name(nodes[first])})"
         if caught:
             rank = min(rank, 15)
+        elif guarded:
+            rank = min(rank, 45)
+        elif entry is not None and entry[0] in _STRONG_ENTRIES:
+            rank = min(rank, 30)
+        elif entry is not None:
+            # An uncalled method or a module: the end of the graph, not a
+            # place where behaviour changes.
+            rank = max(rank, 70)
         file = info.get("file")
         place = fmt.Place(
             file=file,
@@ -1384,37 +1436,49 @@ def _places(
             name=_place_name(info),
             mechanism=words,
             rank=rank,
-            outcome=_outcome(failure, hop, entry),
+            outcome=_outcome(failure, hop, entry, stale),
             component=components.get(file, "./"),
             generated=file in generated,
-            passes_on=hop[1] in _PASS_ON
-            and not direct(hop[0])
-            and not caught
-            and entry is None,
+            passes_on=(
+                hop[1] in _PASS_ON
+                and not direct(hop[0])
+                and not guarded
+                and entry is None
+            ),
+            extra={"handled": caught and absorbs(hop[5] if len(hop) > 5 else None)},
         )
-        (tests if entry and entry[0] == "test" or _is_test(file) else places).append(
-            place
-        )
+        if (entry and entry[0] == "test") or _is_test(file):
+            tests.append(place)
+        elif not direct(hop[0]) and _is_noise(info, hop):
+            noise.append(place)
+        else:
+            places.append(place)
     subject_words = _subject_words(root)
     if group == "tests":
         return {
             "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
             "tests": [p.line_text() for p in sorted(tests, key=_order)],
         }
-    shown = fmt.grouped(places, ask=ask, group=group)
+    if group == "logging":
+        return {
+            "says": f"{fmt.counted(noise)} only log, measure or mock {subject_words}.",
+            "logging": [p.line_text() for p in sorted(noise, key=_order)],
+        }
+    shown = _fit(places, ask, group)
     if group is not None and not shown["by_component"]:
         names = sorted({p.component or "./" for p in places})
         raise ValueError(
             f"no group {group}; pass a component from by_component"
             + (f" ({', '.join(names[:8])})" if names else "")
-            + " or tests"
+            + ", tests or logging"
         )
     changing = [p for p in places if not p.passes_on]
     passing = len(places) - len(changing)
     behind_total = sum(len(v) for v in held.values())
     if failure:
         says = f"If {subject_words} fails, {fmt.counted(changing)} are affected"
-        handled = sum(1 for p in changing if p.outcome and "error" not in p.outcome)
+        handled = sum(1 for p in changing if p.extra.get("handled"))
+        stale = sum(1 for p in changing if p.outcome == _STALE)
         fails = sum(
             1
             for p in changing
@@ -1425,6 +1489,8 @@ def _places(
             parts.append(f"{handled:,} handle the error and carry on")
         if fails:
             parts.append(f"{fails:,} entry points fail")
+        if stale:
+            parts.append(f"{stale:,} work on stale or missing data")
         if passing:
             parts.append(f"{passing:,} more only pass the error on")
         if behind_total:
@@ -1436,6 +1502,10 @@ def _places(
         parts = [f"{passing:,} more only pass it on"] if passing else []
     if tests:
         parts.append(f"{fmt.counted(tests, unit='test')}: {ask('tests')}")
+    if noise:
+        parts.append(
+            f"{fmt.counted(noise)} only log, measure or mock it: {ask('logging')}"
+        )
     answer = {"says": says + (": " + "; ".join(parts) if parts else "") + "."}
     answer.update(shown)
     if group is not None:
@@ -1493,7 +1563,7 @@ def _places(
     if with_more:
         answer["next"] = (
             f"To list every place in {with_more[0]}, those that only pass it on "
-            f"included: {ask(with_more[0])}"
+            f"included: {call(with_more[0])}"
         )
     elif held:
         top = max(held, key=lambda k: len(held[k]))
@@ -1503,8 +1573,66 @@ def _places(
         )
     else:
         answer["next"] = "Each line says where to look and what happens there."
-    answer["copy"] = fmt.copy_list(changing)
+    listed = {line for g in shown["by_component"] for line in g["places"]}
+    answer["list_a_group"] = call("<component, tests or logging>")
+    answer["copy"] = fmt.copy_list([p for p in changing if p.line_text() in listed])
     return json.loads(json.dumps(answer))
+
+
+# Entry points that run the change for someone: a route, a queue, a job, a
+# program.
+_STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main")
+
+
+# Code that only records a value: logging, metrics and tracing, and mocks.
+_NOISE_NAME = re.compile(
+    r"(?i)^(log|logs|logger|logf|logln|debug|debugf|info|infof|warn|warnf|"
+    r"warning|error|errorf|trace|tracef|print|printf|println|inc|dec|observe|"
+    r"set_?attributes?|add_?event|record_?metric|capture_?(exception|message))$"
+)
+_NOISE_PATH = re.compile(
+    r"(?i)(^|/)(log|logs|logging|logger|metrics|telemetry|tracing|tracer|"
+    r"instrumentation|__mocks__|mocks?|fakes?|stubs?)(/|\.|_|$)"
+)
+_MOCK_NAME = re.compile(r"(?:^|\.)(Mock|Fake|Stub)[A-Z_]|(?i:^mock_)")
+
+
+def _is_noise(info, hop):
+    """Whether a place only records what reaches it (a logger, a metric, a
+    span) or stands in for real code (a mock): counted, not listed."""
+    name = info.get("name") or ""
+    if _NOISE_PATH.search(info.get("file") or "") or _MOCK_NAME.search(name):
+        return True
+    return hop[1] in VALUE_HOPS and bool(_NOISE_NAME.match(name.split(".")[-1]))
+
+
+def _fit(places, ask, group):
+    """The places grouped, as many lines per group as keep the answer near
+    ``_LINES`` lines (at least 5 per group), each group's pass-on count with
+    a few examples."""
+    per_group = fmt.PER_GROUP
+    while True:
+        shown = fmt.grouped(places, ask=ask, per_group=per_group, group=group)
+        lines = sum(len(g["places"]) for g in shown["by_component"])
+        if group is not None or lines <= _LINES or per_group <= 5:
+            break
+        per_group = max(5, min(per_group - 1, per_group * _LINES // lines))
+    if group is None:
+        hand = defaultdict(list)
+        for place in places:
+            if not place.generated:
+                hand[place.component or "./"].append(place)
+        split = fmt._split(hand, per_group)
+        for entry in shown["by_component"]:
+            passing = sorted(
+                (p for p in split.get(entry["component"], ()) if p.passes_on),
+                key=_order,
+            )
+            if passing and isinstance(entry.get("only_pass_it_on"), str):
+                entry["only_pass_it_on"] += ", e.g. " + ", ".join(
+                    f"{p.name} ({p.where})" for p in passing[:_PASS_EXAMPLES]
+                )
+    return shown
 
 
 def _order(place):

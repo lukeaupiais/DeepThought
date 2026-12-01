@@ -1897,7 +1897,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             if n.properties.get("name") == "Annotate"
         ]
         radius = await self.service.get_blast_radius(
-            annotate, repo, snapshot_id=snapshot, view="entry_points"
+            annotate, repo, snapshot_id=snapshot, view="entry_points", failure=False
         )
         self.assertEqual(
             [
