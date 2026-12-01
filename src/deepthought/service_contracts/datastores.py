@@ -86,6 +86,67 @@ def go_uses(calls):
     return found
 
 
+@dataclass(frozen=True)
+class DatastoreAddress:
+    """Where a datastore client is built from a value the deployment sets:
+    a configuration key path (``config``: "redis.address") or an
+    environment variable (``env``)."""
+
+    file: str
+    line: int
+    store: str
+    client: str
+    source: str  # config | env
+    key: str
+
+
+# go-redis's option types and the fields that hold a server address.
+_GO_REDIS_OPTIONS = {
+    "Options": ("Addr",),
+    "ClusterOptions": ("Addrs",),
+    "UniversalOptions": ("Addrs",),
+    "FailoverOptions": ("SentinelAddrs",),
+    "RingOptions": ("Addrs",),
+}
+
+
+def go_addresses(literals):
+    """DatastoreAddresses of go-redis option literals (``go_facts``
+    GoLiterals) whose address is a configuration field or an environment
+    lookup."""
+    found = []
+    for literal in literals:
+        package, name = literal.type
+        if not _GO_REDIS.fullmatch(package) or name not in _GO_REDIS_OPTIONS:
+            continue
+        for key, value in literal.elements:
+            if key not in _GO_REDIS_OPTIONS[name]:
+                continue
+            if value.field:
+                found.append(
+                    DatastoreAddress(
+                        literal.file,
+                        literal.line,
+                        "redis",
+                        "go-redis",
+                        "config",
+                        value.field,
+                    )
+                )
+            if value.env:
+                found.append(
+                    DatastoreAddress(
+                        literal.file,
+                        literal.line,
+                        "redis",
+                        "go-redis",
+                        "env",
+                        value.env,
+                    )
+                )
+    return found
+
+
 def go_module_uses_datastore(go_mod_text):
     """Whether a go.mod requires a datastore client read here."""
     return any(path in go_mod_text for path in GO_DATASTORE_MODULES)

@@ -65,6 +65,10 @@ class GoValue:
     # (line, column, result index, field) of the call whose result's field
     # it is: q.Name after q, err := ch.QueueDeclare(...).
     result: tuple[int, int, int, str] | None = None
+    # A chain of struct fields: its configuration key path ("redis.address").
+    field: str | None = None
+    # An environment lookup: the variable's name.
+    env: str | None = None
 
 
 @dataclass(frozen=True)
@@ -874,6 +878,8 @@ def _value(item):
         None
         if result is None
         else (result["line"], result["column"] - 1, result["index"], result["field"]),
+        item.get("field"),
+        item.get("env"),
     )
 
 

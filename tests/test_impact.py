@@ -161,6 +161,27 @@ SERVICES = {
 }
 
 
+# A Go service that builds its Redis client from REDIS_ADDR and reads it.
+REDIS_APP = """package main
+
+import (
+\t"context"
+\t"os"
+
+\t"github.com/redis/go-redis/v9"
+)
+
+func Lookup(ctx context.Context) {
+\trdb := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR")})
+\trdb.Get(ctx, "k")
+}
+
+func main() {
+\tLookup(context.Background())
+}
+"""
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
@@ -1179,6 +1200,62 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             await self.service.get_impact(
                 names["helper"], repo, snapshot_id=snapshot, change="contract"
             )
+
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    @needs_go
+    async def test_blast_radius_reaches_redis_users_from_the_deployed_service(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("app", "github.com/redis/go-redis/v9"),
+            "app/main.go": REDIS_APP,
+            "compose.yaml": (
+                "services:\n"
+                "  app:\n"
+                "    build: ./app\n"
+                "    environment:\n"
+                "      REDIS_ADDR: cache:6379\n"
+                "  cache:\n"
+                "    image: redis:7\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (cache,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels and n.properties.get("name") == "cache"
+        ]
+        radius = await self.service.get_blast_radius(cache, repo, snapshot_id=snapshot)
+        self.assertEqual(
+            sorted(e["chain"] for g in radius["groups"] for e in g["examples"]),
+            [
+                "main > Lookup > [Datastore redis] > "
+                "[EnvironmentVariable REDIS_ADDR] > [Component cache]",
+            ],
+        )
+        self.assertIn("Datastore redis", radius["crosses_contracts"])
+        # The datastore is a subject too.
+        store = await self.service.get_blast_radius("redis", repo, snapshot_id=snapshot)
+        self.assertEqual(
+            [e["chain"] for g in store["groups"] for e in g["examples"]],
+            ["main > Lookup > [Datastore redis]"],
+        )
 
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go

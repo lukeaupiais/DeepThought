@@ -474,6 +474,61 @@ class EnvironmentTests(unittest.TestCase):
                 ("KAFKA_ADDR", "repo::compose.yaml::compose_service::kafka::component"),
             ],
         )
+        # The variable names the service, for clients built from it.
+        self.assertEqual(
+            sorted(
+                (r.source_match["qualified_name"], r.target_match["qualified_name"])
+                for r in output.relationships
+                if r.type == "NAMES_SERVICE"
+            ),
+            [
+                (
+                    "repo::environment-variable::CART_URL",
+                    "repo::compose.yaml::compose_service::cart::component",
+                ),
+                (
+                    "repo::environment-variable::KAFKA_ADDR",
+                    "repo::compose.yaml::compose_service::kafka::component",
+                ),
+            ],
+        )
+
+    def test_a_mounted_config_key_names_its_service(self):
+        import asyncio
+
+        from deepthought.analysis_tools.components import ComponentsTool
+
+        _write(self.root, MOUNTED)
+        output = asyncio.run(ComponentsTool(self.root).analyze("repo"))
+        names = sorted(
+            (
+                r.source_labels,
+                r.source_match["qualified_name"],
+                r.target_match["qualified_name"].split("::")[-2],
+                r.properties["config"],
+            )
+            for r in output.relationships
+            if r.type == "NAMES_SERVICE"
+        )
+        self.assertEqual(
+            names,
+            [
+                (
+                    ["ConfigKey"],
+                    "repo::config-key::redis.address",
+                    "Service/shop/redis",
+                    "usage/config.json redis.address",
+                ),
+                (
+                    ["ConfigKey"],
+                    "repo::config-key::server",
+                    "Service/shop/server",
+                    "usage/config.json server",
+                ),
+            ],
+        )
+        keys = [n.properties["name"] for n in output.nodes if "ConfigKey" in n.labels]
+        self.assertEqual(sorted(keys), ["redis.address", "server"])
 
 
 class HostTests(unittest.TestCase):

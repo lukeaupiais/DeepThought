@@ -49,8 +49,33 @@ func (s *Store) Lookup(ctx context.Context) string {
 }
 """
 
+# Clients built from a configuration field and an environment variable.
+CLIENTS = """package events
+
+import (
+\t"os"
+
+\t"github.com/redis/go-redis/v9"
+)
+
+type RedisConfig struct {
+\tAddress string `json:"address"`
+}
+
+type Config struct {
+\tRedis RedisConfig `json:"redis"`
+}
+
+func Clients(cfg *Config) (*redis.Client, *redis.Client) {
+\tfromConfig := redis.NewClient(&redis.Options{Addr: cfg.Redis.Address})
+\tfromEnv := redis.NewClient(&redis.Options{Addr: os.Getenv("REDIS_ADDR")})
+\treturn fromConfig, fromEnv
+}
+"""
+
 FILES = {
     **go_stub_files(),
+    "events/clients.go": CLIENTS,
     "events/go.mod": go_mod("events", "github.com/redis/go-redis/v9"),
     "events/events.go": EVENTS,
     "events/store.go": STORE,
@@ -122,6 +147,38 @@ class GoRedisTests(unittest.TestCase):
         self.assertEqual({u[4] for u in uses}, {"resolved"})
         (store,) = [n for n in self.output.nodes if "Datastore" in n.labels]
         self.assertEqual(store.properties["name"], "redis")
+
+    def test_datastore_addresses(self):
+        addresses = sorted(
+            (
+                r.source_match["qualified_name"],
+                r.target_labels,
+                r.target_match["qualified_name"],
+                r.properties["line"],
+                r.properties["evidence_type"],
+            )
+            for r in self.output.relationships
+            if r.type == "ADDRESSED_BY"
+        )
+        self.assertEqual(
+            addresses,
+            [
+                (
+                    "r::datastore::redis",
+                    ["ConfigKey"],
+                    "r::config-key::redis.address",
+                    18,
+                    "name_matched",
+                ),
+                (
+                    "r::datastore::redis",
+                    ["EnvironmentVariable"],
+                    "r::environment-variable::REDIS_ADDR",
+                    19,
+                    "resolved",
+                ),
+            ],
+        )
 
     def test_unread(self):
         unread = self.output.metadata.custom_metrics["unread"]

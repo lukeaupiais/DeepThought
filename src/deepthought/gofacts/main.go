@@ -106,6 +106,57 @@ type argument struct {
 	Callback string `json:"callback,omitempty"`
 	// On a "pass" fact: the reference of the callee's parameter it fills.
 	Parameter string `json:"parameter,omitempty"`
+	// A chain of struct fields (cfg.Redis.Address): their keys in the
+	// configuration file the struct is read from ("redis.address"), by
+	// json (else yaml) tag or name, lowercased.
+	Field string `json:"field,omitempty"`
+	// An environment lookup (os.Getenv("REDIS_ADDR")): the variable's name.
+	Env string `json:"env,omitempty"`
+}
+
+// fieldPath is the configuration key path of a chain of at least two
+// struct fields (cfg.Redis.Address: "redis.address"), from the outermost
+// field read; "" when the expression is not one.
+func fieldPath(expr ast.Expr, info *types.Info) string {
+	var keys []string
+	e := ast.Unparen(expr)
+	for {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		s := info.Selections[sel]
+		if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 {
+			break
+		}
+		t := s.Recv()
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			break
+		}
+		i := s.Index()[0]
+		tag := reflect.StructTag(st.Tag(i))
+		key, found := tag.Lookup("json")
+		if !found {
+			key = tag.Get("yaml")
+		}
+		key = strings.Split(key, ",")[0]
+		if key == "-" {
+			break
+		}
+		if key == "" {
+			key = st.Field(i).Name()
+		}
+		keys = append([]string{strings.ToLower(key)}, keys...)
+		e = ast.Unparen(sel.X)
+	}
+	if len(keys) < 2 {
+		return ""
+	}
+	return strings.Join(keys, ".")
 }
 
 // guard is a type assertion a "pass" fact's call sits behind: the call
@@ -1273,6 +1324,17 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					if r, ok := results[v]; ok {
 						_, line, column := where(r.call.Pos())
 						a.Result = &resultField{line, column, r.index, ""}
+					}
+				}
+			}
+		}
+		a.Field = fieldPath(arg, info)
+		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok && len(call.Args) == 1 {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil &&
+					environmentLookups[fn.Pkg().Path()+"."+fn.Name()] {
+					if val := stringValue(call.Args[0], info, flows); val.known && len(val.texts) == 1 {
+						a.Env = val.texts[0]
 					}
 				}
 			}
