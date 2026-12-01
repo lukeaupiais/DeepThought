@@ -748,8 +748,10 @@ the chat model. The port answers from stored edges only:
   declaration is reached once, by a shortest chain, and the walk is linear in
   what it reaches (default 12 hops, at most 30). A hop is CALLS,
   DISPATCHES_TO, REFERENCES_FUNCTION, USES_FIXTURE or USES_DEPENDENCY, and
-  across services forwards over HANDLES, PUBLISHES and WRITES and then
-  backwards over REQUESTS, CONSUMES and READS.
+  across services forwards over HANDLES, PUBLISHES, WRITES and WRITES_COLUMN
+  and then backwards over REQUESTS, CONSUMES, READS and READS_COLUMN: code
+  that writes a table or a column reaches the code that reads it, in any
+  service, and that code's callers.
 
   One more hop runs forwards, into work the change runs. A caller that
   passes a function literal to a reached declaration (`lock.using(k, async
