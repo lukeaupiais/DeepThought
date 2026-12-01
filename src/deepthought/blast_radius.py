@@ -1256,8 +1256,12 @@ def _places(
             node = parent[node][0]
         return found
 
-    def ask(name):
+    def call(name):
         return f"getBlastRadius(subject={subject!r}, group={name!r})"
+
+    def ask(name):
+        # The subject is said once, in ``list_a_group``.
+        return f"group={name!r}"
 
     places, tests, noise, held = [], [], [], defaultdict(list)
     for node, info in nodes.items():
@@ -1271,7 +1275,10 @@ def _places(
         entry = entry_of.get(node)
         stale = node in crossed
         # A catch matters to a failure that reaches it as an error.
-        caught = bool(failure and not stale and len(hop) > 4 and hop[4])
+        # A caught call decides what happens next: a place either way, and
+        # in a failure, where the error stops.
+        guarded = bool(not (failure and stale) and len(hop) > 4 and hop[4])
+        caught = failure and guarded
         if hop[1] in _HOP_WORDS:
             words, rank = _HOP_WORDS[hop[1]]
             words = words.format(t=_hop_target(target))
@@ -1288,6 +1295,8 @@ def _places(
             words += f" (through {_place_name(nodes[first])})"
         if caught:
             rank = min(rank, 15)
+        elif guarded:
+            rank = min(rank, 45)
         elif entry is not None and entry[0] in _STRONG_ENTRIES:
             rank = min(rank, 30)
         elif entry is not None:
@@ -1307,11 +1316,9 @@ def _places(
             passes_on=(
                 hop[1] in _PASS_ON
                 and not direct(hop[0])
-                and not caught
+                and not guarded
                 and entry is None
-            )
-            # A receiver of the changed value that only hands it on.
-            or (hop[1] in VALUE_HOPS and node in passed_on and entry is None),
+            ),
             extra={"handled": caught and absorbs(hop[5] if len(hop) > 5 else None)},
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -1430,7 +1437,7 @@ def _places(
     if with_more:
         answer["next"] = (
             f"To list every place in {with_more[0]}, those that only pass it on "
-            f"included: {ask(with_more[0])}"
+            f"included: {call(with_more[0])}"
         )
     elif held:
         top = max(held, key=lambda k: len(held[k]))
@@ -1441,6 +1448,7 @@ def _places(
     else:
         answer["next"] = "Each line says where to look and what happens there."
     listed = {line for g in shown["by_component"] for line in g["places"]}
+    answer["list_a_group"] = call("<component, tests or logging>")
     answer["copy"] = fmt.copy_list([p for p in changing if p.line_text() in listed])
     return json.loads(json.dumps(answer))
 

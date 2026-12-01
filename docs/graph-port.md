@@ -934,8 +934,9 @@ the chat model. The port answers from stored edges only:
   as passing it on, and `group=<component>` lists all of it. Tests are
   counted apart (`group="tests"`), and so are loggers, metrics,
   tracing and mocks (a file under `log`, `metrics`, `mocks` ... , a `Mock`
-  name, or a value passed to `info`, `inc` and the like; `group="logging"`).
-  A receiver of a changed value that only hands it on is a pass-on. Each component's pass-on count names
+  name, or a value passed to `info`, `inc` and the like; `group="logging"`). A place's group line
+  names its group (`group='server'`); `list_a_group` gives the whole call
+  once. Each component's pass-on count names
   three of them. Places rank by how the change reaches them: catches,
   shared resources and contracts first, routes, consumers, jobs and
   programs next, uncalled methods and modules last. An answer over about
@@ -948,7 +949,8 @@ the chat model. The port answers from stored edges only:
   point (`GET /x fails`, `the program fails`). Code reached across data
   (READS, READS_COLUMN, READS_FIELD, CONSUMES, the value hops) gets no
   error: it `works on stale or missing data`, and its catches stop
-  nothing. In a change, catches neither make a place nor stop the walk. A caught call whose handler carries on (anything but
+  nothing. In a change, a caught call is still a place (it decides what
+  its callers see) but stops nothing. A caught call whose handler carries on (anything but
   rethrowing, returning the error, panicking or passing it to a named
   handler) is held back: the walk first reaches everything the failure
   reaches otherwise, then walks on from the handlers, and what it reaches

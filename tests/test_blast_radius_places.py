@@ -176,3 +176,35 @@ class NoiseTests(unittest.TestCase):
         self.assertIn(
             "3 places in 3 files only log, measure or mock it", answer["says"]
         )
+
+
+class PassOnTests(unittest.TestCase):
+    def test_value_receivers_and_caught_calls_are_listed(self):
+        extra = [
+            (
+                "fwd",
+                code("Svc.updateStatus", "web/svc.ts", 1),
+                ("load", "PASSES_VALUE", 10, None, None, None),
+            ),
+            (
+                "next",
+                code("Svc.store", "web/svc.ts", 20),
+                ("fwd", "PASSES_VALUE", 3, None, None, None),
+            ),
+            (
+                "guard",
+                code("Guard.check", "web/guard.ts", 1),
+                ("load", "CALLS", 4, None, "try", "returns nothing (silent)"),
+            ),
+            (
+                "top",
+                code("Top.run", "web/top.ts", 1),
+                ("guard", "CALLS", 2, None, None, None),
+            ),
+        ]
+        answer = walk(False, extra)
+        lines = " ".join(line for g in answer["by_component"] for line in g["places"])
+        for name in ("Svc.updateStatus", "Svc.store", "Guard.check"):
+            self.assertIn(name, lines)
+        self.assertNotIn("Top.run", lines)
+        self.assertIn("getBlastRadius(subject='redis', group=", answer["list_a_group"])
