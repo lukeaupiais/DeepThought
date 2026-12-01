@@ -167,7 +167,21 @@ VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG", STORES_VA
 PASSES_VALUE = "PASSES_VALUE"
 SENDS_VALUE = "SENDS_VALUE"
 RECEIVES_VALUE = "RECEIVES_VALUE"
-VALUE_HOPS = (PASSES_VALUE, SENDS_VALUE, RECEIVES_VALUE)
+# A handler that holds the value answers its contract with it
+# (RESPONDS_VALUE), and the contract's clients get it back in the response
+# (RECEIVES_RESPONSE) on the line of their request.
+RESPONDS_VALUE = "RESPONDS_VALUE"
+RECEIVES_RESPONSE = "RECEIVES_RESPONSE"
+VALUE_HOPS = (
+    PASSES_VALUE,
+    SENDS_VALUE,
+    RECEIVES_VALUE,
+    RESPONDS_VALUE,
+    RECEIVES_RESPONSE,
+)
+# Hops after which a declaration has the value (an entry role
+# receives_value when it passes nothing on).
+_RECEIVED = (PASSES_VALUE, RECEIVES_VALUE, RECEIVES_RESPONSE)
 # What a declaration that receives the value still leads to: what it writes,
 # publishes or sets (and the fields it stores the value in).
 _VALUE_ONWARD = ("WRITES", "WRITES_COLUMN", "PUBLISHES", "SETS_ENV")
@@ -197,7 +211,11 @@ _VALUE_OUT = (
     "UNION WITH t "
     "MATCH (t)-[r:WRITES_FIELD]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
-    "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind } "
+    "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[r:HANDLES]->(d) RETURN d, r, 'SERVES' AS kind "
+    "UNION WITH t "
+    "MATCH (d)-[r:REQUESTS]->(t) RETURN d, r, 'REQUESTED_BY' AS kind } "
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
@@ -507,14 +525,18 @@ def _value_changes(value, parent, depth):
     return False
 
 
-async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, scope):
+async def _value_rows(
+    tx, frontier, parent, depth, received, carriers, sinks, responding, scope
+):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
     in. ``carriers``: {node: the lines it holds the changed value on}, the
     readers of the value and the callers that take what a carrier returns;
     the frontier's are added. ``sinks``: {node: the lines it passes the
-    value to code outside the repository on}; the frontier's are added."""
-    reads, receivers, contracts = [], set(), set()
+    value to code outside the repository on}; the frontier's are added.
+    ``responding``: the contracts whose handlers answer with the value; the
+    frontier's are added."""
+    reads, receivers, contracts, answering = [], set(), set(), set()
     lines = defaultdict(set)
     for node in frontier:
         hop = parent.get(node)
@@ -534,18 +556,30 @@ async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, sc
             # A caller that takes what a carrier returns holds the value on
             # the line of the call.
             lines[node].add(hop[2])
+        elif (
+            hop[1] == RECEIVES_RESPONSE
+            or (hop[1] == "REQUESTS" and hop[0] in responding)
+        ) and isinstance(hop[2], int):
+            # A client gets the value back from its request.
+            lines[node].add(hop[2])
         elif hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
             receivers.add(node)
         elif hop[1] == SENDS_VALUE:
             contracts.add(node)
-    if not (reads or receivers or contracts or lines):
+        elif hop[1] == RESPONDS_VALUE or (hop[1] == "HANDLES" and carriers.get(hop[0])):
+            # A contract whose handler holds the value answers with it.
+            responding.add(node)
+            answering.add(node)
+    if not (reads or receivers or contracts or answering or lines):
         return []
     if reads:
         for row in await _rows(
             tx, _VALUE_READ_LINES, pairs=reads, reads=list(VALUE_READS)
         ):
             lines[row["id"]].update(row["lines"])
-    ids = sorted({x["id"] for x in reads} | set(lines) | receivers | contracts)
+    ids = sorted(
+        {x["id"] for x in reads} | set(lines) | receivers | contracts | answering
+    )
     # The lines a receiver reads the parameters it gets the value in on
     # (``parameter_lines``): a field it stores one of them in holds it.
     stored = defaultdict(set)
@@ -569,6 +603,11 @@ async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, sc
             for row in rows:
                 if row["kind"] == "HANDLES" and not row["node"].get("contract"):
                     found.append((row, RECEIVES_VALUE, ("*",)))
+            continue
+        if target in answering:
+            for row in rows:
+                if row["kind"] == "REQUESTED_BY" and not row["node"].get("contract"):
+                    found.append((row, RECEIVES_RESPONSE, ()))
             continue
         read, got = lines.get(target, set()), received.get(target, set())
         if got:
@@ -602,6 +641,10 @@ async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, sc
                 row["line"] in read or row["line"] in stored.get(target, ())
             ):
                 found.append((row, STORES_VALUE, ()))
+            elif row["kind"] == "SERVES" and read and row["node"].get("contract"):
+                # A handler that reads the value, or takes it from what it
+                # calls, answers with it.
+                found.append((row, RESPONDS_VALUE, ()))
     return [
         {
             "target": row["target"],
@@ -637,9 +680,7 @@ async def _observers(tx, nodes, parent, sinks, entries):
     it out of the repository on uses such a library, and what they pass it
     to in the repository does the same; and the receivers that are test
     doubles (``test`` or ``mock`` source roles)."""
-    receivers = {
-        node for node, hop in parent.items() if hop[1] in (PASSES_VALUE, RECEIVES_VALUE)
-    }
+    receivers = {node for node, hop in parent.items() if hop[1] in _RECEIVED}
     doubles = {
         node
         for kind, _, node in entries
@@ -746,6 +787,7 @@ async def _walk(
     received = {}
     carriers = {}
     sinks = {}
+    responding = set()
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
@@ -781,6 +823,7 @@ async def _walk(
             received,
             carriers,
             sinks,
+            responding,
             dict(
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
@@ -905,10 +948,14 @@ async def _walk(
         if info.get("contract"):
             continue
         hop = parent.get(node)
-        if hop is not None and hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
+        if hop is not None and hop[1] in _RECEIVED:
             # Downstream of the change: it receives the value.
             if node not in passed_on:
-                label = nodes[hop[0]].get("name") if hop[1] == RECEIVES_VALUE else None
+                label = (
+                    nodes[hop[0]].get("name")
+                    if hop[1] in (RECEIVES_VALUE, RECEIVES_RESPONSE)
+                    else None
+                )
                 entries.append(("receives_value", label, node))
             continue
         kind, label = _entry(node, info, handles, consumers, called, hop)
@@ -1285,6 +1332,8 @@ _HOP_WORDS = {
     STORES_VALUE: ("holds the changed value {t} stores in it", 40),
     SENDS_VALUE: ("sends the changed value to {t}", 23),
     RECEIVES_VALUE: ("receives the changed value from {t}", 24),
+    RESPONDS_VALUE: ("answers {t} with the changed value", 23),
+    RECEIVES_RESPONSE: ("gets the changed value back from {t}", 24),
     PUBLISHES_ON: ("publishes on a channel of {t}", 12),
     "ON_DATASTORE": ("uses a channel on {t}", 13),
     DELIVERS: ("gets what {t} receives", 43),
