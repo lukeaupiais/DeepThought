@@ -157,3 +157,71 @@ class RunsInTests(unittest.TestCase):
             "package p\nfunc f(j Job) {\n\tlock(func() {\n\t\tj.Run()\n\t})\n}\n",
         )
         self.assertEqual(go[(4, "j.Run")], ("3:1",))
+
+
+class CaughtTests(unittest.TestCase):
+    """``CallSite.caught``: whether the caller handles the call's failure."""
+
+    @staticmethod
+    def caught(language, suffix, source):
+        content = source.encode()
+        tree = make_parser(language, suffix).parse(content)
+        definitions = extract(tree, content, "r", "x" + suffix)
+        return {
+            (s.line, s.callee): s.caught
+            for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+        }
+
+    def test_typescript_try_and_promise_catch(self):
+        found = self.caught(
+            "typescript",
+            ".ts",
+            """async function f() {
+  try {
+    await cache.get(k);
+  } catch (e) {
+    log(e);
+  } finally {
+    done();
+  }
+  try { first(); } finally { second(); }
+  load().catch(() => null);
+  try {
+    run(() => inner());
+  } catch {}
+  plain();
+}
+""",
+        )
+        self.assertEqual(found[(3, "cache.get")], "try")
+        # The handler and the finally block are not guarded by the try.
+        self.assertIsNone(found[(5, "log")])
+        self.assertIsNone(found[(7, "done")])
+        # A try without a catch clause handles nothing.
+        self.assertIsNone(found[(9, "first")])
+        self.assertEqual(found[(10, "load")], "catch")
+        self.assertEqual(found[(12, "run")], "try")
+        # A function literal's body runs elsewhere, outside the try.
+        self.assertIsNone(found[(12, "inner")])
+        self.assertIsNone(found[(14, "plain")])
+
+    def test_python_try_except(self):
+        found = self.caught(
+            "python",
+            ".py",
+            """def f():
+    try:
+        cache.get(k)
+    except KeyError:
+        log()
+    try:
+        first()
+    finally:
+        second()
+    plain()
+""",
+        )
+        self.assertEqual(found[(3, "cache.get")], "try")
+        self.assertIsNone(found[(5, "log")])
+        self.assertIsNone(found[(7, "first")])
+        self.assertIsNone(found[(10, "plain")])

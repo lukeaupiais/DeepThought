@@ -808,6 +808,18 @@ the chat model. The port answers from stored edges only:
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
 
+  How a failure of the change reaches each entry point: a JavaScript,
+  TypeScript or Python call inside the body of a try with a catch (except)
+  clause, or with a promise `.catch(...)` chained on it, carries `caught`
+  (`"try"`, `"catch"`) on its CALLS edge (`CallSite.caught`; the handler, a
+  finally block and a function literal's body are not guarded by the try).
+  An example whose chain crosses such a call names the declaration that
+  handles the failure, nearest the change, as `caught_at`: that entry point
+  sees a fallback, not the error. `failure` counts the entry points whose
+  chain is caught (`caught_on_chain`) and those it reaches (`propagates`).
+  Only the shortest chain shown is judged; another path to the same entry
+  point may not be guarded.
+
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.
 
