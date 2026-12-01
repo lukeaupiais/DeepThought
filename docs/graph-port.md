@@ -1053,11 +1053,12 @@ the chat model. The port answers from stored edges only:
   stands: contracts and services, then files and components, then
   declarations), `complete` (whether every use was seen, and what to grep
   if not), `next` (one call to copy, `addPlanEdit(op=..., target="file:line")`)
-  and `copy` (the places as file:line). An unknown target answers
+  and `paste` (the places as `file:line Name` lines to paste into an answer,
+  at most 300, then the call for the rest). An unknown target answers
   `did_you_mean`: declarations, contracts and packages whose names hold the
   target's words, contracts first, tests last. `drop_edit` answers with
   what reopens. `plan_status` (getPlan) returns the whole plan: its edits
-  one line each, what is still `open`, `complete`, `next`, `copy` and
+  one line each, what is still `open`, `complete`, `next`, `paste` and
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
   lists one component in full. A breaking edit on a gRPC method also
   changes the code a gRPC generator writes for its service (in generated
