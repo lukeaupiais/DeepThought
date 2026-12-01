@@ -456,7 +456,9 @@ class GatewayResolutionTests(unittest.TestCase):
             _request("through", "/api/vet/vets"),
             _request("unknown-base", U + "/api/cart/7"),
             # A literal host is not the gateway's: no forwarding.
-            _request("literal", "http://example.org/api/vet/vets"),
+            _request("literal", "http://backend:8080/api/vet/vets"),
+            # A public DNS name no deployment names is an outside API.
+            _request("outside", "https://api.example.org/api/vet/vets"),
             _request("tie", "/twice/x"),
             _request("not-forwarded", "/cart/1"),
         ]
@@ -479,6 +481,10 @@ class GatewayResolutionTests(unittest.TestCase):
             (found["literal"].route_id, found["literal"].rule_id), ("direct", HTTP_PATH)
         )
         self.assertIsNone(found["literal"].gateway)
+        self.assertEqual(
+            (found["outside"].status, found["outside"].reason),
+            ("unresolved", "external_host"),
+        )
         self.assertEqual(
             (found["tie"].status, found["tie"].reason),
             ("ambiguous", "several_gateways"),

@@ -90,6 +90,34 @@ class RenderTests(unittest.TestCase):
         self.assertNotIn("python no_sites", text)
         self.assertNotIn("INCOMPLETE CALL GRAPH", text)
 
+    def test_counts_http_requests_called_in_the_repository(self):
+        request = {
+            "family": "REQUESTS",
+            "protocol": "http",
+            "status": "not_linked",
+            "reason": "parser_rules",
+        }
+        coverage = [
+            {**request, "language": "go", "sites": 4, "linked": 2, "no_path": 1},
+            {
+                **request,
+                "language": "typescript",
+                "sites": 9,
+                "linked": 4,
+                "ambiguous": 1,
+                "unresolved": 4,
+                "no_path": 2,
+                "external": 1,
+            },
+        ]
+        text = render({**FACTS, "coverage": FACTS["coverage"] + coverage})
+        self.assertIn(
+            "HTTP requests with a literal path, called in the repository: 9, "
+            "linked to a route: 6, ambiguous: 1, no route found: 2; besides, 1 "
+            "go to outside hosts and 3 build their whole URL at run time.",
+            text,
+        )
+
     def test_says_when_calls_are_unlinked_for_missing_dependencies(self):
         text = render(
             {
