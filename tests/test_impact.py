@@ -1836,7 +1836,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             if n.properties.get("name") == "Annotate"
         ]
         radius = await self.service.get_blast_radius(
-            annotate, repo, snapshot_id=snapshot
+            annotate, repo, snapshot_id=snapshot, view="entry_points"
         )
         self.assertEqual(
             [
@@ -1892,7 +1892,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for n in components.nodes
             if "Component" in n.labels and n.properties.get("name") == "bridge"
         ]
-        radius = await self.service.get_blast_radius(bridge, repo, snapshot_id=snapshot)
+        radius = await self.service.get_blast_radius(
+            bridge, repo, snapshot_id=snapshot, view="entry_points"
+        )
         # Nothing calls the bridge, but the dashboard reads what it writes.
         chains = sorted(
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
