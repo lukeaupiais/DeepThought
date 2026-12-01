@@ -2052,6 +2052,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         self.assertIn("page > running > [DbTable instances]", chains)
+        # The entry points come with the block of every place.
+        self.assertIn("dashboard/list.py: running (4), page (7)", radius["paste"])
         # The name the startup map shows resolves, and so does the bare
         # service name, which takes the deployment and its package together.
         for name in ("Deployment/bridge", "bridge"):

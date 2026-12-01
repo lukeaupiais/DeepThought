@@ -1129,6 +1129,27 @@ async def _walk(
     answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
     )
+    if group is None:
+        # The entry points are where the change surfaces, not all it
+        # reaches: the same block of every place goes with them.
+        generated = await _generated(tx, sorted(components), repo_url, snapshot_id)
+        answer["paste"] = _places(
+            subject,
+            root,
+            seeds,
+            nodes,
+            depth,
+            parent,
+            entries,
+            components,
+            generated,
+            completeness,
+            behind,
+            failure,
+            None,
+            crossed,
+            passed_on,
+        )["paste"]
     if left_out:
         answer["left_out"] = left_out
     if group is None:
