@@ -478,9 +478,9 @@ def summary_line(verdict, gap, covered, unknown, unseen):
             place += f":{lines[0]}"
         how = _EVIDENCE_WORDS.get(first["evidence_type"], first["evidence_type"])
         return (
-            f"The plan misses {len(gap)} place(s) that must change "
-            f"({len(covered)} covered); first: {first['name']} at {place}, "
-            f"{how}."
+            f"The plan's edits force {len(gap)} more place(s) to change, "
+            f"listed by component ({len(covered)} named as edits); each belongs "
+            f"in the plan. First: {first['name']} at {place}, {how}."
         )
     if verdict == "not_fully_checked":
         return (

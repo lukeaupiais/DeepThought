@@ -112,7 +112,7 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         text = markdown["markdown"]
         self.assertTrue(text.startswith("# Plan review: untitled plan"))
-        self.assertIn("## Scope gap", text)
+        self.assertIn("## Places the edits force to change", text)
         self.assertIn(
             "- web/clients.py:4 fetch: calls item over the network "
             "(through GET /api/items/{item_id})",

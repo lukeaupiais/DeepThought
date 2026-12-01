@@ -1083,6 +1083,14 @@ the chat model. The port answers from stored edges only:
   users, until an edit replaces them: moving a transport replaces its
   library. `next` never points at generated code, which is regenerated. Places in
   tests are listed apart by file (`tests`), like generated code.
+  The places an edit forces are part of the plan, not a fault in it: the
+  answers say how many the edits name and how many more must change with
+  them, each listed, and the review's section is "Places the edits force
+  to change". Past 20 such places `next` says to put every listed line in
+  the plan and to add an edit only where a place's own change reaches
+  further. Why: on hatchet's gRPC-to-ConnectRPC migration the tools listed
+  78 of the 97 places to change, but read as "the plan misses 689 places,
+  709 still open" the agent called its plan unfinished and reported 7.
   Sessions live in the serving process, at most 32, oldest dropped first. The MCP instructions and the
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
