@@ -3983,11 +3983,14 @@ run ingested, never another tool's facts, so each runs in a process of its
 own, forked once those indexes are in memory, beside the first: one per CPU
 (`DEEPTHOUGHT_TOOL_PROCESSES` overrides this; 1 runs them one after another
 in the run's own process), each started only while the memory available
-holds a copy of the run's (a child may come to copy the pages it shares).
-A child hands its output back pickled; one stopped by a signal (the kernel,
-for memory) runs again in the run's process. On an unchanged Gitpod
-re-index the tools take 467 s instead of 781 s, with identical facts; the
-memory in use peaks at 11.1 GB instead of 6.8 GB.
+holds the run's resident size once for the run's own growth and once more
+per child (a child may come to copy the pages it shares); none starts when
+memory cannot be read. Children carry `oom_score_adj` 1000, so the kernel,
+short of memory, stops a child rather than the run, and a child stopped by
+a signal runs again in the run's process. A child hands its output back
+pickled. On an unchanged Gitpod re-index the tools take 467 s instead of
+781 s with all three beside tree-sitter, with identical facts; twenty beside
+Neo4j on a 15.7 GB machine runs them in the run's own process.
 
 A tool after the first that raises does not stop the run: the snapshot
 holds the other tools' facts, its metadata lists the tool and its error
@@ -6117,6 +6120,21 @@ grpc-tools static codegen (`*_grpc_pb.js`) is read too. In grpc-node's
 servers and clients) give 11 new edges: 5 `HANDLES` and 6 `REQUESTS`, all
 correct. Destructured requires (`const {XClient} = require(...)`) are not
 read.
+
+### Records-API hooks
+
+A class a records API runs for one object's operation, registered by
+twenty's `@WorkspaceQueryHook('workflowVersion.destroyOne')` (or `{ key,
+type: WorkspaceQueryHookType.POST_HOOK }`), gets a `HOOKS` edge from its
+`execute()` (else the class) to the workspace entity class of the object:
+the class `@WorkspaceEntity({ nameSingular })` names it with, else the one
+class named `<Object>WorkspaceEntity` (`service_contracts.query_hooks`, rule
+`service-contracts.workspace-query-hook`, pattern_matched). The edge carries
+`object`, `operation` (`createOne`, `updateMany`, `destroyOne`, ...) and
+`phase` (`pre` or `post`). `getBlastRadius` follows HOOKS backwards, so a
+change to the entity reaches the hooks that run on its records; the
+`query_hooks` metric counts linked hooks and those whose object or class is
+not found.
 
 ### JSON-RPC methods
 
