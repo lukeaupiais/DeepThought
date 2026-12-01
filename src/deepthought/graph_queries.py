@@ -1675,6 +1675,14 @@ class GraphQueryService:
             self, plan, repo_url, snapshot_id=snapshot_id, **options
         )
 
+    async def check_plan_answer(self, plan, repo_url, *, snapshot_id, **options):
+        """``check_plan`` as an agent reads it: missed places by component,
+        each edit in one line, completeness and the next edit
+        (``plan_session.check``)."""
+        from .plan_session import check
+
+        return await check(self, plan, repo_url, snapshot_id=snapshot_id, **options)
+
     async def open_plan(self, repo_url, *, snapshot_id, **options):
         """Start a plan session that answers each edit as it is added
         (``plan_session.open_plan``)."""

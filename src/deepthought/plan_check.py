@@ -40,6 +40,11 @@ from .blast_radius import _CONTRACT_KINDS, _rows, _seeds, blast_radius
 BREAKING = ("change_signature", "remove", "rename", "move", "replace")
 OPS = BREAKING + ("change_behaviour", "deprecate", "add")
 _EVIDENCE = ("resolved", "pattern_matched", "name_matched")
+_EVIDENCE_WORDS = {
+    "resolved": "linked by a compiler or indexer",
+    "pattern_matched": "matched by a pattern",
+    "name_matched": "matched by name only",
+}
 # Re-test walks run at once, at most this many.
 _WALKS = 8
 # From a dependent to what it depends on (as ``get_impact`` follows them).
@@ -471,10 +476,11 @@ def summary_line(verdict, gap, covered, unknown, unseen):
         lines = sorted(first["lines"])
         if lines:
             place += f":{lines[0]}"
+        how = _EVIDENCE_WORDS.get(first["evidence_type"], first["evidence_type"])
         return (
             f"The plan misses {len(gap)} place(s) that must change "
             f"({len(covered)} covered); first: {first['name']} at {place}, "
-            f"{first['evidence_type']}."
+            f"{how}."
         )
     if verdict == "not_fully_checked":
         return (

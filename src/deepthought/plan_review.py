@@ -411,13 +411,12 @@ async def review_plan(
 
 def _markdown(review, status):
     lines = [f"# Plan review: {review.get('title') or 'untitled plan'}", ""]
-    lines += [f"**Verdict:** {review['verdict']}. {review['summary']}", ""]
+    lines += [
+        f"**Verdict:** {review['verdict'].replace('_', ' ')}. {review['summary']}",
+        "",
+    ]
     lines += ["## Edits", ""]
-    for e in status["edits"]:
-        lines.append(
-            f"- `{e['id']}` {e['op']} {e['resolved'].get('name') or e['target']}"
-            f" ({e['layer']})"
-        )
+    lines += [f"- {e['line']}" for e in status["edits"]]
     lines += ["", "## Coverage by layer", ""]
     for layer in ("services_and_contracts", "components", "edits"):
         part = review["layers"][layer]
@@ -426,18 +425,13 @@ def _markdown(review, status):
             f"{part['open_places']} open place(s)"
         )
     lines += ["", "## Scope gap", ""]
-    for s in review["scope_gap"]["items"]:
-        where = s["file"] + (f":{s['lines'][0]}" if s.get("lines") else "")
-        lines.append(
-            f"- {s['name']} ({where}), {', '.join(s['relations'])}, "
-            f"{s['evidence_type']}, needed by {', '.join(s['needed_by'])}"
-        )
-    if not review["scope_gap"]["items"]:
-        lines.append("- none found over the stored links")
-    lines += ["", "## Risks", ""]
-    lines += [f"- {r['risk']} ({r['rule']})" for r in review["risks"]] or [
-        "- none found"
-    ]
+    shown = status["open"][: len(review["scope_gap"]["items"]) or None]
+    lines += [f"- {line}" for line in shown] or ["- none found over the stored links"]
+    if len(status["open"]) > len(shown):
+        lines.append(f"- and {len(status['open']) - len(shown)} more")
+    lines += ["", f"{status['complete']}", ""]
+    lines += ["## Risks", ""]
+    lines += [f"- {r['risk']}" for r in review["risks"]] or ["- none found"]
     lines += ["", "## By component", ""]
     for name, part in review["by_component"].items():
         owners = f", owners {', '.join(part['owners'])}" if part.get("owners") else ""

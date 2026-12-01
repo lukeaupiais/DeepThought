@@ -113,7 +113,13 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         text = markdown["markdown"]
         self.assertTrue(text.startswith("# Plan review: untitled plan"))
         self.assertIn("## Scope gap", text)
-        self.assertIn("- fetch (web/clients.py:4)", text)
+        self.assertIn(
+            "- web/clients.py:4 fetch: calls item over the network "
+            "(through GET /api/items/{item_id})",
+            text,
+        )
+        self.assertNotIn("qualified_name", text)
+        self.assertNotIn("pattern_matched", text)
 
     async def test_a_replaced_route_ships_in_waves(self):
         repo, snapshot, names = await self.write(SERVICES, contracts=True)
@@ -150,7 +156,7 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         review = await self.service.review_plan(session_id=plan, format="markdown")
         text = review["markdown"]
-        self.assertNotIn("no_expand_step", text)
+        self.assertNotIn("adds nothing to serve", text)
         self.assertIn("1. expand: serve-v2", text)
         self.assertIn("   - web: client", text)
         self.assertIn("3. contract: v2, server", text)
