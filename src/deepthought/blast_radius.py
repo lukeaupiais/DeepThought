@@ -10,7 +10,8 @@ publisher's destination and its consumers (PUBLISHES, then CONSUMES) and a
 writer's table and its readers (WRITES, then READS) are hops too, and a
 datastore's users (USES_DATASTORE) and the client address that points it at
 a deployed service (ADDRESSED_BY a configuration key or environment
-variable, which NAMES_SERVICE), so a change
+variable, which NAMES_SERVICE), and the code that raises a typed error code
+and the code that reacts to it (RAISES, then CATCHES), so a change
 behind an HTTP or gRPC handler reaches the code in other services that calls
 it. Forwards, a caller that passes a function literal to a reached
 declaration runs what the literal calls inside it (``lock.using(k, () =>
@@ -56,12 +57,14 @@ BACKWARD = (
     "NAMES_SERVICE",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
+    # Code that reacts to a typed error code (err.code === Codes.X).
+    "CATCHES",
 )
 # Nodes that are not code: never entry points, listed as crossed.
 _NOT_CODE = "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable)"
 # From the changed side to what then depends on it: a handler's route, a
 # publisher's destination, a writer's table.
-FORWARD = ("HANDLES", "PUBLISHES", "WRITES")
+FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "RAISES")
 # Contracts whose handler is an API entry point.
 _API = ("HttpRoute", "GrpcMethod", "GraphqlField")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")
@@ -130,6 +133,7 @@ _CONTRACT_KINDS = [
     "GrpcMethod",
     "HttpRoute",
     "MessageDestination",
+    "ErrorCode",
     "Component",
     "ConfigKey",
     "EnvironmentVariable",
@@ -328,6 +332,10 @@ async def _walk(
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
+            if row["type"] == "RAISES" and depth.get(target) != 0:
+                # Only the changed code's own raises: a caller's other error
+                # codes do not change with it.
+                continue
             if row["type"] in FORWARD or row["type"] == RUNS:
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])

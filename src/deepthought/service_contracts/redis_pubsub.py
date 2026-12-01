@@ -9,7 +9,8 @@ client reached it (an injected constructor parameter, a factory's result).
 
 The channel is the string the first argument holds, followed through the
 index: a string literal; a name the index defines as a ``const`` holding
-one (in this file or another package of the workspace); an array of them;
+one (in this file or another package of the workspace, also through a
+barrel's ``export *`` or ``export { a as b } from``); an array of them;
 or the variable of a ``for (const c of ...)`` over such an array. A
 pattern subscription (``psubscribe``) and a channel not fixed this way are
 unread. The destination is the channel; the broker is ``redis``. Go's
@@ -174,7 +175,9 @@ def _values(file, node, indexed, files, depth=0):
     for site_file, line, site_column in sites:
         defined = _declared(site_file, line, site_column, indexed, files, depth + 1)
         if defined is None:
-            return None
+            # A definition the index puts where no const is read (a
+            # declaration file of a built package): the written imports.
+            return _syntax_values(file, node, indexed, files, depth)
         found += defined
     return found
 
@@ -269,13 +272,94 @@ def _syntax_values(file, node, indexed, files, depth):
     if found is None or found[1] in (None, "default"):
         return None
     target = files.resolve(file, found[0])
-    entry = None if target is None else files.get(target)
-    if entry is None:
+    return (
+        None
+        if target is None
+        else _exported(target, found[1], indexed, files, depth + 1)
+    )
+
+
+def _exported(file, name, indexed, files, depth):
+    """The strings the ``export const`` named ``name`` of module ``file``
+    holds, following ``export { a as name } from "./m"`` and the
+    ``export * from "./m"`` of a barrel index."""
+    entry = files.get(file)
+    if entry is None or depth > _MAX_DEPTH:
         return None
-    for statement in entry[0].root_node.named_children:
+    tree, content = entry
+
+    def text(node):
+        return content[node.start_byte : node.end_byte].decode("utf-8", "replace")
+
+    stars = []
+    for statement in tree.root_node.named_children:
         if statement.type != "export_statement":
             continue
         declaration = statement.child_by_field_name("declaration")
+        if declaration is not None and declaration.type == "lexical_declaration":
+            for item in declaration.named_children:
+                declared = item.child_by_field_name("name")
+                if (
+                    item.type == "variable_declarator"
+                    and declared is not None
+                    and text(declared) == name
+                ):
+                    return _declared(
+                        file,
+                        declared.start_point[0] + 1,
+                        declared.start_point[1],
+                        indexed,
+                        files,
+                        depth + 1,
+                    )
+            continue
+        source = statement.child_by_field_name("source")
+        module = None if source is None else _string(source, content)
+        clause = next(
+            (c for c in statement.named_children if c.type == "export_clause"), None
+        )
+        if clause is None:
+            if module is not None and not any(
+                c.type == "namespace_export" for c in statement.named_children
+            ):
+                stars.append(module)
+            continue
+        for specifier in clause.named_children:
+            original = specifier.child_by_field_name("name")
+            alias = specifier.child_by_field_name("alias")
+            if original is None or text(alias or original) != name:
+                continue
+            if module is None:
+                # export { local as name }: the module's own declaration.
+                return _top_level(file, text(original), indexed, files, depth + 1)
+            target = files.resolve(file, module)
+            return (
+                None
+                if target is None
+                else _exported(target, text(original), indexed, files, depth + 1)
+            )
+    for module in stars:
+        target = files.resolve(file, module)
+        if target is None:
+            continue
+        found = _exported(target, name, indexed, files, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _top_level(file, name, indexed, files, depth):
+    """The strings a top-level ``const name`` of ``file`` holds."""
+    entry = files.get(file)
+    if entry is None:
+        return None
+    tree, content = entry
+    for statement in tree.root_node.named_children:
+        declaration = (
+            statement.child_by_field_name("declaration")
+            if statement.type == "export_statement"
+            else statement
+        )
         if declaration is None or declaration.type != "lexical_declaration":
             continue
         for item in declaration.named_children:
@@ -283,18 +367,18 @@ def _syntax_values(file, node, indexed, files, depth):
             if (
                 item.type == "variable_declarator"
                 and declared is not None
-                and entry[1][declared.start_byte : declared.end_byte].decode(
+                and content[declared.start_byte : declared.end_byte].decode(
                     "utf-8", "replace"
                 )
-                == found[1]
+                == name
             ):
                 return _declared(
-                    target,
+                    file,
                     declared.start_point[0] + 1,
                     declared.start_point[1],
                     indexed,
                     files,
-                    depth + 1,
+                    depth,
                 )
     return None
 

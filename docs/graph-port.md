@@ -3462,7 +3462,7 @@ with a reason:
 | `indexer_version_mismatch` | The index names another indexer version than the pin |
 | `inputs_changed_during_indexing` | Inputs differed before and after the run |
 | `no_go_module` | No `go.mod` in the file's directory or any directory above it |
-| `build_constraints` | The go command builds the file on none of its platforms (`//go:build ignore`, a custom tag) |
+| `build_constraints` | The go command builds the file on none of its platforms, and with none of the custom tags its constraint names (`//go:build ignore`) |
 | `not_in_index` | The indexer ran but has no document for the file |
 
 A known scip-python 0.6.8 fault makes one repository time out: its bundled
@@ -3492,6 +3492,16 @@ platform in `go tool dist list` (first-class ports first) whose `go list`
 compiles it, written to `scip-go[-<dir>]-<goos>-<goarch>.scip` with only those
 files' documents; coverage says `pass: platform` and the platform. On cobra
 this covers `command_win.go`.
+
+A file still left out whose `//go:build` line names a custom tag (`e2e`,
+`integration`; not a platform, toolchain, Go version, `cgo` or `ignore`) gets
+one more scip-go pass per module with every tag those files name set
+(`GOFLAGS=-tags=...`), written to `scip-go[-<dir>]-build-tags.scip`; coverage
+says `pass: build_tags` and the tags, and the receipt records them. The files'
+own constraint lines pick them, because `./...` does not even list a package
+whose every file needs the tag (hatchet's `sdks/go/e2e`). Packages that do
+not load with those tags are left out of the pass, as above. A file that
+needs a tag set off (`!e2e`) is already in the module's own run.
 
 The go command's `./...` skips directories whose name starts with `_`
 (`_examples/hello`) and directories named `testdata`, but their packages
@@ -5891,7 +5901,16 @@ other files and workspace packages), an array of them, or the variable of a
 the name (a workspace package whose built `lib/` is absent), the `const`
 is found by syntax: the loop or declaration around the call, a top-level
 `const` of the file, or the exported `const` of the module its import names
-(relative, tsconfig `paths` or workspace package, as for Connect clients).
+(relative, tsconfig `paths` or workspace package, as for Connect clients),
+following a barrel's `export * from` and `export { a as b } from`. The same
+syntax reading takes over when the index defines the name somewhere no
+`const` is read (a declaration file of a built package). A workspace
+package whose entry point (`main: ./lib/index.js`) is unbuilt resolves to
+its source through the tsconfig's `outDir`; without a `rootDir`, the one
+directory `include` names (`["src"]`) is the compiler's root, as `tsc` infers
+it. On Gitpod (`components/gitpod-db` publishing and `components/server`
+subscribing to `@gitpod/gitpod-protocol`'s channel constants, re-exported by
+its `src/index.ts`) the three channels were unread before.
 A template string or `+` join of such parts is read too. A Go go-redis site
 is read from go/types facts, where a `+` join is read the same way.
 
@@ -6386,6 +6405,35 @@ alternatives all ten now link to exactly the two handlers the reviewer named
 unlinked: one calls an external host, one a path no service serves, and one
 call site posts to `.../order/{id}` in two services that accept only GET and
 DELETE there, which leaves the request ambiguous among POST routes.
+
+### Error codes
+
+A server raises a failure mode with a typed code and a client reacts to the
+same code, often in another package or service: `throw new
+ApplicationError(ErrorCodes.NOT_FOUND, "...")` on one side, `if (err.code
+=== ErrorCodes.NOT_FOUND)` on the other. In JavaScript and TypeScript
+(outside tests):
+
+| Role | Site |
+| --- | --- |
+| `RAISES` | `new X(...)` where `X` is named `*Error` or `*Exception` and its first argument is a member `Owner.CODE` of a capitalized object (an enum or a constant object), or a later argument is a member of an object named `Code` or `*Codes` (`new ConnectError(message, Code.NotFound)`) |
+| `CATCHES` | a comparison (`===`, `==`, `!==`, `!=`, either side) of a `.code` (`err.code`, `err?.code`) with such a member, or a `case Owner.CODE:` of a `switch` on a `.code` |
+
+Both link the innermost declaration around the site (else the file) to the
+`ErrorCode` contract node `{repo}::error-code::Owner.CODE`. The code is the
+descriptor of the SCIP symbol the index records at the member when one
+covers the file (rules `service-contracts.error-code-raise` and
+`-catch`, `resolved`), so an alias or a re-export still names the
+declaration; else the text written (`-raise-written`, `-catch-written`,
+`name_matched`). These are not contract sites: contract coverage does not
+count them.
+
+Blast radius follows `RAISES` forward from the changed declarations only (a
+caller's other codes do not change with it) and `CATCHES` backward, so a
+change to code that raises a code reaches the UI and clients that react to
+that failure mode. On Gitpod (beb925e, indexed without its dependencies)
+612 raises and 74 reactions name 38 codes; 30 codes are both raised and
+handled, and 18 dashboard declarations react to one.
 
 ## Database tables
 

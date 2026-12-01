@@ -156,6 +156,7 @@ def _locked(directory):
         document = _toml(path)
         if document is None:
             return []
+        needed_when = _uv_markers(document) if name == "uv.lock" else {}
         pins = []
         for package in document.get("package", []):
             if not isinstance(package, dict):
@@ -171,13 +172,83 @@ def _locked(directory):
             elif isinstance(source, dict) and source.get("type") != "legacy":
                 # Poetry: no source is PyPI, legacy a private index.
                 continue
-            markers = package.get("markers")
+            markers = package.get("markers") or needed_when.get(
+                _normalized(package_name)
+            )
             pins.append(
                 f"{package_name}=={version}"
                 + (f" ; {markers}" if isinstance(markers, str) else "")
             )
         return [p for p in pins if _REQUIREMENT.match(p)]
     return None
+
+
+def _available_versions(text):
+    """The versions ``pip index versions`` lists."""
+    for line in text.splitlines():
+        if line.strip().startswith("Available versions:"):
+            return [v.strip() for v in line.split(":", 1)[1].split(",") if v.strip()]
+    return []
+
+
+def _release(version):
+    """A plain release's sort key (``0.1.55`` -> (0, 1, 55)); None for a
+    pre-release, a post-release or a local version."""
+    parts = version.split(".")
+    if not all(p.isdigit() for p in parts):
+        return None
+    key = [int(p) for p in parts]
+    while len(key) > 1 and key[-1] == 0:
+        key.pop()
+    return tuple(key)
+
+
+def _nearest_version(version, available):
+    """The release in ``available`` that stands in for a missing pinned
+    ``version``: the next plain release up, else the last one below; None
+    when the pin is not a plain release or none fits."""
+    wanted = _release(version)
+    if wanted is None:
+        return None
+    releases = sorted(
+        (key, candidate)
+        for candidate in available
+        if (key := _release(candidate)) is not None and key != wanted
+    )
+    above = [c for key, c in releases if key > wanted]
+    below = [c for key, c in releases if key < wanted]
+    return above[0] if above else (below[-1] if below else None)
+
+
+def _uv_markers(document):
+    """{package: marker} for the uv.lock packages needed only under a
+    marker: every dependency on one names a platform or Python version
+    (``pywin32`` where ``sys_platform == 'win32'``,
+    ``backports-asyncio-runner`` below Python 3.11). uv keeps markers on
+    the dependency edges, not on the package, so a pin without them would
+    ask pip for a wheel the platform never installs. An edge on an extra is
+    taken as unconditional: every extra is installed."""
+    edges = {}
+    for package in document.get("package", []):
+        if not isinstance(package, dict):
+            continue
+        groups = [package.get("dependencies")]
+        for key in ("optional-dependencies", "dev-dependencies"):
+            if isinstance(package.get(key), dict):
+                groups.extend(package[key].values())
+        for group in groups:
+            for edge in group if isinstance(group, list) else ():
+                if not isinstance(edge, dict) or not isinstance(edge.get("name"), str):
+                    continue
+                marker = edge.get("marker")
+                if not isinstance(marker, str) or "extra" in marker:
+                    marker = None
+                edges.setdefault(_normalized(edge["name"]), []).append(marker)
+    return {
+        name: " or ".join(f"({m})" for m in sorted(set(markers)))
+        for name, markers in edges.items()
+        if markers and None not in markers
+    }
 
 
 def _pipfile(path):
@@ -370,6 +441,9 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
     ``lockfiles`` those pinned by a lockfile. ``without_dependencies`` names
     the requirements installed from their own wheel although one of their
     dependencies has none: the indexer reads their source, nothing runs it.
+    ``substituted`` names each locked pin the index no longer serves (a
+    release removed after the lockfile was written) and the nearest release
+    installed in its place, the next one up else the last one below.
     ``status`` is ``none`` (nothing declared), ``installed``, ``partial``
     (some requirements, or their dependencies, have no installable wheel) or
     ``failed`` (none could be installed, or pip is unavailable). ``bin``
@@ -417,6 +491,7 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
         "packages": [],
         "failed": [],
         "without_dependencies": [],
+        "substituted": [],
         "stubs": [],
         "provided": skipped,
         "detail": None,
@@ -503,6 +578,33 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
             if own is None or own.returncode:
                 outcome["without_dependencies"].remove(requirement)
                 outcome["failed"].append(requirement)
+        # A pinned release the index no longer serves (removed after the
+        # lockfile was written): the nearest release it does serve, the
+        # next one up, else the last one below, stands in for it.
+        for requirement in list(outcome["failed"]):
+            pinned = re.fullmatch(
+                r"([A-Za-z0-9][A-Za-z0-9._-]*)==([^ ;]+)(\s*;.*)?", requirement
+            )
+            if pinned is None:
+                continue
+            name, version, marker = pinned.group(1), pinned.group(2), pinned.group(3)
+            listed = pip("index", "versions", "--only-binary", ":all:", name)
+            if listed is None or listed.returncode:
+                continue
+            available = _available_versions(listed.stdout)
+            if version in available:
+                continue
+            nearest = _nearest_version(version, available)
+            if nearest is None:
+                continue
+            stand_in = f"{name}=={nearest}{marker or ''}"
+            done = install_all([stand_in])
+            if done is None or done.returncode:
+                continue
+            outcome["failed"].remove(requirement)
+            outcome["substituted"].append(
+                {"locked": requirement, "installed": stand_in}
+            )
 
     def installed():
         listed = pip("list", "--path", str(site), "--format", "freeze")
