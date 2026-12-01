@@ -137,8 +137,10 @@ class RunsInTests(unittest.TestCase):
 }
 """,
         )
-        self.assertEqual(found[(5, "job.run")], ("4:12", "3:10"))
-        self.assertEqual(found[(4, "withContext")], ("3:10",))
+        # Each holding call by where its CALLS edge is placed: the last name
+        # of its callee (`using`), not where `this.mutex.using(` starts.
+        self.assertEqual(found[(5, "job.run")], ("4:12", "3:21"))
+        self.assertEqual(found[(4, "withContext")], ("3:21",))
         # A literal that is stored, not passed, runs under no call here.
         self.assertIsNone(found[(8, "job.stop")])
         self.assertIsNone(found[(9, "job.done")])
