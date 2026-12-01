@@ -133,6 +133,39 @@ class RenderTests(unittest.TestCase):
             text,
         )
 
+    def test_names_shared_resources_as_subjects(self):
+        text = render(
+            {
+                **FACTS,
+                "shared": [
+                    {
+                        "kind": "Datastore",
+                        "n": 1,
+                        "top": [{"name": "redis", "users": 37}],
+                    },
+                    {
+                        "kind": "MessageDestination",
+                        "n": 3,
+                        "top": [
+                            {"name": "chan:prebuilds", "users": 4},
+                            {"name": "chan:headless", "users": 2},
+                        ],
+                    },
+                ],
+                "named_services": [{"name": "shop::k8s:Service/redis", "keys": 2}],
+            }
+        )
+        self.assertIn(
+            "Shared resources (a getBlastRadius subject that reaches every place "
+            "using it, across files and services, in one call, instead of one "
+            "call per file): Datastore 1 (redis used by 37); MessageDestination 3 "
+            "(chan:prebuilds used by 4, chan:headless used by 2); deployed "
+            "Service named by a client address (shop::k8s:Service/redis). "
+            'Example: getBlastRadius(subject="redis").',
+            text,
+        )
+        self.assertNotIn("Shared resources", render(FACTS))
+
     def test_says_when_calls_are_unlinked_for_missing_dependencies(self):
         text = render(
             {
