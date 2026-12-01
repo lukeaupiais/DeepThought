@@ -4127,7 +4127,13 @@ which only client requests are read:
   `express.Router()` or an imported `Router()`, given directly, through
   `require(...)` or an import of a module's default (`module.exports = r`,
   `export default r`) or named (`exports.n = r`, `export const n = ...`)
-  export. A path that is not literal is matched as if it added no segments,
+  export. A router a function or getter builds and returns
+  (`get router() { const router = express.Router(); ...; return router }`)
+  is its own router, apart from those other functions of the file build
+  under the same name; mounted as a member (`app.use("/_analytics",
+  this.analytics.router)`), the SCIP index gives the getter or method the
+  member names. A mount path may be a constant imported from another module.
+  A path that is not literal is matched as if it added no segments,
   and the route records `base_unknown`. A destructured `require`
   (`const { Router } = require('express')`) binds each name to the module's
   export.
@@ -4991,6 +4997,19 @@ service as `/...`. The tool reads four kinds of gateway route
   nginx does; one without passes the path on. Exact (`=`) and regex
   locations, and `proxy_pass` URIs with variables, are counted as unread; a
   host with a variable (`${CART_HOST}`) leaves the target unknown.
+- **Caddy.** In files named `Caddyfile`, `Caddyfile.*` or `*.caddyfile`
+  (same folders), each `handle @matcher`, `handle /path*` or
+  `handle_path /path*` block that sends requests on with `reverse_proxy`,
+  written in the block or in a snippet it imports (`(name) { ... }`). The
+  prefixes are the matcher's `path` patterns: `/a/*` and `/a*` take paths
+  under `/a`, `/a` only itself, and a pattern ending inside a segment
+  (`/v1.*`) is unread. `uri strip_prefix /x` removes `/x` from a prefix
+  that starts with it (Gitpod's `@backend path /api/*` then reaches the
+  server's `/auth/...` routes); `handle_path` removes its own prefix. A
+  block that rewrites the path otherwise (`rewrite`, another `uri`
+  directive) is unread. The target is the upstream's first host label when
+  the other labels are placeholders (`server.{$KUBE_NAMESPACE}:3000` is
+  `server`), else its host.
 
 A request with no literal host that names no known service, whose path
 starts with the literal prefix of a gateway route, is forwarded: the longest

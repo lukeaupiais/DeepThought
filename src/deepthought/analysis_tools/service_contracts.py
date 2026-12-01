@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import contextlib
 import dataclasses
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import functools
 import json
 import os
@@ -51,6 +51,7 @@ from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
+    caddy_routes,
     nginx_routes,
     ocelot_routes,
     spring_gateway_routes,
@@ -1980,7 +1981,8 @@ def _deployed(root, deployments, routes, requests):
 def _gateways(root, config, sources):
     """Gateway routes: Spring Cloud Gateway routes in the configuration of
     the analyzed Java files' modules, nginx proxy locations in ``*.conf``
-    and ``*.conf.template`` files outside hidden and dependency folders, and
+    and ``*.conf.template`` files and Caddyfile ``reverse_proxy`` handlers
+    outside hidden and dependency folders, and
     YARP and Ocelot routes in the JSON configuration of analyzed C#
     projects."""
     routes, unread, seen = [], [], set()
@@ -2018,6 +2020,33 @@ def _gateways(root, config, sources):
         if "proxy_pass" not in text:
             continue
         found = nginx_routes(text, relative.as_posix())
+        routes.extend(found[0])
+        unread.extend(found[1])
+    caddyfiles = []
+    for directory, folders, files in os.walk(root):
+        folders[:] = sorted(
+            f
+            for f in folders
+            if not f.startswith(".") and f not in ("node_modules", "vendor")
+        )
+        caddyfiles.extend(
+            Path(directory) / f
+            for f in files
+            if f.lower() == "caddyfile"
+            or f.lower().startswith("caddyfile.")
+            or f.lower().endswith(".caddyfile")
+        )
+    for path in sorted(caddyfiles):
+        relative = path.relative_to(root)
+        if _is_test_source(relative.as_posix()):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "reverse_proxy" not in text:
+            continue
+        found = caddy_routes(text, relative.as_posix())
         routes.extend(found[0])
         unread.extend(found[1])
     # .NET gateways: YARP's ReverseProxy section and Ocelot routes in the
@@ -3279,10 +3308,11 @@ def _laravel_route_prefixes(root, sources, composer):
     return {target: sorted(settings) for target, settings in found.items()}
 
 
-def _express_mounts(sources, references=None):
+def _express_mounts(sources, references=None, scripts=None):
     """{file: {router name: full prefixes}} of Express routers, and
     koa-router routers the index resolves (``references``), mounted with
-    ``use`` in other routers or apps."""
+    ``use`` in other routers or apps, at paths that may be constants
+    imported from other modules (``scripts``)."""
     found = {
         coverage.file: express_routers(
             tree,
@@ -3293,6 +3323,7 @@ def _express_mounts(sources, references=None):
             None
             if references is None
             else _script_mount_method(references, coverage.file),
+            None if scripts is None else scripts.externals(coverage.file),
         )
         for coverage, content, tree in sources
         if coverage.language in ("javascript", "typescript")
@@ -3308,7 +3339,9 @@ def _express_mounts(sources, references=None):
     files = set(found)
     mounts = {}
     for (file, name), prefixes in compose_express_prefixes(
-        found, lambda f, m: resolve_script_module(f, m, files)
+        found,
+        lambda f, m: resolve_script_module(f, m, files),
+        None if references is None else references.definition_sites,
     ).items():
         mounts.setdefault(file, {})[name] = prefixes
     return mounts
@@ -3998,7 +4031,6 @@ class ServiceContractTool(AnalysisTool):
             ],
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
-        python_mounts.update(_express_mounts(sources, indexed))
         scripts = _script_constants(root, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
@@ -4009,6 +4041,7 @@ class ServiceContractTool(AnalysisTool):
                     }
                 )
             )
+        python_mounts.update(_express_mounts(sources, indexed, scripts))
         axios_exported = {}
 
         def axios_imported(file):
