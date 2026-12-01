@@ -68,6 +68,9 @@ class EnvRead:
     name: str
     function: str  # how it is read: "os.Getenv", "process.env", ...
     via: str = ""  # the module's helper the lookup is reached through
+    # The code sets the variable for a process it starts (a Kubernetes
+    # container's env entry), rather than reading it.
+    sets: bool = False
 
 
 @dataclass(frozen=True)
@@ -106,6 +109,45 @@ def go_reads(calls):
             if _known(name):
                 found.append(
                     EnvRead(call.file, call.line, call.column, name, function, call.via)
+                )
+    return found
+
+
+# A Go struct field's tag naming the variable a decoder fills it from:
+# Netflix/go-env and caarlos0/env (`env:"NAME,required"`).
+_GO_ENV_TAG = re.compile(r'`[^`]*?(?<![\w-])env:"([^",]*)')
+
+
+def go_tag_names(line):
+    """The environment variables a Go struct field declared on ``line``
+    (its source text) is decoded from, by its tag."""
+    return [m.group(1) for m in _GO_ENV_TAG.finditer(line) if _known(m.group(1))]
+
+
+# Typed literals naming a variable a container is started with.
+GO_ENV_SETTERS = {("k8s.io/api/core/v1", "EnvVar"): "corev1.EnvVar"}
+
+
+def go_sets(literals):
+    """EnvReads (``sets``) of the keyed literals that name a variable a
+    process the code starts gets: ``corev1.EnvVar{Name: "X", ...}``, the
+    name's text as gofacts folds it (go_facts.GoLiteral)."""
+    found = []
+    for literal in literals:
+        function = GO_ENV_SETTERS.get(tuple(literal.type))
+        if function is None:
+            continue
+        for key, value in literal.elements:
+            if key == "Name" and _known(value.text):
+                found.append(
+                    EnvRead(
+                        literal.file,
+                        literal.line,
+                        literal.column,
+                        value.text,
+                        function,
+                        sets=True,
+                    )
                 )
     return found
 

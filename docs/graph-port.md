@@ -1582,6 +1582,21 @@ set it to the code that reads it:
 | Go | `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, which go/types resolves to the standard library (`gofacts`), with the name as gofacts folds it (constants, locals assigned once); and calls of the module's environment helpers, functions that pass a parameter unchanged to a lookup or another helper (`mustMapEnv(&addr, "CART_ADDR")`, edge `via`: the helper; 8 in otel-demo's checkout and product-catalog) | `service-contracts.env-go-os-getenv`, `-os-lookupenv`, `-syscall-getenv` | resolved |
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
+| Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
+
+Code also sets variables for the processes it starts: a Go keyed literal
+that go/types resolves to `k8s.io/api/core/v1.EnvVar` with a `Name` gofacts
+folds (`corev1.EnvVar{Name: "GITPOD_WORKSPACE_CLASS", Value: ...}`, a
+controller building a pod's environment) is a `SETS_ENV` edge from the
+innermost declaration around it (`function: corev1.EnvVar`, rule
+`service-contracts.env-go-set-corev1-envvar`, resolved). Unlike a unit's
+SETS_ENV, it needs no complete Kubernetes object.
+
+`getBlastRadius` walks from code that sets a variable (SETS_ENV) to the
+variable and on to its readers (READS_ENV backwards), and from a variable
+given as the subject to its readers. A variable reached from the service its
+value names (NAMES_SERVICE) leads on through the clients it addresses
+(ADDRESSED_BY), not to every reader.
 
 Names are folded as the other contract readers fold strings. A name that
 is a parameter of the function around the read makes the function a helper,

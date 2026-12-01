@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from go_stubs import needs_go
+from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript
 
 from deepthought.analysis_tools import ServiceContractTool
@@ -223,6 +223,70 @@ class EnvironmentReadTests(unittest.TestCase):
         self.assertEqual(
             get_rule("service-contracts.env-script-process-env").evidence_type,
             "pattern_matched",
+        )
+
+
+MANAGER = """package manager
+
+import corev1 "k8s.io/api/core/v1"
+
+const classKey = "WORKSPACE_CLASS"
+
+func environment(class string) []corev1.EnvVar {
+\tresult := []corev1.EnvVar{}
+\tresult = append(result, corev1.EnvVar{Name: classKey, Value: class})
+\tresult = append(result, corev1.EnvVar{Name: "WORKSPACE_" + "URL"})
+\treturn result
+}
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+class EnvironmentSetTests(unittest.TestCase):
+    def test_a_container_env_literal_sets_the_variable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = {
+                **go_stub_files(),
+                "manager/go.mod": go_mod(
+                    "example.test/manager", "k8s.io/api", "k8s.io/apimachinery"
+                ),
+                "manager/env.go": MANAGER,
+            }
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        sets = sorted(
+            (
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                r.properties["line"],
+                r.properties["function"],
+                r.source_match["qualified_name"].split("::")[-2],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "SETS_ENV"
+        )
+        self.assertEqual(
+            sets,
+            [
+                (
+                    "WORKSPACE_CLASS",
+                    9,
+                    "corev1.EnvVar",
+                    "environment",
+                    "service-contracts.env-go-set-corev1-envvar",
+                ),
+                (
+                    "WORKSPACE_URL",
+                    10,
+                    "corev1.EnvVar",
+                    "environment",
+                    "service-contracts.env-go-set-corev1-envvar",
+                ),
+            ],
         )
 
 
