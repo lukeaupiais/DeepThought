@@ -224,7 +224,9 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(report["first_unplanned_break"]["relations"], ["CALLS"])
         self.assertEqual(report["first_unplanned_break"]["needed_by"], ["e1"])
-        self.assertTrue(report["summary"].startswith("The plan misses 3 place(s)"))
+        self.assertTrue(
+            report["summary"].startswith("The plan's edits force 3 more place(s)")
+        )
         (edit,) = report["edits"]
         self.assertEqual(edit["status"], "checked")
         self.assertEqual(

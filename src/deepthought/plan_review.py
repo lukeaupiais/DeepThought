@@ -424,7 +424,13 @@ def _markdown(review, status):
             f"- {layer.replace('_', ' ')}: {part['edits']} edit(s), "
             f"{part['open_places']} open place(s)"
         )
-    lines += ["", "## Scope gap", ""]
+    lines += [
+        "",
+        "## Places the edits force to change",
+        "",
+        "Each belongs in the plan: name every one, as listed.",
+        "",
+    ]
     # Every hand-written place, one line each, by component; generated
     # files to regenerate apart.
     cap = len(review["scope_gap"]["items"]) or 50
