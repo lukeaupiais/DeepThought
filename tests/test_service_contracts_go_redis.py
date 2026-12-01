@@ -184,6 +184,29 @@ class GoRedisTests(unittest.TestCase):
             ],
         )
 
+    def test_config_reads(self):
+        reads = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2].rsplit(".", 1)[-1],
+                r.target_match["qualified_name"],
+                r.properties["line"],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == "READS_CONFIG"
+        )
+        self.assertEqual(
+            reads,
+            [
+                (
+                    "Clients",
+                    "r::config-key::redis.address",
+                    18,
+                    "service-contracts.config-read-go",
+                )
+            ],
+        )
+
     def test_unread(self):
         unread = self.output.metadata.custom_metrics["unread"]
         self.assertIsNone(unread.get("consume:channel_pattern"))

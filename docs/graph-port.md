@@ -1524,6 +1524,42 @@ them however many services use it; a client whose address is a local
 variable or a parameter, and JavaScript/TypeScript clients, give no
 ADDRESSED_BY yet.
 
+### Deployed configuration keys
+
+Every scalar of a JSON or YAML file that a ConfigMap carries and a workload
+mounts (in a Helm or kustomize rendering, a plain manifest, or the objects
+a Go installer builds) is a `ConfigKey` node, keyed by its path with list
+positions written `[]` (`redis.address`, `workspaceClasses[].id`). The
+workload sets it: `Component -[SETS_CONFIG]-> ConfigKey` (rule
+`components.config-kubernetes-mounted-config`, resolved) with the
+ConfigMap and file (`config`), the `value` (first 200 characters), and
+where the ConfigMap is declared (`file_path`, `line`). A program often
+decodes the file into a wrapper and reads one section of it as its own
+configuration (ws-daemon reads `{"daemon": {...}}` as `daemon.Config`), so
+a key of three or more segments also sets the key after its first segment,
+with `under` naming that segment (`daemon.content.tempdir` also sets
+`content.tempdir`). On Gitpod the installer's ConfigMaps give 582 values.
+
+Code reads a key with `READS_CONFIG`, from the innermost declaration around
+the read:
+
+| Read | Rule | Evidence |
+|------|------|----------|
+| Go: a chain of struct fields through a struct type named as configuration (ending `Config`, `Configuration`, `Settings` or `Options`), one field json- or yaml-tagged; keyed by tag (else name), lowercased (`cfg.Redis.Address`: `redis.address`) | `service-contracts.config-read-go` | resolved (go/types) |
+| JavaScript/TypeScript: a property chain read from a name called `config` (`cfg`, `conf`, `settings`, `options`) or a field of `this` named so (`this.config.redis.address`); a method call ends the chain | `service-contracts.config-read-script` | name_matched |
+
+The key the code reads and the key the deployment sets are one node, so a
+key joins its readers to the workloads that set it. `getBlastRadius` walks
+READS_CONFIG back from a ConfigKey, and takes a ConfigKey or
+EnvironmentVariable by qualified name or name as its subject.
+
+The deployment's other configuration files (Helm values and templates,
+Compose and `.env` files, ConfigMap manifests) are `File` nodes with
+`deployment_config: true`, so the startup map lists the tracked files left
+outside the graph (CI, build and lint YAML) apart from them, with a
+`Deployed configuration` line counting files, deployed keys, and deployed
+keys some code reads.
+
 `tools/kubernetes_selector_oracle` is a Go program that decodes every YAML
 file with the Kubernetes API types (client-go scheme) and matches selectors
 with apimachinery's `labels.SelectorFromSet`, under the same namespace and

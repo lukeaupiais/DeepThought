@@ -88,6 +88,8 @@ RELATIONSHIP_SENTENCES = {
     "USES_DATASTORE": "uses the datastore",
     "ADDRESSED_BY": "is addressed by",
     "NAMES_SERVICE": "names the service",
+    "SETS_CONFIG": "sets the configuration key",
+    "READS_CONFIG": "reads the configuration key",
     "MAPS_TO": "maps to",
     "REFERENCES_TABLE": "references the table",
     "USES_TYPE": "uses the type",

@@ -54,6 +54,8 @@ BACKWARD = (
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
     "NAMES_SERVICE",
+    # Code that reads a configuration key the deployment sets.
+    "READS_CONFIG",
 )
 # Nodes that are not code: never entry points, listed as crossed.
 _NOT_CODE = "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable)"
@@ -252,6 +254,8 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "WHERE (s:Symbol AND s.qualified_name = $subject) "
         "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:Component AND s.qualified_name = $subject) "
+        "OR ((s:ConfigKey OR s:EnvironmentVariable) "
+        "AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:File AND s.path = $subject) "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 20",
