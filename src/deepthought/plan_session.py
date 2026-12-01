@@ -462,6 +462,21 @@ def _call(site):
     return f'addPlanEdit(op="{op}", target="{place.where}")'
 
 
+# Lines in one paste block; the rest are listed by component.
+PASTE = 300
+
+
+def _paste(places, session_id):
+    """The places as one block to paste into an answer (``fmt.paste``)."""
+    listed = [p for p in places if not p.generated and not p.test and p.file]
+    rest = (
+        f'getPlan(session_id="{session_id}", group=...) for each component'
+        if session_id
+        else "checkPlan(the same edits, group=...) for each component"
+    )
+    return fmt.paste(listed[:PASTE], total=len(listed), rest=rest)
+
+
 def _ask(session_id):
     return lambda group: f'getPlan(session_id="{session_id}", group="{group}")'
 
@@ -803,7 +818,7 @@ async def add_edit(service, session_id, edit):
     if pending:
         answer["next"] = _transport_next(pending)
     if new_gaps:
-        answer["copy"] = fmt.copy_list(_places(new_gaps))
+        answer["paste"] = _paste(_places(new_gaps), session["id"])
     return json.loads(json.dumps(answer))
 
 
@@ -863,7 +878,7 @@ def plan_status(service, session_id, *, max_items=50, group=None):
     if pending:
         out["next"] = _transport_next(pending)
     if gap:
-        out["copy"] = fmt.copy_list(_places(gap))
+        out["paste"] = _paste(_places(gap), session["id"])
     out["plan"] = {
         "title": session["title"],
         "edits": [state["edit"] for state in edits.values()],
@@ -1042,5 +1057,5 @@ async def check(
         nxt,
     ).replace("run checkPlan for", "read the re-test scope above for")
     if gap:
-        out["copy"] = fmt.copy_list(_places(gap))
+        out["paste"] = _paste(_places(gap), None)
     return json.loads(json.dumps(out))

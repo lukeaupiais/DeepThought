@@ -819,7 +819,11 @@ the chat model. The port answers from stored edges only:
   What receives the value changes with it, so the walk goes on from it only
   by value hops and into what it writes, publishes or sets (whose readers
   then change); not to its other callers, nor to the contract's other
-  clients. Chains show these hops as `(receives value from)`, and an end of
+  clients. A handler that holds the value (it reads it, or takes it from
+  what it calls) answers its contract with it (RESPONDS_VALUE), and the
+  contract's clients get it back on the line of their request
+  (RECEIVES_RESPONSE) and pass it on from there: a CLI that lists what a
+  server's route returns. Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
 
   Receivers that only observe the value are counted, not listed
@@ -1064,11 +1068,12 @@ the chat model. The port answers from stored edges only:
   stands: contracts and services, then files and components, then
   declarations), `complete` (whether every use was seen, and what to grep
   if not), `next` (one call to copy, `addPlanEdit(op=..., target="file:line")`)
-  and `copy` (the places as file:line). An unknown target answers
+  and `paste` (the places as `file:line Name` lines to paste into an answer,
+  at most 300, then the call for the rest). An unknown target answers
   `did_you_mean`: declarations, contracts and packages whose names hold the
   target's words, contracts first, tests last. `drop_edit` answers with
   what reopens. `plan_status` (getPlan) returns the whole plan: its edits
-  one line each, what is still `open`, `complete`, `next`, `copy` and
+  one line each, what is still `open`, `complete`, `next`, `paste` and
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
   lists one component in full. A breaking edit on a gRPC method also
   changes the code a gRPC generator writes for its service (in generated
@@ -1587,7 +1592,8 @@ was only partly typed and its Redis client's address was unread.
 |------|------|----------|
 | Service -> SELECTS -> workload | `components.k8s-service-selector`: the nonempty selector is a subset of the pod template labels, same namespace as written, same directory | resolved |
 | workload -> DEPLOYS -> package component | `components.k8s-skaffold-context`: the Skaffold context is the component's root | resolved |
-| workload -> DEPLOYS -> package component | `components.k8s-image-name`: one image and no Skaffold context; the image's last path segment equals exactly one package name | name_matched |
+| workload -> DEPLOYS -> package component | `components.k8s-image-name`: no Skaffold context; one of the workload's images (each container's, so a sidecar's names none) has a last path segment equal to exactly one package name | name_matched |
+| workload -> DEPLOYS -> package component | `components.k8s-workload-name`: no Skaffold context and no image names anything (a program builds them from parts it does not fix, as Gitpod's installer does); the workload's name equals exactly one package name | name_matched |
 
 Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
@@ -1843,7 +1849,13 @@ since what stops when it is down is its output, whether or not anything
 calls it: the tables and columns its code WRITES, the destinations it
 PUBLISHES to, the routes and RPCs it HANDLES, and the variables,
 configuration keys and Kubernetes metadata it sets are seeds of the walk,
-so their readers, consumers and clients are reached.
+so their readers, consumers and clients are reached. Its code writes and
+publishes through helpers and shared data libraries, so the outputs of the
+declarations it calls, up to 4 calls (CALLS, DISPATCHES_TO) down and 20,000
+declarations, count too; the routes and RPCs only of its own code. A
+deployment unit as the subject runs the packages it DEPLOYS: they are seeds
+too (so code that CONNECTS_TO them is reached), and their code's outputs are
+its outputs.
 
 **One Datastore per address.** Separate deployments run separate Redis
 servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;

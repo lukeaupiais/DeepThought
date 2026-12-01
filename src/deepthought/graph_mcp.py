@@ -48,7 +48,7 @@ PLAN_A_CHANGE = (
     "5. Finish with reviewPlan and report its verdict, open gaps, blind "
     "spots, risks and waves (expand, migrate by component, contract) with "
     "the plan. Report every place the plan lists, one line each, as the "
-    "tools give it (file:line Name: how it is touched), grouped by "
+    "tools give it (paste the getPlan paste block, every line), grouped by "
     "component; never fold places into 'methods such as'. Name generated "
     "files once, to regenerate."
 )
@@ -422,8 +422,8 @@ def create_server(instructions=None):
         what to re-test), ``missed`` lists every place that must change and
         no edit covers, one line each (``file:line Name: how it uses the
         change``) grouped by component, ``complete`` says whether that is
-        everything, ``next`` is the edit to add and ``copy`` the places as
-        ``file:line``. A long component ends with a count and the call that
+        everything, ``next`` is the edit to add and ``paste`` the places as
+        one block of ``file:line Name`` lines to paste into an answer. A long component ends with a count and the call that
         lists it in full (``group``). ``verdict`` is ``gaps``,
         ``not_fully_checked``, ``no_known_gaps`` or ``invalid_plan``.
         """
@@ -490,7 +490,8 @@ def create_server(instructions=None):
         regenerate), ``now_covered`` and ``reopened``, ``retest`` (users of a
         behaviour change), ``step`` (where the top-down walk stands),
         ``complete`` (whether every use was seen), ``next`` (the one call to
-        make now) and ``copy`` (the places as file:line). An unknown target
+        make now) and ``paste`` (the places as ``file:line Name`` lines to
+        paste into an answer, every line). An unknown target
         answers ``did_you_mean``.
         """
         edit = {"op": op, "target": target}

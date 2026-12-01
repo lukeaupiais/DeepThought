@@ -1303,3 +1303,49 @@ class ComponentQueryTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkloadPackageTests(unittest.TestCase):
+    def _resolve(self, *workloads):
+        from deepthought.components import Component
+        from deepthought.deployments import resolve_workload_deployments
+
+        packages = [
+            Component("node_package", "bridge/package.json", "@acme/bridge"),
+            Component("node_package", "proxy/package.json", "@acme/other"),
+        ]
+        return sorted(
+            (w.name, t.name, rule)
+            for w, t, rule in resolve_workload_deployments(packages + list(workloads))
+        )
+
+    def test_each_image_of_a_workload_names_its_package(self):
+        from deepthought.components import Component
+
+        workload = Component(
+            "k8s_workload",
+            "deploy/bridge.yaml",
+            "Deployment/bridge",
+            images=("registry.example/bridge:1", "registry.example/rbac-proxy:2"),
+        )
+        self.assertEqual(
+            self._resolve(workload),
+            [("Deployment/bridge", "@acme/bridge", "k8s-image-name")],
+        )
+
+    def test_a_workload_whose_images_name_nothing_is_named_by_itself(self):
+        from deepthought.components import Component
+
+        built = Component(
+            "k8s_workload",
+            "install/go.mod",
+            "Deployment/bridge",
+            images=("\x00/\x00:\x00",),
+        )
+        named = Component(
+            "k8s_workload", "deploy/x.yaml", "Deployment/x", images=("redis:7",)
+        )
+        self.assertEqual(
+            self._resolve(built, named),
+            [("Deployment/bridge", "@acme/bridge", "k8s-workload-name")],
+        )
