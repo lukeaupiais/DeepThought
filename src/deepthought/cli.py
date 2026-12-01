@@ -9,7 +9,7 @@ import sys
 from threading import Event
 
 from .consistency import check_source_consistency
-from .engine import analyze_repository
+from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES, analyze_repository
 from .syntax import DEFAULT_LANGUAGES
 from .scip import ingest_scip
 from .graph import GraphSnapshot, compose_graph
@@ -70,9 +70,9 @@ def main(argv=None) -> int:
     )
     analyze.add_argument("--include", action="append")
     analyze.add_argument("--exclude", action="append", default=[])
-    analyze.add_argument("--max-files", type=int, default=10_000)
+    analyze.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
     analyze.add_argument("--max-file-bytes", type=int, default=2_000_000)
-    analyze.add_argument("--max-total-bytes", type=int, default=100_000_000)
+    analyze.add_argument("--max-total-bytes", type=int, default=DEFAULT_MAX_TOTAL_BYTES)
     analyze.add_argument(
         "--previous",
         help="Earlier analysis artifact whose unchanged files need no parsing",
@@ -141,7 +141,7 @@ def main(argv=None) -> int:
     )
     compose.add_argument("artifacts", nargs="+")
     compose.add_argument("--max-artifact-bytes", type=int, default=50_000_000)
-    compose.add_argument("--max-total-bytes", type=int, default=100_000_000)
+    compose.add_argument("--max-total-bytes", type=int, default=DEFAULT_MAX_TOTAL_BYTES)
     compose.add_argument("--max-artifacts", type=int, default=100)
     query = subcommands.add_parser("query", help="Query a supplied graph JSON artifact")
     query.add_argument("graph")
@@ -163,9 +163,9 @@ def main(argv=None) -> int:
     check.add_argument("analysis")
     check.add_argument("--repository-id", required=True)
     check.add_argument("--max-artifact-bytes", type=int, default=50_000_000)
-    check.add_argument("--max-files", type=int, default=10_000)
+    check.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
     check.add_argument("--max-file-bytes", type=int, default=2_000_000)
-    check.add_argument("--max-total-bytes", type=int, default=100_000_000)
+    check.add_argument("--max-total-bytes", type=int, default=DEFAULT_MAX_TOTAL_BYTES)
     check.add_argument("--max-output-bytes", type=int, default=32_768)
     args = parser.parse_args(argv)
     cancel = Event()

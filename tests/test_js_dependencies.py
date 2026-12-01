@@ -500,6 +500,17 @@ class InstalledPackagesTest(unittest.TestCase):
             report["coverage"]["app.ts"]["warning"], "dependencies_unavailable"
         )
         self.assertEqual(indexers.failed_files(report), {})
+        # The warning says why, from the receipt (no managers' output).
+        self.assertTrue(run["dependencies"]["reason"].startswith(". (npm): "))
+        missing = indexers.missing_dependencies(run)
+        self.assertIn("dependencies failed: . (npm): ", missing.message)
+
+    def test_installs_get_longer_than_an_index_run(self):
+        self.assertEqual(indexers.install_timeout(600, {}), 2700)
+        self.assertEqual(indexers.install_timeout(4000, {}), 4000)
+        self.assertEqual(
+            indexers.install_timeout(600, {"DEEPTHOUGHT_INSTALL_TIMEOUT": "60"}), 60
+        )
 
 
 def tarball(files):

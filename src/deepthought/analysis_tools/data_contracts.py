@@ -128,7 +128,7 @@ from ..data_contracts import (
     ruby_namespaces,
 )
 from ..calls import name_bindings
-from ..engine import analyze_repository
+from ..engine import DEFAULT_MAX_FILES, analyze_repository
 from ..prisma_schema import SchemaRead, read_schemas
 from ..scip_calls import ScipReferences
 from .. import deploy_facts
@@ -1323,7 +1323,7 @@ SOURCE_LIMITS = {"file_count_limit", "total_byte_limit"}
 
 @register_tool
 class DataContractTool(AnalysisTool):
-    def __init__(self, repo_path, max_files=10_000):
+    def __init__(self, repo_path, max_files=DEFAULT_MAX_FILES):
         super().__init__(repo_path)
         self.last_facts = None
         self.max_files = max_files

@@ -9,6 +9,7 @@ import re
 import stat
 from threading import Event
 
+from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES
 from .models import AnalysisResult
 
 
@@ -129,9 +130,9 @@ def check_source_consistency(
     path: str | os.PathLike,
     source: AnalysisResult,
     *,
-    max_files: int = 10_000,
+    max_files: int = DEFAULT_MAX_FILES,
     max_file_bytes: int = 2_000_000,
-    max_total_bytes: int = 100_000_000,
+    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
     cancel_event: Event | None = None,
 ) -> SourceConsistency:
     """Compare recorded Tree-sitter source hashes against a host-selected root.

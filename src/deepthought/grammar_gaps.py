@@ -206,7 +206,8 @@ GENERATED_OVERSIZE = "generated_file_skipped"
 
 def without_generated_oversize(result, root):
     """(``result`` without the files over the size limit that the repository
-    (``linguist-generated`` attributes) or linguist's rules mark generated,
+    (``linguist-generated`` attributes) or linguist's rules mark generated or
+    vendored (``.yarn/releases/yarn-4.13.0.cjs``),
     the status recomputed; one ``generated_file_skipped`` Diagnostic per
     file, for the run's warnings).
 
@@ -220,13 +221,13 @@ def without_generated_oversize(result, root):
     oversize = {d.file for d in result.diagnostics if d.code == "file_limit"}
     if not oversize:
         return result, ()
-    generated = set(generated_files(root, sorted(oversize)))
+    generated = set(generated_files(root, sorted(oversize), vendored=True))
     if not generated:
         return result, ()
     skipped = tuple(
         Diagnostic(
             GENERATED_OVERSIZE,
-            "generated and over max_file_bytes, so it is not read",
+            "generated or vendored and over max_file_bytes, so it is not read",
             d.file,
         )
         for d in result.diagnostics

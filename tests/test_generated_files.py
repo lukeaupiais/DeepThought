@@ -41,6 +41,20 @@ class GeneratedFilesTests(unittest.TestCase):
             )
             self.assertEqual(generated_files(root, []), {})
 
+    def test_vendored_files_only_when_asked(self):
+        files = {**FILES, ".yarn/releases/yarn-4.13.0.cjs": "module.exports = 1;\n"}
+        with tempfile.TemporaryDirectory() as root:
+            _write(root, files)
+            self.assertNotIn(
+                ".yarn/releases/yarn-4.13.0.cjs", generated_files(root, list(files))
+            )
+            self.assertEqual(
+                generated_files(root, list(files), vendored=True)[
+                    ".yarn/releases/yarn-4.13.0.cjs"
+                ],
+                "linguist-vendored",
+            )
+
     def test_an_unreadable_path_is_refused(self):
         with tempfile.TemporaryDirectory() as root:
             with self.assertRaises(ValueError):
