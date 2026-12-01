@@ -66,6 +66,8 @@ BACKWARD = (
     "NAMES_SERVICE",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
+    # Code that reads a Kubernetes annotation or label another program sets.
+    "READS_METADATA",
     # A records-API hook runs for its object's operations.
     "HOOKS",
     # Code (or a field a decoder fills) reading an environment variable.
@@ -85,11 +87,18 @@ BACKWARD = (
 # Nodes that are not code: never entry points, listed as crossed.
 _NOT_CODE = (
     "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable "
-    "OR n:ExternalPackage)"
+    "OR n:ExternalPackage OR n:MetadataKey)"
 )
 # From the changed side to what then depends on it: a handler's route, a
 # publisher's destination, a writer's table or column.
-FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "WRITES_COLUMN", "RAISES")
+FORWARD = (
+    "HANDLES",
+    "PUBLISHES",
+    "WRITES",
+    "WRITES_COLUMN",
+    "RAISES",
+    "SETS_METADATA",
+)
 # Contracts whose handler is an API entry point.
 _API = ("HttpRoute", "GrpcMethod", "GraphqlField", "JsonRpcMethod")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")
@@ -234,6 +243,7 @@ _CONTRACT_KINDS = [
     "ConfigKey",
     "EnvironmentVariable",
     "ExternalPackage",
+    "MetadataKey",
 ]
 
 
@@ -355,7 +365,7 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "WHERE (s:Symbol AND s.qualified_name = $subject) "
         "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:Component AND s.qualified_name = $subject) "
-        "OR ((s:ConfigKey OR s:EnvironmentVariable) "
+        "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
         "AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:File AND s.path = $subject) "
         "OR (s:ExternalPackage AND (s.qualified_name = $subject "
