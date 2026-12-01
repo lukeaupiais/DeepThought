@@ -91,7 +91,7 @@ _NOT_CODE = (
 # publisher's destination, a writer's table or column.
 FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "WRITES_COLUMN", "RAISES")
 # Contracts whose handler is an API entry point.
-_API = ("HttpRoute", "GrpcMethod", "GraphqlField")
+_API = ("HttpRoute", "GrpcMethod", "GraphqlField", "JsonRpcMethod")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")
 _PLACE = re.compile(r"(?P<file>[^:]+):(?P<line>[1-9][0-9]*)")
 # Entry point roles, in the order they are listed. ``interface``: a method an
@@ -180,6 +180,7 @@ _CONTRACT_KINDS = [
     "DbTable",
     "GraphqlField",
     "GrpcMethod",
+    "JsonRpcMethod",
     "HttpRoute",
     "MessageDestination",
     "ErrorCode",

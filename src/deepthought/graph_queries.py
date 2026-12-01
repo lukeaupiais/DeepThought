@@ -85,6 +85,7 @@ CONTRACT_KINDS = (
     "GraphqlField",
     "GrpcMethod",
     "HttpRoute",
+    "JsonRpcMethod",
     "MessageDestination",
     "ErrorCode",
 )
