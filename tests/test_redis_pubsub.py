@@ -98,6 +98,24 @@ export class Barrel {
 }
 """
 
+# The index names nothing here (ioredis was not installed, or the client
+# came through a dependency-injection token): the declared type says it.
+INJECTED = """
+import { inject } from "inversify";
+import { Redis } from "ioredis";
+import { InstanceUpdates } from "@shop/protocol/lib/channels";
+
+export class Injected {
+  @inject(Redis) protected redis: Redis;
+  constructor(private readonly other: Other, label: Redis) {}
+  async run(update: string) {
+    await this.redis.publish(InstanceUpdates, update);
+    const limiter = new Limiter({ storeClient: this.redis });
+    return this.redis.get("k");
+  }
+}
+"""
+
 # Not a Redis client: the same call names nothing.
 LOOKALIKE = """
 class Bus { publish(channel: string, message: string) {} }
@@ -111,6 +129,7 @@ FILES = {
     "protocol/src/index.ts": 'export * from "./redis";\n',
     "protocol/src/redis.ts": 'export const WorkspaceUpdates = "chan:workspace";\n',
     "server/src/barrel.ts": BARREL,
+    "server/src/injected.ts": INJECTED,
     "protocol/lib/channels.ts": CHANNELS,
     "server/package.json": '{"name": "server", "dependencies": '
     '{"ioredis": "5", "@shop/protocol": "workspace:*"}}',
@@ -226,6 +245,9 @@ class RedisPubSubTests(unittest.TestCase):
             uses,
             [
                 ("server/src/barrel.ts", "publish", 8, "ioredis"),
+                ("server/src/injected.ts", "get", 12, "ioredis"),
+                ("server/src/injected.ts", "passed", 11, "ioredis"),
+                ("server/src/injected.ts", "publish", 10, "ioredis"),
                 ("server/src/other.ts", "publish", 8, "ioredis"),
                 ("server/src/other.ts", "publish", 11, "ioredis"),
                 ("server/src/publisher.ts", "publish", 9, "ioredis"),
@@ -274,6 +296,13 @@ class RedisPubSubTests(unittest.TestCase):
                     "ioredis",
                     "server/src/publisher.ts",
                     9,
+                ),
+                (
+                    "redis chan:instance-updates",
+                    "PUBLISHES",
+                    "ioredis-declared",
+                    "server/src/injected.ts",
+                    10,
                 ),
                 (
                     "redis chan:prebuild-updates",

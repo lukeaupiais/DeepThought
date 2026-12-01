@@ -950,6 +950,19 @@ MESSAGE_RULES = {
         "its first argument holds by their literal types: this Redis channel."
         + _SAME_NAME,
     ),
+    **{
+        (f"{client}-declared", role): _message_rule(
+            f"service-contracts.{client}-{verb}-declared-client",
+            f"{verb}(channel) on this.<field>, where the class declares the "
+            f"field (or a constructor parameter property) with one type "
+            f"imported by name from {client}'s package, and the strings its "
+            "first argument holds are fixed by syntax (a constant, a for-of "
+            "over an array of them): this Redis channel. The index named no "
+            "method there." + _SAME_NAME,
+        )
+        for client in ("ioredis", "node-redis")
+        for role, verb in (("publish", "publish"), ("consume", "subscribe"))
+    },
     ("go-redis", "publish"): _message_rule(
         "service-contracts.go-redis-publish",
         "go/types resolves Publish(ctx, channel, message) (or SPublish) to "
@@ -1484,6 +1497,16 @@ CONFIG_READ_RULES = {
         )
     ),
 }
+DATASTORE_DECLARED_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.datastore-script-declared-client",
+        "name_matched",
+        "A method call on this.<field>, or the field handed on as an argument, "
+        "array element or object property value, where the class declares the "
+        "field (or a constructor parameter property) with one type imported "
+        "from ioredis, redis or @redis/client by name.",
+    )
+)
 DATASTORE_ADDRESS_RULES = {
     "script-config": register_rule(
         EvidenceRule(
@@ -1772,6 +1795,7 @@ NON_SITE_RULES = frozenset(
         *(rule.rule_id for rule in DATASTORE_RULES.values()),
         *(rule.rule_id for rule in DATASTORE_ADDRESS_RULES.values()),
         *(rule.rule_id for rule in CONFIG_READ_RULES.values()),
+        DATASTORE_DECLARED_RULE.rule_id,
         # Error codes link code to the failure mode it raises or handles.
         *(rule.rule_id for rule in ERROR_CODE_RULES.values()),
     }
@@ -3893,6 +3917,7 @@ class ServiceContractTool(AnalysisTool):
         endpoints, messaging_unread, stream_sites = [], [], []
         # Redis pub/sub calls the TypeScript checker resolves after the loop.
         redis_candidates, redis_packages = [], {}
+        datastore_declared = []
         error_code_sites = []
         datastore_candidates, datastore_packages = [], {}
         datastore_constructions = []
@@ -4375,6 +4400,12 @@ class ServiceContractTool(AnalysisTool):
                     datastore_candidates.extend(
                         datastores.script_candidates(tree, content, coverage.file)
                     )
+                    if coverage.file not in tests:
+                        datastore_declared.extend(
+                            datastores.script_declared_uses(
+                                tree, content, coverage.file
+                            )
+                        )
                     if coverage.file not in tests and b"edis" in content:
                         datastore_constructions.extend(
                             datastores.script_constructions(
@@ -4545,6 +4576,7 @@ class ServiceContractTool(AnalysisTool):
                     for c, content, tree in sources
                     if c.language in ("javascript", "typescript")
                 },
+                {(u.file, u.line, u.column): u.client for u in datastore_declared},
             )
             endpoints.extend(found[0])
             messaging_unread.extend(found[1])
@@ -5627,6 +5659,16 @@ class ServiceContractTool(AnalysisTool):
         # around the call (else the file), to the repository's datastore.
         stores = {}
         used = set()
+        # The index's reading of a call wins over the declared type's.
+        indexed_at = {(u.file, u.line, u.column) for u in datastore_uses}
+        datastore_uses = [
+            *datastore_uses,
+            *(
+                u
+                for u in datastore_declared
+                if (u.file, u.line, u.column) not in indexed_at
+            ),
+        ]
         for use in sorted(
             set(datastore_uses), key=lambda u: (u.file, u.line, u.column, u.method)
         ):
@@ -5672,7 +5714,11 @@ class ServiceContractTool(AnalysisTool):
                         "method": use.method,
                         "client": use.client,
                         "file_path": use.file,
-                        **_evidence(DATASTORE_RULES[use.client]),
+                        **_evidence(
+                            DATASTORE_DECLARED_RULE
+                            if use.declared
+                            else DATASTORE_RULES[use.client]
+                        ),
                     },
                 )
             )

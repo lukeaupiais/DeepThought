@@ -728,7 +728,8 @@ the chat model. The port answers from stored edges only:
   () => job.run())`, a Go `func() {...}` or a Python `lambda`) runs what the
   literal calls inside it: each call there records `runs_in`, the places of
   the calls its literals are passed to (nested literals too), on its CALLS
-  edge. An interface method called there reaches each implementation it
+  edge. A place is where that call's own CALLS edge is: the last name of its
+  callee (`using` in `this.mutex.using(...)`), else where the call starts. An interface method called there reaches each implementation it
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
@@ -1500,6 +1501,23 @@ USES_DATASTORE back from the datastore to every entry point that reaches
 Redis. Which server a client talks to is decided where it is built, so the
 repository has one `redis` datastore however many servers it runs.
 
+Where the index names no method at a call (the client's package was not
+installed, or the client came through a dependency-injection token), the
+class's declarations say it: a field or constructor parameter property
+declared with one type imported by name from ioredis, redis or
+@redis/client (`@inject(Redis) protected redis: Redis`). Each method call
+on `this.<field>` is a use, and so is each place the client is handed on
+(an argument, an array element or an object property value: `new
+Redlock([this.redis])`, `{ storeClient: this.redis }`, method `passed`).
+Rule `service-contracts.datastore-script-declared-client`, evidence
+`name_matched`; the index's reading of a call wins over it. A `publish` or
+`subscribe` there is read as a channel site too (rules
+`service-contracts.ioredis-publish-declared-client` and the like, client
+`ioredis-declared`). On Gitpod, indexed without its dependencies, this
+gives 13 uses in `components/server` and `components/gitpod-db` (cache,
+mutex, rate limiter, liveness check, publisher, subscriber) and all three
+channels.
+
 Where a Go client is built, the address field of go-redis's options
 (`Options.Addr`, `ClusterOptions.Addrs`, `UniversalOptions.Addrs`,
 `RingOptions.Addrs`, `FailoverOptions.SentinelAddrs`) links the datastore
@@ -2159,7 +2177,8 @@ packages the edges are the same and a package takes a third to a half of the
 time. Programs run side by side, one per CPU
 (`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
 while free memory (the kernel's `MemAvailable`, or less under a
-container's cgroup v1 or v2 memory limit) holds 4 GB for it and the room each running one may still
+container's cgroup v1 or v2 memory limit, page cache counted as free)
+holds 4 GB for it and the room each running one may still
 grow into up to 4 GB, which is also each one's Go memory limit
 (`GOMEMLIMIT`). The kernel is told to stop a call graph program before the
 analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
@@ -3501,7 +3520,11 @@ says `pass: build_tags` and the tags, and the receipt records them. The files'
 own constraint lines pick them, because `./...` does not even list a package
 whose every file needs the tag (hatchet's `sdks/go/e2e`). Packages that do
 not load with those tags are left out of the pass, as above. A file that
-needs a tag set off (`!e2e`) is already in the module's own run.
+needs one of those tags off as well (`//go:build authdisabled && !e2e`) then
+gets a pass with only the tags its own line wants, one per such set (at most
+six passes a module), written to `scip-go[-<dir>]-build-tags<n>.scip`. A
+`//go:build ignore` file stays `build_constraints`: by convention it never
+builds (hatchet's `ocr_tesseract.go` needs the Tesseract C library).
 
 The go command's `./...` skips directories whose name starts with `_`
 (`_examples/hello`) and directories named `testdata`, but their packages
