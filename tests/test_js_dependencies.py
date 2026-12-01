@@ -294,6 +294,23 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertFalse((self.root / "node_modules").exists())
 
+    def test_a_file_dependency_on_a_missing_tarball_is_left_out(self):
+        # Hatchet's serverless examples depend on "file:./vendor/sdk.tgz",
+        # a build artifact the repository does not hold: npm stops with
+        # ENOENT and nothing of the project installs.
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "sdk": "file:./vendor/sdk.tgz"}
+        )
+        self.assertEqual(
+            run["dependencies"]["status"], "installed", run["dependencies"]
+        )
+        self.assertEqual(
+            run["dependencies"]["dropped_dependencies"],
+            [{"package": ".", "name": "sdk", "spec": "file:./vendor/sdk.tgz"}],
+        )
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+        self.assertIn('"sdk"', (self.root / "package.json").read_text())
+
     def test_a_file_dependency_on_a_siblings_unbuilt_output_installs(self):
         # Hatchet's sdks depend on "file:../typescript/dist", which the
         # SDK's build writes (package.json included): unbuilt, npm stops
