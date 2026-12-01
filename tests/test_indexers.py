@@ -46,6 +46,16 @@ FAKE = textwrap.dedent(
         for path in documents
         if not path.endswith("_windows.go") or os.environ.get("GOOS") == "windows"
     ]
+    # ... and a file behind a build tag only with that tag.
+    def tagged(path):
+        if not path.endswith(".go"):
+            return True
+        with open(path) as handle:
+            head = handle.readline()
+        return not head.startswith("//go:build ") or head.split()[1] in (
+            os.environ.get("GOFLAGS", "").partition("-tags=")[2].split(",")
+        )
+    documents = [path for path in documents if tagged(path)]
     for path in reversed(documents):
         document = index.documents.add()
         document.relative_path = path
@@ -77,13 +87,24 @@ FAKE_GO = textwrap.dedent(
     elif argv[:2] == ["env", "GOVERSION"]:
         print("go1.24.7")
     elif argv[0] == "list":
-        names = sorted(n for n in os.listdir(".") if n.endswith(".go"))
-        def builds(name):
+        flags = os.environ.get("GOFLAGS", "")
+        tags = flags[len("-tags="):].split(",") if flags.startswith("-tags=") else []
+        def builds(directory, name):
             if name == "ignore.go":
                 return False
+            with open(os.path.join(directory, name)) as handle:
+                head = handle.readline()
+            if head.startswith("//go:build "):
+                return head.split()[1] in tags
             return name.endswith("_windows.go") == (platform == "windows/amd64")
-        print(os.getcwd() + "\\t" + " ".join(n for n in names if builds(n))
-              + "\\t" + " ".join(n for n in names if not builds(n)))
+        for directory, _, files in sorted(os.walk(".")):
+            names = sorted(n for n in files if n.endswith(".go"))
+            built = [n for n in names if builds(directory, n)]
+            # ./... skips a package whose every file is excluded.
+            if not built:
+                continue
+            print(os.path.abspath(directory) + "\\t" + " ".join(built)
+                  + "\\t" + " ".join(n for n in names if n not in built))
     """
 )
 
@@ -384,6 +405,50 @@ class IndexersTest(unittest.TestCase):
         self.assertEqual(receipt["documents"], ["term_windows.go"])
         self.assertEqual(receipt["producer"]["platform"], "windows/amd64")
         self.assertEqual(receipt["producer"]["go_version"], "go1.24.7")
+
+    def test_go_files_behind_a_custom_build_tag_get_a_pass_with_it(self):
+        (self.root / "go.mod").write_text("module example.com/m\n")
+        (self.root / "main.go").write_text("package main\n")
+        (self.root / "main_e2e_test.go").write_text("//go:build e2e\n\npackage main\n")
+        # Every file of this package needs the tag: ./... does not list it.
+        (self.root / "e2e").mkdir()
+        (self.root / "e2e" / "run_test.go").write_text(
+            "//go:build integration && !windows\n\npackage e2e\n"
+        )
+        self.fake("scip-go")
+        go = self.bin / "go"
+        go.write_text(FAKE_GO.format(python=sys.executable))
+        go.chmod(go.stat().st_mode | stat.S_IXUSR)
+        self.assertEqual(
+            indexers.go_build_tags(self.root / "e2e" / "run_test.go"), {"integration"}
+        )
+        report = indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=("go",),
+            environ=self.environ(
+                FAKE_NAME="scip-go",
+                FAKE_VERSION="0.2.7",
+                FAKE_DOCUMENTS="main.go,main_e2e_test.go,e2e/run_test.go",
+            ),
+        )
+        coverage = report["coverage"]
+        self.assertEqual(coverage["main.go"]["status"], "covered")
+        for path in ("main_e2e_test.go", "e2e/run_test.go"):
+            self.assertEqual(
+                coverage[path],
+                {
+                    "language": "go",
+                    "status": "covered",
+                    "indexer": "scip-go",
+                    "pass": "build_tags",
+                    "tags": ["e2e", "integration"],
+                },
+            )
+        receipt = indexers.validate_receipt(
+            self.root, self.out / "scip-go-build-tags.scip"
+        )
+        self.assertEqual(receipt["producer"]["tags"], ["e2e", "integration"])
 
     def test_own_indexes_are_read_whole_and_checked_against_their_receipts(self):
         from unittest import mock
