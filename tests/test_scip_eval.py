@@ -211,6 +211,40 @@ class CombinedPreparationTests(unittest.TestCase):
                 additional_tools=("tree-sitter",),
             )
 
+    def test_contributing_tools_resolve_names_through_the_same_indexes(self):
+        import deepthought.evaluation as evaluation
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.evaluation.neo4j import prepare_neo4j
+
+        runs, given = [], []
+        index = evaluation._index_scip
+        analyze = DataContractTool.analyze
+
+        def counted(*args, **kwargs):
+            runs.append(args[0]["tool"])
+            return index(*args, **kwargs)
+
+        async def recorded(tool, *args, **kwargs):
+            given.append(kwargs.get("scip_indexes"))
+            return await analyze(tool, *args, **kwargs)
+
+        self.clean()
+        with (
+            patch.object(evaluation, "_index_scip", counted),
+            patch.object(DataContractTool, "analyze", recorded),
+        ):
+            prepared = prepare_neo4j(
+                self.scenario(),
+                FIXTURE,
+                tool_access=reference_tool_access("tree"),
+                additional_tools=("data-contracts",),
+            )
+        self.assertTrue(prepared["neo4j"]["verified"])
+        # Indexed once, for the first tool; data-contracts gets those indexes.
+        self.assertEqual(runs, ["tree-sitter"])
+        self.assertEqual(len(given), 1)
+        self.assertTrue(given[0])
+
 
 if __name__ == "__main__":
     unittest.main()
