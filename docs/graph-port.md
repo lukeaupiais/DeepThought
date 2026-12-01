@@ -814,6 +814,25 @@ the chat model. The port answers from stored edges only:
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
 
+  A Redis pub/sub channel lives on the datastore: service-contracts links
+  each MessageDestination whose broker is a datastore it reads (`redis`) to
+  that Datastore with ON_DATASTORE (rule `service-contracts.datastore-channel`).
+  From a datastore the walk reaches its channels, their subscribers
+  (CONSUMES) and their publishers (`PUBLISHES_ON`). From a subscriber, the
+  other methods of its class are dependents too (`DELIVERS`): a listener
+  registry's `listen*` methods hand out what its subscription receives, so
+  the streams that call them stop with it. On Gitpod, "redis down" had
+  missed the watch/listen streams and dashboard live views registered with
+  `RedisSubscriber`.
+
+  `via` lists the code between the change and its entry points: each
+  declaration 1 to 3 code hops from the change (contracts crossed are not
+  hops) that is not an entry point, with how many entry points reach the
+  change through it. The most used of each hop are listed in turn, up to 40,
+  nearest first; `more_via` counts the rest. Agents named entry points but
+  not the wrappers on the way (`TokenService.getTokenForHost`, the SCM token
+  helpers, `ScmService.getToken`).
+
   How a failure of the change reaches each entry point: a JavaScript,
   TypeScript or Python call inside the body of a try with a catch (except)
   clause, or with a promise `.catch(...)` chained on it, carries `caught`
@@ -1390,6 +1409,13 @@ the gofacts binary, the Go version, go.mod and go.sum, and every directory
 `go list -deps -test` loads (a repository directory by its files' bytes). A
 later run with the same inputs reads it instead of type-checking again.
 
+gofacts type-checks a package under the module's own path from the module's
+tree, except a path a `replace` directive maps elsewhere
+(`github.com/gitpod-io/gitpod/registry-facade/api => ../registry-facade-api/go`),
+which the go command resolves. Before, Gitpod's registry-facade looked for
+`registry-facade/api` inside its own tree, so every package importing it
+was only partly typed and its Redis client's address was unread.
+
 - `k8s_workload`: Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob
   and Pod, named `Kind/namespace/name` (or `Kind/name`), with the pod
   template's labels and the container images. Its root is the build context
@@ -1593,7 +1619,7 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct named as configuration (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
 | an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
@@ -1620,6 +1646,25 @@ walks NAMES_SERVICE, ADDRESSED_BY and USES_DATASTORE back from it, so
 deployment points at it. A key the code and the files both name joins
 them however many services use it; a Go client whose address is a local
 variable or a parameter gives no ADDRESSED_BY yet.
+
+**One Datastore per address.** Separate deployments run separate Redis
+servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;
+registry-facade an optional cache of its own; server, usage and
+public-api-server the shared `Service/redis`). When projects (the nearest
+build manifest above a file) build clients from different addresses, each
+address is a Datastore of its own, `redis <key>` (`address`: the key),
+ADDRESSED_BY its key and holding the uses (USES_DATASTORE) and channels
+(ON_DATASTORE) of the projects that build their client from it. A
+project that builds no client (gitpod-db, handed one) has its uses on
+`redis (address unknown)`, ADDRESSED_BY every address (`possible`), since
+its client may be any of them. Each is INSTANCE_OF the store's `redis`
+Datastore (rule `service-contracts.datastore-instance`), which stays the
+subject reaching every client, and the startup map counts its users
+through them. A walk from a deployed service goes back through the keys
+that name it to their Datastores only, so `Service/redis` no longer
+reaches the sidecar's or the registry cache's clients. With one address,
+or several in one project (which tell no use apart), the store keeps its
+single `redis` Datastore.
 
 ### Deployed configuration keys
 

@@ -43,6 +43,9 @@ _GO_REDIS_CLIENTS = frozenset(
     }
 )
 # Import paths whose users go_facts must check (in modules requiring one).
+# The datastores read here; a broker of the same name (Redis pub/sub) runs
+# on one.
+STORES = frozenset({"redis"})
 GO_DATASTORE_MODULES = ("redis/go-redis", "go-redis/redis", "go-redsync/redsync")
 # scip-typescript's symbol of a Redis client package's method:
 # "scip-typescript npm ioredis 5.3.2 `built/Redis.d.ts`/Redis#get()."

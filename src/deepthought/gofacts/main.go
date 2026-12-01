@@ -516,12 +516,35 @@ func main() {
 	})
 	sort.Strings(dirs)
 	module := ""
+	// Paths a replace directive maps elsewhere (a nested module at
+	// ../x-api/go): the go command resolves those, not the module's tree.
+	var replaced []string
 	if data, err := os.ReadFile(filepath.Join(root, "go.mod")); err == nil {
+		inBlock := false
 		for _, line := range strings.Split(string(data), "\n") {
-			if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "module" {
+			fields := strings.Fields(strings.SplitN(line, "//", 2)[0])
+			if len(fields) == 2 && fields[0] == "module" {
 				module = strings.Trim(fields[1], `"`)
 			}
+			switch {
+			case len(fields) >= 2 && fields[0] == "replace" && fields[1] == "(":
+				inBlock = true
+			case inBlock && len(fields) == 1 && fields[0] == ")":
+				inBlock = false
+			case len(fields) >= 3 && fields[0] == "replace":
+				replaced = append(replaced, strings.Trim(fields[1], `"`))
+			case inBlock && len(fields) >= 2:
+				replaced = append(replaced, strings.Trim(fields[0], `"`))
+			}
 		}
+	}
+	isReplaced := func(path string) bool {
+		for _, old := range replaced {
+			if path == old || strings.HasPrefix(path, old+"/") {
+				return true
+			}
+		}
+		return false
 	}
 	fset := token.NewFileSet()
 	resolveImports()
@@ -557,7 +580,7 @@ func main() {
 	checked := map[string]*checkedPackage{}
 	var check func(dir, name string, tests bool) *checkedPackage
 	var imp importerFunc = func(path string) (*types.Package, error) {
-		if module != "" && (path == module || strings.HasPrefix(path, module+"/")) {
+		if module != "" && (path == module || strings.HasPrefix(path, module+"/")) && !isReplaced(path) {
 			dir := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(path, module), "/")))
 			names := []string{}
 			for name := range parse(dir) {
@@ -1448,6 +1471,13 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 		}
 		a.Field = fieldPath(arg, info)
+		if a.Field == "" {
+			// One field of a tagged configuration struct (cfg.SingleHostAddress,
+			// cfg *RedisCacheConfig): the key of that field alone.
+			if keys := fieldKeys(arg, info); len(keys) == 1 && taggedChain(arg, info) && configChain(arg, info) {
+				a.Field = keys[0]
+			}
+		}
 		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok && len(call.Args) == 1 {
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil &&

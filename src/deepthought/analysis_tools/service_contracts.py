@@ -1519,6 +1519,27 @@ CONFIG_READ_RULES = {
         )
     ),
 }
+# A broker that is also a datastore read here: its channels live on it.
+DATASTORE_CHANNEL_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.datastore-channel",
+        "resolved",
+        "The channel is published or subscribed through a client of this "
+        "datastore's library (Redis pub/sub), so it lives on the datastore: "
+        "when the datastore is down, its publishers and subscribers are too.",
+    )
+)
+# A datastore at one address (or of unknown address) is one of the store's.
+DATASTORE_INSTANCE_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.datastore-instance",
+        "resolved",
+        "The repository builds clients of this store from more than one "
+        "address; this Datastore holds the uses in the projects (the nearest "
+        "build manifest) that build theirs from one address, or, of unknown "
+        "address, the uses in projects that build none.",
+    )
+)
 DATASTORE_DECLARED_RULE = register_rule(
     EvidenceRule(
         "service-contracts.datastore-script-declared-client",
@@ -1818,6 +1839,9 @@ NON_SITE_RULES = frozenset(
         *(rule.rule_id for rule in DATASTORE_ADDRESS_RULES.values()),
         *(rule.rule_id for rule in CONFIG_READ_RULES.values()),
         DATASTORE_DECLARED_RULE.rule_id,
+        # A channel's link to the datastore that carries it.
+        DATASTORE_CHANNEL_RULE.rule_id,
+        DATASTORE_INSTANCE_RULE.rule_id,
         # Error codes link code to the failure mode it raises or handles.
         *(rule.rule_id for rule in ERROR_CODE_RULES.values()),
     }
@@ -5684,6 +5708,94 @@ class ServiceContractTool(AnalysisTool):
         # around the call (else the file), to the repository's datastore.
         stores = {}
         used = set()
+        # Which server a client talks to. When projects of the repository
+        # build clients from different addresses (configuration keys or
+        # environment variables), each address is a Datastore of its own, holding the
+        # uses in the projects that build their client from it; the uses in
+        # a project that builds none (a library handed a client) are on the
+        # store's "address unknown" Datastore, ADDRESSED_BY every address.
+        # Both are INSTANCE_OF the store's Datastore, the one subject for
+        # all of them.
+        project_of = _projects(root, sources)
+        address_keys, project_keys = defaultdict(set), defaultdict(set)
+        datastore_addresses = [
+            a
+            for a in sorted(set(datastore_addresses), key=repr)
+            if a.file in languages_by_file
+        ]
+        for address in datastore_addresses:
+            ident = (
+                "EnvironmentVariable"
+                if address.source.endswith("env")
+                else "ConfigKey",
+                address.key,
+            )
+            address_keys[address.store].add(ident)
+            project = project_of(address.file)
+            if project is not None:
+                project_keys[(address.store, project)].add(ident)
+
+        # Split only where projects build clients from different addresses:
+        # one project's several addresses tell no use apart.
+        split_stores = {
+            store
+            for store in address_keys
+            if len({frozenset(v) for (st, _), v in project_keys.items() if st == store})
+            >= 2
+        }
+
+        def datastore_node(store, ident=None):
+            """The Datastore of ``store`` at the address ``ident`` (None: the
+            store itself; "unknown": its clients of unknown address)."""
+            name = f"{repo_url}::datastore::{store}"
+            label = store
+            if ident == "unknown":
+                name, label = f"{name}::unaddressed", f"{store} (address unknown)"
+            elif ident is not None:
+                name, label = f"{name}::{ident[1]}", f"{store} {ident[1]}"
+            if name not in stores:
+                stores[name] = NodeData(
+                    ["Datastore", "Contract"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "protocol": store,
+                        "name": label,
+                        "display_name": label,
+                        **(
+                            {"address": ident[1]}
+                            if ident not in (None, "unknown")
+                            else {}
+                        ),
+                    },
+                )
+                if ident is not None:
+                    datastore_node(store)
+                    relationships.append(
+                        RelationshipData(
+                            "INSTANCE_OF",
+                            ["Datastore", "Contract"],
+                            {"qualified_name": name, "repo_url": repo_url},
+                            ["Datastore", "Contract"],
+                            {
+                                "qualified_name": f"{repo_url}::datastore::{store}",
+                                "repo_url": repo_url,
+                            },
+                            _evidence(DATASTORE_INSTANCE_RULE),
+                        )
+                    )
+            return name
+
+        def instances(store, file):
+            """The Datastores a client of ``store`` used in ``file`` is."""
+            if store not in split_stores:
+                return [datastore_node(store)]
+            project = project_of(file)
+            keys = project_keys.get((store, project)) if project is not None else None
+            if not keys:
+                return [datastore_node(store, "unknown")]
+            return [datastore_node(store, ident) for ident in sorted(keys)]
+
         # The index's reading of a call wins over the declared type's.
         indexed_at = {(u.file, u.line, u.column) for u in datastore_uses}
         datastore_uses = [
@@ -5709,64 +5821,36 @@ class ServiceContractTool(AnalysisTool):
                 source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
             else:
                 source = file_node(use.file)
-            name = f"{repo_url}::datastore::{use.store}"
-            stores.setdefault(
-                name,
-                NodeData(
-                    ["Datastore", "Contract"],
-                    {
-                        "qualified_name": name,
-                        "repo_url": repo_url,
-                        "protocol": use.store,
-                        "name": use.store,
-                        "display_name": use.store,
-                    },
-                ),
-            )
-            if (source[1], use.file, use.line) in used:
-                continue
-            used.add((source[1], use.file, use.line))
-            relationships.append(
-                RelationshipData(
-                    "USES_DATASTORE",
-                    source[0],
-                    {"qualified_name": source[1], "repo_url": repo_url},
-                    ["Datastore", "Contract"],
-                    {"qualified_name": name, "repo_url": repo_url},
-                    {
-                        "line": use.line,
-                        "column": use.column,
-                        "method": use.method,
-                        "client": use.client,
-                        "file_path": use.file,
-                        **_evidence(
-                            DATASTORE_DECLARED_RULE
-                            if use.declared
-                            else DATASTORE_RULES[use.client]
-                        ),
-                    },
+            for name in instances(use.store, use.file):
+                if (source[1], use.file, use.line, name) in used:
+                    continue
+                used.add((source[1], use.file, use.line, name))
+                relationships.append(
+                    RelationshipData(
+                        "USES_DATASTORE",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["Datastore", "Contract"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        {
+                            "line": use.line,
+                            "column": use.column,
+                            "method": use.method,
+                            "client": use.client,
+                            "file_path": use.file,
+                            **_evidence(
+                                DATASTORE_DECLARED_RULE
+                                if use.declared
+                                else DATASTORE_RULES[use.client]
+                            ),
+                        },
+                    )
                 )
-            )
         # Where a client is built from a configuration key or an
         # environment variable: the deployment's value names the server.
         keys = {}
-        for address in sorted(set(datastore_addresses), key=repr):
-            if address.file not in languages_by_file:
-                continue
-            store = f"{repo_url}::datastore::{address.store}"
-            stores.setdefault(
-                store,
-                NodeData(
-                    ["Datastore", "Contract"],
-                    {
-                        "qualified_name": store,
-                        "repo_url": repo_url,
-                        "protocol": address.store,
-                        "name": address.store,
-                        "display_name": address.store,
-                    },
-                ),
-            )
+        address_edges = []
+        for address in datastore_addresses:
             if address.source.endswith("env"):
                 label = "EnvironmentVariable"
                 key = environment_name(repo_url, address.key)
@@ -5787,24 +5871,21 @@ class ServiceContractTool(AnalysisTool):
                         },
                     ),
                 )
-            relationships.append(
-                RelationshipData(
-                    "ADDRESSED_BY",
-                    ["Datastore", "Contract"],
-                    {"qualified_name": store, "repo_url": repo_url},
-                    [label],
-                    {"qualified_name": key, "repo_url": repo_url},
-                    {
-                        "file_path": address.file,
-                        "line": address.line,
-                        "client": address.client,
-                        **_evidence(DATASTORE_ADDRESS_RULES[address.source]),
-                    },
+            split = address.store in split_stores
+            address_edges.append(
+                (
+                    address,
+                    datastore_node(
+                        address.store, (label, address.key) if split else None
+                    ),
+                    label,
+                    key,
+                    split,
                 )
             )
-        nodes.extend(stores[k] for k in sorted(stores))
         nodes.extend(keys[k] for k in sorted(keys))
         topics = {}
+        topics_on = set()
         for endpoint in endpoints:
             name = (
                 f"{repo_url}::{endpoint.broker}::message-destination::"
@@ -5824,6 +5905,30 @@ class ServiceContractTool(AnalysisTool):
                     },
                 ),
             )
+            for store in (
+                instances(endpoint.broker, endpoint.file)
+                if endpoint.broker in datastores.STORES
+                else ()
+            ):
+                # The channel lives on the datastore its client talks to.
+                if (name, store) in topics_on:
+                    continue
+                topics_on.add((name, store))
+                relationships.append(
+                    RelationshipData(
+                        "ON_DATASTORE",
+                        ["MessageDestination", "Contract"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        ["Datastore", "Contract"],
+                        {"qualified_name": store, "repo_url": repo_url},
+                        {
+                            "file_path": endpoint.file,
+                            "line": endpoint.line,
+                            "client": endpoint.client,
+                            **_evidence(DATASTORE_CHANNEL_RULE),
+                        },
+                    )
+                )
             payload_unresolved += endpoint.payloads_unread
             if endpoint.payloads:
                 carries(
@@ -5905,6 +6010,27 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         nodes.extend(topics[name] for name in sorted(topics))
+        for address, store, label, key, split in address_edges:
+            # A client of unknown address may be built from any of them.
+            unknown = f"{repo_url}::datastore::{address.store}::unaddressed"
+            for name in [store, *([unknown] if split and unknown in stores else [])]:
+                relationships.append(
+                    RelationshipData(
+                        "ADDRESSED_BY",
+                        ["Datastore", "Contract"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        [label],
+                        {"qualified_name": key, "repo_url": repo_url},
+                        {
+                            "file_path": address.file,
+                            "line": address.line,
+                            "client": address.client,
+                            **({"possible": True} if name == unknown else {}),
+                            **_evidence(DATASTORE_ADDRESS_RULES[address.source]),
+                        },
+                    )
+                )
+        nodes.extend(stores[k] for k in sorted(stores))
         field_carried, field_unresolved = _carry_field_types(
             carried_roots,
             carried_edges,

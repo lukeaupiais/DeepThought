@@ -54,6 +54,12 @@ BACKWARD = (
     # A column's readers (from a column the change writes).
     "READS_COLUMN",
     "USES_DATASTORE",
+    # A pub/sub channel on a datastore: its subscribers (CONSUMES) and,
+    # from the datastore, its publishers (PUBLISHES_ON) depend on it.
+    "ON_DATASTORE",
+    # The store's Datastore at one address, or of unknown address: from the
+    # store, every one of them.
+    "INSTANCE_OF",
     # A datastore client built from a configuration key or an environment
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
@@ -102,6 +108,12 @@ _HERITAGE = re.compile(r"\b(?:extends|implements)\b")
 # an interface method called there reaches each implementation it
 # dispatches to, the jobs that run inside the lock.
 RUNS = "RUNS"
+# A publisher on a channel that lives on a reached datastore: down with it.
+PUBLISHES_ON = "PUBLISHES_ON"
+# The other methods of a class that subscribes to a destination: what it
+# receives reaches their callers through them (a listener registry's
+# listen and on-message methods), so they depend on the subscription.
+DELIVERS = "DELIVERS"
 _STEP = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
@@ -109,6 +121,14 @@ _STEP = (
     "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (t:Datastore)<-[:ON_DATASTORE]-(:MessageDestination)<-[r:PUBLISHES]-(d) "
+    "RETURN d, r, '" + PUBLISHES_ON + "' AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[:CONSUMES]->(:MessageDestination) "
+    "MATCH (o:Symbol)-[:CONTAINS]->(t) WHERE o:Class OR o:Struct "
+    "MATCH (o)-[:CONTAINS]->(d:Method) WHERE d <> t "
+    "RETURN d, null AS r, '" + DELIVERS + "' AS kind "
     "UNION WITH t "
     "MATCH (c)-[k:CALLS]->(t) "
     "MATCH (c)-[r:CALLS]->(i)-[:DISPATCHES_TO]->(d) "
@@ -653,6 +673,12 @@ def _header(owner):
     return text if len(text) <= 100 else text[:97] + "..."
 
 
+# The "via" layer: declarations up to this many code hops from the change,
+# at most this many listed.
+_VIA_HOPS = 3
+_VIA_LISTED = 40
+
+
 class _View:
     """The answer: counts, groups of entry points with examples, and
     components, or one group's entry points."""
@@ -690,6 +716,60 @@ class _View:
                 found = node
             node = hop[0]
         return found
+
+    def via(self, entries, hops=_VIA_HOPS, limit=_VIA_LISTED):
+        """The code between the change and its entry points: each
+        declaration one to ``hops`` code hops from the change (contracts on
+        the way are not hops) that is not itself an entry point, with how
+        many entry points reach the change through it. The most used of
+        each hop are listed, nearest first."""
+        entry_nodes = {node for _, _, node in entries}
+        through = defaultdict(int)
+        for node in entry_nodes:
+            seen = set()
+            current = self.parent.get(node, (None,))[0]
+            while current is not None and current not in seen:
+                seen.add(current)
+                through[current] += 1
+                current = self.parent.get(current, (None,))[0]
+        hop = {}
+
+        def code_hops(node):
+            if node not in hop:
+                chain, current = [], node
+                while current in self.parent and current not in hop:
+                    chain.append(current)
+                    current = self.parent[current][0]
+                base = hop.get(current, 0)
+                for n in reversed(chain):
+                    base += 0 if self.nodes[n].get("contract") else 1
+                    hop[n] = base
+            return hop.get(node, 0)
+
+        found = [
+            (code_hops(n), -count, _short(self.nodes[n]))
+            for n, count in through.items()
+            if self.depth.get(n)
+            and n not in entry_nodes
+            and not self.nodes[n].get("contract")
+            and 1 <= code_hops(n) <= hops
+        ]
+        # The most used of each hop in turn, so the first hop's many users
+        # do not crowd out the wrappers further up.
+        by_hop = defaultdict(list)
+        for item in sorted(found):
+            by_hop[item[0]].append(item)
+        chosen, rank = [], 0
+        while len(chosen) < limit and any(rank < len(v) for v in by_hop.values()):
+            for h in sorted(by_hop):
+                if rank < len(by_hop[h]) and len(chosen) < limit:
+                    chosen.append(by_hop[h][rank])
+            rank += 1
+        listed = [
+            {"at": name, "hop": h, "entry_points": -count}
+            for h, count, name in sorted(chosen)
+        ]
+        return listed, len(found) - len(listed)
 
     def item(self, kind, label, node, in_file=False):
         """An entry point and its chain. In a group of one file, the line
@@ -890,6 +970,13 @@ class _View:
                     sorted(by_role.items(), key=lambda kv: KINDS.index(kv[0]))
                 ),
             }
+        # The wrappers between the change and the entry points: the
+        # functions that callers reach the resource through.
+        via, unlisted = self.via(entries)
+        if via:
+            answer["via"] = via
+            if unlisted:
+                answer["more_via"] = unlisted
         # Every component, so no service the change reaches goes unseen.
         answer["by_component"] = components
         answer["completeness"] = completeness
@@ -965,5 +1052,8 @@ _READING = (
     "caught_at: a declaration on the chain calls the "
     "next one inside a try with a catch (or chains .catch), so a failure of "
     "the change is handled there and the entry point sees a fallback, not "
-    "the error; failure counts the entry points each way."
+    "the error; failure counts the entry points each way. via: the "
+    "declarations 1 to 3 code hops from the change that are not entry "
+    "points (the wrappers callers reach it through), nearest first, with "
+    "how many entry points reach the change through each."
 )
