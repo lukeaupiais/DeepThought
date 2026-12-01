@@ -957,6 +957,38 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "nothing named"):
             await self.service.get_blast_radius("nope", repo, snapshot_id=snapshot)
 
+    @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    async def test_blast_radius_reaches_jobs_a_caller_runs_inside_the_change(self):
+        files = {
+            "jobs.go": "package app\n\n"
+            "type Job interface{ Run() }\n\n"
+            "type Clean struct{}\n\n"
+            "func (Clean) Run() {}\n\n"
+            "type Sync struct{}\n\n"
+            "func (Sync) Run() {}\n\n"
+            "func Lock(k string, f func()) { f() }\n\n"
+            'func Other() { Lock("x", nil) }\n\n'
+            "func Runner(j Job) {\n"
+            '\tLock("k", func() {\n\t\tj.Run()\n\t})\n}\n',
+        }
+
+        class GoTool(TreeSitterTool):
+            async def analyze(self, repo_url, **options):
+                return await super().analyze(repo_url, languages=("go",))
+
+        repo, snapshot, names = await self.write(GoTool, files, "tree-sitter")
+        radius = await self.service.get_blast_radius(
+            names["Lock"], repo, snapshot_id=snapshot, max_entries=10
+        )
+        chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
+        # Runner runs each job inside Lock: the jobs are reached too.
+        self.assertEqual(radius["entry_points"], {"run": 2, "uncalled": 2})
+        self.assertEqual(
+            chains,
+            ["Clean.Run > Lock", "Other > Lock", "Runner > Lock", "Sync.Run > Lock"],
+        )
+
     async def test_blast_radius_groups_methods_a_framework_runs_by_their_class(self):
         sources = {
             "base.py": "def helper():\n    return 1\n",

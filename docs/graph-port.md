@@ -723,10 +723,21 @@ the chat model. The port answers from stored edges only:
   across services forwards over HANDLES, PUBLISHES and WRITES and then
   backwards over REQUESTS, CONSUMES and READS.
 
+  One more hop runs forwards, into work the change runs. A caller that
+  passes a function literal to a reached declaration (`lock.using(k, async
+  () => job.run())`, a Go `func() {...}` or a Python `lambda`) runs what the
+  literal calls inside it: each call there records `runs_in`, the places of
+  the calls its literals are passed to (nested literals too), on its CALLS
+  edge. An interface method called there reaches each implementation it
+  DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
+  the lock changes.
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
   - `consumer`: consumes a message destination.
+  - `run`: a job or callback that runs inside the change (the forward hop
+    above), listed whoever else calls it.
   - `interface`: an interface method nothing calls; its implementations run
     through it.
   - `managed`: an uncalled method of a class that carries decorators or
@@ -740,7 +751,7 @@ the chat model. The port answers from stored edges only:
   - `test`.
 
   `groups` gathers the entry points by role and by where they are: the class,
-  or the file of a function, for api, consumer, interface and managed; the
+  or the file of a function, for api, consumer, run, interface and managed; the
   component for the rest. A component is the innermost one a manifest
   declares, else the directory two levels down. Each group has an id, its
   count, the class header (cut to 100 characters) and examples with their
