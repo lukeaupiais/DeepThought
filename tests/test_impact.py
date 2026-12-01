@@ -1405,6 +1405,62 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
+    async def test_a_dev_tool_that_looks_a_service_up_by_name_connects_to_it(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "bridge/package.json": '{"name": "@acme/bridge", "version": "1.0.0"}\n',
+            "bridge/index.js": "module.exports = {};\n",
+            "ctl/go.mod": go_mod("example.test/ctl"),
+            "ctl/util/kube.go": (
+                "package util\n\n"
+                "func FindAnyPodForComponent(namespace, label string) string "
+                "{ return label }\n\n"
+                "func ForwardPort(namespace, pod, port string) {}\n"
+            ),
+            "ctl/cmd/clusters.go": (
+                "package cmd\n\n"
+                'import "example.test/ctl/util"\n\n'
+                "func connect() {\n"
+                '\tpod := util.FindAnyPodForComponent("default", "bridge")\n'
+                '\tutil.ForwardPort("default", pod, "8080")\n'
+                "}\n\n"
+                "func List() { connect() }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(
+                repo, languages=["go"]
+            )
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (bridge,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels and n.properties.get("name") == "@acme/bridge"
+        ]
+        radius = await self.service.get_blast_radius(
+            bridge, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        self.assertEqual(
+            sorted(e["chain"] for g in radius["groups"] for e in g["examples"]),
+            ["List > connect > [Component @acme/bridge]"],
+        )
+
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    @needs_go
     async def test_blast_radius_reaches_redis_users_from_the_deployed_service(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

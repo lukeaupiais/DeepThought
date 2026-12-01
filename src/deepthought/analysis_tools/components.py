@@ -18,6 +18,7 @@ from .. import deployments
 from .. import environment
 from ..components import (
     COMPONENT_KINDS,
+    DEPLOYMENT_KINDS,
     PACKAGE_KINDS,
     Component,
     enclosing_components,
@@ -417,6 +418,76 @@ def bind_components(nodes, repo_url):
                 )
             )
     return relationships, {"files_linked": linked, "files_outside": unlinked}
+
+
+UNIT_LOOKUP_RULE = register_rule(
+    EvidenceRule(
+        "components.unit-lookup",
+        "pattern_matched",
+        "Go code calls a function that looks up pods, Services or workloads "
+        "(Find/Get/Lookup/WaitFor... Pod/Service/Deployment/Component) or "
+        "forwards a port to them, with a string argument (a literal or a "
+        "constant declared once) equal to a deployed unit's name; failing "
+        "that, to a package's name without its @scope or its directory's "
+        "name. A name more than two components share links to none.",
+    )
+)
+
+
+def _unit_names(node):
+    p = node.properties
+    if p.get("kind") in DEPLOYMENT_KINDS:
+        return 0, {p.get("name")}
+    names = {p.get("name"), (p.get("name") or "").rsplit("/", 1)[-1]}
+    if p.get("root"):
+        names.add(p["root"].rstrip("/").rsplit("/", 1)[-1])
+    return 1, names
+
+
+def bind_unit_lookups(nodes, lookups, repo_url):
+    """CONNECTS_TO edges from the code that looks a deployed unit up by name
+    (``unit_lookups``: [source, name, file, line, callee] facts) to the
+    components of that name: deployment units first, then packages, and
+    only when one tier has at most two (a workload and its Service)."""
+    tiers = ({}, {})
+    for node in nodes:
+        if "Component" not in node.labels:
+            continue
+        if node.properties.get("kind") not in COMPONENT_KINDS:
+            continue
+        tier, names = _unit_names(node)
+        for name in names - {None, ""}:
+            tiers[tier].setdefault(name, []).append(node)
+    relationships, seen = [], set()
+    for source, name, file, line, callee in sorted(map(tuple, lookups)):
+        found = next((t[name] for t in tiers if name in t), [])
+        if not found or len(found) > 2:
+            continue
+        for target in found:
+            key = (source, target.properties["qualified_name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            relationships.append(
+                RelationshipData(
+                    "CONNECTS_TO",
+                    ["Symbol"],
+                    {"qualified_name": source, "repo_url": repo_url},
+                    ["Component"],
+                    {
+                        "qualified_name": target.properties["qualified_name"],
+                        "repo_url": repo_url,
+                    },
+                    {
+                        **_evidence(UNIT_LOOKUP_RULE),
+                        "file_path": file,
+                        "line": line,
+                        "call": callee,
+                        "name": name,
+                    },
+                )
+            )
+    return relationships
 
 
 CONTRACT_RULE = register_rule(
