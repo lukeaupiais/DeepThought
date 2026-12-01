@@ -2,6 +2,39 @@
 
 Guidance for coding agents and contributors working in this repository.
 
+## Graph and planning tool answers
+
+Every tool that answers from the graph, planning tools included, follows one
+standard: asking the graph should feel as natural to an agent as read, grep or
+edit. The agent asks a plain question, such as "what is impacted if this goes
+down?" or "who reads this column?", and gets an answer it can use straight away.
+
+An answer must:
+
+- **Accept plain subjects.** A function, file, service, table, topic or
+  configuration key, named as it appears in the code. Callers do not need to
+  know node labels, edge types or Cypher.
+- **Explain itself.** Name each place with its file and line, say what happens
+  there and why ("takes the `token-refresh` lock: the start fails"), and give
+  the link that connects it to the subject. Do not label every entry the same
+  way.
+- **Show where behaviour changes.** List the places where something happens
+  (a direct use, a caught or swallowed error, an entry point such as an API,
+  job or screen) and roll pass-through wrappers up into counts. Stop a failure
+  walk where an error is caught and handled, and report that place as the
+  consequence. Never return a flat list of transitive callers by depth.
+- **Stay compact and complete.** Be more complete than text search in fewer
+  tokens. State whether the answer is complete ("all 41 shown") and what was
+  left out and why. Do not hide entries behind "+N" folds or silent page
+  limits.
+- **Point to the next question.** When there is a natural follow-up (another
+  subject, a group to expand, a blind spot), name it in a form the agent can
+  ask directly.
+
+Agents should use the graph well because its answers are good, not because of
+long instructions. When a tool needs a paragraph of guidance before agents use
+it correctly, change the answer shape instead.
+
 ## Evaluating DeepThought
 
 Evaluations and benchmarks of DeepThought must test the scenarios it is built
