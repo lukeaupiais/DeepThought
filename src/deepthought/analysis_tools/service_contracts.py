@@ -2608,6 +2608,10 @@ _MESSAGING_UNREAD = {
 }
 
 
+# Requests whose URL fixes no path to match: built whole at run time.
+_NO_PATH_REASONS = frozenset({"no_literal_path", "no_host", "base_not_separated"})
+
+
 def contract_coverage(repo_url, languages, coverage, sites, unread=None):
     """One EdgeCoverage node per (edge family, protocol, language of the
     repository's source files), in the shape the call and import coverage
@@ -2619,7 +2623,8 @@ def contract_coverage(repo_url, languages, coverage, sites, unread=None):
     ``not_supported`` when it has no reader; ``files_linked`` is 0.
     ``resolver``; ``files`` (``languages``, from ``source_languages``);
     ``sites``, and for REQUESTS how many were ``linked``, ``ambiguous`` and
-    ``unresolved``; ``unread`` and ``files_unread``, the sites the readers
+    ``unresolved``, and of those unresolved how many fix no path
+    (``no_path``) or go to an outside host (``external``); ``unread`` and ``files_unread``, the sites the readers
     saw but could not read (a path, destination or field that is not a
     literal, a handler without its declaration, ...), and the files holding
     them. Calls no reader recognises are in neither count. ``sites`` maps
@@ -2630,11 +2635,17 @@ def contract_coverage(repo_url, languages, coverage, sites, unread=None):
     nodes = []
     for family, protocol in sorted(CONTRACT_READERS):
         counts = {}
-        for file, status in sites.get((family, protocol), ()):
+        for site in sites.get((family, protocol), ()):
+            file, status = site[:2]
             found = counts.setdefault(language_of.get(file), {})
             found["sites"] = found.get("sites", 0) + 1
             if status is not None:
                 found[status] = found.get(status, 0) + 1
+            reason = site[2] if len(site) > 2 else None
+            if reason in _NO_PATH_REASONS:
+                found["no_path"] = found.get("no_path", 0) + 1
+            elif reason == "external_host":
+                found["external"] = found.get("external", 0) + 1
         missed = {}
         for file in (unread or {}).get((family, protocol), ()):
             files = missed.setdefault(language_of.get(file), {})
@@ -2668,7 +2679,13 @@ def contract_coverage(repo_url, languages, coverage, sites, unread=None):
                         **(
                             {
                                 key: found.get(key, 0)
-                                for key in ("linked", "ambiguous", "unresolved")
+                                for key in (
+                                    "linked",
+                                    "ambiguous",
+                                    "unresolved",
+                                    "no_path",
+                                    "external",
+                                )
                             }
                             if family == "REQUESTS"
                             else {}
@@ -5633,7 +5650,7 @@ class ServiceContractTool(AnalysisTool):
         for item in messaging_unread:
             key = f"{item.role}:{item.reason}"
             unread_counts[key] = unread_counts.get(key, 0) + 1
-        request_status = {r.request_id: r.status for r in resolutions}
+        request_status = {r.request_id: (r.status, r.reason) for r in resolutions}
         unread_sites = defaultdict(list)
         for item in unread:
             if item.kind in ("route", "request"):
@@ -5661,7 +5678,8 @@ class ServiceContractTool(AnalysisTool):
             {
                 ("HANDLES", "http"): [(r.file, None) for r in routes],
                 ("REQUESTS", "http"): [
-                    (q.file, request_status.get(q.id, "unresolved")) for q in requests
+                    (q.file, *request_status.get(q.id, ("unresolved", None)))
+                    for q in requests
                 ],
                 ("HANDLES", "grpc"): [(h.file, None) for h in grpc.handlers],
                 ("REQUESTS", "grpc"): [
