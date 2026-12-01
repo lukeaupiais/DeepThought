@@ -125,6 +125,56 @@ class LockfileTest(unittest.TestCase):
         self.assertEqual(found, ["fastapi==0.115.0", "starlette==0.38.6"])
         self.assertEqual(locks, ["uv.lock"])
 
+    def test_uv_lock_pins_carry_the_markers_of_every_edge_to_them(self):
+        # uv keeps markers on dependency edges: hatchet's pywin32==311 (only
+        # where sys_platform == 'win32') has no Linux wheel.
+        reg = 'source = { registry = "https://pypi.org/simple" }\n'
+        found, _ = self.declared(
+            {
+                "pyproject.toml": '[project]\nname = "app"\ndependencies = ["sdk"]\n',
+                "uv.lock": (
+                    'version = 1\n[[package]]\nname = "app"\nversion = "0.1.0"\n'
+                    'source = { editable = "." }\n'
+                    'dependencies = [{ name = "sdk" }]\n'
+                    "[package.optional-dependencies]\n"
+                    'win = [{ name = "pywin32", marker = "sys_platform == \'win32\'" }]\n'
+                    '[[package]]\nname = "sdk"\nversion = "1.0"\n'
+                    + reg
+                    + "dependencies = ["
+                    '{ name = "Backports_Runner", marker = "python_full_version < \'3.11\'" }, '
+                    '{ name = "pywin32", marker = "os_name == \'nt\'" }, '
+                    '{ name = "extra-only", marker = "extra == \'x\'" }]\n'
+                    '[[package]]\nname = "backports-runner"\nversion = "1.2.0"\n'
+                    + reg
+                    + '[[package]]\nname = "pywin32"\nversion = "311"\n'
+                    + reg
+                    + '[[package]]\nname = "extra-only"\nversion = "2.0"\n'
+                    + reg
+                ),
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                "backports-runner==1.2.0 ; (python_full_version < '3.11')",
+                "extra-only==2.0",
+                "pywin32==311 ; (os_name == 'nt') or (sys_platform == 'win32')",
+                "sdk==1.0",
+            ],
+        )
+
+    def test_a_removed_pin_gets_the_nearest_release(self):
+        from deepthought.python_dependencies import (
+            _available_versions,
+            _nearest_version,
+        )
+
+        listed = "sdk (0.2.1)\nAvailable versions: 0.2.1, 0.1.55, 0.1.52, 0.1.60rc1\n"
+        available = _available_versions(listed)
+        self.assertEqual(_nearest_version("0.1.54", available), "0.1.55")
+        self.assertEqual(_nearest_version("0.3", available), "0.2.1")
+        self.assertIsNone(_nearest_version("1.0rc1", available))
+
     def test_poetry_lock_keeps_markers_and_private_indexes(self):
         found, locks = self.declared(
             {
