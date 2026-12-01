@@ -5825,15 +5825,25 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   that declare the same simple name stay apart. A descriptor is a top-level
   `export const X = { typeName: "pkg.X", methods }` (protoc-gen-connect-es)
   or `{ name, fullName: "pkg.X", methods }` (ts-proto's nice-grpc output,
-  whose `XClient` interface names the same service). A client is
+  whose `XClient` interface names the same service; a proto without a
+  package gives the bare `fullName: "X"`). A client is
   `createPromiseClient`, `createClient`, `createCallbackClient` or
   `factory.create` called with a descriptor first; a call of a repository
   function that returns such a call on its first parameter (a
   `createServiceClient(type)` wrapper, `new Proxy(...)` around it included);
   or a value declared `PromiseClient<typeof X>`, `Client<typeof X>`,
   `CallbackClient<typeof X>` or `XClient` (an injected constructor parameter
-  reads as `this.name`). Descriptors, wrappers and exported clients
-  (`export const workspaceClient = ...`) are followed through relative,
+  reads as `this.name`); a call of a repository function declared to
+  return one of these types (`function createEventsRpc(t):
+  EventsServiceClient`); or `this.x` and `this.x.y` where the enclosing
+  class declares field `x` (or a `private`/`readonly` constructor
+  parameter) with such a type, or with a repository class type whose field
+  `y` has one. The declared field type holds whatever is assigned to it
+  (`this.client = worker.client`), so the field is read even when the file
+  binds the same name otherwise. Descriptors, wrappers and exported clients
+  (`export const workspaceClient = ...`) are followed through barrel
+  re-exports (`export * from "./x"`, `export { a as b } from "./x"`) and
+  through relative,
   tsconfig `paths` and workspace-package imports. A workspace package
   resolves through the `workspace:` protocol, or, under npm and Yarn
   `workspaces`, through a version range (exact, `^`, `~`, `*`) the member's
@@ -5841,7 +5851,12 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   package's tsconfig `outDir`/`rootDir` compiles it from. Gitpod `main`: 140
   calls across the dashboard and server, all linked, to 105 distinct rpcs
   (before: 4 rpcs had a client). protobuf-es v2 descriptors
-  (`serviceDesc(file, 0)`) carry no name and are not read.
+  (`serviceDesc(file, 0)`) carry no name and are not read. hatchet's
+  TypeScript SDK (package-less protos, barrel `index.ts` files, clients
+  held in typed fields): linked (file, rpc) pairs outside tests went from 1 to 40,
+  covering the Dispatcher, V1Dispatcher, EventsService, WorkflowService
+  and AdminService clients, streams (`listen`, `subscribeToWorkflowRuns`)
+  included.
 
 - **TypeScript servers.** `service-contracts.grpc-ts-service-impl`: a class
   declared `implements ServiceImpl<typeof X>` (the value a Connect router's

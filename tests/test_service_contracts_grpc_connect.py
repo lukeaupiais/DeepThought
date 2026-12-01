@@ -135,6 +135,68 @@ export class Web implements HttpServer {
 }
 """
 
+# A proto without a package: ts-proto's fullName is the bare service name.
+PROTO_BARE = """\
+syntax = "proto3";
+message W {}
+service Dispatcher { rpc Register (W) returns (W); rpc Listen (W) returns (stream W); }
+"""
+
+TS_PROTO_BARE = """\
+export type DispatcherDefinition = typeof DispatcherDefinition;
+export const DispatcherDefinition = {
+  name: 'Dispatcher',
+  fullName: 'Dispatcher',
+  methods: { register: { name: 'Register' }, listen: { name: 'Listen' } },
+} as const;
+export interface DispatcherClient<CallOptionsExt = {}> {
+  register(request: {}): Promise<{}>;
+}
+"""
+
+# The generated module behind a barrel index; a function declared to
+# return the client type; fields whose declared types hold the client,
+# whatever is assigned to them.
+WORKER = """\
+import { DispatcherClient as PbDispatcherClient, DispatcherDefinition } from "./protoc/dispatcher";
+
+export function createDispatcherRpc(channel: {}): PbDispatcherClient {
+  return build(DispatcherDefinition, channel);
+}
+
+export class Worker {
+  client: PbDispatcherClient;
+
+  constructor(channel: {}) {
+    this.client = createDispatcherRpc(channel);
+  }
+
+  async start() {
+    await this.client.register({});
+  }
+}
+
+export class Listener {
+  client: PbDispatcherClient;
+
+  constructor(worker: Worker) {
+    this.client = worker.client;
+  }
+
+  async run() {
+    await this.client.listen({});
+  }
+}
+
+export class Pool {
+  constructor(private readonly worker: Worker) {}
+
+  async run() {
+    await this.worker.client.listen({});
+  }
+}
+"""
+
 # A test double serves nothing.
 FAKE = CONNECT_SERVER.replace("UsersAPI", "FakeUsers")
 
@@ -156,6 +218,10 @@ FILES = {
     "packages/api/src/a/v1/users_connect.ts": CONNECT_A,
     "packages/api/src/b/v1/users_connect.ts": CONNECT_B,
     "packages/api/src/usage.pb.ts": TS_PROTO,
+    "dispatcher.proto": PROTO_BARE,
+    "packages/server/src/protoc/dispatcher/dispatcher.ts": TS_PROTO_BARE,
+    "packages/server/src/protoc/dispatcher/index.ts": "export * from './dispatcher';\n",
+    "packages/server/src/worker.ts": WORKER,
     "packages/web/package.json": json.dumps(
         {"name": "web", "dependencies": {"@acme/api": "^1.0.0"}}
     ),
@@ -229,6 +295,24 @@ class ConnectClientTests(unittest.TestCase):
                     CONNECT_CALL,
                 ),
                 ("packages/server/src/billing.ts", "a.v1.Users/Find", 11, CONNECT_CALL),
+                (
+                    "packages/server/src/worker.ts",
+                    "Dispatcher/Listen",
+                    27,
+                    CONNECT_CALL,
+                ),
+                (
+                    "packages/server/src/worker.ts",
+                    "Dispatcher/Listen",
+                    35,
+                    CONNECT_CALL,
+                ),
+                (
+                    "packages/server/src/worker.ts",
+                    "Dispatcher/Register",
+                    15,
+                    CONNECT_CALL,
+                ),
                 ("packages/web/src/pages/page.tsx", "a.v1.Users/Find", 4, CONNECT_CALL),
                 (
                     "packages/web/src/pages/page.tsx",
