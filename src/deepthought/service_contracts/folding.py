@@ -136,6 +136,10 @@ class Folder:
 
     # -- bindings -----------------------------------------------------------
 
+    def scope_of(self, node):
+        """The function around ``node``, or the file's root."""
+        return self._scope_of(node)
+
     def _scope_of(self, node):
         current = node.parent
         while current is not None:
