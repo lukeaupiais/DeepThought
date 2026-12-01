@@ -4708,6 +4708,32 @@ func Migrate(db *gorm.DB) {
 type Tag struct {
 	Label string
 }
+
+func (Order) TableName() string { return "orders" }
+""",
+    # A helper returning a chain with an aliased table and a join; the
+    # chain continued on its result, two Where calls in one chain.
+    "store/rows.go": """\
+package store
+
+import (
+	"fmt"
+
+	"example.com/shop/models"
+	"gorm.io/gorm"
+)
+
+func orderRows(db *gorm.DB) *gorm.DB {
+	return db.Table(fmt.Sprintf("%s as o", (&models.Order{}).TableName())).
+		Joins(fmt.Sprintf("JOIN %s AS u ON o.user_id = u.id", "users"))
+}
+
+func Big(db *gorm.DB) {
+	var ids []uint
+	orderRows(db).Where("o.total > ?", 1).
+		Where("u.visits = ?", 2).
+		Pluck("o.id", &ids)
+}
 """,
     # A model migrated from another package, as new(T).
     "db/migrate.go": """\
@@ -4969,6 +4995,10 @@ func Summary(conn *gorm.DB, id string) {
         self.assertEqual(
             keys,
             [
+                # Through orderRows' aliased table and join, not the join's
+                # condition.
+                ("READS_COLUMN", "orders::column::id", 19, "Pluck"),
+                ("READS_COLUMN", "orders::column::total", 17, "Where"),
                 ("READS_COLUMN", "users::column::name", 17, "Where"),
                 ("READS_COLUMN", "users::column::name", 20, "Pluck"),
                 # Both values of col; seen once, though both strings name it.
@@ -4976,6 +5006,7 @@ func Summary(conn *gorm.DB, id string) {
                 ("READS_COLUMN", "users::column::seen", 17, "Order"),
                 ("READS_COLUMN", "users::column::seen", 28, "Where"),
                 ("READS_COLUMN", "users::column::visits", 17, "Where"),
+                ("READS_COLUMN", "users::column::visits", 18, "Where"),
                 ("READS_COLUMN", "users::column::visits", 28, "Where"),
                 ("WRITES_COLUMN", "users::column::api_key", 18, "Updates"),
                 ("WRITES_COLUMN", "users::column::mail", 17, "Update"),

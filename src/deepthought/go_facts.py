@@ -1056,7 +1056,16 @@ def _read(text, directory, members, facts):
         elif kind == "call":
             file = relative(item["file"])
             arguments = item.get("arguments") or ()
-            key = (file, item["line"], item["column"], item["method"])
+            # The calls of one chain all start where it starts: the name
+            # tells two Where calls of a chain apart.
+            key = (
+                file,
+                item["line"],
+                item["column"],
+                item["method"],
+                item.get("name_line"),
+                item.get("name_column"),
+            )
             if file not in members or key in seen:
                 continue  # a package checked with and without its tests
             seen.add(key)
