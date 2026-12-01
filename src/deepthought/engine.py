@@ -62,6 +62,10 @@ _PARSE_DIAGNOSTICS = {"syntax_error"}
 _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
 # Fact kinds this engine records; part of snapshot identity, and an earlier
 # analysis is reused only if it recorded all of them.
+# A whole repository by default: a monorepo such as twenty has 27,000
+# source files.
+DEFAULT_MAX_FILES = 250_000
+DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
 CAPABILITIES = (
     "call_sites",
     "definitions",
@@ -256,8 +260,8 @@ def analyze_repository(
     languages: tuple[str, ...] = DEFAULT_LANGUAGES,
     max_file_bytes: int = 2_000_000,
     cancel_event: Event | None = None,
-    max_files: int = 10_000,
-    max_total_bytes: int = 100_000_000,
+    max_files: int = DEFAULT_MAX_FILES,
+    max_total_bytes: int = DEFAULT_MAX_TOTAL_BYTES,
     include: tuple[str, ...] = ("*",),
     exclude: tuple[str, ...] = (),
     previous: AnalysisResult | None = None,

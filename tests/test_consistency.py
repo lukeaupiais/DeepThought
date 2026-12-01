@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from deepthought import AnalysisResult, check_source_consistency
+from deepthought.engine import DEFAULT_MAX_TOTAL_BYTES
 from deepthought.models import FileCoverage
 
 
@@ -139,7 +140,7 @@ class ConsistencyTests(unittest.TestCase):
                     self.assertEqual(result.status, "unverified")
                     self.assertLessEqual(
                         result.bytes_read,
-                        kwargs.get("max_total_bytes", 100_000_000) + 1,
+                        kwargs.get("max_total_bytes", DEFAULT_MAX_TOTAL_BYTES) + 1,
                     )
             stop = Event()
             stop.set()

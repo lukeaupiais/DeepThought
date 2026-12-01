@@ -291,7 +291,12 @@ def _index_scip(scenario, workspace, directory, repository):
     return receipts, indexes
 
 
-def prepare(scenario, workspace, *, registry=None, tool_access=None):
+# Tools that resolve names through the SCIP indexes (graph_cli passes them
+# the same indexes).
+SCIP_TOOLS = frozenset({"tree-sitter", "data-contracts", "service-contracts"})
+
+
+def prepare(scenario, workspace, *, registry=None, tool_access=None, scip=None):
     """Run a registered tool and prepare separate actor contexts plus private oracle.
 
     The returned preparation contains private grading material. Give actors ONLY
@@ -299,6 +304,8 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None):
     An optional trusted tool_access descriptor replaces raw graph injection with
     command/help information. The caller provisions and isolates that service;
     this harness neither executes the descriptor nor verifies service contents.
+    ``scip``, a dict, keeps the ingested SCIP indexes for later calls on the
+    same scenario: tools contributing to one graph are indexed once.
     """
     scenario = (
         load_scenario(scenario)
@@ -322,11 +329,16 @@ def prepare(scenario, workspace, *, registry=None, tool_access=None):
     try:
         # The tree-sitter tool binds calls from the pinned SCIP indexers, as
         # every graph import does (graph_cli.index_scip).
-        indexed, scip_indexes = (
-            _index_scip(scenario, before["workspace"], scratch, repository)
-            if scenario["tool"] == "tree-sitter"
-            else (None, [])
-        )
+        if scenario["tool"] not in SCIP_TOOLS:
+            indexed, scip_indexes = None, []
+        elif scip is not None and "indexes" in scip:
+            indexed, scip_indexes = scip["indexes"]
+        else:
+            indexed, scip_indexes = _index_scip(
+                scenario, before["workspace"], scratch, repository
+            )
+            if scip is not None:
+                scip["indexes"] = (indexed, scip_indexes)
 
         async def run_tool():
             try:

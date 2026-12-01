@@ -1,12 +1,14 @@
-// Command genfiles says which files of a repository are generated, by
-// go-enry's port of GitHub Linguist's rules (enry.IsGenerated): generated
-// headers such as "Code generated ... DO NOT EDIT.", protobuf, gRPC, Thrift
-// and other generator outputs, minified and bundled JavaScript, source maps,
-// lock files and the like.
+// Command genfiles says which files of a repository are generated or
+// vendored, by go-enry's port of GitHub Linguist's rules: enry.IsGenerated
+// (generated headers such as "Code generated ... DO NOT EDIT.", protobuf,
+// gRPC, Thrift and other generator outputs, minified and bundled JavaScript,
+// source maps, lock files and the like) and enry.IsVendor (third-party code
+// a repository carries: vendor/, node_modules/, .yarn/releases/, minified
+// libraries and the like).
 //
 // It reads a JSON list of paths relative to ROOT on stdin and prints a JSON
-// object mapping each path to true when it is generated. A path it cannot
-// read maps to an error message instead.
+// object mapping each path to {"generated": bool, "vendored": bool}. A path
+// it cannot read maps to an error message instead.
 //
 // Usage: genfiles ROOT < paths.json
 package main
@@ -32,7 +34,10 @@ func main() {
 			result[path] = err.Error()
 			continue
 		}
-		result[path] = enry.IsGenerated(path, content)
+		result[path] = map[string]bool{
+			"generated": enry.IsGenerated(path, content),
+			"vendored":  enry.IsVendor(path),
+		}
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 		panic(err)

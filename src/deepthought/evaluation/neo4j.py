@@ -78,7 +78,11 @@ def prepare_neo4j(
             "snapshot_id. queryGraph is optional for a dedicated snapshot database.",
         }
     )
-    prepared = prepare(scenario, workspace, registry=registry, tool_access=access)
+    # Every contributing tool resolves names through the same SCIP indexes.
+    scip = {}
+    prepared = prepare(
+        scenario, workspace, registry=registry, tool_access=access, scip=scip
+    )
     if not isinstance(additional_tools, (list, tuple)) or any(
         not isinstance(name, str) or not name for name in additional_tools
     ):
@@ -97,7 +101,11 @@ def prepare_neo4j(
             supplemental_scenario = deepcopy(prepared["scenario"])
             supplemental_scenario["tool"] = name
             extra = prepare(
-                supplemental_scenario, workspace, registry=registry, tool_access=access
+                supplemental_scenario,
+                workspace,
+                registry=registry,
+                tool_access=access,
+                scip=scip,
             )
             if extra["provenance"]["source"] != prepared["provenance"]["source"]:
                 raise ValueError(

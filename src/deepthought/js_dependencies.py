@@ -341,6 +341,16 @@ def prepare(root, scratch, *, environ=None, timeout=600):
     for install in succeeded:
         if install.get("source") != "workspace":
             install["types"] = acquire_types(copy / install["directory"], env, timeout)
+    # Why each install that failed did, in one line each: a receipt keeps
+    # this, not the managers' output.
+    reasons = [
+        f"{i['directory']} ({i.get('manager') or 'no manager'}): "
+        + _last_line(i.get("detail"))
+        for i in outcome["installs"]
+        if i["status"] != "installed"
+    ]
+    if reasons:
+        outcome["reason"] = "; ".join(reasons)
     if not succeeded:
         outcome["status"] = "failed"
         outcome["detail"] = "; ".join(
@@ -362,6 +372,12 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         _count(copy / i["directory"] / "node_modules") for i in succeeded
     )
     return outcome
+
+
+def _last_line(detail):
+    """The last line of a manager's output that says something, cut short."""
+    lines = [line.strip() for line in (detail or "").splitlines() if line.strip()]
+    return (lines[-1] if lines else "no output")[:200]
 
 
 def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
@@ -409,7 +425,7 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
             env={**env, **_no_scripts(), **extra},
         )
     except subprocess.TimeoutExpired:
-        install["detail"] = f"{manager} timed out"
+        install["detail"] = f"{manager} timed out after {timeout} seconds"
         return install
     if result.returncode or not (copy / relative / "node_modules").is_dir():
         install["detail"] = (result.stdout + result.stderr)[-2000:]

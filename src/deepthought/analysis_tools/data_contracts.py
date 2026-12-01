@@ -128,7 +128,7 @@ from ..data_contracts import (
     ruby_namespaces,
 )
 from ..calls import name_bindings
-from ..engine import analyze_repository
+from ..engine import DEFAULT_MAX_FILES, analyze_repository
 from ..prisma_schema import SchemaRead, read_schemas
 from ..scip_calls import ScipReferences
 from .. import deploy_facts
@@ -850,7 +850,9 @@ GORM_COLUMN_KEY_RULE = register_rule(
         "columns (Select in a chain that writes names written columns); "
         "Update and UpdateColumn's column and the string keys of a "
         "map[string]... literal passed to Updates, UpdateColumns or Create "
-        "write; those of one passed to Where, Not, Or or a finder read.",
+        "write; those of one passed to Where, Not, Or or a finder read. A "
+        "chain with a Table (and Joins) resolves its fragments' aliases "
+        "against those tables, through a same-file helper returning one.",
     )
 )
 GORM_CALL_RULE = register_rule(
@@ -1417,7 +1419,7 @@ SOURCE_LIMITS = {"file_count_limit", "total_byte_limit"}
 
 @register_tool
 class DataContractTool(AnalysisTool):
-    def __init__(self, repo_path, max_files=10_000):
+    def __init__(self, repo_path, max_files=DEFAULT_MAX_FILES):
         super().__init__(repo_path)
         self.last_facts = None
         self.max_files = max_files
@@ -3126,13 +3128,35 @@ class DataContractTool(AnalysisTool):
         # Each call chain's model tables, by where the chain starts (every
         # call of a chain starts there), and the chains that write.
         gorm_chains, gorm_chain_writes = defaultdict(set), set()
-        for use in gorm_uses:
+
+        def gorm_target(file, model):
             directory = (
-                use.file.rpartition("/")[0]
-                if use.model.package is None
-                else package_directory(use.model.package)
+                file.rpartition("/")[0]
+                if model.package is None
+                else package_directory(model.package)
             )
-            target = gorm_targets.get((directory, use.model.name))
+            return gorm_targets.get((directory, model.name))
+
+        # A chain's FROM clause, from its Table and Joins calls, with the
+        # tables of the models it names: (clause, {table key: target}).
+        gorm_froms = {}
+        for use in gorm_uses:
+            if use.tables is None:
+                continue
+            clause, named = use.tables, {}
+            for i, model in enumerate(use.table_models):
+                target = gorm_target(use.file, model)
+                if target is None:
+                    break
+                key = target.rsplit("::", 1)[1]
+                clause = clause.replace(f"\x00{i}\x00", key)
+                named[key] = target
+            else:
+                clause = _from_tables(clause)
+                if clause is not None:
+                    gorm_froms[(use.file, use.line, use.column)] = (clause, named)
+        for use in gorm_uses:
+            target = gorm_target(use.file, use.model)
             if target is None:
                 gorm_access["not_a_model"] += 1
                 continue
@@ -3403,6 +3427,12 @@ class DataContractTool(AnalysisTool):
                 continue
             chain = (call.file, call.line, call.column)
             targets = gorm_chains.get(chain, set()) & set(gorm_table_columns)
+            if len(targets) > 1 and chain in gorm_froms:
+                # Table(...) names the table; Find(&rows) only the rows' type.
+                clause, named = gorm_froms[chain]
+                first = named.get(clause.split(maxsplit=1)[0])
+                if first in targets:
+                    targets = {first}
             if len(targets) != 1:
                 gorm_columns_counts["chain_model_unknown"] += 1
                 continue
@@ -3417,11 +3447,34 @@ class DataContractTool(AnalysisTool):
                 continue
             if method in GORM_FRAGMENTS and texts:
                 key = target.rsplit("::", 1)[1]
-                schema = {key: list(gorm_table_columns[target])}
+                # An unquoted name folds to lower case in SQL: the schema
+                # does too; gorm_key matches it back case-insensitively.
+                schema = {key: [c.lower() for c in gorm_table_columns[target]]}
+                by_key = {key: target}
+                from_clause = key
+                if chain in gorm_froms:
+                    # Table("t as a").Joins("JOIN u AS b ON ..."): the
+                    # fragment's aliases resolve against those tables.
+                    from_clause, named = gorm_froms[chain]
+                    for name, known in named.items():
+                        if known in gorm_table_columns:
+                            schema[name] = [
+                                c.lower() for c in gorm_table_columns[known]
+                            ]
+                            by_key[name] = known
+                    for known in gorm_table_columns:
+                        name = known.rsplit("::", 1)[1]
+                        if name not in by_key and re.search(
+                            rf"\b{re.escape(name)}\b", from_clause
+                        ):
+                            schema[name] = [
+                                c.lower() for c in gorm_table_columns[known]
+                            ]
+                            by_key[name] = known
                 writes = method == "Select" and chain in gorm_chain_writes
                 for text in texts:
                     sql = GORM_FRAGMENTS[method].format(
-                        t=key, f=text.replace(PLACEHOLDER, "NULL")
+                        t=from_clause, f=text.replace(PLACEHOLDER, "NULL")
                     )
                     statement = statement_tables(sql)
                     found = (
@@ -3434,7 +3487,13 @@ class DataContractTool(AnalysisTool):
                         continue
                     for use in found[0]:
                         gorm_key(
-                            call.file, line, column, target, use.column, writes, method
+                            call.file,
+                            line,
+                            column,
+                            by_key.get(use.table, target),
+                            use.column,
+                            writes,
+                            method,
                         )
                 continue
             # A map[string]... literal argument: its string keys.
@@ -5676,3 +5735,24 @@ def _checked_receivers(root, result, references, calls):
         return tuple(found.get((call.file, call.line, call.column), ()))
 
     return receiver_entities
+
+
+def _from_tables(clause):
+    """``t AS a, u AS b``: the tables of a GORM chain's FROM clause (its
+    Table and Joins text) with their aliases, without the join conditions,
+    so a fragment resolves its aliases and reads only its own columns;
+    None when sqlglot does not read it."""
+    import sqlglot
+    from sqlglot import exp
+    from sqlglot.errors import SqlglotError
+
+    try:
+        tree = sqlglot.parse_one(f"SELECT 1 FROM {clause}")
+    except (SqlglotError, ValueError, RecursionError):
+        return None
+    tables = [
+        t.name + (f" AS {t.alias}" if t.alias else "")
+        for t in tree.find_all(exp.Table)
+        if t.name
+    ]
+    return ", ".join(tables) if tables else None
