@@ -1498,6 +1498,16 @@ CONFIG_READ_RULES = {
         )
     ),
 }
+# A broker that is also a datastore read here: its channels live on it.
+DATASTORE_CHANNEL_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.datastore-channel",
+        "resolved",
+        "The channel is published or subscribed through a client of this "
+        "datastore's library (Redis pub/sub), so it lives on the datastore: "
+        "when the datastore is down, its publishers and subscribers are too.",
+    )
+)
 DATASTORE_DECLARED_RULE = register_rule(
     EvidenceRule(
         "service-contracts.datastore-script-declared-client",
@@ -5781,9 +5791,9 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
-        nodes.extend(stores[k] for k in sorted(stores))
         nodes.extend(keys[k] for k in sorted(keys))
         topics = {}
+        topics_on = set()
         for endpoint in endpoints:
             name = (
                 f"{repo_url}::{endpoint.broker}::message-destination::"
@@ -5803,6 +5813,38 @@ class ServiceContractTool(AnalysisTool):
                     },
                 ),
             )
+            if endpoint.broker in datastores.STORES and name not in topics_on:
+                # The channel lives on the datastore its client talks to.
+                topics_on.add(name)
+                store = f"{repo_url}::datastore::{endpoint.broker}"
+                stores.setdefault(
+                    store,
+                    NodeData(
+                        ["Datastore", "Contract"],
+                        {
+                            "qualified_name": store,
+                            "repo_url": repo_url,
+                            "protocol": endpoint.broker,
+                            "name": endpoint.broker,
+                            "display_name": endpoint.broker,
+                        },
+                    ),
+                )
+                relationships.append(
+                    RelationshipData(
+                        "ON_DATASTORE",
+                        ["MessageDestination", "Contract"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        ["Datastore", "Contract"],
+                        {"qualified_name": store, "repo_url": repo_url},
+                        {
+                            "file_path": endpoint.file,
+                            "line": endpoint.line,
+                            "client": endpoint.client,
+                            **_evidence(DATASTORE_CHANNEL_RULE),
+                        },
+                    )
+                )
             payload_unresolved += endpoint.payloads_unread
             if endpoint.payloads:
                 carries(
@@ -5884,6 +5926,7 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         nodes.extend(topics[name] for name in sorted(topics))
+        nodes.extend(stores[k] for k in sorted(stores))
         field_carried, field_unresolved = _carry_field_types(
             carried_roots,
             carried_edges,

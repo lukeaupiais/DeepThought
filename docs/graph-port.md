@@ -801,6 +801,25 @@ the chat model. The port answers from stored edges only:
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
 
+  A Redis pub/sub channel lives on the datastore: service-contracts links
+  each MessageDestination whose broker is a datastore it reads (`redis`) to
+  that Datastore with ON_DATASTORE (rule `service-contracts.datastore-channel`).
+  From a datastore the walk reaches its channels, their subscribers
+  (CONSUMES) and their publishers (`PUBLISHES_ON`). From a subscriber, the
+  other methods of its class are dependents too (`DELIVERS`): a listener
+  registry's `listen*` methods hand out what its subscription receives, so
+  the streams that call them stop with it. On Gitpod, "redis down" had
+  missed the watch/listen streams and dashboard live views registered with
+  `RedisSubscriber`.
+
+  `via` lists the code between the change and its entry points: each
+  declaration 1 to 3 code hops from the change (contracts crossed are not
+  hops) that is not an entry point, with how many entry points reach the
+  change through it. The most used of each hop are listed in turn, up to 40,
+  nearest first; `more_via` counts the rest. Agents named entry points but
+  not the wrappers on the way (`TokenService.getTokenForHost`, the SCM token
+  helpers, `ScmService.getToken`).
+
   How a failure of the change reaches each entry point: a JavaScript,
   TypeScript or Python call inside the body of a try with a catch (except)
   clause, or with a promise `.catch(...)` chained on it, carries `caught`

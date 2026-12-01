@@ -1349,6 +1349,84 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             facts["named_services"], [{"name": cache, "keys": 1, "datastore": True}]
         )
 
+    @unittest.skipUnless(TS_READY and SCIP_READY, "Provision typescript and protobuf")
+    async def test_blast_radius_reaches_channels_on_a_datastore(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        import test_redis_pubsub as pubsub
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # The subscriber keeps listeners that a stream registers.
+        files = {
+            **pubsub.FILES,
+            "server/src/subscriber.ts": pubsub.SUBSCRIBER.rstrip()[:-1]
+            + "  listen(l: (m: string) => void) {\n    this.listeners.push(l);\n"
+            "  }\n  private listeners: ((m: string) => void)[] = [];\n}\n",
+            "server/src/stream.ts": (
+                'import { Subscriber } from "./subscriber";\n'
+                "export function stream(s: Subscriber) {\n"
+                "  s.listen((m) => m);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "ws"
+            for path, content in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(content)
+            indexes = [pubsub._index(root, directory)]
+            trees = await TreeSitterTool(str(root)).analyze(
+                repo, languages={"typescript"}
+            )
+            contracts = await ServiceContractTool(root).analyze(
+                repo, scip_indexes=indexes
+            )
+        on = sorted(
+            r.source_match["qualified_name"].rpartition("::")[2]
+            for r in contracts.relationships
+            if r.type == "ON_DATASTORE"
+        )
+        self.assertEqual(
+            on,
+            [
+                "chan:*",
+                "chan:headless",
+                "chan:instance-updates",
+                "chan:prebuild-updates",
+                "chan:workspace",
+            ],
+        )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "redis", repo, snapshot_id=snapshot
+        )
+        chains = {e["chain"] for g in radius["groups"] for e in g["examples"]}
+        # The stream registers with the subscriber, which receives from a
+        # channel on the datastore.
+        self.assertIn(
+            "stream > Subscriber.listen > Subscriber.start > [Datastore redis]",
+            chains,
+        )
+        self.assertIn(
+            "MessageDestination redis chan:instance-updates",
+            radius["crosses_contracts"],
+        )
+        # The wrapper the stream reaches the datastore through.
+        self.assertEqual(
+            radius["via"],
+            [
+                {
+                    "at": "Subscriber.listen (server/src/subscriber.ts:16)",
+                    "hop": 2,
+                    "entry_points": 1,
+                }
+            ],
+        )
+
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_says_where_a_failure_is_caught(self):
         repo = "impact-" + uuid4().hex

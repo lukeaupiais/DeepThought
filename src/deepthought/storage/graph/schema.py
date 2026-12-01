@@ -86,6 +86,7 @@ RELATIONSHIP_SENTENCES = {
     "READS_ENV": "reads the environment variable",
     "CONNECTS_TO": "connects to",
     "USES_DATASTORE": "uses the datastore",
+    "ON_DATASTORE": "is a channel on the datastore",
     "RAISES": "raises the error code",
     "CATCHES": "reacts to the error code",
     "ADDRESSED_BY": "is addressed by",
