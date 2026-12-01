@@ -8000,7 +8000,9 @@ def read_package_entries(path, content):
 
 def read_tsconfig_out(path, content):
     """(outDir, rootDir) of a tsconfig file's own ``compilerOptions``,
-    relative to the repository; None unless it sets both."""
+    relative to the repository; None without an outDir. Without a rootDir,
+    the compiler's own default when ``include`` names one directory
+    (``["src"]``, ``["src/**/*"]``): the sources' common directory."""
     import json
 
     try:
@@ -8011,11 +8013,28 @@ def read_tsconfig_out(path, content):
     if not isinstance(options, dict):
         return None
     out, source = options.get("outDir"), options.get("rootDir")
+    if isinstance(out, str) and source is None:
+        include = config.get("include")
+        if isinstance(include, list) and len(include) == 1:
+            source = _include_directory(include[0])
     if not (isinstance(out, str) and isinstance(source, str)):
         return None
     directory = path.rpartition("/")[0]
     out, source = _join(directory, out), _join(directory, source)
     return None if out is None or source is None else (out, source)
+
+
+def _include_directory(pattern):
+    """The one directory a tsconfig ``include`` entry names (``src``,
+    ``src/**/*``, ``./src/**/*.ts``), or None."""
+    if not isinstance(pattern, str):
+        return None
+    parts = [p for p in pattern.split("/") if p not in ("", ".")]
+    while parts and ("*" in parts[-1] or "." in parts[-1]):
+        parts.pop()
+    if not parts or any("*" in p or p == ".." for p in parts):
+        return None
+    return "/".join(parts)
 
 
 def workspace_links(manifests):
