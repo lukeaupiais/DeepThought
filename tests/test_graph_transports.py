@@ -328,8 +328,8 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 self.assertEqual(bounds["maximum"], 200)
                                 continue
                             if tool.name == "checkPlan":
-                                # Lists places, not elements: max_sites.
-                                bounds = tool.inputSchema["properties"]["max_sites"]
+                                # Lists places per component: max_items.
+                                bounds = tool.inputSchema["properties"]["max_items"]
                                 self.assertEqual(bounds["maximum"], 500)
                                 continue
                             if tool.name in {"openPlan", "addPlanEdit", "dropPlanEdit"}:

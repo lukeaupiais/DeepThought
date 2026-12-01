@@ -397,9 +397,10 @@ def create_server(instructions=None):
         snapshot_id: str,
         ctx: Context,
         title: str | None = None,
-        max_sites: Annotated[int, Field(ge=1, le=500)] = 50,
+        group: str | None = None,
+        max_items: Annotated[int, Field(ge=1, le=500)] = 50,
     ) -> dict:
-        """Check a proposed change plan before writing code: what it misses.
+        """Check a whole change plan before writing code: what it misses.
 
         ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
         optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
@@ -408,26 +409,26 @@ def create_server(instructions=None):
         ``replacement``, and its users move to it), ``change_behaviour``
         (its users need re-testing), ``deprecate`` (its users are listed to
         move later) or ``add`` (recorded, not checked). ``target`` is a
-        qualified name, a
-        place (``file:line``), a file path or a contract (``GET /api/x``, a
-        gRPC method, a table). The plan is checked against the snapshot and
-        never stored in it.
+        place (``file:line``), a file path, a declaration (``Type.method``),
+        a package or a contract (``GET /api/x``, a gRPC method, a table).
+        The plan is never stored.
 
-        Answers in one call: ``scope_gap`` lists every place that must change
-        with a breaking edit but that no edit of the plan changes (strongest
-        evidence first), ``first_unplanned_break`` is its first entry,
-        ``covered`` lists the places the plan already changes, and each edit
-        has its ``must_change`` counts, its ``retest`` scope (dependents and
-        entry points by role, transitively) and its ``completeness``. Add
-        edits for the places in the gap and check again. ``verdict`` is
-        ``gaps``, ``not_fully_checked``, ``no_known_gaps`` or
-        ``invalid_plan``.
+        The answer reads like grep: ``says`` whether the plan misses
+        anything, ``edits`` gives each edit in one line (what it breaks, or
+        what to re-test), ``missed`` lists every place that must change and
+        no edit covers, one line each (``file:line Name: how it uses the
+        change``) grouped by component, ``complete`` says whether that is
+        everything, ``next`` is the edit to add and ``copy`` the places as
+        ``file:line``. A long component ends with a count and the call that
+        lists it in full (``group``). ``verdict`` is ``gaps``,
+        ``not_fully_checked``, ``no_known_gaps`` or ``invalid_plan``.
         """
-        return await ctx.request_context.lifespan_context.check_plan(
+        return await ctx.request_context.lifespan_context.check_plan_answer(
             {"title": title, "edits": edits},
             repository_id,
             snapshot_id=snapshot_id,
-            max_sites=max_sites,
+            group=group,
+            max_items=max_items,
         )
 
     @server.tool()
