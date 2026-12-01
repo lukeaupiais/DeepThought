@@ -47,9 +47,13 @@ def _resident_bytes():
 
 
 def affordable_children(wanted, available=None, resident=None):
-    """How many of ``wanted`` children memory holds: each may come to copy
-    all of this process's resident memory (the indexes it shares), so one
-    is started only while that much is still available."""
+    """How many of ``wanted`` children memory holds. Each child may come to
+    copy as much as this process holds (the indexes it shares, as it reads
+    them, and its own facts), and this process keeps growing beside them (the
+    first tool's facts, the Go call graph), so a child starts only while the
+    memory available holds this process's resident size once for this
+    process and once more for each child; none starts when it cannot be
+    read."""
     if available is None:
         from .go_callgraph import available_memory
 
@@ -57,8 +61,8 @@ def affordable_children(wanted, available=None, resident=None):
     if resident is None:
         resident = _resident_bytes()
     if available is None or not resident:
-        return wanted
-    return max(0, min(wanted, available // resident))
+        return 0
+    return max(0, min(wanted, available // resident - 1))
 
 
 class ToolProcessError(Exception):
@@ -132,6 +136,14 @@ def fork_analysis(analyze):
         return ForkedAnalysis(pid, path)
     code = 0
     try:
+        # The kernel, short of memory, stops a child before the run: the
+        # run then analyzes that tool itself, so the tool costs time, not
+        # its facts or the run.
+        try:
+            with open("/proc/self/oom_score_adj", "w") as adjust:
+                adjust.write("1000")
+        except OSError:
+            pass
         outcome = []
 
         def work():

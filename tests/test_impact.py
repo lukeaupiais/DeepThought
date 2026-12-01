@@ -1488,6 +1488,54 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_blast_radius_reaches_records_api_hooks_of_an_entity(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "decorators.ts": (
+                "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
+                "  return () => undefined;\n"
+                "}\n"
+            ),
+            "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
+            "hook.ts": (
+                "import { WorkspaceQueryHook } from './decorators';\n"
+                "@WorkspaceQueryHook('task.destroyOne')\n"
+                "export class TaskDestroyOnePreQueryHook {\n"
+                "  async execute(): Promise<void> {}\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (entity,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "TaskWorkspaceEntity"
+        ]
+        radius = await self.service.get_blast_radius(entity, repo, snapshot_id=snapshot)
+        self.assertEqual(
+            [
+                e["chain"]
+                for g in radius["groups"]
+                for e in g["examples"]
+                if "chain" in e
+            ],
+            ["TaskDestroyOnePreQueryHook.execute > TaskWorkspaceEntity"],
+        )
+
     async def test_blast_radius_crosses_kubernetes_annotations(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
