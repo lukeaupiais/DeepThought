@@ -2869,7 +2869,8 @@ _CALL_NODES = {"call_expression", "call", "new_expression"}
 
 def _runs_in(node, caller_line):
     """``CallSite.runs_in`` of the call ``node``: the calls ("line:column"
-    of where each starts) that a function literal holding it is passed to
+    where each one's CALLS edge is placed: its callee's last name, as
+    ``callee_at``) that a function literal holding it is passed to
     as an argument, innermost first, up to the caller's declaration (which
     starts on ``caller_line``). ``lock.using(k, async () => job.run())``
     gives ``job.run()`` the place of ``lock.using(...)``."""
@@ -2887,7 +2888,13 @@ def _runs_in(node, caller_line):
                 and holder.parent.type in _CALL_NODES
             ):
                 call = holder.parent
-                found.append(f"{call.start_point.row + 1}:{call.start_point.column}")
+                # Where the CALLS edge of that call is placed: its callee's
+                # last name (``callee_at``), else where the call starts.
+                line, column = _callee_at(call) or (
+                    call.start_point.row + 1,
+                    call.start_point.column,
+                )
+                found.append(f"{line}:{column}")
             else:
                 break  # a literal stored or returned: not run by a call here
         outer = outer.parent

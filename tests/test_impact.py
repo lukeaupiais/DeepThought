@@ -1010,6 +1010,32 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Clean.Run > Lock", "Other > Lock", "Runner > Lock", "Sync.Run > Lock"],
         )
 
+    async def test_blast_radius_reaches_jobs_run_inside_a_method_call(self):
+        # The lock is a method (m.Using(...)): its CALLS edge sits at
+        # `Using`, where runs_in must name it too.
+        files = {
+            "jobs.go": "package app\n\n"
+            "type Job interface{ Run() }\n\n"
+            "type Clean struct{}\n\n"
+            "func (Clean) Run() {}\n\n"
+            "type Mutex struct{}\n\n"
+            "func (Mutex) Using(k string, f func()) { f() }\n\n"
+            "type Runner struct{ mutex Mutex }\n\n"
+            "func (r Runner) Start(j Job) {\n"
+            '\tr.mutex.Using("k", func() {\n\t\tj.Run()\n\t})\n}\n',
+        }
+
+        class GoTool(TreeSitterTool):
+            async def analyze(self, repo_url, **options):
+                return await super().analyze(repo_url, languages=("go",))
+
+        repo, snapshot, names = await self.write(GoTool, files, "tree-sitter")
+        radius = await self.service.get_blast_radius(
+            names["Mutex.Using"], repo, snapshot_id=snapshot, max_entries=10
+        )
+        chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
+        self.assertIn("Clean.Run > Mutex.Using", chains)
+
     async def test_blast_radius_groups_methods_a_framework_runs_by_their_class(self):
         sources = {
             "base.py": "def helper():\n    return 1\n",

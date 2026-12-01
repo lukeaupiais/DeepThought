@@ -728,7 +728,8 @@ the chat model. The port answers from stored edges only:
   () => job.run())`, a Go `func() {...}` or a Python `lambda`) runs what the
   literal calls inside it: each call there records `runs_in`, the places of
   the calls its literals are passed to (nested literals too), on its CALLS
-  edge. An interface method called there reaches each implementation it
+  edge. A place is where that call's own CALLS edge is: the last name of its
+  callee (`using` in `this.mutex.using(...)`), else where the call starts. An interface method called there reaches each implementation it
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
