@@ -180,6 +180,8 @@ _VALUE_OUT = (
     "UNION WITH t "
     "MATCH (t)-[r:REQUESTS]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
+    "MATCH (t)-[r:DISPATCHES_TO]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
     "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind } "
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
@@ -493,6 +495,12 @@ async def _value_rows(tx, frontier, parent, depth, received, scope):
                     found.append((row, RECEIVES_VALUE, ("*",)))
             continue
         read, got = lines.get(target, set()), received.get(target, set())
+        if got:
+            # An interface method (a JSON-RPC or RPC handler an interface
+            # declares) receives the value in each implementation.
+            for row in rows:
+                if row["kind"] == "DISPATCHES_TO":
+                    found.append((row, PASSES_VALUE, tuple(sorted(got))))
         carrying = set(read)
         for row in rows:
             if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
@@ -619,6 +627,16 @@ async def _walk(
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
             ),
+        )
+        # By name, not by database id: a dependent reached from two nodes at
+        # once (a table and its column) is reached the same way every time.
+        rows.sort(
+            key=lambda row: (
+                nodes[row["target"]].get("qualified_name") or "",
+                row["node"].get("qualified_name") or "",
+                row["type"],
+                row["line"] if isinstance(row["line"], int) else -1,
+            )
         )
         found = []
         for row in rows:
