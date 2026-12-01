@@ -66,6 +66,8 @@ BACKWARD = (
     "NAMES_SERVICE",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
+    # A records-API hook runs for its object's operations.
+    "HOOKS",
     # Code that reacts to a typed error code (err.code === Codes.X).
     "CATCHES",
     # A type's users, implementations and subclasses change with it.

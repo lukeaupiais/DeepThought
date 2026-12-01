@@ -6074,6 +6074,21 @@ servers and clients) give 11 new edges: 5 `HANDLES` and 6 `REQUESTS`, all
 correct. Destructured requires (`const {XClient} = require(...)`) are not
 read.
 
+### Records-API hooks
+
+A class a records API runs for one object's operation, registered by
+twenty's `@WorkspaceQueryHook('workflowVersion.destroyOne')` (or `{ key,
+type: WorkspaceQueryHookType.POST_HOOK }`), gets a `HOOKS` edge from its
+`execute()` (else the class) to the workspace entity class of the object:
+the class `@WorkspaceEntity({ nameSingular })` names it with, else the one
+class named `<Object>WorkspaceEntity` (`service_contracts.query_hooks`, rule
+`service-contracts.workspace-query-hook`, pattern_matched). The edge carries
+`object`, `operation` (`createOne`, `updateMany`, `destroyOne`, ...) and
+`phase` (`pre` or `post`). `getBlastRadius` follows HOOKS backwards, so a
+change to the entity reaches the hooks that run on its records; the
+`query_hooks` metric counts linked hooks and those whose object or class is
+not found.
+
 ### Message destinations
 
 The same tool reads where code publishes messages and where it consumes them
