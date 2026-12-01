@@ -3711,13 +3711,19 @@ copied to a scratch directory (without `.git` and `node_modules`) and each
 directory with a lockfile installs exactly what it pins, with scripts off:
 `pnpm install --frozen-lockfile --ignore-scripts` (`pnpm-lock.yaml`), `bun
 install --frozen-lockfile --ignore-scripts` (`bun.lock`, `bun.lockb`), `yarn
-install --frozen-lockfile --ignore-scripts` (a Yarn 1 `yarn.lock`) or `npm ci
+install --frozen-lockfile --ignore-scripts --ignore-engines` (a Yarn 1
+`yarn.lock`) or `npm ci
 --ignore-scripts` (`npm-shrinkwrap.json`, `package-lock.json`). A `yarn.lock`
 with `__metadata` is Yarn 2 or later: the project's own release runs (the
 `yarnPath` of `.yarnrc.yml`, else the `packageManager` version through
 corepack, which reads `COREPACK_NPM_REGISTRY`) as `yarn install --immutable
 --mode=skip-build`, with `YARN_ENABLE_SCRIPTS=false` and the `node-modules`
-linker, since the compiler cannot read Plug'n'Play. A directory inside a
+linker, since the compiler cannot read Plug'n'Play. A repository's own
+policy never stops an install: Yarn 2+ runs with
+`YARN_ENABLE_CONSTRAINTS_CHECKS=false` (twenty's `yarn.config.cjs` fails
+post-install validation on any Node but the release its `engines` names),
+Yarn 1 with `--ignore-engines`, and npm and pnpm with
+`npm_config_engine_strict=false`; none of these changes what is installed. A directory inside a
 directory with a lockfile, or inside a workspace root (`workspaces` in its
 package.json, or `pnpm-workspace.yaml`), installs from there; any other
 directory whose package.json declares packages installs where it is, so a
