@@ -5853,6 +5853,15 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   registered is not checked. Gitpod `main` (server, dashboard, public API):
   107 rpcs gain a server handler, and 81 of them now link a dashboard or
   server client to the server method that answers it.
+  `service-contracts.grpc-js-server-interface` (pattern_matched): a class
+  declared to implement an imported grpc-js server interface, `IXServer`
+  (grpc-tools' typings) or `XServer` (ts-proto's grpc-js output), with X a
+  service of the repository's protos in one package, serves X the same way:
+  the value `server.addService(XService, impl)` takes. The generated typings
+  are not read (generated files are skipped), so the name is the evidence.
+  Gitpod: ws-manager-bridge's `ClusterService implements
+  IClusterServiceServer` now handles ClusterService's 4 rpcs, the provider
+  the Go clients' REQUESTS had lacked.
 
 A simple service name must belong to one proto package and the written
 method must be one of its rpcs (exactly, or as the only lowerCamel match);

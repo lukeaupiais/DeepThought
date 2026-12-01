@@ -25,6 +25,7 @@ from ..syntax import identifier
 
 CONNECT_CALL = "service-contracts.grpc-connect-client-call"
 CONNECT_IMPL = "service-contracts.grpc-ts-service-impl"  # grpc.CONNECT_TS_IMPL
+GRPC_JS_SERVER = "service-contracts.grpc-js-server-interface"  # grpc.GRPC_JS_SERVER
 FACTORIES = frozenset(
     {"createPromiseClient", "createClient", "createCallbackClient", "create"}
 )
@@ -429,20 +430,35 @@ def providers(scripts, definitions, index):
             )
             if clause is None:
                 continue
-            services = {
-                s
-                for t in clause.named_children
-                if (s := scripts.implemented(file, t, content)) is not None
-            }
+            services = {}
+            for t in clause.named_children:
+                service = scripts.implemented(file, t, content)
+                if service is not None:
+                    services[service] = CONNECT_IMPL
+                    continue
+                # grpc-js's generated server interface, imported:
+                # IXServer (grpc-tools typings) or XServer (ts-proto).
+                written = _text(t, content)
+                last = written.rpartition(".")[2]
+                if not last.endswith("Server") or (
+                    "." not in written and written not in scripts.imports.get(file, {})
+                ):
+                    continue
+                stem = last.removesuffix("Server")
+                for simple in (stem[1:] if stem.startswith("I") else None, stem):
+                    service = index.service(simple)[0] if simple else None
+                    if service is not None:
+                        services.setdefault(service, GRPC_JS_SERVER)
+                        break
             line = node.start_point.row + 1
             owners = [d for d in own if d.kind == "Class" and d.line == line]
             if len(owners) != 1:
                 continue
-            for service in sorted(services):
+            for service, rule in sorted(services.items()):
                 for rpc in sorted({m for s, m in index.methods if s == service}):
                     symbol = f"{owners[0].symbol}.{lower_camel(rpc)}"
                     found.update(
-                        GrpcHandler(d.file, d.line, d.id, service, rpc, CONNECT_IMPL)
+                        GrpcHandler(d.file, d.line, d.id, service, rpc, rule)
                         for d in own
                         if d.kind == "Method" and d.symbol == symbol
                     )
