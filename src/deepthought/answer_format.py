@@ -286,6 +286,48 @@ def paste(places, *, total=None, rest=None):
     return "\n".join([head, *lines])
 
 
+def paste_by_file(places, *, limit=60000):
+    """Every place as one block to paste, one line per file: ``file: Name
+    (line), Other (line)``. Nothing is folded into a count, so an agent
+    that pastes it reports every place; one line per file keeps a long
+    answer short. Past ``limit`` characters each file keeps its first names
+    and says how many more it has; every file is still listed."""
+    by_file = {}
+    for place in sorted(
+        (p for p in places if not p.generated and not p.test and p.file),
+        key=lambda p: (p.file, p.line or 0, p.name),
+    ):
+        name = "" if place.name == place.file else place.name
+        text = f"{name} ({place.line})" if name and place.line else name
+        names = by_file.setdefault(place.file, [])
+        if text and text not in names:
+            names.append(text)
+    total = sum(max(len(v), 1) for v in by_file.values())
+
+    def render(cap):
+        lines = []
+        for file, names in by_file.items():
+            shown = names if cap is None else names[:cap]
+            text = file + (": " + ", ".join(shown) if shown else "")
+            if len(shown) < len(names):
+                text += f" and {len(names) - len(shown)} more"
+            lines.append(text)
+        return lines
+
+    lines, cap = render(None), None
+    while sum(len(x) + 1 for x in lines) > limit and cap != 1:
+        cap = max(1, (cap or max(len(v) for v in by_file.values())) // 2)
+        lines = render(cap)
+    head = (
+        f"{_plural(total, 'place')} in {_plural(len(by_file), 'file')}. Paste "
+        "every line into your answer: each is one file and the places in it "
+        "to check or change"
+        + (", with how many more a file has past the first few" if cap else "")
+        + "."
+    )
+    return "\n".join([head, *lines])
+
+
 def completeness(*, unlinked=None, ambiguous=0, blind=(), covered_by_graph=True):
     """Whether the places listed are all there are, in words."""
     unlinked = {k: v for k, v in (unlinked or {}).items() if v}

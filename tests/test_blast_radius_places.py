@@ -132,10 +132,12 @@ class PlacesTests(unittest.TestCase):
         answer = walk(False, extra)
         listed = sum(len(g["places"]) for g in answer["by_component"])
         self.assertLessEqual(listed, 260)
+        # paste is complete: one line per file, every listed place's file.
         pasted = answer["paste"].split("\n")
-        self.assertEqual(len(pasted) - 1, listed)
-        self.assertTrue(pasted[0].startswith(f"Listed {listed} of "), pasted[0])
-        self.assertIn("then list the rest: getBlastRadius(", pasted[0])
+        files = {line.split(":", 1)[0] for line in pasted[1:]}
+        for g in answer["by_component"]:
+            for line in g["places"]:
+                self.assertIn(line.split(":", 1)[0], files)
         groups = [g for g in answer["by_component"] if g.get("only_pass_it_on")]
         self.assertTrue(groups)
         self.assertTrue(all(", e.g. " in g["only_pass_it_on"] for g in groups))
@@ -174,8 +176,10 @@ class PlacesTests(unittest.TestCase):
         # the nearest plumbing; the deeper helpers are counted.
         self.assertEqual(names[:2], ["Reader.load", "Api.get"])
         self.assertTrue(all(n.startswith("Helper") for n in names[2:]), names)
-        self.assertIn("group=G) for each group G: 'web/' (", answer["paste"])
-        self.assertTrue(answer["next"].startswith("To list the rest, call "))
+        # paste names every place, those counted under "more" included.
+        pasted = answer["paste"].split("\n")
+        self.assertTrue(pasted[0].startswith("125 places in 125 files."), pasted[0])
+        self.assertIn("web/d7.ts: Deep7.get (3)", pasted)
 
 
 if __name__ == "__main__":

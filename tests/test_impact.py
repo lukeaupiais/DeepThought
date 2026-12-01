@@ -2565,12 +2565,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             failing["paste"].split("\n"),
             [
-                "4 places. Paste every line into your answer, one place per "
-                "line: each is a separate place to check or change.",
-                "app/job.ts:3 load",
-                "app/job.ts:6 step",
-                "app/job.ts:9 runJob",
-                "app/live.ts:4 liveView",
+                "4 places in 2 files. Paste every line into your answer: each "
+                "is one file and the places in it to check or change.",
+                "app/job.ts: load (3), step (6), runJob (9)",
+                "app/live.ts: liveView (4)",
             ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))

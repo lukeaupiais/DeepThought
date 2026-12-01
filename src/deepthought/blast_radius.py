@@ -1387,7 +1387,7 @@ DATA_HOPS = (
 )
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
-_LINES = 250
+_LINES = 150
 _PASS_EXAMPLES = 3
 # What a catch does that hands the failure on to the caller after all.
 _PASSES_FAILURE = ("rethrows", "returns the error", "panics", "passes to")
@@ -1767,8 +1767,8 @@ def _places(
     ]
     if with_more:
         answer["next"] = (
-            f"To list every place in {with_more[0]}, those that only pass it on "
-            f"included: {call(with_more[0])}"
+            "paste names every place; to see what happens at the ones a group "
+            f"counts under more, list the group: {call(with_more[0])}"
         )
     elif held:
         top = max(held, key=lambda k: len(held[k]))
@@ -1778,27 +1778,11 @@ def _places(
         )
     else:
         answer["next"] = "Each line says where to look and what happens there."
-    listed = {line for g in shown["by_component"] for line in g["places"]}
     answer["list_a_group"] = call("<component, tests or logging>")
     hand = [p for p in changing if not p.generated]
-    # The rest, one call per group, each with how many it adds.
-    left = {}
-    for g in shown["by_component"]:
-        if g.get("more"):
-            left[g["component"]] = int(g["more"].split(" ", 1)[0].replace(",", ""))
-    rest = None
-    if left:
-        rest = (
-            f"getBlastRadius(subject={subject!r}, group=G) for each group G: "
-            + ", ".join(f"{name!r} ({n:,} more)" for name, n in left.items())
-        )
-    if rest:
-        answer["next"] = "To list the rest, call " + rest
-    answer["paste"] = fmt.paste(
-        [p for p in hand if p.line_text() in listed],
-        total=len(hand),
-        rest=rest,
-    )
+    # Every place, one line per file: the groups above show what happens at
+    # the first places of each component; this lists them all.
+    answer["paste"] = fmt.paste_by_file(hand)
     return json.loads(json.dumps(answer))
 
 
