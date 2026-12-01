@@ -883,7 +883,10 @@ def run_indexer(
         indexed_root = root
         if spec.name == "scip-typescript":
             prepared = _prepared_packages(
-                root, Path(dependencies_dir or scratch), environ, timeout
+                root,
+                Path(dependencies_dir or scratch),
+                environ,
+                install_timeout(timeout, environ),
             )
             run.dependencies = {k: v for k, v in prepared.items() if k != "root"}
             # The packages were installed into a copy of the workspace.
@@ -960,7 +963,10 @@ def run_indexer(
         dependencies = None
         if spec.name == "scip-go":
             prepared = _prepared_go_modules(
-                root, Path(dependencies_dir or scratch), environ, timeout
+                root,
+                Path(dependencies_dir or scratch),
+                environ,
+                install_timeout(timeout, environ),
             )
             dependencies = {"modcache": prepared["modcache"]}
             run.dependencies = prepared["modules"].get(module or ".")
@@ -973,7 +979,7 @@ def run_indexer(
                 base,
                 scratch,
                 environ=environ,
-                timeout=timeout,
+                timeout=install_timeout(timeout, environ),
                 provided=workspace_distributions(root),
             )
             run.dependencies = {
@@ -1571,6 +1577,33 @@ TIMEOUT_SECONDS_PER_FILE = 0.5
 TIMEOUT_VARIABLE = "DEEPTHOUGHT_INDEXER_TIMEOUT"
 
 
+# A cold install of a large monorepo's packages (twenty's Yarn workspace)
+# takes far longer than indexing its files: installs get at least this.
+INSTALL_TIMEOUT_VARIABLE = "DEEPTHOUGHT_INSTALL_TIMEOUT"
+INSTALL_TIMEOUT_FLOOR_SECONDS = 2700
+
+
+def install_timeout(timeout, environ=None):
+    """Seconds a dependency install may take: ``$DEEPTHOUGHT_INSTALL_TIMEOUT``
+    when set, else the indexer run's ``timeout``, at least
+    ``INSTALL_TIMEOUT_FLOOR_SECONDS``."""
+    configured = (os.environ if environ is None else environ).get(
+        INSTALL_TIMEOUT_VARIABLE
+    )
+    if configured:
+        try:
+            seconds = int(configured)
+        except ValueError:
+            seconds = 0
+        if seconds < 1:
+            raise ValueError(
+                f"{INSTALL_TIMEOUT_VARIABLE} must be a positive number of "
+                f"seconds, not {configured!r}"
+            )
+        return seconds
+    return max(timeout, INSTALL_TIMEOUT_FLOOR_SECONDS)
+
+
 def indexer_timeout(file_count, environ=None):
     """Seconds each indexer run of a workspace with ``file_count`` source
     files may take: ``$DEEPTHOUGHT_INDEXER_TIMEOUT`` when set, else the floor
@@ -2118,12 +2151,14 @@ def missing_dependencies(run):
     where = f" ({run['module']})" if run.get("module") not in (None, ".") else ""
     failed = dependencies.get("failed") or []
     detail = (dependencies.get("detail") or "").strip().splitlines()
+    reason = dependencies.get("reason")
     return Diagnostic(
         DEPENDENCIES_UNAVAILABLE,
         f"{run['indexer']}{where}: dependencies {dependencies['status']}"
         + (": " + ", ".join(failed[:5]) if failed else "")
         + (f" ({len(failed) - 5} more)" if len(failed) > 5 else "")
-        + (": " + detail[-1][:300] if detail and not failed else "")
+        + (": " + reason[:300] if reason and not failed else "")
+        + (": " + detail[-1][:300] if detail and not failed and not reason else "")
         + "; calls into them bind nowhere",
     )
 

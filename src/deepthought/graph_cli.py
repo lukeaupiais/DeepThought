@@ -101,7 +101,7 @@ def parser():
     index.add_argument(
         "--max-files",
         type=int,
-        help="Source file limit for --tool data-contracts, default 10000",
+        help="Source file limit for --tool data-contracts, default 250000",
     )
     index.add_argument(
         "--scip-index",

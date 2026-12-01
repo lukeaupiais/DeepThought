@@ -27,6 +27,9 @@ from pathlib import Path
 from .go_facts import build
 
 GENERATED_BY_LINGUIST = "linguist"
+# Third-party code the repository carries (.yarn/releases/yarn-4.13.0.cjs):
+# not the project's own, so, like generated code, skipped when oversize.
+VENDORED_BY_LINGUIST = "linguist-vendored"
 GENERATED_BY_ATTRIBUTES = "gitattributes"
 
 
@@ -63,11 +66,20 @@ def _linguist(root, paths, timeout):
         check=True,
     )
     result = json.loads(completed.stdout)
-    unreadable = {p: v for p, v in result.items() if not isinstance(v, bool)}
+    # A genfiles installed before vendored detection answers with a bool.
+    result = {
+        p: {"generated": v, "vendored": False} if isinstance(v, bool) else v
+        for p, v in result.items()
+    }
+    unreadable = {p: v for p, v in result.items() if not isinstance(v, dict)}
     if unreadable:
         path, message = sorted(unreadable.items())[0]
         raise ValueError(f"genfiles could not read {path}: {message}")
-    return {path for path, generated in result.items() if generated}
+    return {
+        path: GENERATED_BY_LINGUIST if found["generated"] else VENDORED_BY_LINGUIST
+        for path, found in result.items()
+        if found.get("generated") or found.get("vendored")
+    }
 
 
 def _attributes(root, paths, timeout):
@@ -111,14 +123,20 @@ def _attributes(root, paths, timeout):
     return values
 
 
-def generated_files(root, paths, *, timeout=300):
-    """{path: how it was decided} for the generated ``paths`` (relative,
-    forward slashes) of ``root``."""
+def generated_files(root, paths, *, timeout=300, vendored=False):
+    """{path: how it was decided} for the generated or vendored ``paths``
+    (relative, forward slashes) of ``root``: ``"linguist"`` (generated),
+    ``"linguist-vendored"`` (only with ``vendored``) or
+    ``"gitattributes"``."""
     root = Path(root)
     paths = sorted(set(paths))
     if not paths:
         return {}
-    decided = dict.fromkeys(_linguist(root, paths, timeout), GENERATED_BY_LINGUIST)
+    decided = {
+        path: how
+        for path, how in _linguist(root, paths, timeout).items()
+        if vendored or how == GENERATED_BY_LINGUIST
+    }
     for path, generated in _attributes(root, paths, timeout).items():
         if generated:
             decided[path] = GENERATED_BY_ATTRIBUTES

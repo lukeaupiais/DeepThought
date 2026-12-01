@@ -73,9 +73,12 @@ hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
 The service-contracts and data-contracts tools parse the source themselves and
 apply the same rule. They also leave out a file over `max_file_bytes` that the
 repository's `linguist-generated` attributes or linguist's rules mark
-generated, with a `generated_file_skipped` warning, instead of counting the run
-`partial`: Gitpod's protoc output `WorkspaceOuterClass.java` (2.7 MB) made
-every contract run there unpublishable. Every source diagnostic a tool reports
+generated or vendored, with a `generated_file_skipped` warning, instead of
+counting the run `partial`: Gitpod's protoc output `WorkspaceOuterClass.java`
+(2.7 MB) made every contract run there unpublishable, and twenty's vendored
+Yarn release `.yarn/releases/yarn-4.13.0.cjs` every tree-sitter run. The
+tree-sitter and contract tools read up to 250,000 source files and 1 GB by
+default (twenty has 26,918). Every source diagnostic a tool reports
 as a warning names its file (`syntax_error: a/b.go: ...`).
 Ruby files are checked with `ruby -c` where a ruby is on PATH:
 tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument `&` when it
@@ -3617,6 +3620,15 @@ latest release, and the engine does not work around it: the run stops at
 `--timeout` and every Python file of that run is `indexer_timeout`, named per
 file.
 
+Dependency installs (scip-typescript's packages, Go modules, Python
+requirements) get their own limit: the run's timeout, at least 2,700 seconds,
+or `$DEEPTHOUGHT_INSTALL_TIMEOUT`. A cold Yarn install of twenty's workspace
+took longer than the indexer's limit for its files and failed as
+"dependencies failed" with no reason. A failed or partial JavaScript install
+now records `reason` in the receipt (each failed directory, its manager and
+the last line of its output, or "timed out after N seconds"), and the
+`dependencies_unavailable` warning names it.
+
 scip-go indexes one module per run, so each `go.mod` in the workspace
 (outside `vendor` and hidden directories; a `go.mod` below a directory whose
 name starts with `_`, such as chi's `_examples/rest`, or below `testdata`,
@@ -6775,7 +6787,7 @@ through expressions other than a declared variable, named queries and other pers
 are not read yet.
 Test sources (`src/test/`, Go's `_test.go` files, and for Ruby and PHP `test/`,
 `tests/`, `Tests/` and `spec/`) and vendored code (`vendor/`, for Ruby and PHP) are skipped.
-The tool reads at most 10,000 source files by default (`graph index --tool
+The tool reads at most 250,000 source files (1 GB) by default (`graph index --tool
 data-contracts --max-files N` raises it). When a file count or byte limit
 stops the walk, the run is `partial`, the `source_limits` metric names the
 limit, and a warning says tables, models and calls in the unread files are
