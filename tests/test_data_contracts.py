@@ -5036,6 +5036,34 @@ func Summary(conn *gorm.DB, id string) {
             ],
         )
 
+    def test_variadic_records_and_their_range_elements_name_the_model(self):
+        from deepthought.data_contracts import extract_gorm
+        from deepthought.syntax import make_parser
+
+        source = b"""package db
+
+import "gorm.io/gorm"
+
+func InsertUsage(conn *gorm.DB, records ...Usage) error {
+\treturn conn.CreateInBatches(records, 100).Error
+}
+
+func UpdateUsage(conn *gorm.DB, records ...Usage) {
+\tfor _, record := range records {
+\t\tconn.Save(record)
+\t}
+\tfor i := range records {
+\t\tconn.Save(i)
+\t}
+}
+"""
+        tree = make_parser("go", ".go").parse(source)
+        _, uses, _ = extract_gorm(tree, source, "db/usage.go", [])
+        self.assertEqual(
+            [(u.model.name, u.reads, u.writes, u.line) for u in uses],
+            [("Usage", False, True, 6), ("Usage", False, True, 11)],
+        )
+
     @needs_go
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
     def test_columns_and_field_accesses(self):
