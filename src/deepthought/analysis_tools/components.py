@@ -428,36 +428,41 @@ UNIT_LOOKUP_RULE = register_rule(
         "(Find/Get/Lookup/WaitFor... Pod/Service/Deployment/Component) or "
         "forwards a port to them, with a string argument (a literal or a "
         "constant declared once) equal to a deployed unit's name; failing "
-        "that, to a package's name without its @scope or its directory's "
-        "name. A name more than two components share links to none.",
+        "that, to a package's directory name, then to a package's name "
+        "without its @scope. A name more than two components share links to none.",
     )
 )
 
 
 def _unit_names(node):
+    """(tier, names) pairs a component answers to: a deployment unit's
+    name, then a package's directory, then its name without its @scope."""
     p = node.properties
     if p.get("kind") in DEPLOYMENT_KINDS:
-        return 0, {p.get("name")}
-    names = {p.get("name"), (p.get("name") or "").rsplit("/", 1)[-1]}
-    if p.get("root"):
-        names.add(p["root"].rstrip("/").rsplit("/", 1)[-1])
-    return 1, names
+        return [(0, {p.get("name")})]
+    name = p.get("name") or ""
+    root = (p.get("root") or "").rstrip("/")
+    return [
+        (1, {root.rsplit("/", 1)[-1]} if root else set()),
+        (2, {name, name.rsplit("/", 1)[-1]}),
+    ]
 
 
 def bind_unit_lookups(nodes, lookups, repo_url):
     """CONNECTS_TO edges from the code that looks a deployed unit up by name
     (``unit_lookups``: [source, name, file, line, callee] facts) to the
-    components of that name: deployment units first, then packages, and
-    only when one tier has at most two (a workload and its Service)."""
-    tiers = ({}, {})
+    components of that name: deployment units first, then package
+    directories, then package names, and only when that tier has at most
+    two (a workload and its Service)."""
+    tiers = ({}, {}, {})
     for node in nodes:
         if "Component" not in node.labels:
             continue
         if node.properties.get("kind") not in COMPONENT_KINDS:
             continue
-        tier, names = _unit_names(node)
-        for name in names - {None, ""}:
-            tiers[tier].setdefault(name, []).append(node)
+        for tier, names in _unit_names(node):
+            for name in names - {None, ""}:
+                tiers[tier].setdefault(name, []).append(node)
     relationships, seen = [], set()
     for source, name, file, line, callee in sorted(map(tuple, lookups)):
         found = next((t[name] for t in tiers if name in t), [])

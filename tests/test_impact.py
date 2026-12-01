@@ -1415,6 +1415,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         files = {
             "bridge/package.json": '{"name": "@acme/bridge", "version": "1.0.0"}\n',
             "bridge/index.js": "module.exports = {};\n",
+            # A client package of the same name: the directory decides.
+            "api/typescript/package.json": (
+                '{"name": "@acme/bridge", "version": "1.0.0"}\n'
+            ),
             "ctl/go.mod": go_mod("example.test/ctl"),
             "ctl/util/kube.go": (
                 "package util\n\n"
@@ -1449,7 +1453,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         (bridge,) = [
             n.properties["qualified_name"]
             for n in components.nodes
-            if "Component" in n.labels and n.properties.get("name") == "@acme/bridge"
+            if "Component" in n.labels and n.properties.get("root") == "bridge"
         ]
         radius = await self.service.get_blast_radius(
             bridge, repo, snapshot_id=snapshot, view="entry_points", failure=False

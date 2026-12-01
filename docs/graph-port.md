@@ -1662,8 +1662,8 @@ pods, Services or workloads (`Find`/`Get`/`Lookup`/`WaitFor` with
 forwards a port (`PortForward`, `ForwardPort`) and their string arguments
 (literals, or constants declared once; `service_contracts.unit_lookups`).
 When the tool outputs are combined, an argument equal to a deployment
-unit's name, else to a package's name without its `@scope` or its
-directory's name, gives a `CONNECTS_TO` edge from the calling declaration
+unit's name, else to a package's directory name, else to a package's
+name without its `@scope`, gives a `CONNECTS_TO` edge from the calling declaration
 to that component (`components.unit-lookup`, pattern matched; a name more
 than two components share links to none). `getBlastRadius` follows
 CONNECTS_TO backwards, so a stopped service reaches the tools that connect
