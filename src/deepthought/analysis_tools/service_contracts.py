@@ -1818,6 +1818,8 @@ NON_SITE_RULES = frozenset(
         *(rule.rule_id for rule in DATASTORE_ADDRESS_RULES.values()),
         *(rule.rule_id for rule in CONFIG_READ_RULES.values()),
         DATASTORE_DECLARED_RULE.rule_id,
+        # A channel's link to the datastore that carries it.
+        DATASTORE_CHANNEL_RULE.rule_id,
         # Error codes link code to the failure mode it raises or handles.
         *(rule.rule_id for rule in ERROR_CODE_RULES.values()),
     }
