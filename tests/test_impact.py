@@ -2314,6 +2314,66 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(any("tag" in c or "label" in c for c in chains), chains)
 
+    async def test_a_value_in_memory_stays_in_its_process(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+
+        def module(name):
+            return (
+                f"module example.com/{name}\n\ngo 1.22\n\n"
+                "require example.com/lib v0.0.0\n\n"
+                "replace example.com/lib => ../lib\n"
+            )
+
+        # app keeps the variable in a lib Client; other builds its own
+        # Client, so what other does with one is not app's value.
+        files = {
+            "lib/go.mod": "module example.com/lib\n\ngo 1.22\n",
+            "lib/lib.go": "package lib\n\n"
+            "type Client struct{ Location string }\n\n"
+            "func (c *Client) Path() string { return c.Location }\n",
+            "app/go.mod": module("app"),
+            "app/main.go": "package main\n\n"
+            'import (\n\t"fmt"\n\t"os"\n\n\t"example.com/lib"\n)\n\n'
+            "func main() {\n"
+            '\tc := &lib.Client{Location: os.Getenv("REPO_ROOT")}\n'
+            "\tshow(c)\n}\n\n"
+            "func show(c *lib.Client) { fmt.Println(c.Path()) }\n",
+            "other/go.mod": module("other"),
+            "other/main.go": "package main\n\n"
+            'import (\n\t"fmt"\n\n\t"example.com/lib"\n)\n\n'
+            "func main() {\n"
+            '\treport(&lib.Client{Location: "/tmp"})\n}\n\n'
+            "func report(c *lib.Client) { fmt.Println(c.Path()) }\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "REPO_ROOT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # Without the bound, other's main reached app's value through
+        # report > Client.Path > Client.Location.
+        self.assertIn(
+            "show (receives value from) main > [EnvironmentVariable REPO_ROOT]", chains
+        )
+        self.assertFalse(any("report" in c for c in chains), chains)
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
