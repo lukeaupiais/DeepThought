@@ -84,6 +84,8 @@ RELATIONSHIP_SENTENCES = {
     "SELECTS": "selects from",
     "SETS_ENV": "sets the environment variable",
     "READS_ENV": "reads the environment variable",
+    "SETS_METADATA": "sets the Kubernetes metadata key",
+    "READS_METADATA": "reads the Kubernetes metadata key",
     "CONNECTS_TO": "connects to",
     "USES_DATASTORE": "uses the datastore",
     "ON_DATASTORE": "is a channel on the datastore",
