@@ -63,14 +63,14 @@ _CODEGEN = (
 )
 
 
-# The libraries that generated code runs on (its transport), with how many
-# hand-written declarations use each: moving the contract's transport
-# replaces them too.
+# The RPC libraries that generated code runs on (its transport, not its
+# message encoding), with how many hand-written declarations use each:
+# moving the contract's transport replaces them too.
 _RUNTIME = (
     "UNWIND $files AS path "
     "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path})"
     "-[:IMPORTS_PACKAGE]->(p:ExternalPackage) "
-    "WHERE NOT p.name ENDS WITH '-stdlib' AND p.name <> 'github.com/golang/go/src' "
+    "WHERE toLower(p.name) CONTAINS 'rpc' "
     "WITH DISTINCT p "
     "RETURN p.name AS name, COUNT { MATCH (u)-[:USES_PACKAGE]->(p) "
     "WHERE NOT EXISTS { MATCH (g:File {repo_url: $repo_url, "
@@ -896,8 +896,11 @@ def _status(service, session_id):
                     "edits": [s["edit"] for s in session["edits"].values()],
                 },
                 "next": _next(gap, [], _merged(session), key=_gap_key(session)),
-                # The open places as an agent reads them, in gap order.
-                "open": [p.line_text() for p in (_place(s) for s in gap)],
+                # The open places as an agent reads them, by component,
+                # generated code apart by file.
+                "open": fmt.grouped(
+                    _places(gap), ask=_ask(session["id"]), per_group=10**6
+                ),
                 "complete": _complete(session),
             }
         )

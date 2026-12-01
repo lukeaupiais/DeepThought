@@ -47,7 +47,10 @@ PLAN_A_CHANGE = (
     "those.\n"
     "5. Finish with reviewPlan and report its verdict, open gaps, blind "
     "spots, risks and waves (expand, migrate by component, contract) with "
-    "the plan."
+    "the plan. Report every place the plan lists, one line each, as the "
+    "tools give it (file:line Name: how it is touched), grouped by "
+    "component; never fold places into 'methods such as'. Name generated "
+    "files once, to regenerate."
 )
 
 
