@@ -337,6 +337,8 @@ def create_server(instructions=None):
         max_groups: Annotated[int, Field(ge=1, le=200)] = 12,
         group: str | None = None,
         offset: Annotated[int, Field(ge=0)] = 0,
+        view: Literal["digest", "chains"] = "digest",
+        max_declarations: Annotated[int, Field(ge=1, le=2000)] = 200,
     ) -> dict:
         """Everything a change can reach, transitively, up to the entry points that run it.
 
@@ -352,7 +354,19 @@ def create_server(instructions=None):
         dispatch, function values, pytest fixtures and FastAPI dependencies
         backwards, and across services through the routes, messages and
         tables that join them, breadth first, as deep as ``max_depth``.
-        Answers with counts (dependents by depth, files, entry points by
+
+        The default ``view="digest"`` lists every affected declaration
+        once, by component, one line each: where it is, its code hops from
+        the change, whether it catches the failure, sees a fallback or
+        propagates it, and its entry point role. Lines are ranked by where
+        behaviour changes (direct users of the change or resource, failure
+        catchers, the wrappers 2 to 3 hops out, then the rest, entry points
+        last); ``totals`` says how many there are in how many components and
+        how many this page shows; ``offset=next_offset`` pages on
+        (``max_declarations`` per page). Every listed declaration is
+        affected.
+
+        ``view="chains"`` answers with counts (dependents by depth, files, entry points by
         role: api, consumer, interface, managed, main, ui, module, uncalled,
         test) and ``groups``: the entry points by role and the class, file or
         component holding them, each with its count, the class header
@@ -375,6 +389,8 @@ def create_server(instructions=None):
             max_groups=max_groups,
             group=group,
             offset=offset,
+            view=view,
+            max_declarations=max_declarations,
         )
 
     @server.tool()

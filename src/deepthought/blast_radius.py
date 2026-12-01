@@ -199,6 +199,8 @@ async def blast_radius(
     group=None,
     offset=0,
     timeout=30,
+    view="digest",
+    max_declarations=200,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
 
@@ -216,7 +218,16 @@ async def blast_radius(
 
     ``group`` (an id from ``groups`` or ``by_component``) lists that group's
     entry points instead, ``max_entries`` from ``offset``.
+
+    ``view`` "digest" (the default) answers instead with every affected
+    declaration once, by component, ranked by where behaviour changes
+    (``max_declarations`` from ``offset``); "chains" gives the groups of
+    entry points with their chains.
     """
+    if view not in ("digest", "chains"):
+        raise ValueError('view must be "digest" or "chains"')
+    if type(max_declarations) is not int or not 1 <= max_declarations <= 2000:
+        raise ValueError("max_declarations must be an integer from 1 to 2000")
     if type(max_depth) is not int or not 1 <= max_depth <= 30:
         raise ValueError("max_depth must be an integer from 1 to 30")
     if type(max_nodes) is not int or not 1 <= max_nodes <= 100_000:
@@ -255,6 +266,8 @@ async def blast_radius(
                 max_groups,
                 group,
                 offset,
+                view,
+                max_declarations,
             )
         finally:
             await tx.rollback()
@@ -324,6 +337,8 @@ async def _walk(
     max_groups,
     group,
     offset,
+    view="chains",
+    max_declarations=200,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     nodes = dict(seeds)
@@ -435,10 +450,15 @@ async def _walk(
     completeness = await _completeness(
         tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
     )
-    view = _View(nodes, depth, parent, owners, components)
-    answer = view.answer(
-        root, seeds, entries, completeness, max_entries, max_groups, group, offset
-    )
+    view_of = _View(nodes, depth, parent, owners, components)
+    if view == "digest" and group is None:
+        answer = view_of.digest(
+            root, seeds, entries, completeness, max_declarations, offset
+        )
+    else:
+        answer = view_of.answer(
+            root, seeds, entries, completeness, max_entries, max_groups, group, offset
+        )
     if group is None:
         shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
         if shared:
@@ -684,6 +704,7 @@ class _View:
         self.nodes, self.depth, self.parent = nodes, depth, parent
         self.owners, self.components = owners, components
         self.shown = set()
+        self._hops = {}
 
     def component(self, node):
         return self.components.get(self.nodes[node].get("file"), "?")
@@ -714,6 +735,128 @@ class _View:
             node = hop[0]
         return found
 
+    def code_hops(self, node):
+        """How many code declarations lie on ``node``'s chain from the
+        change, itself included; contracts on the way are not hops."""
+        hop = self._hops
+        if node not in hop:
+            chain, current = [], node
+            while current in self.parent and current not in hop:
+                chain.append(current)
+                current = self.parent[current][0]
+            base = hop.get(current, 0)
+            for n in reversed(chain):
+                base += 0 if self.nodes[n].get("contract") else 1
+                hop[n] = base
+        return hop.get(node, 0)
+
+    def catches(self, node):
+        """Whether ``node`` calls the next declaration toward the change
+        inside a try with a catch (or chains .catch)."""
+        hop = self.parent.get(node)
+        return bool(hop and len(hop) > 4 and hop[4])
+
+    def digest(self, root, seeds, entries, completeness, limit, offset):
+        """Every affected declaration once, ranked by where behaviour
+        changes, a page of them by component, with stable totals."""
+        nodes, depth = self.nodes, self.depth
+        code = [n for n in depth if depth[n] > 0 and not nodes[n].get("contract")]
+        roles = {node: (kind, label) for kind, label, node in entries}
+        order = {kind: i for i, kind in enumerate(KINDS)}
+
+        def tier(n):
+            if self.code_hops(n) <= 1:
+                return 0  # uses the change or the resource itself
+            if self.catches(n):
+                return 1  # turns a failure into a fallback
+            if n in roles:
+                return 4  # the other entry points last
+            if self.code_hops(n) <= _VIA_HOPS:
+                return 2  # the wrappers callers reach it through
+            return 3
+
+        def effect(n):
+            if self.catches(n):
+                return "catches"
+            return "fallback" if self.caught_at(n) is not None else "propagates"
+
+        ranked = sorted(
+            code,
+            key=lambda n: (
+                tier(n),
+                order[roles[n][0]] if n in roles else -1,
+                self.code_hops(n),
+                self.component(n),
+                nodes[n].get("file") or "",
+                nodes[n].get("start_line") or 0,
+                nodes[n].get("qualified_name") or "",
+            ),
+        )
+        totals = defaultdict(int)
+        for n in code:
+            totals[self.component(n)] += 1
+        page = ranked[offset : offset + limit]
+        listed = {}
+        for n in page:
+            line = f"{_short(nodes[n])} h{self.code_hops(n)} {effect(n)}"
+            if n in roles:
+                kind, label = roles[n]
+                line += f" {kind}" + (f" {label}" if label else "")
+            listed.setdefault(self.component(n), []).append(line)
+        files = {nodes[n].get("file") for n in code if nodes[n].get("file")}
+        counts = defaultdict(int)
+        for kind, _, _ in entries:
+            counts[kind] += 1
+        answer = {
+            "subject": _short(root),
+            "changed_declarations": len(seeds),
+            "dependents": len(code),
+            "files": len(files),
+            "entry_points": {kind: counts[kind] for kind in KINDS if counts[kind]},
+            "totals": (
+                f"{len(code)} declaration{'' if len(code) == 1 else 's'} in "
+                f"{len(totals)} component{'' if len(totals) == 1 else 's'}; "
+                f"this page shows {len(page)}"
+                + (f" from {offset + 1}" if offset else "")
+                + (
+                    f"; next offset={offset + len(page)}"
+                    if offset + len(page) < len(code)
+                    else "; that is all of them"
+                )
+            ),
+            "affected": [
+                {
+                    "component": name,
+                    "declarations": totals[name],
+                    "listed": lines,
+                }
+                for name, lines in listed.items()
+            ],
+            "components": dict(sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))),
+        }
+        caught = sum(1 for n in code if effect(n) != "propagates")
+        if caught:
+            answer["failure"] = {
+                "catch_or_fall_back": caught,
+                "propagates": len(code) - caught,
+            }
+        if offset + len(page) < len(code):
+            answer["next_offset"] = offset + len(page)
+        answer["completeness"] = completeness
+        contracts = sorted(
+            {
+                f"{nodes[n].get('contract_kind') or 'Contract'} {nodes[n].get('name')}"
+                for n in depth
+                if depth[n] > 0 and nodes[n].get("contract")
+            }
+        )
+        if contracts:
+            answer["crosses_contracts"] = contracts[:20]
+            if len(contracts) > 20:
+                answer["crosses_contracts_total"] = len(contracts)
+        answer["reading"] = _DIGEST_READING
+        return json.loads(json.dumps(answer))
+
     def via(self, entries, hops=_VIA_HOPS, limit=_VIA_LISTED):
         """The code between the change and its entry points: each
         declaration one to ``hops`` code hops from the change (contracts on
@@ -729,20 +872,7 @@ class _View:
                 seen.add(current)
                 through[current] += 1
                 current = self.parent.get(current, (None,))[0]
-        hop = {}
-
-        def code_hops(node):
-            if node not in hop:
-                chain, current = [], node
-                while current in self.parent and current not in hop:
-                    chain.append(current)
-                    current = self.parent[current][0]
-                base = hop.get(current, 0)
-                for n in reversed(chain):
-                    base += 0 if self.nodes[n].get("contract") else 1
-                    hop[n] = base
-            return hop.get(node, 0)
-
+        code_hops = self.code_hops
         found = [
             (code_hops(n), -count, _short(self.nodes[n]))
             for n, count in through.items()
@@ -1053,4 +1183,24 @@ _READING = (
     "declarations 1 to 3 code hops from the change that are not entry "
     "points (the wrappers callers reach it through), nearest first, with "
     "how many entry points reach the change through each."
+)
+
+_DIGEST_READING = (
+    "affected: every declaration the change reaches, once, by component, "
+    "ranked by where behaviour changes: first the code that uses the change "
+    "or resource itself (h1), then the code that catches its failure, then "
+    "the wrappers 2 to 3 hops out, then the rest, entry points last. Each "
+    "line: name (file:line), h<code hops from the change>, effect (catches: "
+    "a try/catch or .catch around its call handles the failure here; "
+    "fallback: a declaration between it and the change catches, so it sees "
+    "a fallback value; propagates: the failure reaches it), and for an "
+    "entry point its role (api, consumer, run, interface, managed, main, "
+    "ui, module, uncalled, test) and what it serves. totals and components "
+    "count every affected declaration; when a page does not show them all, "
+    "call again with offset=next_offset. Every declaration listed is "
+    'affected: report each one. view="chains" gives the entry points '
+    "grouped, with the chain from each to the change. shared_resources: "
+    "datastores, message destinations and configuration keys the change "
+    "itself uses; getBlastRadius with one's subject reaches every place "
+    "that uses it, across files and services, in one call."
 )

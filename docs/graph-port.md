@@ -761,8 +761,26 @@ the chat model. The port answers from stored edges only:
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
-  The answer counts the dependents by depth and their files. It also counts
-  the entry points by role:
+  The default answer (`view="digest"`) is a digest: every affected
+  declaration once, by component, one line each, `name (file:line) h<code
+  hops from the change> <effect> [<entry point role> <what it serves>]`.
+  The effect is `catches` (a try/catch or `.catch` around its call toward
+  the change handles the failure there), `fallback` (a declaration between
+  it and the change catches, so it sees a fallback value) or `propagates`.
+  Lines are ranked by where behaviour changes: the code that uses the
+  change or resource itself (h1), then the code that catches its failure,
+  then the wrappers 2 to 3 hops out, then the rest, entry points last.
+  `totals` reads "N declarations in M components; this page shows K",
+  `components` counts every component's declarations, and
+  `offset=next_offset` pages on (`max_declarations`, default 200, per
+  page). On Gitpod's G5 benchmark the agent read about 360 KB over 35 calls
+  of the chain view and still dropped places that were in it; the digest
+  gives each place once, in a fixed order, with counts that say when it has
+  seen them all.
+
+  `view="chains"` (and any `group`) answers as below. The answer counts the
+  dependents by depth and their files. It also counts the entry points by
+  role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
   - `consumer`: consumes a message destination.
   - `run`: a job or callback that runs inside the change (the forward hop

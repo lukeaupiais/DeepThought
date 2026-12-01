@@ -349,6 +349,14 @@ def parser():
     radius.add_argument("--max-groups", type=int, default=12)
     radius.add_argument("--group", help="A group id from groups or by_component")
     radius.add_argument("--offset", type=int, default=0)
+    radius.add_argument(
+        "--view",
+        choices=("digest", "chains"),
+        default="digest",
+        help="digest: every affected declaration once, ranked; chains: entry "
+        "point groups with their chains",
+    )
+    radius.add_argument("--max-declarations", type=int, default=200)
     plan = commands.add_parser(
         "check-plan",
         help="What a plan of typed edits misses: places that must change that no edit covers",
@@ -686,6 +694,8 @@ async def _execute(args, scip_report, scip_indexes):
                 max_groups=args.max_groups,
                 group=args.group,
                 offset=args.offset,
+                view=args.view,
+                max_declarations=args.max_declarations,
             )
         kwargs = dict(
             snapshot_id=args.snapshot,

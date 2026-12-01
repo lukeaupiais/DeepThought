@@ -388,6 +388,7 @@ async def check_plan(
                 max_depth=max_depth,
                 max_entries=0,
                 max_groups=1,
+                view="chains",
             )
 
     radii = await asyncio.gather(*(walk(target) for _, target, _ in walks))

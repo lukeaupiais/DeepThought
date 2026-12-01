@@ -481,7 +481,9 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 (paged["offset"], paged["next_offset"]), (5, None)
                             )
                             radius = await call(
-                                "getBlastRadius", subject=edge["target_qname"]
+                                "getBlastRadius",
+                                subject=edge["target_qname"],
+                                view="chains",
                             )
                             # Nothing calls it: it is its own entry point.
                             self.assertEqual(radius["dependents"], 0)
