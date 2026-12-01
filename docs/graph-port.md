@@ -5566,6 +5566,18 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   looks the same, `B` must be a service some proto declares. The call is
   placed at the method's name.
 
+  Go calls are also read from the type checker
+  (`service-contracts.grpc-go-typed-client-call`, pattern_matched): a
+  method call whose receiver's static type is a generated client type
+  `XClient` (protoc-gen-go-grpc's `XServiceClient`, protoc-gen-connect-go's
+  in `xconnect`) of a service X some proto declares, outside generated
+  files, however the client reached the caller (a struct field, a
+  parameter, a constructor's or a function's result). Every Go file is
+  checked when the repository holds generated `_grpc.pb.go` or `.connect.go`
+  files, else those of modules whose go.mod requires gRPC or Connect. On
+  Gitpod's usage, public-api-server and their API modules this takes the
+  Go-requested rpcs from 35 to 130 (135 more calls).
+
   C# stubs are values of the generated client type `X.XClient` (with or
   without its namespace, or through a `using A = ...;` alias):
   `new X.XClient(channel)`, a parameter (primary constructor parameters

@@ -1495,6 +1495,15 @@ ENV_READ_RULES = {
         for function in ("process.env", "import.meta.env")
     },
 }
+GRPC_GO_TYPED_CALL_RULE = register_rule(
+    EvidenceRule(
+        grpc_contracts.GO_TYPED_CLIENT_RULE,
+        "pattern_matched",
+        "go/types resolves the call to a method of a generated gRPC or "
+        "Connect client type (XServiceClient) whose service a .proto file "
+        "declares; the rpc is the method of that name.",
+    )
+)
 GRPC_CONNECT_CALL_RULE = register_rule(
     EvidenceRule(
         "service-contracts.grpc-connect-client-call",
@@ -3018,9 +3027,19 @@ def _declaration_node(tree, definition):
     return None
 
 
+# Modules whose go.mod requires one of these may call generated clients.
+_GO_RPC_MODULES = (
+    "google.golang.org/grpc",
+    "connectrpc.com/connect",
+    "github.com/bufbuild/connect-go",
+)
+
+
 def _go_servers(root, sources):
-    """The gRPC and Connect registrations the Go type checker reads
-    (go_facts.GoServer) in the Go files that may hold one."""
+    """(GoServers, GoCalls): the gRPC and Connect registrations the Go type
+    checker reads in the Go files that may hold one, and the method calls
+    of every Go file of a module that requires gRPC or Connect (a
+    generated client reaches files through fields and parameters)."""
     files = [
         c.file
         for c, content, _ in sources
@@ -3031,10 +3050,36 @@ def _go_servers(root, sources):
             or (b"connect." in content and b"Handler(" in content)
         )
     ]
-    if not files:
-        return ()
-    facts = go_facts.collect(root, files, list(_go_modules(root, sources).values()))
-    return tuple(facts.servers)
+    modules = []
+    for directory in _go_modules(root, sources).values():
+        try:
+            text = (root / directory / "go.mod").read_text(
+                encoding="utf-8", errors="replace"
+            )
+        except OSError:
+            continue
+        if any(path in text for path in _GO_RPC_MODULES):
+            modules.append(directory)
+    go_files = [
+        c.file for c, _, _ in sources if c.language == "go" and c.file.endswith(".go")
+    ]
+    if any(f.endswith(("_grpc.pb.go", ".connect.go")) for f in go_files):
+        # The repository generates clients: any module may use them.
+        modules = [""]
+    clients = [
+        f for f in go_files if any(not d or f.startswith(d + "/") for d in modules)
+    ]
+    if not files and not clients:
+        return (), ()
+    facts = go_facts.collect(
+        root,
+        sorted({*files, *clients}),
+        list(_go_modules(root, sources).values()),
+    )
+    client_files = set(clients)
+    return tuple(facts.servers), tuple(
+        c for c in facts.calls if c.file in client_files and c.receiver is not None
+    )
 
 
 def _go_grpc_carriers(root, sources, grpc, definitions):
@@ -4326,6 +4371,7 @@ class ServiceContractTool(AnalysisTool):
             ("*",) if file_patterns is None else tuple(file_patterns),
             () if skip_patterns is None else tuple(skip_patterns),
         )
+        go_servers, go_client_calls = _go_servers(root, sources) if protos else ((), ())
         grpc = grpc_contracts.collect(
             root,
             grpc_sources,
@@ -4333,7 +4379,8 @@ class ServiceContractTool(AnalysisTool):
             repo_url,
             protos,
             tests=frozenset(tests),
-            servers=_go_servers(root, sources) if protos else (),
+            servers=go_servers,
+            go_calls=go_client_calls,
         )
         grpc_messages, grpc_carriers = _go_grpc_carriers(
             root, sources, grpc, result.definitions
@@ -5222,9 +5269,12 @@ class ServiceContractTool(AnalysisTool):
                         "column": call.column,
                         **({"test_source": True} if call.test_source else {}),
                         **_evidence(
-                            GRPC_CONNECT_CALL_RULE
-                            if call.rule == GRPC_CONNECT_CALL_RULE.rule_id
-                            else GRPC_CALL_RULE
+                            {
+                                GRPC_CONNECT_CALL_RULE.rule_id: GRPC_CONNECT_CALL_RULE,
+                                GRPC_GO_TYPED_CALL_RULE.rule_id: (
+                                    GRPC_GO_TYPED_CALL_RULE
+                                ),
+                            }.get(call.rule, GRPC_CALL_RULE)
                         ),
                     },
                 )

@@ -8,7 +8,11 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
-from deepthought.service_contracts.grpc import GO_CONNECT_HANDLER, GO_REGISTER_TYPED
+from deepthought.service_contracts.grpc import (
+    GO_CONNECT_HANDLER,
+    GO_REGISTER_TYPED,
+    GO_TYPED_CLIENT_RULE,
+)
 from go_stubs import go_mod, needs_go, stub_directory
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -48,6 +52,13 @@ type CartServiceServer interface {
 }
 
 type Registrar interface{}
+
+type CartServiceClient interface {
+\tAdd(ctx context.Context, in *Req) (*Res, error)
+\tGet(ctx context.Context, in *Req) (*Res, error)
+}
+
+func NewCartServiceClient(cc any) CartServiceClient { return nil }
 
 func RegisterCartServiceServer(s Registrar, srv CartServiceServer) {}
 """,
@@ -113,7 +124,31 @@ func main() {
 }
 """
 
+# A client held in a struct field and passed as a parameter: only the
+# type checker knows these calls are on the generated client.
+CLIENT = """package client
+
+import (
+\t"context"
+
+\t"example.test/gen/pb"
+)
+
+type Checkout struct{ cart pb.CartServiceClient }
+
+func New(cc any) *Checkout { return &Checkout{cart: pb.NewCartServiceClient(cc)} }
+
+func (c *Checkout) Fill(ctx context.Context) {
+\tc.cart.Add(ctx, &pb.Req{})
+}
+
+func Peek(ctx context.Context, cart pb.CartServiceClient) {
+\tcart.Get(ctx, nil)
+}
+"""
+
 FILES = {
+    "server/client/client.go": CLIENT,
     "proto/shop.proto": PROTO,
     **{f"{stub_directory('example.test/gen')}/{k}": v for k, v in GEN.items()},
     "server/go.mod": go_mod("example.test/server", "example.test/gen"),
@@ -164,6 +199,25 @@ class GoTypedServerTests(unittest.TestCase):
                 "grpc_server:implementation_interface"
             ),
             1,
+        )
+
+    def test_calls_on_the_generated_client_type(self):
+        requests = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["line"],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == "REQUESTS"
+        )
+        self.assertEqual(
+            requests,
+            [
+                ("Checkout.Fill", "shop.v1.CartService/Add", 14, GO_TYPED_CLIENT_RULE),
+                ("Peek", "shop.v1.CartService/Get", 18, GO_TYPED_CLIENT_RULE),
+            ],
         )
 
 
