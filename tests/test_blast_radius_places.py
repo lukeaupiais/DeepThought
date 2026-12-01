@@ -90,7 +90,7 @@ class PlacesTests(unittest.TestCase):
                 "svc/writer.ts:4 Writer.save: uses redis, "
                 "the error passes to its callers",
                 "web/page.ts:3 Page.show: calls Reader.load, "
-                "works on stale or missing data",
+                "works on stale or missing data from table items",
                 "web/reader.ts:9 Reader.load: reads items, works on stale or missing data",
             ],
         )

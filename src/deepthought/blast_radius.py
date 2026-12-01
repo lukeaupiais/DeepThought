@@ -1487,6 +1487,33 @@ def _hop_target(info):
     return _place_name(info)
 
 
+_DATA_WORDS = {
+    "DbTable": "table",
+    "DbColumn": "column",
+    "MessageDestination": "messages on",
+    "ConfigKey": "setting",
+    "EnvironmentVariable": "variable",
+    "MetadataKey": "metadata",
+}
+
+
+def _data_words(node):
+    """``table d_b_instance``, ``messages on chan:x``, ``Name's value``."""
+    kind = _DATA_WORDS.get(node.get("contract_kind"))
+    if kind:
+        return f"{kind} {node.get('name')}"
+    if node.get("contract"):
+        return node.get("name")
+    return f"the value from {_place_name(node)}"
+
+
+def _stale_from(outcome, data):
+    """Name the data a stale outcome comes from."""
+    if outcome == _STALE and data:
+        return f"works on stale or missing data from {data}"
+    return outcome
+
+
 def _outcome(failure, hop, entry, stale=False):
     """What happens at a place: what its catch does with the failure, or
     what a failure or change does at an entry point."""
@@ -1576,6 +1603,26 @@ def _places(
             local[member] = base + offset
         return local[chain[0]] if chain else local[node]
 
+    sources = {}
+
+    def source(node):
+        """The data a place reached across: the table, column, channel or
+        value its chain last read, in words; None when it read none."""
+        chain, seen, found = [], set(), None
+        while node in parent and node not in seen and node not in sources:
+            seen.add(node)
+            chain.append(node)
+            hop = parent[node]
+            if hop[1] in DATA_HOPS:
+                found = _data_words(nodes[hop[0]])
+                break
+            node = hop[0]
+        else:
+            found = sources.get(node)
+        for member in chain:
+            sources[member] = found
+        return found
+
     def call(name):
         return f"getBlastRadius(subject={subject!r}, group={name!r})"
 
@@ -1638,7 +1685,11 @@ def _places(
             name=_place_name(info),
             mechanism=words,
             rank=rank,
-            outcome=_outcome(failure, hop, entry, stale),
+            outcome=_stale_from(
+                _outcome(failure, hop, entry, stale),
+                # A direct reader's mechanism names the data already.
+                None if hop[1] in DATA_HOPS else source(node),
+            ),
             component=components.get(file, "./"),
             generated=file in generated,
             # In a change, a caller of changed code only passes it on; in a
@@ -1683,7 +1734,7 @@ def _places(
     if failure:
         says = f"If {subject_words} fails, {fmt.counted(changing)} are affected"
         handled = sum(1 for p in changing if p.extra.get("handled"))
-        stale = sum(1 for p in changing if p.outcome == _STALE)
+        stale = sum(1 for p in changing if (p.outcome or "").startswith(_STALE))
         fails = sum(
             1
             for p in changing
