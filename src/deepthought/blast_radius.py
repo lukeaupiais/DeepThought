@@ -169,7 +169,7 @@ SENDS_VALUE = "SENDS_VALUE"
 RECEIVES_VALUE = "RECEIVES_VALUE"
 VALUE_HOPS = (PASSES_VALUE, SENDS_VALUE, RECEIVES_VALUE)
 # What a declaration that receives the value still leads to: what it writes,
-# publishes or sets.
+# publishes or sets (and the fields it stores the value in).
 _VALUE_ONWARD = ("WRITES", "WRITES_COLUMN", "PUBLISHES", "SETS_ENV")
 _VALUE_READ_LINES = (
     "UNWIND $pairs AS x "
@@ -178,6 +178,11 @@ _VALUE_READ_LINES = (
     "MATCH (t)-[r]->(v) WHERE type(r) IN $reads AND r.line IS NOT NULL "
     "UNWIND coalesce(r.lines, [r.line]) AS line "
     "RETURN x.id AS id, collect(DISTINCT line) AS lines"
+)
+_PARAMETER_LINES = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "AND n.parameter_lines IS NOT NULL "
+    "RETURN id, n.parameter_lines AS used"
 )
 _VALUE_OUT = (
     "UNWIND $ids AS id "
@@ -541,6 +546,16 @@ async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, sc
         ):
             lines[row["id"]].update(row["lines"])
     ids = sorted({x["id"] for x in reads} | set(lines) | receivers | contracts)
+    # The lines a receiver reads the parameters it gets the value in on
+    # (``parameter_lines``): a field it stores one of them in holds it.
+    stored = defaultdict(set)
+    if receivers:
+        for row in await _rows(tx, _PARAMETER_LINES, ids=sorted(receivers)):
+            got = received.get(row["id"], set())
+            for entry in row["used"] or ():
+                line, _, positions = entry.partition(":")
+                if "*" in got or got & set(positions.split(",")):
+                    stored[row["id"]].add(int(line))
     for node, held in lines.items():
         carriers.setdefault(node, set()).update(held)
     found = []
@@ -583,7 +598,9 @@ async def _value_rows(tx, frontier, parent, depth, received, carriers, sinks, sc
         for row in rows:
             if row["kind"] == "REQUESTS" and row["line"] in carrying:
                 found.append((row, SENDS_VALUE, ()))
-            elif row["kind"] == "WRITES_FIELD" and row["line"] in read:
+            elif row["kind"] == "WRITES_FIELD" and (
+                row["line"] in read or row["line"] in stored.get(target, ())
+            ):
                 found.append((row, STORES_VALUE, ()))
     return [
         {
@@ -783,10 +800,9 @@ async def _walk(
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
-            if (
-                parent.get(target, (None, None))[1] in VALUE_HOPS
-                and row["type"] not in VALUE_HOPS + _VALUE_ONWARD
-            ):
+            if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
+                "type"
+            ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE,):
                 # What receives the value changes with it; its callers, a
                 # contract's other clients, do not.
                 continue

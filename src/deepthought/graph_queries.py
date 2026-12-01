@@ -523,6 +523,7 @@ _SOURCE_DETAIL = (
     "name_range_utf8",
     "name_range_utf16",
     "name_range_utf32",
+    "parameter_lines",
 )
 
 
