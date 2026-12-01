@@ -148,6 +148,16 @@ DEPLOYS_RULES[deployments.K8S_IMAGE_NAME] = register_rule(
         "sources.",
     )
 )
+DEPLOYS_RULES[deployments.K8S_WORKLOAD_NAME] = register_rule(
+    EvidenceRule(
+        "components." + deployments.K8S_WORKLOAD_NAME,
+        "name_matched",
+        "The workload has no Skaffold context and its container images name "
+        "nothing (a program builds them from parts it does not fix); the "
+        "workload's name equals the name (or the last /-segment of the name) "
+        "of exactly one package component.",
+    )
+)
 SELECTS_RULE = register_rule(
     EvidenceRule(
         "components." + deployments.SERVICE_SELECTOR,

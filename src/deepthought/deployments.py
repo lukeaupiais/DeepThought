@@ -117,6 +117,7 @@ WORKLOAD_TEMPLATES = {
 SERVICE_SELECTOR = "k8s-service-selector"
 SKAFFOLD_CONTEXT = "k8s-skaffold-context"
 K8S_IMAGE_NAME = "k8s-image-name"
+K8S_WORKLOAD_NAME = "k8s-workload-name"
 
 
 def yaml_available():
@@ -293,7 +294,8 @@ def resolve_workload_deployments(components):
     """(workload, package component, rule): the package whose root is the
     workload's Skaffold context (resolved), or else, for each of the
     workload's images, the one package named like the image
-    (name_matched)."""
+    (name_matched); for a workload whose images name nothing, the one
+    package named like the workload (name_matched)."""
     from .components import PACKAGE_KINDS
 
     packages = [c for c in components if c.kind in PACKAGE_KINDS]
@@ -314,10 +316,19 @@ def resolve_workload_deployments(components):
             continue
         # Each container's image: a sidecar (a proxy, a log shipper) names
         # no package of the repository, the main container its own.
+        linked = False
         for image in sorted(set(workload.images)):
             named = by_name.get(image_name(image), [])
             if len(named) == 1:
                 found.append((workload, named[0], K8S_IMAGE_NAME))
+                linked = True
+        if not linked and not any(image_name(i).strip() for i in workload.images):
+            # Images a program builds from parts it does not fix (Gitpod's
+            # installer: repository, name and tag from its configuration)
+            # name nothing; the workload's own name does.
+            named = by_name.get((workload.name or "").rsplit("/", 1)[-1], [])
+            if len(named) == 1:
+                found.append((workload, named[0], K8S_WORKLOAD_NAME))
     return found
 
 
