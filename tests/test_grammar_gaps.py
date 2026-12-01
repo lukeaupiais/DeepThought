@@ -56,15 +56,168 @@ class GrammarGapTests(unittest.TestCase):
             **FILES,
             "broken.go": "package p\n\nfunc Broken( {\n}\n",
             "broken.mjs": "export function broken( {\n",
+            # Flow's annotations are not JavaScript, though TypeScript's
+            # parser reads them.
+            "flow.js": "// @flow\nmodule.exports = (x: ?number): number => 1;\n",
         }
         _, (after, gaps) = self.analyze(broken)
         self.assertEqual(after.status, "partial")
         self.assertEqual(
             {(d.code, d.file) for d in after.diagnostics},
-            {("syntax_error", "broken.go"), ("syntax_error", "broken.mjs")},
+            {
+                ("syntax_error", "broken.go"),
+                ("syntax_error", "broken.mjs"),
+                ("syntax_error", "flow.js"),
+            },
         )
         self.assertEqual({g.file for g in gaps}, {"deadline.go", "sandbox.test.mjs"})
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContractToolGrammarGapTests(unittest.TestCase):
+    """The contract tools parse the source themselves and apply the same
+    rule; a partial run names each file that made it partial."""
+
+    def run_tool(self, tool, files):
+        import asyncio
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        for name, text in files.items():
+            (root / name).write_text(text)
+        return asyncio.run(
+            tool(root).analyze("r", languages={"go", "javascript", "typescript"})
+        )
+
+    def test_contract_tools_publish_over_grammar_gaps(self):
+        from deepthought.analysis_tools import (
+            DataContractTool,
+            ServiceContractTool,
+        )
+
+        for tool in (ServiceContractTool, DataContractTool):
+            with self.subTest(tool=tool.__name__):
+                output = self.run_tool(tool, FILES)
+                metrics = output.metadata.custom_metrics
+                self.assertEqual(metrics["analysis_status"], "succeeded")
+                warnings = output.metadata.warnings
+                for name in ("deadline.go", "sandbox.test.mjs"):
+                    self.assertTrue(
+                        any(w.startswith(f"grammar_gap: {name}") for w in warnings),
+                        warnings,
+                    )
+
+    def test_a_partial_run_names_the_broken_file(self):
+        from deepthought.analysis_tools import (
+            DataContractTool,
+            ServiceContractTool,
+        )
+
+        broken = {**FILES, "broken.go": "package p\n\nfunc Broken( {\n}\n"}
+        for tool in (ServiceContractTool, DataContractTool):
+            with self.subTest(tool=tool.__name__):
+                output = self.run_tool(tool, broken)
+                self.assertEqual(
+                    output.metadata.custom_metrics["analysis_status"], "partial"
+                )
+                self.assertTrue(
+                    any(
+                        w.startswith("syntax_error: broken.go")
+                        for w in output.metadata.warnings
+                    ),
+                    output.metadata.warnings,
+                )
+
+
+class RubyGrammarGapTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("shutil").which("ruby"), "needs ruby")
+    def test_ruby_checks_its_own_syntax(self):
+        # Ruby 3.1's anonymous block argument; hatchet's Ruby SDK uses it.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "forward.rb").write_text(
+            "def make(name, **opts, &)\n"
+            "  Task.new(\n    name: name,\n    **opts,\n    &\n  )\nend\n"
+        )
+        (root / "broken.rb").write_text("def broken(\n  a\n")
+        result = analyze_repository(root, repository_id="r", languages=("ruby",))
+        after, gaps = with_grammar_gaps(result, root)
+        self.assertEqual([g.file for g in gaps], ["forward.rb"])
+        self.assertEqual(
+            [(d.code, d.file) for d in after.diagnostics],
+            [("syntax_error", "broken.rb")],
+        )
+
+
+class OutsideFocusTests(unittest.TestCase):
+    def test_a_syntax_error_outside_the_focus_languages_is_a_warning(self):
+        from deepthought.grammar_gaps import OUTSIDE_FOCUS, settled
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "broken.rb").write_text("def broken(\n  a\n")
+        (root / "Broken.java").write_text("class Broken { void f( }\n")
+        (root / "app.go").write_text("package app\n\nfunc Run() {}\n")
+        result = analyze_repository(
+            root, repository_id="r", languages=("go", "java", "ruby")
+        )
+        self.assertEqual(result.status, "partial")
+        # No parser settles either file: Ruby's rejects it, Java has none.
+        after, notes = settled(result, root)
+        self.assertEqual(after.status, "succeeded")
+        self.assertEqual(
+            sorted((n.code, n.file) for n in notes),
+            [(OUTSIDE_FOCUS, "Broken.java"), (OUTSIDE_FOCUS, "broken.rb")],
+        )
+        # A focus language's syntax error still holds the run back.
+        (root / "broken.go").write_text("package app\n\nfunc Broken( {\n}\n")
+        result = analyze_repository(
+            root, repository_id="r", languages=("go", "java", "ruby")
+        )
+        after, _ = settled(result, root)
+        self.assertEqual(after.status, "partial")
+        self.assertEqual(
+            [(d.code, d.file) for d in after.diagnostics],
+            [("syntax_error", "broken.go")],
+        )
+
+
+class GeneratedOversizeTests(unittest.TestCase):
+    def test_an_oversized_generated_file_is_left_out(self):
+        import subprocess
+
+        from deepthought.grammar_gaps import GENERATED_OVERSIZE, settled
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+        (root / ".gitattributes").write_text("gen/** linguist-generated\n")
+        (root / "gen").mkdir()
+        big = "package gen\n\n" + "// padding\n" * 400
+        (root / "gen" / "big.go").write_text(big)
+        (root / "big.go").write_text(big)
+        (root / "app.go").write_text("package app\n\nfunc Run() {}\n")
+        # Gitpod's protoc output is 2.7 MB against the 2 MB default limit.
+        result = analyze_repository(root, repository_id="r", max_file_bytes=1000)
+        self.assertEqual(result.status, "partial")
+        after, notes = settled(result, root)
+        # The hand-written oversized file still makes the run partial.
+        self.assertEqual(after.status, "partial")
+        self.assertEqual(
+            [(d.code, d.file) for d in after.diagnostics], [("file_limit", "big.go")]
+        )
+        self.assertEqual(
+            [(n.code, n.file) for n in notes], [(GENERATED_OVERSIZE, "gen/big.go")]
+        )
+        self.assertNotIn("gen/big.go", {c.file for c in after.coverage})
+        (root / "big.go").unlink()
+        result = analyze_repository(root, repository_id="r", max_file_bytes=1000)
+        after, notes = settled(result, root)
+        self.assertEqual(after.status, "succeeded")

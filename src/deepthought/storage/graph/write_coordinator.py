@@ -92,6 +92,21 @@ def _merge_properties(previous, incoming, config):
     return merged
 
 
+# Warnings that never make a run partial: left out of a rejection's reasons.
+_SETTLED_WARNINGS = (
+    "grammar_gap:",
+    "generated_file_skipped:",
+    "outside_focus_syntax_error:",
+)
+
+
+def _reasons(warnings):
+    reasons = [w for w in map(str, warnings) if not w.startswith(_SETTLED_WARNINGS)]
+    return "; ".join(reasons[:10]) + (
+        f" (and {len(reasons) - 10} more warnings)" if len(reasons) > 10 else ""
+    )
+
+
 def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     if not outputs:
         raise ValueError("At least one AnalysisTool output is required")
@@ -111,7 +126,8 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
                 + (
                     ": " + "; ".join(map(str, output.metadata.errors[:5]))
                     if output.metadata.errors
-                    else ""
+                    # A partial run says why in its warnings.
+                    else (": " + _reasons(output.metadata.warnings)).rstrip(": ")
                 )
             )
         source = output.metadata.custom_metrics.get("snapshot_id")

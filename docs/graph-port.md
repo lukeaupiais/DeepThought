@@ -70,6 +70,24 @@ and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
 run, since declarations and calls inside the unparsed part are missing. A file
 they reject, or one with no such parser here, keeps its `syntax_error`. On
 hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
+The service-contracts and data-contracts tools parse the source themselves and
+apply the same rule. They also leave out a file over `max_file_bytes` that the
+repository's `linguist-generated` attributes or linguist's rules mark
+generated, with a `generated_file_skipped` warning, instead of counting the run
+`partial`: Gitpod's protoc output `WorkspaceOuterClass.java` (2.7 MB) made
+every contract run there unpublishable. Every source diagnostic a tool reports
+as a warning names its file (`syntax_error: a/b.go: ...`).
+Ruby files are checked with `ruby -c` where a ruby is on PATH:
+tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument `&` when it
+ends a multi-line argument list (hatchet's `sdks/ruby/src/lib/hatchet/workflow.rb`).
+A rejected publication names the tool's status and, for a partial run, the
+warnings that say why (up to ten, grammar gaps and skipped generated files left
+out).
+A syntax error in a file of a language outside the engine's focus (Go,
+JavaScript, Python, TypeScript), such as Ruby or Java, never makes a run
+`partial`: the file counts as analyzed and the run warns
+`outside_focus_syntax_error` on it, since what is inside the unparsed part is
+missing. A focus language's syntax error that no parser settles still does.
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested

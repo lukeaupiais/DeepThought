@@ -6,11 +6,12 @@ A grammar lags its language: tree-sitter-go 0.25 rejects Go 1.26's
 named ``using`` after ``await``. The file still parses around the error, but
 the analysis would count it as broken source and stop the run from being
 published. The language's own parser decides instead: ``gofmt -e`` (the Go
-toolchain's parser) for Go, and the pinned TypeScript compiler's parser for
-JavaScript and TypeScript. A file it accepts keeps its partial coverage and
-its diagnostic, recoded ``grammar_gap``; the run's status no longer counts
-it. A file it rejects, or a language with no parser here, stays a syntax
-error.
+toolchain's parser) for Go, the pinned TypeScript compiler for JavaScript and
+TypeScript, and ``ruby -c`` for Ruby where a ruby is on PATH
+(tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument ``&``).
+A file it accepts counts as analyzed, and its diagnostic becomes a
+``grammar_gap`` warning for the run. A file it rejects, or a language with no
+parser here, stays a syntax error.
 """
 
 import dataclasses
@@ -88,6 +89,28 @@ def _script_rejected(root, files, environ, timeout):
     return {f for f in files if parsed.get(f, True)}
 
 
+def _ruby_rejected(root, files, environ, timeout):
+    """The files of ``files`` ``ruby -c`` finds a syntax error in, or None
+    when no ruby is on PATH."""
+    ruby = shutil.which("ruby", path=environ.get("PATH"))
+    if ruby is None:
+        return None
+    rejected = set()
+    for file in files:
+        try:
+            completed = subprocess.run(
+                [ruby, "-c", str(Path(root) / file)],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if completed.returncode or "Syntax OK" not in completed.stdout:
+            rejected.add(file)
+    return rejected
+
+
 def accepted_by_compiler(root, files_by_language, environ=None, timeout=600):
     """The files (workspace-relative, keyed by language) their language's
     own parser accepts."""
@@ -105,7 +128,26 @@ def accepted_by_compiler(root, files_by_language, environ=None, timeout=600):
         rejected = _script_rejected(root, scripts, environ, timeout)
         if rejected is not None:
             accepted.update(set(scripts) - rejected)
+    ruby = sorted(files_by_language.get("ruby", ()))
+    if ruby:
+        rejected = _ruby_rejected(root, ruby, environ, timeout)
+        if rejected is not None:
+            accepted.update(set(ruby) - rejected)
     return accepted
+
+
+def diagnostic_text(diagnostic):
+    """A diagnostic (a Diagnostic or its dict) as a warning line that names
+    its file and line: ``syntax_error: a/b.go:12: Source contains ...``."""
+    if not isinstance(diagnostic, dict):
+        diagnostic = dataclasses.asdict(diagnostic)
+    where = diagnostic.get("file")
+    if where and diagnostic.get("line"):
+        where = f"{where}:{diagnostic['line']}"
+    message = diagnostic["message"]
+    if where and not message.startswith(diagnostic["file"]):
+        message = f"{where}: {message}"
+    return f"{diagnostic['code']}: {message}"
 
 
 def with_grammar_gaps(result, root, environ=None, timeout=600):
@@ -157,3 +199,120 @@ def with_grammar_gaps(result, root, environ=None, timeout=600):
         ),
         gaps,
     )
+
+
+GENERATED_OVERSIZE = "generated_file_skipped"
+
+
+def without_generated_oversize(result, root):
+    """(``result`` without the files over the size limit that the repository
+    (``linguist-generated`` attributes) or linguist's rules mark generated,
+    the status recomputed; one ``generated_file_skipped`` Diagnostic per
+    file, for the run's warnings).
+
+    Protoc's Java output runs to megabytes (Gitpod's WorkspaceOuterClass.java
+    is 2.7 MB) and holds nothing a contract rule reads that its .proto does
+    not; skipped, it would make every run of the repository partial."""
+    from .generated_files import generated_files
+
+    if result.status != "partial":
+        return result, ()
+    oversize = {d.file for d in result.diagnostics if d.code == "file_limit"}
+    if not oversize:
+        return result, ()
+    generated = set(generated_files(root, sorted(oversize)))
+    if not generated:
+        return result, ()
+    skipped = tuple(
+        Diagnostic(
+            GENERATED_OVERSIZE,
+            "generated and over max_file_bytes, so it is not read",
+            d.file,
+        )
+        for d in result.diagnostics
+        if d.code == "file_limit" and d.file in generated
+    )
+    diagnostics = tuple(
+        d
+        for d in result.diagnostics
+        if not (d.code == "file_limit" and d.file in generated)
+    )
+    coverage = tuple(c for c in result.coverage if c.file not in generated)
+    status = result.status
+    if not diagnostics and all(c.status == "analyzed" for c in coverage):
+        status = "succeeded"
+    return (
+        dataclasses.replace(
+            result, status=status, diagnostics=diagnostics, coverage=coverage
+        ),
+        skipped,
+    )
+
+
+# The languages the engine is built for. A syntax error in a file of any
+# other language (Ruby, Java, PHP, ...) never makes a run partial: it is
+# recorded as an ``outside_focus_syntax_error`` warning on that file.
+FOCUS_LANGUAGES = frozenset({"go", "javascript", "python", "typescript"})
+OUTSIDE_FOCUS = "outside_focus_syntax_error"
+
+
+def without_outside_focus_errors(result):
+    """(``result`` with each syntax error in a file outside
+    ``FOCUS_LANGUAGES`` no longer counted against it, the status recomputed;
+    one ``outside_focus_syntax_error`` Diagnostic per such error)."""
+    if result.status != "partial":
+        return result, ()
+    languages = {c.file: c.language for c in result.coverage}
+    outside = {
+        d.file
+        for d in result.diagnostics
+        if d.code == SYNTAX_ERROR
+        and d.file in languages
+        and languages[d.file] not in FOCUS_LANGUAGES
+    }
+    if not outside:
+        return result, ()
+    noted = tuple(
+        Diagnostic(
+            OUTSIDE_FOCUS,
+            f"{languages[d.file]} is outside the engine's focus languages, so "
+            "its syntax error does not hold the run back; declarations and "
+            "calls inside the unparsed part are missing",
+            d.file,
+            d.line,
+        )
+        for d in result.diagnostics
+        if d.code == SYNTAX_ERROR and d.file in outside
+    )
+    diagnostics = tuple(
+        d
+        for d in result.diagnostics
+        if not (d.code == SYNTAX_ERROR and d.file in outside)
+    )
+    coverage = tuple(
+        dataclasses.replace(c, status="analyzed")
+        if c.file in outside and c.status == "partial"
+        else c
+        for c in result.coverage
+    )
+    status = result.status
+    if not diagnostics and all(c.status == "analyzed" for c in coverage):
+        status = "succeeded"
+    return (
+        dataclasses.replace(
+            result, status=status, diagnostics=diagnostics, coverage=coverage
+        ),
+        noted,
+    )
+
+
+def settled(result, root):
+    """``result`` with grammar gaps, oversized generated files and syntax
+    errors outside the focus languages no longer counted against it
+    (``with_grammar_gaps``, ``without_generated_oversize``,
+    ``without_outside_focus_errors``), and the Diagnostics of all three, for
+    the run's warnings."""
+    result, gaps = with_grammar_gaps(result, root)
+    result, skipped = without_generated_oversize(result, root)
+    result, outside = without_outside_focus_errors(result)
+    return result, gaps + skipped + outside

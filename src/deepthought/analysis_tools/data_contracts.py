@@ -23,6 +23,7 @@ import time
 from .._version import __version__
 from .. import go_facts as gofacts
 from .. import ts_modules
+from .. import grammar_gaps
 from ..gorm_naming import lookup as gorm_lookup
 from ..gorm_naming import table_names as gorm_table_names
 from ..django_naming import column_names as django_column_names
@@ -1381,6 +1382,9 @@ class DataContractTool(AnalysisTool):
         root = Path(self.repo_path).resolve()
         # JavaScript and TypeScript imports resolve through the compiler.
         result = ts_modules.with_compiler_modules(result, root)
+        # A syntax error in source the language's own parser accepts is the
+        # grammar's gap, not broken source.
+        result, gaps = grammar_gaps.settled(result, root)
         scan = scan_components(root, include=include, exclude=exclude)
         packages = {c: c for c in scan.components if c.kind in PACKAGE_KINDS}
         cache = {}
@@ -5325,6 +5329,13 @@ class DataContractTool(AnalysisTool):
             + (f" (max_files={self.max_files})" if code == "file_count_limit" else "")
             for code in limits
         ]
+        # What made the source analysis partial, by file.
+        warnings += [
+            grammar_gaps.diagnostic_text(d)
+            for d in result.diagnostics
+            if d.code not in SOURCE_LIMITS
+        ]
+        warnings += [grammar_gaps.diagnostic_text(gap) for gap in gaps]
         identity = {
             "analyzer": "data-contracts",
             "analyzer_version": __version__,
