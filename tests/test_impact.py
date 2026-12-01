@@ -1975,6 +1975,83 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Apply > limited > [MetadataKey example.io/limit] > Annotate"],
         )
 
+    async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
+        self,
+    ):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "db/schema.sql": "CREATE TABLE instances (id int, phase text);\n",
+            "deploy/bridge.yaml": (
+                "apiVersion: apps/v1\n"
+                "kind: Deployment\n"
+                "metadata:\n"
+                "  name: bridge\n"
+                "spec:\n"
+                "  template:\n"
+                "    spec:\n"
+                "      containers:\n"
+                "        - name: bridge\n"
+                "          image: registry.example/bridge:1.0\n"
+                "        - name: proxy\n"
+                "          image: registry.example/rbac-proxy:2.0\n"
+            ),
+            "store/pyproject.toml": '[project]\nname = "store"\n',
+            "store/__init__.py": "",
+            "store/rows.py": "import sqlite3\n\n"
+            "def save_phase(conn):\n"
+            '    conn.execute("UPDATE instances SET phase = 1")\n',
+            "bridge/pyproject.toml": '[project]\nname = "bridge"\n',
+            "bridge/sync.py": "import sqlite3\n"
+            "from store.rows import save_phase\n"
+            "\n"
+            "def sync(conn):\n"
+            "    save_phase(conn)\n"
+            "\n"
+            "def main():\n"
+            '    sync(sqlite3.connect("x"))\n',
+            "dashboard/pyproject.toml": '[project]\nname = "dashboard"\n',
+            "dashboard/list.py": "import sqlite3\n"
+            "\n"
+            "def running(conn):\n"
+            '    return conn.execute("SELECT id FROM instances WHERE phase = 1")\n'
+            "\n"
+            "def page(conn):\n"
+            "    return running(conn)\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (deployment,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels
+            and n.properties.get("name") == "Deployment/bridge"
+        ]
+        radius = await self.service.get_blast_radius(
+            deployment, repo, snapshot_id=snapshot, view="entry_points"
+        )
+        # The deployment runs the bridge package (its sidecar's image names
+        # none), whose sync writes the table through the store package.
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        self.assertIn("page > running > [DbTable instances]", chains)
+
     async def test_a_stopped_service_reaches_the_readers_of_what_it_writes(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.data_contracts import DataContractTool

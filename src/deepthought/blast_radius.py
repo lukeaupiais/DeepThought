@@ -458,24 +458,77 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         row["id"] for row in found if row["node"].get("contract_kind") == "Component"
     ]
     if components:
-        outputs = await _rows(
+        # A deployment unit runs the packages it deploys: they stop with it,
+        # and what connects to them is cut off too.
+        deployed = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (c) WHERE elementId(c) = id "
+            "MATCH (c)-[:DEPLOYS]->(p:Component) "
+            "WHERE p.repo_url = $repo_url AND p.snapshot_id = $snapshot_id "
+            "WITH DISTINCT p AS s "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+            ids=components,
+            **scope,
+        )
+        for row in deployed:
+            seeds.setdefault(row["id"], row["node"])
+        components = sorted(set(components) | {row["id"] for row in deployed})
+        code = await _rows(
             tx,
             "UNWIND $ids AS id MATCH (c) WHERE elementId(c) = id "
             "MATCH (f:File)-[:PART_OF]->(c) "
             "WHERE f.repo_url = $repo_url AND f.snapshot_id = $snapshot_id "
             "MATCH (f)-[:CONTAINS|DEFINES*1..10]->(m:Symbol) "
-            "MATCH (m)-[:" + "|".join(_SERVICE_OUTPUTS) + "]->(s) "
-            "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
-            "WITH DISTINCT s "
-            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+            "RETURN DISTINCT elementId(m) AS id",
             ids=components,
             **scope,
         )
-        for row in outputs:
+        own = {row["id"] for row in code}
+        # Its code writes and publishes through helpers and shared data
+        # libraries: what the declarations it calls produce, a few calls
+        # down, is its output too.
+        reached, frontier = set(own), sorted(own)
+        for _ in range(_SERVICE_CALL_DEPTH):
+            if not frontier or len(reached) >= _SERVICE_CALL_LIMIT:
+                break
+            step = []
+            for start in range(0, len(frontier), 2000):
+                step += await _rows(
+                    tx,
+                    "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
+                    "MATCH (m)-[:CALLS|DISPATCHES_TO]->(d:Symbol) "
+                    "WHERE d.repo_url = $repo_url "
+                    "AND d.snapshot_id = $snapshot_id "
+                    "RETURN DISTINCT elementId(d) AS id",
+                    ids=frontier[start : start + 2000],
+                    **scope,
+                )
+            frontier = sorted({row["id"] for row in step} - reached)
+            reached.update(frontier)
+        outputs = []
+        ids = sorted(reached)
+        for start in range(0, len(ids), 2000):
+            outputs += await _rows(
+                tx,
+                "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
+                "MATCH (m)-[r:" + "|".join(_SERVICE_OUTPUTS) + "]->(s) "
+                "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+                "AND (type(r) <> 'HANDLES' OR id IN $own) "
+                "WITH DISTINCT s "
+                "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+                ids=ids[start : start + 2000],
+                own=sorted(own),
+                **scope,
+            )
+        for row in sorted(outputs, key=lambda r: r["node"].get("qualified_name") or ""):
             seeds.setdefault(row["id"], row["node"])
     return found[0]["node"], seeds
 
 
+# How many calls down a stopped service's outputs are looked for, and how
+# many declarations at most.
+_SERVICE_CALL_DEPTH = 4
+_SERVICE_CALL_LIMIT = 20000
 _SERVICE_OUTPUTS = (
     "WRITES",
     "WRITES_COLUMN",
