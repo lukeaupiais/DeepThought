@@ -77,6 +77,17 @@ generated, with a `generated_file_skipped` warning, instead of counting the run
 `partial`: Gitpod's protoc output `WorkspaceOuterClass.java` (2.7 MB) made
 every contract run there unpublishable. Every source diagnostic a tool reports
 as a warning names its file (`syntax_error: a/b.go: ...`).
+Ruby files are checked with `ruby -c` where a ruby is on PATH:
+tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument `&` when it
+ends a multi-line argument list (hatchet's `sdks/ruby/src/lib/hatchet/workflow.rb`).
+A rejected publication names the tool's status and, for a partial run, the
+warnings that say why (up to ten, grammar gaps and skipped generated files left
+out).
+A syntax error in a file of a language outside the engine's focus (Go,
+JavaScript, Python, TypeScript), such as Ruby or Java, never makes a run
+`partial`: the file counts as analyzed and the run warns
+`outside_focus_syntax_error` on it, since what is inside the unparsed part is
+missing. A focus language's syntax error that no parser settles still does.
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested
@@ -777,10 +788,25 @@ the chat model. The port answers from stored edges only:
   There are `max_entries` examples in all, given out one per group in turn,
   so a small limit still shows every listed group.
 
-  The largest group of every role is always listed, and the others follow up
-  to `max_groups` (default 12). The rest are counted by role in
-  `more_groups`. `by_component` counts dependents, files and entry points per
-  component.
+  The largest group of every role is always listed; then the largest group
+  of each role in each component, so the generic groups of one service do
+  not crowd out another service's; then the rest by size, up to `max_groups`
+  (default 12). The rest are counted by role in `more_groups`.
+  `by_component` counts dependents, files and entry points for every
+  component reached.
+
+  A subject can be a shared resource: a datastore (`redis`), a message
+  destination, a configuration key or a deployed service. One call on it
+  reaches every place that uses it, where a call per file would need one for
+  each user. A code subject's answer lists, under `shared_resources`, the
+  datastores, message destinations and configuration keys the changed code
+  itself uses (USES_DATASTORE, PUBLISHES, CONSUMES, READS_CONFIG), each with
+  how many places use it, the deployed services its client address names, and
+  the subject to pass (its name, or its qualified name when another contract
+  or key has the same name). The startup map's "Shared resources" line names
+  the most used of each kind with an example call. On Gitpod, G5's agent
+  walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
+  one at a time and never the `redis` datastore that reaches them all.
 
   How a failure of the change reaches each entry point: a JavaScript,
   TypeScript or Python call inside the body of a try with a catch (except)

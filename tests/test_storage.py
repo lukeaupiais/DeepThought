@@ -210,6 +210,24 @@ class StorageAdmissionTests(unittest.TestCase):
         )
         self.assertFalse(result.success)
         self.assertIn("no contribution was imported", result.errors[0])
+        # A partial run's warnings say why; settled ones are left out.
+        secondary.metadata.warnings[:] = [
+            "grammar_gap: a.go: settled",
+            "syntax_error: b.rb: Source contains syntax errors",
+        ]
+        result = asyncio.run(
+            coordinator.write_outputs(
+                [primary, secondary],
+                primary.nodes[0].properties["repo_url"],
+                snapshot_id="graph-v1",
+            )
+        )
+        self.assertTrue(
+            result.errors[0].endswith(
+                "'partial': syntax_error: b.rb: Source contains syntax errors"
+            ),
+            result.errors[0],
+        )
 
     def test_batch_settings_reject_invalid_sizes_and_timeouts(self):
         for kwargs in (

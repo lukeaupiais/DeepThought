@@ -1314,6 +1314,38 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             [e["chain"] for g in store["groups"] for e in g["examples"]],
             ["main > Lookup > [Datastore redis]"],
         )
+        # A file's answer names the shared resource it uses: one call on it
+        # reaches every user.
+        source = await self.service.get_blast_radius(
+            "app/main.go", repo, snapshot_id=snapshot
+        )
+        self.assertEqual(
+            source["shared_resources"],
+            [
+                {
+                    "kind": "Datastore",
+                    "subject": "redis",
+                    "users": 1,
+                    "used_by_change_as": ["USES_DATASTORE"],
+                    "services": [cache],
+                }
+            ],
+        )
+        self.assertNotIn("shared_resources", store)
+        # The startup map names it as a subject too.
+        from deepthought.graph_map import snapshot_facts
+
+        async with self.service.driver.session(
+            database=self.service.database
+        ) as session:
+            facts = await session.execute_read(
+                lambda tx: snapshot_facts(tx, repo, snapshot)
+            )
+        self.assertEqual(
+            facts["shared"],
+            [{"kind": "Datastore", "n": 1, "top": [{"name": "redis", "users": 1}]}],
+        )
+        self.assertEqual(facts["named_services"], [{"name": cache, "keys": 1}])
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_says_where_a_failure_is_caught(self):
