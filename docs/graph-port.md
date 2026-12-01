@@ -1793,6 +1793,13 @@ deployment points at it. A key the code and the files both name joins
 them however many services use it; a Go client whose address is a local
 variable or a parameter gives no ADDRESSED_BY yet.
 
+A component (a service) as the subject also starts from what it produces,
+since what stops when it is down is its output, whether or not anything
+calls it: the tables and columns its code WRITES, the destinations it
+PUBLISHES to, the routes and RPCs it HANDLES, and the variables,
+configuration keys and Kubernetes metadata it sets are seeds of the walk,
+so their readers, consumers and clients are reached.
+
 **One Datastore per address.** Separate deployments run separate Redis
 servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;
 registry-facade an optional cache of its own; server, usage and
