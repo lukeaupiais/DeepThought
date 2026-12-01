@@ -506,6 +506,14 @@ the interceptors, status codes, metadata and stream fields that use it.
 On hatchet, 22 of the 29 places a gRPC library replacement must change
 that the graph did not reach were such uses.
 
+A field's declaration line is the field's own use: the type it declares
+(`stream pb.Worker_ListenServer`, `credentials: ChannelCredentials`,
+`GRPCInterceptors []grpc.UnaryServerInterceptor`, a Python class-level
+`credentials: Credentials`) is a USES_TYPE or USES_PACKAGE edge from the
+Field, not from the type that holds it. A field a constructor or `__init__`
+declares (`self.x = ...`, a TypeScript parameter property) stays its
+method's use.
+
 Fields are not parsed declarations: each term the index defines on a type
 (`T#name.`) inside a parsed class, struct, interface or enum is a
 `Field`/`Symbol` node of that type (its name `Type.name`). Whether a use
@@ -770,7 +778,9 @@ the chat model. The port answers from stored edges only:
   service, and that code's callers. Type users and implementers are hops
   too (USES_TYPE, IMPLEMENTS, INHERITS_FROM): changing a type reaches the
   declarations that use it as a parameter, field or return type, and the
-  types that implement or extend it. The subject may also name an external
+  types that implement or extend it. A reached field reaches the code that
+  reads or writes it (READS_FIELD, WRITES_FIELD), so a library type held in
+  a field reaches the methods using that field. The subject may also name an external
   package (`google.golang.org/grpc`): its USES_PACKAGE edges seed the walk,
   so a library replacement reaches exactly the declarations using its
   symbols.
