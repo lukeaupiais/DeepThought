@@ -84,6 +84,20 @@ export class Other {
 }
 """
 
+# The package's entry point is its unbuilt lib/index.js: the source under
+# the tsconfig's one include directory, a barrel whose export * is followed.
+BARREL = """
+import { Redis } from "ioredis";
+import { WorkspaceUpdates } from "@shop/protocol";
+
+export class Barrel {
+  constructor(private readonly redis: Redis) {}
+  async workspace(update: string) {
+    await this.redis.publish(WorkspaceUpdates, update);
+  }
+}
+"""
+
 # Not a Redis client: the same call names nothing.
 LOOKALIKE = """
 class Bus { publish(channel: string, message: string) {} }
@@ -92,7 +106,11 @@ new Bus().publish("chan:instance-updates", "x");
 
 TSCONFIG = '{"compilerOptions": {"strict": true, "esModuleInterop": true}}'
 FILES = {
-    "protocol/package.json": '{"name": "@shop/protocol"}',
+    "protocol/package.json": '{"name": "@shop/protocol", "main": "./lib/index.js"}',
+    "protocol/tsconfig.json": '{"compilerOptions": {"outDir": "lib"}, "include": ["src"]}',
+    "protocol/src/index.ts": 'export * from "./redis";\n',
+    "protocol/src/redis.ts": 'export const WorkspaceUpdates = "chan:workspace";\n',
+    "server/src/barrel.ts": BARREL,
     "protocol/lib/channels.ts": CHANNELS,
     "server/package.json": '{"name": "server", "dependencies": '
     '{"ioredis": "5", "@shop/protocol": "workspace:*"}}',
@@ -135,6 +153,8 @@ OCCURRENCES = [
     ("server/src/other.ts", "publish(HeadlessUpdates", "publish",
      IOREDIS_SYMBOL + "publish().", False, 0),
     ("server/src/other.ts", "publish(`chan", "publish",
+     IOREDIS_SYMBOL + "publish().", False, 0),
+    ("server/src/barrel.ts", "publish(Workspace", "publish",
      IOREDIS_SYMBOL + "publish().", False, 0),
     ("server/src/lookalike.ts", ".publish(", "publish",
      "scip-typescript npm server 1 src/`lookalike.ts`/Bus#publish().", False, 0),
@@ -205,6 +225,7 @@ class RedisPubSubTests(unittest.TestCase):
         self.assertEqual(
             uses,
             [
+                ("server/src/barrel.ts", "publish", 8, "ioredis"),
                 ("server/src/other.ts", "publish", 8, "ioredis"),
                 ("server/src/other.ts", "publish", 11, "ioredis"),
                 ("server/src/publisher.ts", "publish", 9, "ioredis"),
@@ -260,6 +281,13 @@ class RedisPubSubTests(unittest.TestCase):
                     "ioredis",
                     "server/src/subscriber.ts",
                     11,
+                ),
+                (
+                    "redis chan:workspace",
+                    "PUBLISHES",
+                    "ioredis",
+                    "server/src/barrel.ts",
+                    8,
                 ),
             ],
         )

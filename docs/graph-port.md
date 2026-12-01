@@ -5855,7 +5855,16 @@ other files and workspace packages), an array of them, or the variable of a
 the name (a workspace package whose built `lib/` is absent), the `const`
 is found by syntax: the loop or declaration around the call, a top-level
 `const` of the file, or the exported `const` of the module its import names
-(relative, tsconfig `paths` or workspace package, as for Connect clients).
+(relative, tsconfig `paths` or workspace package, as for Connect clients),
+following a barrel's `export * from` and `export { a as b } from`. The same
+syntax reading takes over when the index defines the name somewhere no
+`const` is read (a declaration file of a built package). A workspace
+package whose entry point (`main: ./lib/index.js`) is unbuilt resolves to
+its source through the tsconfig's `outDir`; without a `rootDir`, the one
+directory `include` names (`["src"]`) is the compiler's root, as `tsc` infers
+it. On Gitpod (`components/gitpod-db` publishing and `components/server`
+subscribing to `@gitpod/gitpod-protocol`'s channel constants, re-exported by
+its `src/index.ts`) the three channels were unread before.
 A template string or `+` join of such parts is read too. A Go go-redis site
 is read from go/types facts, where a `+` join is read the same way.
 
