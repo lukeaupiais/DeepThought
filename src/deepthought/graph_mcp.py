@@ -338,7 +338,7 @@ def create_server(instructions=None):
         group: str | None = None,
         offset: Annotated[int, Field(ge=0)] = 0,
         view: Literal["units", "digest", "chains"] = "units",
-        max_declarations: Annotated[int, Field(ge=1, le=2000)] = 200,
+        max_declarations: Annotated[int | None, Field(ge=1, le=2000)] = None,
     ) -> dict:
         """Everything a change can reach, transitively, up to the entry points that run it.
 
@@ -360,8 +360,14 @@ def create_server(instructions=None):
         after the colon), an API handler, a consumer, a job, a UI component or
         a top-level function, with its file:line, kind, code hops, effect
         (propagates, catches, fallback), what it serves and the contracts its
-        chain crosses, ranked like the digest; tests are only counted.
-        ``max_declarations`` units per page, ``offset=next_offset`` pages on.
+        chain crosses. Units rank by path strength first: handlers,
+        consumers, jobs and code that propagates or catches the failure;
+        then UI code that propagates it over an API; then code that only sees
+        a fallback; UI code that only catches or sees a fallback is rolled up
+        into one ``rolled_up`` line per component (``offset`` lists it).
+        Within each, like the digest. Tests are only counted.
+        ``max_declarations`` units per page (100 by default; 200
+        declarations for the digest), ``offset=next_offset`` pages on.
         Every listed unit is affected: report each one.
 
         ``view="digest"`` lists every affected declaration

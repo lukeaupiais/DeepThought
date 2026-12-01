@@ -357,7 +357,12 @@ def parser():
         "digest: every affected declaration once, ranked; chains: entry "
         "point groups with their chains",
     )
-    radius.add_argument("--max-declarations", type=int, default=200)
+    radius.add_argument(
+        "--max-declarations",
+        type=int,
+        default=None,
+        help="per page: 100 units, 200 declarations by default",
+    )
     plan = commands.add_parser(
         "check-plan",
         help="What a plan of typed edits misses: places that must change that no edit covers",

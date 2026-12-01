@@ -771,10 +771,19 @@ the chat model. The port answers from stored edges only:
   top level, or a top-level function; handlers, consumers and jobs stay
   units of their own even inside one class, and functions in one file are
   never merged. A class whose methods both propagate and catch reads
-  `propagates (catches in m)`. Units rank like the digest by their member
-  nearest the change. Test code is counted under `tests`, not listed.
+  `propagates (catches in m)`. Units rank by path strength, then like the
+  digest by their member nearest the change: handlers, consumers, jobs,
+  mains and code that propagates or catches the failure first; then code
+  in a frontend component (one with `.tsx`, `.jsx`, `.vue` or `.svelte`
+  files) that propagates it across an API contract, through a client
+  wrapper; then code that only sees a fallback. Frontend code that only
+  catches it or sees a fallback is not listed on the first pages: one
+  `rolled_up` line per component counts it ("dashboard: 140 more units in
+  UI code that only catch the failure or see a fallback (h4-h9);
+  offset=N lists them"). Test code is counted under `tests`, not listed.
   `totals` reads "N units (D declarations) in M components outside tests;
-  this page shows K", with `max_declarations` units per page. On G5 the
+  this page shows K", with `max_declarations` units per page (100 by
+  default). On G5 the
   digest's 1,671 declarations led the agent to summarise by theme and
   report about a third of the places its answers held; a unit is what a
   reviewer writes down.

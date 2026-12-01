@@ -1633,6 +1633,80 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(digest["failure"], {"catch_or_fall_back": 2, "propagates": 1})
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
+    async def test_blast_radius_rolls_up_ui_code_that_only_catches(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "server/cache.ts": (
+                "export async function readCache(key: string) {\n  return key;\n}\n"
+                "export async function job(key: string) {\n"
+                "  return readCache(key);\n}\n"
+            ),
+            "web/api.ts": (
+                'import { readCache } from "../server/cache";\n'
+                "export async function load(key: string) {\n"
+                "  return readCache(key);\n}\n"
+            ),
+            "web/Page.tsx": (
+                'import { load } from "./api";\n'
+                "export async function Page(key: string) {\n"
+                "  try {\n    return await load(key);\n"
+                "  } catch (e) {\n    return null;\n  }\n}\n"
+                "export async function Header(key: string) {\n"
+                "  return Page(key);\n}\n"
+                "export async function Banner(key: string) {\n"
+                "  return load(key);\n}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        units = await self.service.get_blast_radius(
+            "server/cache.ts:1", repo, snapshot_id=snapshot
+        )
+        # The page that only catches in UI code is counted, not listed.
+        self.assertEqual(
+            units["totals"],
+            "5 units (5 declarations) in 2 components outside tests; "
+            "this page shows 3, 2 rolled up; next offset=3",
+        )
+        self.assertEqual(
+            [line for c in units["affected"] for line in c["listed"]],
+            [
+                "load (web/api.ts:2) function h1 propagates",
+                "Banner (web/Page.tsx:12) ui h2 propagates",
+                "job (server/cache.ts:4) function h1 propagates entry uncalled",
+            ],
+        )
+        self.assertEqual(
+            units["rolled_up"],
+            [
+                "web/: 2 more units in UI code that only catch the failure or "
+                "see a fallback (h2-h3); offset=3 lists them"
+            ],
+        )
+        page = await self.service.get_blast_radius(
+            "server/cache.ts:1", repo, snapshot_id=snapshot, offset=units["next_offset"]
+        )
+        self.assertEqual(
+            [line for c in page["affected"] for line in c["listed"]],
+            [
+                "Page (web/Page.tsx:2) ui h2 catches",
+                "Header (web/Page.tsx:9) ui h3 fallback",
+            ],
+        )
+        self.assertNotIn("next_offset", page)
+
+    @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_units_roll_methods_into_their_class(self):
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -1690,6 +1764,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(units["components"], {"lib/": 2, "app/": 1})
+        self.assertNotIn("rolled_up", units)
         self.assertEqual(
             units["tests"],
             '1 test declaration in 1 file, not listed (view="digest" lists them)',

@@ -200,7 +200,7 @@ async def blast_radius(
     offset=0,
     timeout=30,
     view="units",
-    max_declarations=200,
+    max_declarations=None,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
 
@@ -229,6 +229,8 @@ async def blast_radius(
     """
     if view not in ("units", "digest", "chains"):
         raise ValueError('view must be "units", "digest" or "chains"')
+    if max_declarations is None:
+        max_declarations = 100 if view == "units" else 200
     if type(max_declarations) is not int or not 1 <= max_declarations <= 2000:
         raise ValueError("max_declarations must be an integer from 1 to 2000")
     if type(max_depth) is not int or not 1 <= max_depth <= 30:
@@ -718,6 +720,12 @@ _VIA_HOPS = 3
 _VIA_LISTED = 40
 
 
+def _span(units, view):
+    """``h<fewest>-h<most>`` code hops of these units' nearest members."""
+    hops = sorted(min(view.code_hops(n) for n in unit["members"]) for unit in units)
+    return f"h{hops[0]}" if hops[0] == hops[-1] else f"h{hops[0]}-h{hops[-1]}"
+
+
 class _View:
     """The answer: counts, groups of entry points with examples, and
     components, or one group's entry points."""
@@ -864,6 +872,39 @@ class _View:
                 }
             unit["members"].append(n)
         effects = ("propagates", "catches", "fallback")
+        # Components with UI files: their units reach the change through a
+        # client of an API, so a failure there is what a page shows.
+        frontend = {
+            self.component(n)
+            for n in code
+            if (nodes[n].get("file") or "").endswith(_UI_SUFFIXES)
+        }
+        for unit in units.values():
+            found = {self.effect(n) for n in unit["members"]}
+            unit["effect"] = next(e for e in effects if e in found)
+            unit["effects"] = found
+            unit["contracts"] = list(
+                dict.fromkeys(c for n in unit["members"] for c in self.crossed(n))
+            )
+
+        def strength(unit, component):
+            """0: a handler, consumer or job, or code that propagates or
+            catches the failure; 1: frontend code that propagates it over an
+            API; 2: code that only sees a fallback; 3: frontend code that
+            only catches it or sees a fallback, rolled up per component."""
+            if any(
+                roles.get(n, ("",))[0] in ("api", "consumer", "run", "main")
+                for n in unit["members"]
+            ):
+                return 0
+            if component in frontend:
+                if unit["effect"] != "propagates":
+                    return 3
+                remote = any(
+                    nodes[c].get("contract_kind") in _API for c in unit["contracts"]
+                )
+                return 1 if remote else 0
+            return 2 if unit["effect"] == "fallback" else 0
 
         def rank(unit):
             members = unit["members"]
@@ -877,7 +918,9 @@ class _View:
             )
             unit["best"] = best
             role = min((order[roles[n][0]] for n in members if n in roles), default=-1)
+            unit["strength"] = strength(unit, self.component(best))
             return (
+                unit["strength"],
                 self.tier(best, roles),
                 role,
                 self.code_hops(best),
@@ -891,7 +934,20 @@ class _View:
         totals = defaultdict(int)
         for unit in ranked:
             totals[self.component(unit["best"])] += 1
-        page = ranked[offset : offset + limit]
+        # A page stops where the rolled-up units start; a page from inside
+        # them lists them.
+        rolled_from = next(
+            (i for i, unit in enumerate(ranked) if unit["strength"] == 3),
+            len(ranked),
+        )
+        end = offset + limit
+        if offset < rolled_from:
+            end = min(end, rolled_from)
+        page = ranked[offset:end]
+        rolled = defaultdict(list)
+        if offset < rolled_from <= end:
+            for unit in ranked[rolled_from:]:
+                rolled[self.component(unit["best"])].append(unit)
         listed = {}
         for unit in page:
             members = sorted(
@@ -901,8 +957,7 @@ class _View:
                     nodes[n]["qualified_name"],
                 ),
             )
-            found = {self.effect(n) for n in members}
-            effect = next(e for e in effects if e in found)
+            found, effect = unit["effects"], unit["effect"]
             if effect == "propagates" and "catches" in found:
                 catching = [
                     (nodes[n].get("name") or "?").split(".")[-1]
@@ -925,11 +980,7 @@ class _View:
             )
             if kinds:
                 line += " entry " + "/".join(kinds)
-            contracts = []
-            for n in members:
-                for c in self.crossed(n):
-                    if c not in contracts:
-                        contracts.append(c)
+            contracts = unit["contracts"]
             if contracts:
                 line += " crosses " + "; ".join(_short(nodes[c]) for c in contracts[:3])
                 if len(contracts) > 3:
@@ -957,6 +1008,7 @@ class _View:
                 f"{len(totals)} component{'' if len(totals) == 1 else 's'} "
                 f"outside tests; this page shows {len(page)}"
                 + (f" from {offset + 1}" if offset else "")
+                + (f", {len(ranked) - rolled_from} rolled up" if rolled else "")
                 + (
                     f"; next offset={offset + len(page)}"
                     if offset + len(page) < len(ranked)
@@ -967,6 +1019,21 @@ class _View:
                 {"component": name, "units": totals[name], "listed": lines}
                 for name, lines in listed.items()
             ],
+            **(
+                {
+                    "rolled_up": [
+                        f"{name}: {len(group)} more unit"
+                        f"{'' if len(group) == 1 else 's'} in UI code that only "
+                        f"catch the failure or see a fallback ({_span(group, self)}); "
+                        f"offset={rolled_from} lists them"
+                        for name, group in sorted(
+                            rolled.items(), key=lambda kv: (-len(kv[1]), kv[0])
+                        )
+                    ]
+                }
+                if rolled
+                else {}
+            ),
             "components": dict(sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))),
         }
         if tests:
