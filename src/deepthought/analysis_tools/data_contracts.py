@@ -28,6 +28,7 @@ from ..gorm_naming import lookup as gorm_lookup
 from ..gorm_naming import table_names as gorm_table_names
 from ..django_naming import column_names as django_column_names
 from ..typeorm_naming import column_names as typeorm_column_names
+from ..typeorm_naming import project_strategy as typeorm_project_strategy
 from ..typeorm_naming import table_names as typeorm_table_names
 from ..components import PACKAGE_KINDS, SKIPPED_DIRECTORIES, scan_components
 from ..service_contracts.http import PLACEHOLDER
@@ -3734,9 +3735,21 @@ class DataContractTool(AnalysisTool):
             typeorm_children.extend(found[2])
         # An @Entity without a name: TypeORM's DefaultNamingStrategy at the
         # release the project pins.
+        # A project's own naming strategy names what the options leave out.
+        custom_naming = typeorm_mappings and any(
+            b"namingStrategy" in content for _, content, _ in script_trees
+        )
+        naming_strategy, naming_strategy_unread = (
+            typeorm_project_strategy(
+                root, [(file, content) for file, content, _ in script_trees]
+            )
+            if custom_naming
+            else (None, None)
+        )
         typeorm_names, typeorm_naming_unread = typeorm_table_names(
             root,
             sorted({(m.file, m.name) for m in typeorm_mappings if m.table is None}),
+            strategy=naming_strategy,
         )
         typeorm_mappings = [
             m
@@ -3798,11 +3811,10 @@ class DataContractTool(AnalysisTool):
         for file, content, tree in script_trees:
             for found in extract_typeorm_classes(tree, content, file):
                 typeorm_classes[found.name].append(found)
-        custom_naming = any(
-            b"namingStrategy" in content for _, content, _ in script_trees
-        )
         if custom_naming:
             typeorm_columns["naming_strategy_set"] = 1
+            if naming_strategy is not None:
+                typeorm_columns["naming_strategy_run"] = 1
 
         def typeorm_class(name, file):
             """The class ``name`` that ``file`` sees: its own, else the one
@@ -3874,13 +3886,13 @@ class DataContractTool(AnalysisTool):
                     request = ("join", prop.name, referenced)
                 else:
                     request = ("column", prop.name, prop.custom, ())
-                if custom_naming and prop.custom is None:
+                if custom_naming and naming_strategy is None and prop.custom is None:
                     typeorm_columns["named_by_project_strategy"] += 1
                     continue
                 requests.add((cls.file, request))
                 planned.append((owner, cls, prop, None, request))
         column_names_found, column_naming_unread = typeorm_column_names(
-            root, sorted(requests, key=str)
+            root, sorted(requests, key=str), strategy=naming_strategy
         )
         for path, reason in sorted(column_naming_unread.items()):
             typeorm_naming_unread.setdefault(path, reason)
@@ -4193,6 +4205,11 @@ class DataContractTool(AnalysisTool):
                         if method != "builder"
                         else "createQueryBuilder",
                         "property": name,
+                        **(
+                            {"entity_written_whole": True}
+                            if (line, column) in keyed.whole
+                            else {}
+                        ),
                     },
                     labels=("DbColumn", "Contract"),
                 )
@@ -5497,6 +5514,11 @@ class DataContractTool(AnalysisTool):
                     "orm_access_resolution": orm_counts,
                     "typeorm_scip": typeorm_scip_counts,
                     "typeorm_columns": dict(typeorm_columns),
+                    **(
+                        {"typeorm_naming_strategy_unread": naming_strategy_unread}
+                        if naming_strategy_unread
+                        else {}
+                    ),
                     "django_columns": dict(django_columns_counts),
                     "sequelize_models": len(sequelize_tables),
                     "sequelize_unresolved": len(sequelize_unresolved),

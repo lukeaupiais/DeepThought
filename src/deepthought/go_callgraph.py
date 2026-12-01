@@ -353,14 +353,23 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
             )
         return found
 
+    keys = program_keys(root, packages, binary, go, environment)
+
+    def kept(program, result):
+        # Kept as soon as it finishes, so a run stopped part way through
+        # (the machine reclaimed, the user interrupting) still saves what
+        # it has already analyzed.
+        if result[0] == 0:
+            _store(keys.get(program), result[1])
+        return result
+
     def analyze(program):
         admitted()
         try:
-            return run(program)
+            return kept(program, run(program))
         finally:
             finished()
 
-    keys = program_keys(root, packages, binary, go, environment)
     results = [_cached(keys.get(program)) for program in programs]
     pending = [n for n, result in enumerate(results) if result is None]
     with ThreadPoolExecutor(max_workers=callgraph_workers()) as pool:
@@ -373,10 +382,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
     # again alone, so a crowded moment costs time, not its edges.
     for number, (status, _, _, timed_out) in enumerate(results):
         if status < 0 and not timed_out:
-            results[number] = run(programs[number])
-    for number in pending:
-        if results[number][0] == 0:
-            _store(keys.get(programs[number]), results[number][1])
+            results[number] = kept(programs[number], run(programs[number]))
     found, failures = set(), {}
     for (module, package), (status, edges_, errors, _) in zip(programs, results):
         if status != 0:
