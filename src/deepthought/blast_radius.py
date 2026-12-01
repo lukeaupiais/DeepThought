@@ -426,7 +426,43 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     for row in members:
         seeds.setdefault(row["id"], row["node"])
+    # A service (a component) that stops: what it produces stops with it.
+    # Its outputs are the change: the tables and columns its code writes,
+    # the destinations it publishes to, the routes and RPCs it serves and
+    # the variables and Kubernetes metadata it sets. Their readers,
+    # consumers and clients are what it affects, whether or not anything
+    # calls the service itself.
+    components = [
+        row["id"] for row in found if row["node"].get("contract_kind") == "Component"
+    ]
+    if components:
+        outputs = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (c) WHERE elementId(c) = id "
+            "MATCH (f:File)-[:PART_OF]->(c) "
+            "WHERE f.repo_url = $repo_url AND f.snapshot_id = $snapshot_id "
+            "MATCH (f)-[:CONTAINS|DEFINES*1..10]->(m:Symbol) "
+            "MATCH (m)-[:" + "|".join(_SERVICE_OUTPUTS) + "]->(s) "
+            "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+            "WITH DISTINCT s "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+            ids=components,
+            **scope,
+        )
+        for row in outputs:
+            seeds.setdefault(row["id"], row["node"])
     return found[0]["node"], seeds
+
+
+_SERVICE_OUTPUTS = (
+    "WRITES",
+    "WRITES_COLUMN",
+    "PUBLISHES",
+    "HANDLES",
+    "SETS_ENV",
+    "SETS_CONFIG",
+    "SETS_METADATA",
+)
 
 
 def _carries(entry, lines, received):
