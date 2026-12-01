@@ -14,6 +14,11 @@ and what it is called, not from what it contains:
   Go's ``testdata`` holds test inputs, so it counts as ``test`` here.
 - ``example``: under a directory named ``example``, ``examples``,
   ``sample`` or ``samples``, or Go's ignored ``_example`` and ``_examples``.
+- ``mock``: a test double outside the test layout: under a directory named
+  ``mock``, ``mocks``, ``__mocks__``, ``fake`` or ``fakes``, or a file named
+  ``mock``/``fake`` alone or joined by ``_``, ``.`` or ``-`` to the rest of
+  its name (``mock.go``, ``mock_client.go``, ``client_mock.go``,
+  ``api.mock.ts``).
 
 Other directories (``benchmarks/``, ``runtime-tests/``) stay unclassified:
 a role is given only where a layout or naming convention says so.
@@ -37,6 +42,8 @@ _EXAMPLE_DIRECTORIES = (
     "_examples",
 )
 
+_MOCK_DIRECTORIES = ("mock", "mocks", "__mocks__", "fake", "fakes")
+
 
 def _directories(names):
     return "(?:.*/)?(?:" + "|".join(re.escape(n) for n in names) + ")/.*"
@@ -58,6 +65,13 @@ ROLE_PATTERNS = {
         )
     ),
     "example": _directories(_EXAMPLE_DIRECTORIES),
+    "mock": "|".join(
+        (
+            _directories(_MOCK_DIRECTORIES),
+            r"(?:.*/)?(?:mocks?|fakes?)(?:[_.-][^/]*)?\.[A-Za-z0-9]+",
+            r"(?:.*/)?[^/]*[_.-](?:mocks?|fakes?)\.[A-Za-z0-9]+",
+        )
+    ),
 }
 # A file a generator wrote, by Linguist's rules on its content (see
 # generated_files); it has no path pattern.

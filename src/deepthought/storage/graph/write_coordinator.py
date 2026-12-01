@@ -12,7 +12,11 @@ from dataclasses import dataclass, field
 import json
 
 from ...analysis_tools.declaration_binding import bind_declarations
-from ...analysis_tools.components import bind_components, bind_contract_users
+from ...analysis_tools.components import (
+    bind_components,
+    bind_contract_users,
+    bind_unit_lookups,
+)
 from ...analysis_tools.contracts import (
     NodeData,
     StandardizedOutput,
@@ -236,7 +240,17 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
     consumes, consumers = bind_contract_users(
         nodes.values(), list(edges.values()), repo_url
     )
-    for rel in part_of + consumes:
+    # Code that looks a deployed unit up by name connects to it.
+    lookups = bind_unit_lookups(
+        nodes.values(),
+        [
+            fact
+            for output in outputs
+            for fact in output.metadata.custom_metrics.get("unit_lookups", [])
+        ],
+        repo_url,
+    )
+    for rel in part_of + consumes + lookups:
         for match in (rel.source_match, rel.target_match):
             match["snapshot_id"] = revision
         edges.setdefault(

@@ -40,6 +40,7 @@ from pathlib import PurePosixPath
 
 from . import answer_format as fmt
 from .edge_coverage import EXTERNAL_REASONS
+from . import observability
 from .source_roles import source_roles
 
 # From the dependent's side to what it depends on.
@@ -65,6 +66,9 @@ BACKWARD = (
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
     "NAMES_SERVICE",
+    # A unit whose environment names a service, and code that looks a
+    # deployed unit up by name (a dev tool forwarding a port to its pods).
+    "CONNECTS_TO",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
     # Code that reads a Kubernetes annotation or label another program sets.
@@ -517,14 +521,16 @@ def _value_changes(value, parent, depth):
 
 
 async def _value_rows(
-    tx, frontier, parent, depth, received, carriers, responding, scope
+    tx, frontier, parent, depth, received, carriers, sinks, responding, scope
 ):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
     in. ``carriers``: {node: the lines it holds the changed value on}, the
     readers of the value and the callers that take what a carrier returns;
-    the frontier's are added. ``responding``: the contracts whose handlers
-    answer with the value; the frontier's are added."""
+    the frontier's are added. ``sinks``: {node: the lines it passes the
+    value to code outside the repository on}; the frontier's are added.
+    ``responding``: the contracts whose handlers answer with the value; the
+    frontier's are added."""
     reads, receivers, contracts, answering = [], set(), set(), set()
     lines = defaultdict(set)
     for node in frontier:
@@ -609,6 +615,8 @@ async def _value_rows(
             if not positions:
                 continue
             carrying.add(row["line"])
+            if row["kind"] == "HAS_UNRESOLVED_CALL" and isinstance(row["line"], int):
+                sinks.setdefault(target, set()).add(row["line"])
             if row["kind"] == "CALLS" and not row["node"].get("contract"):
                 found.append((row, PASSES_VALUE, tuple(positions)))
         for row in rows:
@@ -634,6 +642,73 @@ async def _value_rows(
         }
         for row, kind, positions in found
     ]
+
+
+_PACKAGE_LINES = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "MATCH (n)-[r:USES_PACKAGE]->(p:ExternalPackage) "
+    "RETURN id, p.ecosystem AS ecosystem, p.name AS name, "
+    "coalesce(r.lines, [r.line]) AS lines"
+)
+
+
+def _is_double(path):
+    roles = source_roles(path)
+    return "test" in roles or "mock" in roles
+
+
+async def _observers(tx, nodes, parent, sinks, entries):
+    """(quiet, doubles): the declarations that receive the changed value and
+    only log, count or trace it (``observability``): every line they pass
+    it out of the repository on uses such a library, and what they pass it
+    to in the repository does the same; and the receivers that are test
+    doubles (``test`` or ``mock`` source roles)."""
+    receivers = {node for node, hop in parent.items() if hop[1] in _RECEIVED}
+    doubles = {
+        node
+        for kind, _, node in entries
+        if kind == "receives_value" and _is_double(nodes[node].get("file"))
+    }
+    observed = defaultdict(set)
+    ids = sorted(node for node in receivers if sinks.get(node))
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(tx, _PACKAGE_LINES, ids=ids[start : start + 2000]):
+            if observability.purpose(row["ecosystem"], row["name"]):
+                observed[row["id"]].update(row["lines"])
+    children = defaultdict(list)
+    for node, hop in parent.items():
+        children[hop[0]].append(node)
+    known = {}
+
+    def observes(node):
+        if node not in known:
+            known[node] = False  # a cycle observes nothing
+            out, below = sinks.get(node, set()), children.get(node, ())
+            known[node] = bool(
+                (out or below)
+                and out <= observed.get(node, set())
+                and all(n in receivers and observes(n) for n in below)
+            )
+        return known[node]
+
+    quiet = {node for node in receivers if node not in doubles and observes(node)}
+    return quiet, doubles - quiet
+
+
+def _left_out(quiet, doubles, entries):
+    """The line that counts the receivers left out, or None."""
+    parts = []
+    if quiet:
+        parts.append(
+            f"{len(quiet):,} declaration{'s' if len(quiet) != 1 else ''} that only "
+            "log, count or trace the changed value"
+        )
+    if doubles:
+        parts.append(
+            f"{len(doubles):,} test double{'s' if len(doubles) != 1 else ''} "
+            "(mocks and fakes) that receive it"
+        )
+    return ("Not listed: " + " and ".join(parts) + ".") if parts else None
 
 
 _DATA_READS = ("READS", "READS_COLUMN")
@@ -690,6 +765,7 @@ async def _walk(
     passed_on = set()
     received = {}
     carriers = {}
+    sinks = {}
     responding = set()
     handles = defaultdict(list)
     frontier = sorted(seeds)
@@ -725,6 +801,7 @@ async def _walk(
             depth,
             received,
             carriers,
+            sinks,
             responding,
             dict(
                 repo_url=repo_url,
@@ -858,6 +935,14 @@ async def _walk(
         if kind is None:
             continue
         entries.append((kind, label, node))
+    # Receivers that only log, count or trace the value, and test doubles
+    # that receive it, are counted, not listed.
+    quiet, doubles = await _observers(tx, nodes, parent, sinks, entries)
+    for node in quiet | doubles:
+        for held_in in (nodes, depth, parent):
+            held_in.pop(node, None)
+    entries = [e for e in entries if e[2] not in quiet and e[2] not in doubles]
+    left_out = _left_out(quiet, doubles, entries)
     owners = await _owners(
         tx,
         [
@@ -898,6 +983,8 @@ async def _walk(
             failure,
             group,
         )
+        if left_out:
+            answer["left_out"] = left_out
         if group is None:
             shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
             if shared:
@@ -912,6 +999,8 @@ async def _walk(
     answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
     )
+    if left_out:
+        answer["left_out"] = left_out
     if group is None:
         shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
         if shared:

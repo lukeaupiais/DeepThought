@@ -826,6 +826,16 @@ the chat model. The port answers from stored edges only:
   server's route returns. Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
 
+  Receivers that only observe the value are counted, not listed
+  (`left_out`): a declaration whose every call that passes the value out
+  of the repository is on a line where it uses a logging, metrics, tracing
+  or error-reporting library (`observability.LIBRARIES`, by package name;
+  USES_PACKAGE keeps each use's `lines`), and whose receivers in the
+  repository only observe it too (a log wrapper such as `log.WithError`);
+  and receivers that are test doubles, by the `test` and `mock` source
+  roles (`mock.go`, `mock_client.go`, `client_mock.go`, `api.mock.ts`,
+  `mocks/`, `__mocks__/`, `fakes/`).
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
@@ -1665,6 +1675,22 @@ image-builder-mk3 to the services their config files address.
 
 `get_component_impact` follows CONNECTS_TO backwards, so a service's impact
 reaches the units whose environment or mounted configuration names it.
+
+Code that looks a deployed unit up by name connects to it too: a developer
+tool finding a service's pods to forward a port, as gpctl's
+`util.FindAnyPodForComponent(clientSet, namespace, "ws-manager-bridge")`.
+The service-contracts tool reads Go calls whose function name looks up
+pods, Services or workloads (`Find`/`Get`/`Lookup`/`WaitFor` with
+`Pod`/`Service`/`Deployment`/`StatefulSet`/`DaemonSet`/`Component`) or
+forwards a port (`PortForward`, `ForwardPort`) and their string arguments
+(literals, or constants declared once; `service_contracts.unit_lookups`).
+When the tool outputs are combined, an argument equal to a deployment
+unit's name, else to a package's directory name, else to a package's
+name without its `@scope`, gives a `CONNECTS_TO` edge from the calling declaration
+to that component (`components.unit-lookup`, pattern matched; a name more
+than two components share links to none). `getBlastRadius` follows
+CONNECTS_TO backwards, so a stopped service reaches the tools that connect
+to it.
 
 **Environment variables code reads.** The service-contracts tool links the
 innermost declaration around each read (else the file) to the
