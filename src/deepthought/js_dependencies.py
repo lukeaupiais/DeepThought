@@ -71,6 +71,14 @@ NO_LOCKFILE = (
     ["install", "--ignore-scripts", "--no-audit", "--no-fund", "--no-package-lock"],
 )
 _COPY_SKIP = {".git", ".hg", ".svn", "node_modules"}
+# Installs that may update the lockfile, for a copy whose package.json no
+# longer matches it.
+_UNFROZEN = {
+    "pnpm": ["install", "--no-frozen-lockfile", "--ignore-scripts"],
+    "yarn": ["install", "--ignore-scripts"],
+    "bun": ["install", "--ignore-scripts"],
+    "npm": ["install", "--ignore-scripts", "--no-audit", "--no-fund"],
+}
 
 # DefinitelyTyped's package list, pinned, and the compiler release whose
 # dist-tag picks each package's version (scip-typescript 0.6.2 runs
@@ -261,6 +269,10 @@ def prepare(root, scratch, *, environ=None, timeout=600):
     outcome["materialized_outputs"] = materialize_file_dependencies(
         root, copy, env, timeout
     )
+    # A file: dependency on what nothing in the workspace provides (a
+    # build's tarball) is left out, so the rest installs.
+    outcome["dropped_dependencies"] = drop_missing_file_dependencies(copy)
+    dropped_in = {d["package"] for d in outcome["dropped_dependencies"]}
     for relative in directories:
         installed = root / relative / "node_modules"
         if installed.is_dir():
@@ -283,7 +295,20 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             )
             continue
         attempts = []
-        for manager, arguments, lockfile in _managers(root / relative):
+        managers = _managers(root / relative)
+        if any(
+            relative == "." or d == relative or d.startswith(relative + "/")
+            for d in dropped_in
+        ):
+            # The lockfile still names what was left out: a frozen install
+            # refuses, so the last try updates the copy's lockfile.
+            managers = managers + [
+                (manager, _UNFROZEN[manager], lockfile)
+                for manager, _, lockfile in managers[:1]
+                if manager in _UNFROZEN
+                and not (lockfile == "yarn.lock" and _yarn_berry(root / relative))
+            ]
+        for manager, arguments, lockfile in managers:
             install = _install(
                 root, copy, relative, manager, arguments, lockfile, env, timeout
             )
@@ -631,6 +656,54 @@ def materialize_file_dependencies(root, copy, environ=None, timeout=600):
             }
         )
     return made
+
+
+def drop_missing_file_dependencies(copy):
+    """Leave out of ``copy``'s package.json files each ``file:`` dependency
+    whose target is missing, after the unbuilt outputs were made: a tarball
+    or directory a build writes and the repository does not hold
+    (``"file:./vendor/sdk.tgz"``). The install would fail on it and leave
+    every other package of the project uninstalled; without it, only
+    imports of that one package stay unresolved.
+
+    Returns one ``{"package", "name", "spec"}`` (``package``
+    workspace-relative) per dependency left out."""
+    copy = Path(copy)
+    dropped = []
+    for directory, names, filenames in os.walk(copy):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        if "package.json" not in filenames:
+            continue
+        package = _package(Path(directory))
+        if package is None:
+            continue
+        changed = False
+        for section in _DEPENDENCY_SECTIONS:
+            declared = package.get(section)
+            if not isinstance(declared, dict):
+                continue
+            for name, value in sorted(declared.items()):
+                if not isinstance(value, str) or not value.startswith("file:"):
+                    continue
+                target = Path(os.path.normpath(Path(directory) / value[5:]))
+                if os.path.lexists(target):
+                    continue
+                del declared[name]
+                changed = True
+                dropped.append(
+                    {
+                        "package": Path(directory).relative_to(copy).as_posix(),
+                        "name": name,
+                        "spec": value,
+                    }
+                )
+        if changed:
+            (Path(directory) / "package.json").write_text(
+                json.dumps(package, indent=2) + "\n"
+            )
+    return dropped
 
 
 def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
