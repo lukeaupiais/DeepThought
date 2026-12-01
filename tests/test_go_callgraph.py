@@ -454,3 +454,20 @@ class CallgraphWorkersTest(unittest.TestCase):
         memory = go_callgraph.available_memory()
         if memory is not None:
             self.assertGreater(memory, 0)
+
+    def test_a_cgroup_v1_limit_bounds_the_memory_available(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "cgroup").write_text("5:cpu:/\n4:memory:/box/shell\n0::/\n")
+        limits = root / "memory" / "box" / "shell"
+        limits.mkdir(parents=True)
+        (limits / "memory.limit_in_bytes").write_text("14000\n")
+        (limits / "memory.usage_in_bytes").write_text("9000\n")
+        # 1000 bytes of reclaimable page cache count as room.
+        (limits / "memory.stat").write_text("cache 3000\ntotal_inactive_file 1000\n")
+        room = go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
+        self.assertEqual(room, 6000)
+        (limits / "memory.limit_in_bytes").write_text("9223372036854771712\n")
+        self.assertIsNone(
+            go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
+        )

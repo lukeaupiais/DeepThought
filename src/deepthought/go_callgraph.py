@@ -145,7 +145,38 @@ def available_memory():
             limits.append(max(0, int(maximum) - current))
     except (OSError, ValueError):
         pass
+    room = _cgroup_v1_room()
+    if room is not None:
+        limits.append(room)
     return min(limits) if limits else None
+
+
+def _cgroup_v1_room(cgroups="/proc/self/cgroup", base="/sys/fs/cgroup/memory"):
+    """The room left under this process's cgroup v1 memory limit (a
+    container's, below the machine's memory), page cache it may reclaim
+    counted as free; None without one."""
+    try:
+        path = next(
+            line.split(":", 2)[2].strip()
+            for line in Path(cgroups).read_text().splitlines()
+            if line.split(":", 2)[1:2] == ["memory"]
+        )
+        directory = Path(base) / path.lstrip("/")
+        if not directory.is_dir():
+            directory = Path(base)  # the cgroup is mounted as the root
+        limit = int((directory / "memory.limit_in_bytes").read_text())
+        usage = int((directory / "memory.usage_in_bytes").read_text())
+        stat = dict(
+            line.split()
+            for line in (directory / "memory.stat").read_text().splitlines()
+            if len(line.split()) == 2
+        )
+        cache = int(stat.get("total_inactive_file", stat.get("inactive_file", 0)))
+    except (OSError, ValueError, StopIteration):
+        return None
+    if limit >= 1 << 60:  # unlimited
+        return None
+    return max(0, limit - max(0, usage - cache))
 
 
 def callgraph_workers(environ=None, cpus=None):
