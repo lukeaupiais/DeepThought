@@ -1363,6 +1363,18 @@ GRPC_SERVER_RULES[grpc_contracts.CONNECT_TS_IMPL] = register_rule(
         "are not read. Where the class is registered is not checked.",
     )
 )
+GRPC_SERVER_RULES[grpc_contracts.GRPC_JS_SERVER] = register_rule(
+    EvidenceRule(
+        grpc_contracts.GRPC_JS_SERVER,
+        "pattern_matched",
+        "A TypeScript class declared to implement an imported grpc-js server "
+        "interface IXServer (grpc-tools' typings) or XServer (ts-proto's "
+        "grpc-js output), with X a service of the repository's protos (one "
+        "package); the class's method named as an rpc of X (lowerCamel) "
+        "serves it, as server.addService(XService, impl) takes it. Test files "
+        "are not read; where the class is registered is not checked.",
+    )
+)
 # The registration is matched by its generated name; the Go type checker
 # gives the serving value's type. Contract coverage reports sites as
 # parser_rules, so these are pattern_matched like the other site rules.
