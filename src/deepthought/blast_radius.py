@@ -7,7 +7,8 @@ it as a value (REFERENCES_FUNCTION), a pytest test or fixture requesting it
 (USES_FIXTURE) or a FastAPI endpoint depending on it (USES_DEPENDENCY). Across
 services, a handler's route and its clients (HANDLES, then REQUESTS), a
 publisher's destination and its consumers (PUBLISHES, then CONSUMES) and a
-writer's table and its readers (WRITES, then READS) are hops too, and a
+writer's table or column and its readers (WRITES, then READS;
+WRITES_COLUMN, then READS_COLUMN) are hops too, and a
 datastore's users (USES_DATASTORE) and the client address that points it at
 a deployed service (ADDRESSED_BY a configuration key or environment
 variable, which NAMES_SERVICE), and the code that raises a typed error code
@@ -50,6 +51,8 @@ BACKWARD = (
     "REQUESTS",
     "CONSUMES",
     "READS",
+    # A column's readers (from a column the change writes).
+    "READS_COLUMN",
     "USES_DATASTORE",
     # A datastore client built from a configuration key or an environment
     # variable, whose deployed value names a service.
@@ -63,8 +66,8 @@ BACKWARD = (
 # Nodes that are not code: never entry points, listed as crossed.
 _NOT_CODE = "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable)"
 # From the changed side to what then depends on it: a handler's route, a
-# publisher's destination, a writer's table.
-FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "RAISES")
+# publisher's destination, a writer's table or column.
+FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "WRITES_COLUMN", "RAISES")
 # Contracts whose handler is an API entry point.
 _API = ("HttpRoute", "GrpcMethod", "GraphqlField")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")

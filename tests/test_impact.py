@@ -1741,6 +1741,69 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(impact["unresolved_users_truncated"])
 
+    async def test_blast_radius_follows_a_written_column_to_its_readers(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        snapshot = "s-" + uuid4().hex
+
+        def node(labels, name, **extra):
+            return NodeData(
+                labels,
+                {
+                    "qualified_name": f"{repo}::{name}",
+                    "repo_url": repo,
+                    "name": name,
+                    **extra,
+                },
+            )
+
+        def edge(kind, source, target):
+            return RelationshipData(
+                kind,
+                source.labels,
+                {
+                    "qualified_name": source.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                target.labels,
+                {
+                    "qualified_name": target.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                {**FIXTURE_EVIDENCE, "line": 1},
+            )
+
+        column = node(["DbColumn", "Contract"], "users.email")
+        writer = node(["Function", "Symbol"], "set_email", file_path="a/store.go")
+        reader = node(["Function", "Symbol"], "find", file_path="b/query.ts")
+        page = node(["Function", "Symbol"], "page", file_path="b/page.ts")
+        edges = [
+            edge("WRITES_COLUMN", writer, column),
+            edge("READS_COLUMN", reader, column),
+            edge("CALLS", page, reader),
+        ]
+        meta = ToolExecutionMetadata(
+            "fixture",
+            "1",
+            0,
+            custom_metrics={"snapshot_id": snapshot, "analysis_status": "succeeded"},
+        )
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_tool_output(
+            "fixture",
+            StandardizedOutput([column, writer, reader, page], edges, meta),
+            repo,
+        )
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            writer.properties["qualified_name"], repo, snapshot_id=snapshot
+        )
+        self.assertIn(
+            "page > find > [DbColumn users.email] > set_email",
+            [e.get("chain") for g in radius["groups"] for e in g["examples"]],
+        )
+
     async def test_column_impact_reaches_the_payloads_holding_it(self):
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
