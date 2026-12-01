@@ -8,6 +8,7 @@ service by its simple name (``NewCartServiceClient``, ``CartServiceStub``,
 ambiguous and links nothing.
 """
 
+from collections import defaultdict
 import dataclasses
 from dataclasses import dataclass, replace
 from fnmatch import fnmatchcase
@@ -1147,8 +1148,69 @@ def script_resolver(root, files):
     return resolve
 
 
+GO_TYPED_CLIENT_RULE = "service-contracts.grpc-go-typed-client-call"
+
+
+def typed_clients(go_calls, definitions, repository_id, index, tests=frozenset()):
+    """GrpcCalls of the Go method calls the type checker resolves to a
+    generated client type (``XServiceClient``, as protoc-gen-go-grpc and
+    protoc-gen-connect-go declare it) of a service the .proto files
+    declare, however the client reached the caller (a struct field, a
+    parameter, a constructor's result)."""
+    spans = defaultdict(list)
+    for d in definitions:
+        spans[d.file].append(((d.line, d.column), (d.end_line, d.end_column), d.id))
+
+    def caller(file, line, column):
+        around = [
+            (start, ident)
+            for start, end, ident in spans[file]
+            if start <= (line, column) <= end
+        ]
+        return max(around)[1] if around else None
+
+    calls, ordinals = [], {}
+    for call in go_calls:
+        if call.receiver is None or is_generated(call.file):
+            continue
+        name = call.receiver[1]
+        if not name.endswith("Client"):
+            continue
+        service = name[: -len("Client")]
+        if service not in index.by_simple:
+            continue
+        if is_test(call.file) and call.file not in tests:
+            continue
+        line = call.name_line or call.line
+        column = call.name_column if call.name_column is not None else call.column
+        key = f"{service}.{call.method}"
+        ordinal = ordinals.get((call.file, key), 0)
+        ordinals[(call.file, key)] = ordinal + 1
+        calls.append(
+            GrpcCall(
+                id=identifier(repository_id, call.file, key, "GrpcCall", ordinal),
+                file=call.file,
+                line=line,
+                column=column,
+                caller_id=caller(call.file, call.line, call.column),
+                service=service,
+                method=call.method,
+                test_source=call.file in tests,
+                rule=GO_TYPED_CLIENT_RULE,
+            )
+        )
+    return calls
+
+
 def collect(
-    root, sources, definitions, repository_id, protos, tests=frozenset(), servers=()
+    root,
+    sources,
+    definitions,
+    repository_id,
+    protos,
+    tests=frozenset(),
+    servers=(),
+    go_calls=(),
 ):
     """gRPC facts of a repository.
 
@@ -1158,7 +1220,9 @@ def collect(
     ``test_source``; they serve nothing and declare no constructors.
     ``servers`` are the Go registrations the type checker read
     (go_facts.GoServer); the syntax reading of Go registrations covers the
-    others.
+    others. ``go_calls`` are the type checker's Go method calls
+    (go_facts.GoCall): those on a generated client type are stub calls
+    wherever the client came from (``typed_clients``).
     """
     from .protoc import read_protos
 
@@ -1253,6 +1317,11 @@ def collect(
         else:
             continue
         calls.extend(replace(c, test_source=True) if test else c for c in found)
+    if go_calls:
+        seen = {(c.file, c.line, c.column) for c in calls}
+        for call in typed_clients(go_calls, definitions, repository_id, index, tests):
+            if (call.file, call.line, call.column) not in seen:
+                calls.append(call)
     scripts = {
         path: (content, tree)
         for path, language, content, tree in parsed
