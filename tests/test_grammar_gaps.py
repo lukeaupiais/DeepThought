@@ -56,12 +56,19 @@ class GrammarGapTests(unittest.TestCase):
             **FILES,
             "broken.go": "package p\n\nfunc Broken( {\n}\n",
             "broken.mjs": "export function broken( {\n",
+            # Flow's annotations are not JavaScript, though TypeScript's
+            # parser reads them.
+            "flow.js": "// @flow\nmodule.exports = (x: ?number): number => 1;\n",
         }
         _, (after, gaps) = self.analyze(broken)
         self.assertEqual(after.status, "partial")
         self.assertEqual(
             {(d.code, d.file) for d in after.diagnostics},
-            {("syntax_error", "broken.go"), ("syntax_error", "broken.mjs")},
+            {
+                ("syntax_error", "broken.go"),
+                ("syntax_error", "broken.mjs"),
+                ("syntax_error", "flow.js"),
+            },
         )
         self.assertEqual({g.file for g in gaps}, {"deadline.go", "sandbox.test.mjs"})
 
