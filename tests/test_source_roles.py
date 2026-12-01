@@ -43,6 +43,14 @@ PATHS = {
     "src/Cart.UnitTests/Helpers.cs": ["test"],
     "src/Cart.Api/Program.cs": [],
     "benchmarks/run.ts": [],
+    "pkg/controller/mock.go": ["mock"],
+    "pkg/client/mock_client.go": ["mock"],
+    "pkg/client/client_mock.go": ["mock"],
+    "src/api.mock.ts": ["mock"],
+    "src/__mocks__/fs.ts": ["mock"],
+    "internal/fakes/store.go": ["mock"],
+    "pkg/mockery/run.go": [],
+    "pkg/unmocked.go": [],
 }
 
 
