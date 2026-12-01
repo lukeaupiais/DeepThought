@@ -3811,6 +3811,60 @@ class GoSqlTests(unittest.TestCase):
             metrics["go_type_facts"]["files_not_checked"], {"not_checked": 2}
         )
 
+    def test_a_nested_package_maps_the_enclosing_packages_tables(self):
+        # A Go module inside a package whose migrations create the tables
+        # (Gitpod's gitpod-db and gitpod-db/go): one table node, so code
+        # writing it in one language reaches code reading it in the other.
+        def unchecked(root, files, modules):
+            return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
+
+        files = {f"db/go/{path}": text for path, text in GO_SQL.items()}
+        files["db/package.json"] = '{"name": "db"}\n'
+        files["db/schema.sql"] = (
+            "CREATE TABLE accounts (id int);\nCREATE TABLE sessions (id int);\n"
+        )
+        files["other/package.json"] = '{"name": "other"}\n'
+        files["other/schema.sql"] = "CREATE TABLE accounts (id int);\n"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            mock.patch("deepthought.go_facts.collect", side_effect=unchecked),
+        ):
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        tables = sorted(
+            (n.properties["scope"], n.properties["name"])
+            for n in output.nodes
+            if "DbTable" in n.labels
+        )
+        # The sibling package's table stays its own.
+        self.assertEqual(
+            tables,
+            [
+                ("db/package.json", "accounts"),
+                ("db/package.json", "sessions"),
+                ("other/package.json", "accounts"),
+            ],
+        )
+        edges = sorted(
+            (r.type, r.target_match["qualified_name"])
+            for r in output.relationships
+            if r.type in ("MAPS_TO", "READS", "WRITES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("MAPS_TO", "r::db/package.json::db-table::accounts"),
+                ("READS", "r::db/package.json::db-table::accounts"),
+                ("WRITES", "r::db/package.json::db-table::sessions"),
+            ],
+        )
+        self.assertEqual(
+            output.metadata.custom_metrics["tables_merged_into_enclosing_package"],
+            2,
+        )
+
 
 GO_TYPED = {
     "go.mod": "module example.com/shop\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",

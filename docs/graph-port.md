@@ -6768,7 +6768,14 @@ project's `.env`; a value holding text no variable sets is not read, nor are
 `env_file` entries, host/port/name variables split
 across several keys and URLs fixed in code are not read. Otherwise the
 namespace is the nearest package. One service's private
-`owners` is therefore not another's. URLs written with `${...}`, profiles and
+`owners` is therefore not another's. A table a package nested inside
+another maps too, where the enclosing package (or the repository's top
+level) maps the same name, is the enclosing package's table: Gitpod's
+`components/gitpod-db/go` module and the TypeScript `components/gitpod-db`
+package both map `d_b_workspace_instance`, and the Go readers and the
+TypeORM writers now meet on one node and its columns
+(`tables_merged_into_enclosing_package` counts them). Sibling packages
+stay apart. URLs written with `${...}`, profiles and
 environment variables are not resolved, and migrations kept in a separate
 package from their entities meet them only through a shared datasource URL.
 SQL and JPQL text is read where the code fixes it: literals, text blocks,

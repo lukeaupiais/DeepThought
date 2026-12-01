@@ -1296,6 +1296,100 @@ def table_name(repo_url, scope, name):
     return f"{repo_url}::{scope or '.'}::db-table::{name}"
 
 
+def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
+    """Make a table one node with the same-named table of the nearest
+    enclosing package (or the repository's top level) that maps it too: a
+    Go module inside a TypeScript package mapping the same tables (Gitpod's
+    gitpod-db and gitpod-db/go) holds models of the same database. Tables in
+    a Spring datasource or Compose database namespace are left as they are.
+    Rewrites ``tables``, ``columns`` and ``relationships`` in place; returns
+    how many tables were merged."""
+
+    def directory(scope):
+        return "" if scope == "" else posixpath.dirname(scope)
+
+    by_name = defaultdict(set)
+    for scope, name in tables:
+        if scope == "" or scope in manifests:
+            by_name[name].add(scope)
+    renamed = {}
+    for name, scopes in by_name.items():
+        if len(scopes) < 2:
+            continue
+
+        def enclosing(scope):
+            inside = directory(scope)
+            found = [
+                other
+                for other in scopes
+                if other != scope
+                and (
+                    directory(other) == "" or inside.startswith(directory(other) + "/")
+                )
+                and directory(other) != inside
+            ]
+            return max(found, key=lambda o: len(directory(o)), default=None)
+
+        for scope in scopes:
+            target = scope
+            while (outer := enclosing(target)) is not None:
+                target = outer
+            if target != scope:
+                renamed[(scope, name)] = (target, name)
+    if not renamed:
+        return 0
+    names = {
+        table_name(repo_url, *old): table_name(repo_url, *new)
+        for old, new in renamed.items()
+    }
+    scopes = {table_name(repo_url, *new): new[0] for new in renamed.values()}
+
+    def rename(qualified):
+        if qualified in names:
+            return names[qualified]
+        head, marker, tail = qualified.partition("::column::")
+        if marker and head in names:
+            return names[head] + marker + tail
+        return qualified
+
+    for old, new in renamed.items():
+        node = tables.pop(old)
+        kept = tables.get(new)
+        if kept is None:
+            node.properties.update(
+                qualified_name=table_name(repo_url, *new), scope=new[0]
+            )
+            tables[new] = node
+        elif node.properties.get("columns_read"):
+            kept.properties["columns_read"] = True
+    for qualified in list(columns):
+        new = rename(qualified)
+        if new == qualified:
+            continue
+        node = columns.pop(qualified)
+        if new not in columns:
+            node.properties.update(
+                qualified_name=new, scope=scopes[new.partition("::column::")[0]]
+            )
+            columns[new] = node
+    seen, kept = set(), []
+    for relationship in relationships:
+        for match in (relationship.source_match, relationship.target_match):
+            if "qualified_name" in match:
+                match["qualified_name"] = rename(match["qualified_name"])
+        key = (
+            relationship.type,
+            json.dumps(relationship.source_match, sort_keys=True, default=str),
+            json.dumps(relationship.target_match, sort_keys=True, default=str),
+            json.dumps(relationship.properties, sort_keys=True, default=str),
+        )
+        if key not in seen:
+            seen.add(key)
+            kept.append(relationship)
+    relationships[:] = kept
+    return len(renamed)
+
+
 def _sql_files(root, include, exclude, suffix=".sql"):
     from fnmatch import fnmatch
 
@@ -5266,6 +5360,13 @@ class DataContractTool(AnalysisTool):
                         },
                     )
         files.extend(file_nodes[f] for f in sorted(file_nodes))
+        merged_tables = _merge_nested_tables(
+            tables,
+            column_nodes,
+            relationships,
+            {c.manifest for c in packages},
+            repo_url,
+        )
         nodes = (
             [
                 NodeData(
@@ -5379,6 +5480,7 @@ class DataContractTool(AnalysisTool):
                     "model_tokens": 0,
                     "capabilities": ["data-contracts"],
                     "tables": len(tables),
+                    "tables_merged_into_enclosing_package": merged_tables,
                     "ddl_statements": len(ddl_read),
                     "ddl_tables_dropped": tables_dropped,
                     "ddl_tables_renamed": tables_renamed,
