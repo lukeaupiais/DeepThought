@@ -161,6 +161,45 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
     def places(items):
         return [(item["name"], item["file"], item.get("lines")) for item in items]
 
+    async def test_replacing_an_object_forces_its_records_api_hooks(self):
+        # A hook names its object only in a decorator string; nothing else
+        # references it, yet it must move with the object.
+        repo, snapshot, names = await self.write(
+            {
+                "decorators.ts": (
+                    "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
+                    "  return () => undefined;\n"
+                    "}\n"
+                ),
+                "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
+                "hook.ts": (
+                    "import { WorkspaceQueryHook } from './decorators';\n"
+                    "@WorkspaceQueryHook('task.destroyOne')\n"
+                    "export class TaskDestroyOnePreQueryHook {\n"
+                    "  async execute(): Promise<void> {}\n"
+                    "}\n"
+                ),
+            },
+            contracts=True,
+        )
+        report = await self.service.check_plan(
+            {
+                "edits": [
+                    {
+                        "op": "replace",
+                        "target": names["TaskWorkspaceEntity"],
+                        "replacement": "TaskEntity",
+                    }
+                ]
+            },
+            repo,
+            snapshot_id=snapshot,
+        )
+        self.assertEqual(
+            [i["name"] for i in report["scope_gap"]["items"]],
+            ["TaskDestroyOnePreQueryHook.execute"],
+        )
+
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)
         report = await self.service.check_plan(
