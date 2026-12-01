@@ -210,6 +210,7 @@ def parser():
                     "GraphqlField",
                     "GrpcMethod",
                     "HttpRoute",
+                    "JsonRpcMethod",
                     "MessageDestination",
                 ),
             )
@@ -348,8 +349,24 @@ def parser():
     radius.add_argument("--max-entries", type=int, default=25)
     radius.add_argument("--exclude-tests", action="store_true")
     radius.add_argument("--max-groups", type=int, default=12)
-    radius.add_argument("--group", help="A group id from groups or by_component")
+    radius.add_argument(
+        "--group",
+        help="places: a component, or tests; entry_points: a group id",
+    )
     radius.add_argument("--offset", type=int, default=0)
+    radius.add_argument(
+        "--view",
+        choices=("places", "entry_points"),
+        default="places",
+        help="places: one line per place; entry_points: entry points by role",
+    )
+    radius.add_argument(
+        "--failure",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Walk as a failure of the subject (default: for datastores, "
+        "message destinations and services)",
+    )
     plan = commands.add_parser(
         "check-plan",
         help="What a plan of typed edits misses: places that must change that no edit covers",
@@ -733,6 +750,8 @@ async def _execute(args, scip_report, scip_indexes):
                 max_groups=args.max_groups,
                 group=args.group,
                 offset=args.offset,
+                view=args.view,
+                failure=args.failure,
             )
         kwargs = dict(
             snapshot_id=args.snapshot,

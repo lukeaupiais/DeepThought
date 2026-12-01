@@ -32,6 +32,7 @@ from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
 from .. import go_facts, ts_facts
 from ..service_contracts import grpc as grpc_contracts
+from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -45,6 +46,9 @@ from ..service_contracts.deployed import (
 from ..service_contracts.folding import compiler_values
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
+from ..service_contracts import k8s_metadata
+
+from ..service_contracts import query_hooks
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import datastores, error_codes, redis_pubsub
@@ -1670,6 +1674,49 @@ ENV_READ_RULES = {
         for function in environment_reads.GO_ENV_SETTERS.values()
     },
 }
+METADATA_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.k8s-metadata-key",
+        "pattern_matched",
+        "Go code writes (x[K] = v, or a map[string]string{K: v} given as "
+        "Annotations:/Labels: or assigned to such a name) or reads (x[K], "
+        "GetAnnotations()[K], GetLabels()[K]) the Kubernetes annotation or "
+        "label key K, where x ends in annotations or labels; K is a string "
+        "literal or a constant declared once in the repository's Go code.",
+    )
+)
+QUERY_HOOK_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.workspace-query-hook",
+        "pattern_matched",
+        "The class carries @WorkspaceQueryHook('object.operation') (or "
+        "{ key, type }), which registers its execute() to run before (pre) "
+        "or after (post) that records-API operation on the object; the "
+        "object is the class @WorkspaceEntity({ nameSingular }) declares it "
+        "with, else the one class named <Object>WorkspaceEntity.",
+    )
+)
+JSONRPC_GO_CALL_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.jsonrpc-go-call",
+        "pattern_matched",
+        "The type checker (go/types) resolves the call to Call, Notify or "
+        "DispatchCall of github.com/sourcegraph/jsonrpc2 and folds its method "
+        "argument (constants, locals assigned once) to this JSON-RPC method.",
+    )
+)
+JSONRPC_PROXY_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.jsonrpc-proxy-interface",
+        "pattern_matched",
+        "A TypeScript file names the interface (or a type parameter bound by "
+        "it) as the type argument of JsonRpcProxy, JsonRpcProxyFactory, "
+        "RpcProxy or RpcProxyFactory, the vscode-jsonrpc proxies that call a "
+        "target's methods by name; this method of it, or of an interface it "
+        "extends, serves the JSON-RPC method of its name. The interface is "
+        "found by name, declared once in the repository.",
+    )
+)
 GRPC_GO_TYPED_CALL_RULE = register_rule(
     EvidenceRule(
         grpc_contracts.GO_TYPED_CLIENT_RULE,
@@ -2960,6 +3007,14 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and (b"Getenv" in content or b"LookupEnv" in content or b"EnvVar" in content)
     ]
+    # JSON-RPC clients (sourcegraph/jsonrpc2).
+    jsonrpc = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and f'"{jsonrpc_contracts.GO_PACKAGE}"'.encode() in content
+    ]
     # Datastore clients (go-redis): every file of a module that requires
     # one, since a client travels through the module's fields and
     # parameters into files that do not import it.
@@ -2990,15 +3045,25 @@ def _go_messaging_facts(root, sources):
         and not generated
         and not environment
         and not datastore_files
+        and not jsonrpc
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), []
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], []
     facts = go_facts.collect(
         root,
         sorted(
-            {*files, *handlers, *routing, *generated, *environment, *datastore_files}
+            {
+                *files,
+                *handlers,
+                *routing,
+                *generated,
+                *environment,
+                *datastore_files,
+                *jsonrpc,
+            }
         ),
         list(_go_modules(root, sources).values()),
     )
+    jsonrpc_files = set(jsonrpc)
     calls, literals = defaultdict(list), defaultdict(list)
     for call in facts.calls:
         calls[call.file].append(call)
@@ -3059,6 +3124,9 @@ def _go_messaging_facts(root, sources):
             ),
         ),
         facts.config_reads,
+        jsonrpc_contracts.go_requests(
+            c for c in facts.calls if c.file in jsonrpc_files
+        ),
     )
 
 
@@ -4154,6 +4222,7 @@ class ServiceContractTool(AnalysisTool):
             go_environment_reads,
             (datastore_uses, datastore_addresses),
             go_config_reads,
+            go_jsonrpc_requests,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -5667,6 +5736,225 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
+        # Kubernetes annotation and label keys one program writes on an
+        # object and another reads.
+        go_sources = [
+            (coverage, content, tree)
+            for coverage, content, tree in sources
+            if coverage.language == "go"
+        ]
+        go_constants = {}
+        for coverage, content, tree in go_sources:
+            if b"const" in content:
+                for name, value in k8s_metadata.constants(tree, content).items():
+                    go_constants.setdefault(name, set()).add(value)
+        metadata_nodes = {}
+        for coverage, content, tree in go_sources:
+            if b"nnotation" not in content and b"abel" not in content:
+                continue
+            for use in k8s_metadata.uses(
+                coverage.file,
+                tree,
+                content,
+                k8s_metadata.key_resolver(go_constants, content),
+            ):
+                point = (use.line, use.column)
+                around = [
+                    d
+                    for d in enclosing[use.file]
+                    if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+                ]
+                if around:
+                    source = symbol_node(
+                        max(around, key=lambda d: (d.line, d.column)).id
+                    )
+                else:
+                    source = file_node(use.file)
+                name = f"{repo_url}::k8s-{use.kind}::{use.key}"
+                metadata_nodes.setdefault(
+                    name,
+                    NodeData(
+                        ["MetadataKey"],
+                        {
+                            "qualified_name": name,
+                            "repo_url": repo_url,
+                            "name": use.key,
+                            "display_name": use.key,
+                            "kind": use.kind,
+                        },
+                    ),
+                )
+                relationships.append(
+                    RelationshipData(
+                        "SETS_METADATA" if use.writes else "READS_METADATA",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["MetadataKey"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        {
+                            "line": use.line,
+                            "column": use.column,
+                            "file_path": use.file,
+                            "kind": use.kind,
+                            **_evidence(METADATA_RULE),
+                        },
+                    )
+                )
+        nodes.extend(metadata_nodes[k] for k in sorted(metadata_nodes))
+
+        # Records-API hooks: a hook's execute() runs for its object's
+        # operation, so it depends on the object's entity class.
+        found_hooks, entity_names = [], []
+        for coverage, content, tree in sources:
+            if coverage.language == "typescript" and (
+                b"WorkspaceQueryHook" in content or b"WorkspaceEntity" in content
+            ):
+                more, named = query_hooks.hooks(coverage.file, tree, content)
+                found_hooks += more
+                entity_names += named
+        hook_counts = {}
+        if found_hooks:
+            classes = defaultdict(list)
+            members = {}
+            for d in result.definitions:
+                if d.kind == "Class" and "." not in d.symbol:
+                    classes[d.symbol].append(d)
+                elif d.symbol.endswith(".execute"):
+                    members[(d.file, d.symbol)] = d
+            class_counts = {name: len(found) for name, found in classes.items()}
+            for hook in found_hooks:
+                entity = query_hooks.entity_class(
+                    hook.object, entity_names, class_counts
+                )
+                owner = [
+                    d for d in classes.get(hook.class_name, ()) if d.file == hook.file
+                ]
+                if entity is None or len(owner) != 1:
+                    key = "entity_unknown" if entity is None else "class_unknown"
+                    hook_counts[key] = hook_counts.get(key, 0) + 1
+                    continue
+                hook_counts["linked"] = hook_counts.get("linked", 0) + 1
+                execute = members.get((hook.file, f"{hook.class_name}.execute"))
+                labels, source = symbol_node((execute or owner[0]).id)
+                target_labels, target = symbol_node(classes[entity][0].id)
+                relationships.append(
+                    RelationshipData(
+                        "HOOKS",
+                        labels,
+                        {"qualified_name": source, "repo_url": repo_url},
+                        target_labels,
+                        {"qualified_name": target, "repo_url": repo_url},
+                        {
+                            "object": hook.object,
+                            "operation": hook.operation,
+                            "phase": hook.phase,
+                            "line": hook.line,
+                            "file_path": hook.file,
+                            **_evidence(QUERY_HOOK_RULE),
+                        },
+                    )
+                )
+
+        # JSON-RPC methods: Go clients calling one by name, and the methods
+        # of interfaces a TypeScript JSON-RPC proxy serves.
+        proxied = set()
+        for coverage, content, tree in sources:
+            if coverage.language == "typescript" and b"Proxy" in content:
+                proxied |= jsonrpc_contracts.proxied_interfaces(tree, content)
+        lines_of = {}
+
+        def interface_header(definition):
+            if definition.file not in lines_of:
+                try:
+                    lines_of[definition.file] = (
+                        (root / definition.file)
+                        .read_text(encoding="utf-8", errors="replace")
+                        .splitlines()
+                    )
+                except OSError:
+                    lines_of[definition.file] = []
+            text = "\n".join(
+                lines_of[definition.file][definition.line - 1 : definition.end_line]
+            )
+            return text.split("{", 1)[0]
+
+        served = jsonrpc_contracts.served_methods(
+            proxied,
+            [d for d in result.definitions if d.file.endswith((".ts", ".tsx"))],
+            interface_header,
+        )
+        jsonrpc_nodes = {}
+
+        def jsonrpc_node(method):
+            name = f"{repo_url}::jsonrpc::{method}"
+            jsonrpc_nodes.setdefault(
+                name,
+                NodeData(
+                    ["JsonRpcMethod", "Contract"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "name": method,
+                        "display_name": method,
+                        "protocol": "jsonrpc",
+                    },
+                ),
+            )
+            return name
+
+        served_names = {method for _, method in served}
+        for definition, method in served:
+            labels, source = symbol_node(definition.id)
+            relationships.append(
+                RelationshipData(
+                    "HANDLES",
+                    labels,
+                    {"qualified_name": source, "repo_url": repo_url},
+                    ["JsonRpcMethod", "Contract"],
+                    {"qualified_name": jsonrpc_node(method), "repo_url": repo_url},
+                    {"line": definition.line, **_evidence(JSONRPC_PROXY_RULE)},
+                )
+            )
+        jsonrpc_unserved = 0
+        for request in sorted(
+            set(go_jsonrpc_requests), key=lambda r: (r.file, r.line, r.column, r.name)
+        ):
+            if request.name not in served_names:
+                # A method no repository interface serves: another
+                # program's, or a server the rules do not read.
+                jsonrpc_unserved += 1
+                continue
+            point = (request.line, request.column)
+            around = [
+                d
+                for d in enclosing[request.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            else:
+                source = file_node(request.file)
+            relationships.append(
+                RelationshipData(
+                    "REQUESTS",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["JsonRpcMethod", "Contract"],
+                    {
+                        "qualified_name": jsonrpc_node(request.name),
+                        "repo_url": repo_url,
+                    },
+                    {
+                        "request": request.name,
+                        "function": request.function,
+                        "line": request.line,
+                        "column": request.column,
+                        "file_path": request.file,
+                        **_evidence(JSONRPC_GO_CALL_RULE),
+                    },
+                )
+            )
+        nodes.extend(jsonrpc_nodes[k] for k in sorted(jsonrpc_nodes))
         # Typed error codes: the code that raises one and the code that
         # reacts to it meet at the code's node.
         codes = {}
@@ -6197,6 +6485,10 @@ class ServiceContractTool(AnalysisTool):
                 "grpc_handlers": len(grpc.handlers),
                 "grpc_calls": len(grpc.calls),
                 "grpc_call_resolution": dict(sorted(grpc_counts.items())),
+                "query_hooks": dict(sorted(hook_counts.items())),
+                "jsonrpc_methods_served": len(served_names),
+                "jsonrpc_requests": len(set(go_jsonrpc_requests)),
+                "jsonrpc_requests_unserved": jsonrpc_unserved,
                 "grpc_methods_with_message_types": len(grpc_messages),
                 "grpc_message_carriers": len(grpc_carriers),
                 "proto_types": dict(

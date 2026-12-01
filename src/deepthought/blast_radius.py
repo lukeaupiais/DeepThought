@@ -38,6 +38,7 @@ import json
 import re
 from pathlib import PurePosixPath
 
+from . import answer_format as fmt
 from .edge_coverage import EXTERNAL_REASONS
 from .source_roles import source_roles
 
@@ -66,6 +67,10 @@ BACKWARD = (
     "NAMES_SERVICE",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
+    # Code that reads a Kubernetes annotation or label another program sets.
+    "READS_METADATA",
+    # A records-API hook runs for its object's operations.
+    "HOOKS",
     # Code (or a field a decoder fills) reading an environment variable.
     "READS_ENV",
     # Code that reacts to a typed error code (err.code === Codes.X).
@@ -83,13 +88,20 @@ BACKWARD = (
 # Nodes that are not code: never entry points, listed as crossed.
 _NOT_CODE = (
     "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable "
-    "OR n:ExternalPackage)"
+    "OR n:ExternalPackage OR n:MetadataKey)"
 )
 # From the changed side to what then depends on it: a handler's route, a
 # publisher's destination, a writer's table or column.
-FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "WRITES_COLUMN", "RAISES")
+FORWARD = (
+    "HANDLES",
+    "PUBLISHES",
+    "WRITES",
+    "WRITES_COLUMN",
+    "RAISES",
+    "SETS_METADATA",
+)
 # Contracts whose handler is an API entry point.
-_API = ("HttpRoute", "GrpcMethod", "GraphqlField")
+_API = ("HttpRoute", "GrpcMethod", "GraphqlField", "JsonRpcMethod")
 _UI_SUFFIXES = (".tsx", ".jsx", ".vue", ".svelte")
 _PLACE = re.compile(r"(?P<file>[^:]+):(?P<line>[1-9][0-9]*)")
 # Entry point roles, in the order they are listed. ``interface``: a method an
@@ -100,6 +112,7 @@ _PLACE = re.compile(r"(?P<file>[^:]+):(?P<line>[1-9][0-9]*)")
 KINDS = (
     "api",
     "consumer",
+    "receives_value",
     "run",
     "interface",
     "managed",
@@ -111,7 +124,7 @@ KINDS = (
 )
 # Roles grouped by the class (or file) holding the entry point; the others
 # by component.
-_BY_OWNER = ("api", "consumer", "run", "interface", "managed")
+_BY_OWNER = ("api", "consumer", "receives_value", "run", "interface", "managed")
 # A declaration header's decorators or annotations (``@injectable()``), and
 # its named base types: the text the parser stored for the declaration.
 _DECORATOR = re.compile(r"^\s*@([A-Za-z_][\w.]*)", re.MULTILINE)
@@ -132,6 +145,51 @@ PUBLISHES_ON = "PUBLISHES_ON"
 # receives reaches their callers through them (a listener registry's
 # listen and on-message methods), so they depend on the subscription.
 DELIVERS = "DELIVERS"
+# Forward value flow. When a value changes (the subject is a variable, a
+# configuration key, a field, a column or a table, or the change writes or
+# sets one), its readers are not the end: a reader passes what it derives
+# from the value on, as arguments of its calls (``value_from`` on CALLS:
+# where each argument's value comes from) and in the requests it sends. The
+# callee receives the value (PASSES_VALUE), a request carrying it reaches
+# its contract (SENDS_VALUE) and the contract's handlers receive it
+# (RECEIVES_VALUE); from there it goes on the same way, and into what they
+# write. A declaration that receives the value changes with it, not its
+# other callers.
+VALUE_READS = ("READS_ENV", "READS_CONFIG", "READS_COLUMN", "READS_FIELD", "READS")
+VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG")
+PASSES_VALUE = "PASSES_VALUE"
+SENDS_VALUE = "SENDS_VALUE"
+RECEIVES_VALUE = "RECEIVES_VALUE"
+VALUE_HOPS = (PASSES_VALUE, SENDS_VALUE, RECEIVES_VALUE)
+# What a declaration that receives the value still leads to: what it writes,
+# publishes or sets.
+_VALUE_ONWARD = ("WRITES", "WRITES_COLUMN", "PUBLISHES", "SETS_ENV")
+_VALUE_READ_LINES = (
+    "UNWIND $pairs AS x "
+    "MATCH (t) WHERE elementId(t) = x.id "
+    "MATCH (v) WHERE elementId(v) = x.value "
+    "MATCH (t)-[r]->(v) WHERE type(r) IN $reads AND r.line IS NOT NULL "
+    "RETURN x.id AS id, collect(DISTINCT r.line) AS lines"
+)
+_VALUE_OUT = (
+    "UNWIND $ids AS id "
+    "MATCH (t) WHERE elementId(t) = id "
+    "CALL { WITH t "
+    "MATCH (t)-[r:CALLS|HAS_UNRESOLVED_CALL]->(d) WHERE r.value_from IS NOT NULL "
+    "RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[r:REQUESTS]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (d)-[r:HANDLES]->(t) RETURN d, r, type(r) AS kind } "
+    "WITH t, d, r, kind "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
+    "r.line AS line, r.value_from AS value_from, r.evidence_type AS evidence, "
+    "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
+    ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
+    "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
+    "ORDER BY target, node.qualified_name, kind, line"
+)
 _STEP = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
@@ -162,6 +220,7 @@ _STEP = (
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
+    "r.catch_handling AS handling, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -178,6 +237,7 @@ _CONTRACT_KINDS = [
     "DbTable",
     "GraphqlField",
     "GrpcMethod",
+    "JsonRpcMethod",
     "HttpRoute",
     "MessageDestination",
     "ErrorCode",
@@ -185,6 +245,7 @@ _CONTRACT_KINDS = [
     "ConfigKey",
     "EnvironmentVariable",
     "ExternalPackage",
+    "MetadataKey",
 ]
 
 
@@ -227,6 +288,8 @@ async def blast_radius(
     group=None,
     offset=0,
     timeout=30,
+    view="places",
+    failure=None,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
 
@@ -244,7 +307,21 @@ async def blast_radius(
 
     ``group`` (an id from ``groups`` or ``by_component``) lists that group's
     entry points instead, ``max_entries`` from ``offset``.
+
+    ``view="places"`` (the default) answers in the shared answer format
+    instead (``_places``): one line per place the change reaches, grouped by
+    component, saying how the change reaches it and what happens there; the
+    code that only passes it on is counted. ``failure`` walks as a failure
+    of the subject: a call whose caller handles the error and carries on (a
+    fallback, a log, an empty result) stops it there, and what lies behind
+    is counted, not listed. By default a datastore, a message destination
+    or a deployed service is walked as a failure, other subjects as a
+    change.
     """
+    if view not in ("places", "entry_points"):
+        raise ValueError("view must be places or entry_points")
+    if failure is not None and type(failure) is not bool:
+        raise ValueError("failure must be true or false")
     if type(max_depth) is not int or not 1 <= max_depth <= 30:
         raise ValueError("max_depth must be an integer from 1 to 30")
     if type(max_nodes) is not int or not 1 <= max_nodes <= 100_000:
@@ -283,6 +360,8 @@ async def blast_radius(
                 max_groups,
                 group,
                 offset,
+                view,
+                failure,
             )
         finally:
             await tx.rollback()
@@ -306,7 +385,7 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "WHERE (s:Symbol AND s.qualified_name = $subject) "
         "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:Component AND s.qualified_name = $subject) "
-        "OR ((s:ConfigKey OR s:EnvironmentVariable) "
+        "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
         "AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:File AND s.path = $subject) "
         "OR (s:ExternalPackage AND (s.qualified_name = $subject "
@@ -342,6 +421,113 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     return found[0]["node"], seeds
 
 
+def _carries(entry, lines, received):
+    """Whether a call argument's sources (``"i:tokens"``) carry the value:
+    one of the value's read ``lines``, or a parameter in ``received``
+    (positions, ``"*"`` for any)."""
+    for token in entry.split(":", 1)[1].split(","):
+        if token.startswith("p"):
+            if "*" in received or token[1:] in received:
+                return True
+        elif token and int(token) in lines:
+            return True
+    return False
+
+
+def _value_changes(value, parent, depth):
+    """Whether the walk reached the data node ``value`` as changed: the
+    change is it, writes or sets it, or it is read from such a node (a
+    field a decoder fills from a variable the change sets)."""
+    seen = set()
+    while value not in seen:
+        seen.add(value)
+        if depth.get(value) == 0:
+            return True
+        hop = parent.get(value)
+        if hop is None:
+            return False
+        if hop[1] in VALUE_CHANGES:
+            return True
+        if hop[1] not in VALUE_READS:
+            return False
+        value = hop[0]
+    return False
+
+
+async def _value_rows(tx, frontier, parent, depth, received, scope):
+    """The value hops from ``frontier``: rows as the walk step gives them,
+    with ``received``, the parameter positions each callee gets the value
+    in."""
+    reads, receivers, contracts = [], set(), set()
+    for node in frontier:
+        hop = parent.get(node)
+        if hop is None:
+            continue
+        if hop[1] in VALUE_READS:
+            value = hop[0]
+            if _value_changes(value, parent, depth):
+                reads.append({"id": node, "value": value})
+        elif hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
+            receivers.add(node)
+        elif hop[1] == SENDS_VALUE:
+            contracts.add(node)
+    if not (reads or receivers or contracts):
+        return []
+    lines = defaultdict(set)
+    if reads:
+        for row in await _rows(
+            tx, _VALUE_READ_LINES, pairs=reads, reads=list(VALUE_READS)
+        ):
+            lines[row["id"]].update(row["lines"])
+    ids = sorted({x["id"] for x in reads} | receivers | contracts)
+    found = []
+    out = defaultdict(list)
+    for start in range(0, len(ids), 2000):
+        for row in await _rows(tx, _VALUE_OUT, ids=ids[start : start + 2000], **scope):
+            out[row["target"]].append(row)
+    for target in ids:
+        rows = out.get(target, [])
+        if target in contracts:
+            for row in rows:
+                if row["kind"] == "HANDLES" and not row["node"].get("contract"):
+                    found.append((row, RECEIVES_VALUE, ("*",)))
+            continue
+        read, got = lines.get(target, set()), received.get(target, set())
+        carrying = set(read)
+        for row in rows:
+            if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
+                continue
+            positions = sorted(
+                {
+                    entry.split(":", 1)[0]
+                    for entry in row["value_from"] or ()
+                    if _carries(entry, read, got)
+                }
+            )
+            if not positions:
+                continue
+            carrying.add(row["line"])
+            if row["kind"] == "CALLS" and not row["node"].get("contract"):
+                found.append((row, PASSES_VALUE, tuple(positions)))
+        for row in rows:
+            if row["kind"] == "REQUESTS" and row["line"] in carrying:
+                found.append((row, SENDS_VALUE, ()))
+    return [
+        {
+            "target": row["target"],
+            "dependent": row["dependent"],
+            "type": kind,
+            "line": row["line"],
+            "evidence": row["evidence"],
+            "caught": None,
+            "handling": None,
+            "node": row["node"],
+            "received": positions,
+        }
+        for row, kind, positions in found
+    ]
+
+
 _DATA_READS = ("READS", "READS_COLUMN")
 
 
@@ -372,20 +558,45 @@ async def _walk(
     max_groups,
     group,
     offset,
+    view="entry_points",
+    failure=None,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
+    if failure is None:
+        failure = _fails_by_default(root)
     nodes = dict(seeds)
     # How each reached node was first reached: (the node it depends on, the
-    # edge type, its line).
+    # edge type, its line, its evidence, whether the call is caught, what
+    # the catch does).
     parent = {}
+    # Walking a failure: callers that handle the error and carry on, held
+    # back until everything the failure reaches otherwise is walked; what
+    # only they lead to (``behind``: the node to the catch it is behind) sees
+    # their fallback, not the failure.
+    held = []
+    behind = {}
+    walking_behind = False
     depth = {node: 0 for node in seeds}
     called = set()
+    # Declarations a value hop leaves: they pass the value on.
+    passed_on = set()
+    received = {}
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
     cut = 0
     capped = False
-    while frontier and level < max_depth:
+    cut_frontier = []
+    while True:
+        if not (frontier and level < max_depth):
+            if not walking_behind and frontier and not capped:
+                cut_frontier = frontier
+            if not held or walking_behind or capped:
+                break
+            # Then what only the handled calls lead to.
+            walking_behind = True
+            frontier, held, level = sorted(set(held)), [], 0
+            continue
         level += 1
         rows = []
         for start in range(0, len(frontier), 2000):
@@ -397,9 +608,28 @@ async def _walk(
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
             )
+        rows += await _value_rows(
+            tx,
+            frontier,
+            parent,
+            depth,
+            received,
+            dict(
+                repo_url=repo_url,
+                snapshot_id=snapshot_id,
+                contract_kinds=_CONTRACT_KINDS,
+            ),
+        )
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
+            if (
+                parent.get(target, (None, None))[1] in VALUE_HOPS
+                and row["type"] not in VALUE_HOPS + _VALUE_ONWARD
+            ):
+                # What receives the value changes with it; its callers, a
+                # contract's other clients, do not.
+                continue
             if row["type"] == "RAISES" and depth.get(target) != 0:
                 # Only the changed code's own raises: a caller's other error
                 # codes do not change with it.
@@ -417,7 +647,13 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in FORWARD or row["type"] in (RUNS, WRITES_VIA, "SETS_ENV"):
+            if row["type"] in VALUE_HOPS:
+                passed_on.add(target)
+            elif row["type"] in FORWARD or row["type"] in (
+                RUNS,
+                WRITES_VIA,
+                "SETS_ENV",
+            ):
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])
             else:
@@ -429,20 +665,29 @@ async def _walk(
             if len(depth) >= max_nodes:
                 capped = True
                 break
-            depth[dependent] = level
+            depth[dependent] = depth[target] + 1
             nodes[dependent] = row["node"]
+            if row.get("received"):
+                received[dependent] = set(row["received"])
             parent[dependent] = (
                 target,
                 row["type"],
                 row["line"],
                 row["evidence"],
                 row["caught"],
+                row.get("handling"),
             )
+            if walking_behind:
+                behind[dependent] = behind.get(target, target)
+            elif failure and row["type"] == "CALLS" and absorbs(row.get("handling")):
+                held.append(dependent)
+                continue
             found.append(dependent)
         if capped:
             break
         frontier = sorted(found)
-    if frontier and level >= max_depth and not capped:
+    frontier = cut_frontier
+    if frontier and not capped:
         # Whether the last level still had dependents the limit left out.
         rows = await _rows(
             tx,
@@ -469,7 +714,14 @@ async def _walk(
     for node, info in nodes.items():
         if info.get("contract"):
             continue
-        kind, label = _entry(node, info, handles, consumers, called, parent.get(node))
+        hop = parent.get(node)
+        if hop is not None and hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
+            # Downstream of the change: it receives the value.
+            if node not in passed_on:
+                label = nodes[hop[0]].get("name") if hop[1] == RECEIVES_VALUE else None
+                entries.append(("receives_value", label, node))
+            continue
+        kind, label = _entry(node, info, handles, consumers, called, hop)
         if kind is None:
             continue
         entries.append((kind, label, node))
@@ -478,7 +730,7 @@ async def _walk(
         [
             node
             for kind, _, node in entries
-            if kind in ("api", "consumer", "run", "uncalled")
+            if kind in ("api", "consumer", "receives_value", "run", "uncalled")
         ],
         repo_url,
         snapshot_id,
@@ -496,6 +748,33 @@ async def _walk(
     completeness = await _completeness(
         tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
     )
+    if view == "places":
+        generated = await _generated(tx, sorted(components), repo_url, snapshot_id)
+        answer = _places(
+            subject,
+            root,
+            seeds,
+            nodes,
+            depth,
+            parent,
+            entries,
+            components,
+            generated,
+            completeness,
+            behind,
+            failure,
+            group,
+        )
+        if group is None:
+            shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
+            if shared:
+                answer["shared_resources"] = [
+                    f"{row['subject']}: {row['kind'].lower()} used in "
+                    f"{row['users']:,} places; getBlastRadius("
+                    f"subject={row['subject']!r}) lists them"
+                    for row in shared
+                ]
+        return answer
     view = _View(nodes, depth, parent, owners, components)
     answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
@@ -714,21 +993,348 @@ def _chain(node, nodes, parent, shown):
     """``entry > ... > changed``, by name, crossing contracts in brackets.
     A chain that joins one listed before stops there, at ``name ...``: the
     rest is as that chain has it."""
-    hops = [_hop_name(nodes[node])]
+    text = _hop_name(nodes[node])
     while node in parent:
-        node = parent[node][0]
+        hop = parent[node]
+        text += " (receives value from) " if hop[1] in VALUE_HOPS else " > "
+        node = hop[0]
         if node in shown and node in parent:
-            hops.append(_hop_name(nodes[node]) + " ...")
+            text += _hop_name(nodes[node]) + " ..."
             break
         shown.add(node)
-        hops.append(_hop_name(nodes[node]))
-    return " > ".join(hops)
+        text += _hop_name(nodes[node])
+    return text
 
 
 def _header(owner):
     """A class header on one line, cut short."""
     text = " ".join((owner.get("header") or "").split())
     return text if len(text) <= 100 else text[:97] + "..."
+
+
+# A failure of these subjects is the usual question: walked as a failure by
+# default.
+_FAILS = ("Datastore", "MessageDestination", "Component")
+# What a catch does that hands the failure on to the caller after all.
+_PASSES_FAILURE = ("rethrows", "returns the error", "panics", "passes to")
+
+
+def _fails_by_default(root):
+    return root.get("contract_kind") in _FAILS
+
+
+def absorbs(handling):
+    """Whether a caught call's handler (``catch_handling``) carries on
+    without the failure: a fallback, a log, an empty result. Unknown
+    handling does not stop the walk."""
+    return bool(handling) and not handling.startswith(_PASSES_FAILURE)
+
+
+async def _generated(tx, files, repo_url, snapshot_id):
+    """The files a generator wrote (``generated_by`` on the File node)."""
+    rows = await _rows(
+        tx,
+        "UNWIND $files AS path "
+        "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path}) "
+        "WHERE f.generated_by IS NOT NULL RETURN collect(path) AS paths",
+        files=files,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    return set(rows[0]["paths"]) if rows else set()
+
+
+# Hops through which a place only passes the change on to its own callers.
+_PASS_ON = (
+    "CALLS",
+    "DISPATCHES_TO",
+    "REFERENCES_FUNCTION",
+    "USES_FIXTURE",
+    "USES_DEPENDENCY",
+    DELIVERS,
+)
+# The walk's own hops, in words (the rest are the shared format's).
+_HOP_WORDS = {
+    PASSES_VALUE: ("gets the changed value from {t}", 35),
+    SENDS_VALUE: ("sends the changed value to {t}", 23),
+    RECEIVES_VALUE: ("receives the changed value from {t}", 24),
+    PUBLISHES_ON: ("publishes on a channel of {t}", 12),
+    "ON_DATASTORE": ("uses a channel on {t}", 13),
+    DELIVERS: ("gets what {t} receives", 43),
+    RUNS: ("runs inside {t}", 41),
+}
+# What a failure does at an entry point that does not handle it.
+_ENTRY_FAILS = {
+    "api": "{label} fails",
+    "consumer": "handling {label} fails",
+    "run": "the job fails",
+    "main": "the program fails",
+    "ui": "the page shows an error",
+    "module": "loading the file fails",
+}
+# What an entry point is, when the subject changes.
+_ENTRY_IS = {
+    "api": "serves {label}",
+    "consumer": "consumes {label}",
+    "run": "runs inside the change",
+    "main": "program entry point",
+    "ui": "page or component",
+    "module": "runs when the file loads",
+    "interface": "interface method nothing in the graph calls",
+    "managed": "run by a framework",
+    "uncalled": "nothing in the graph calls it",
+}
+_BEHIND_LISTED = 15
+
+
+def _subject_words(root):
+    if root.get("contract"):
+        kind = (root.get("contract_kind") or "contract").lower()
+        if kind == "component":
+            kind = "service"
+        return f"{kind} {root.get('name')}"
+    if root.get("file_node"):
+        return root.get("file") or "?"
+    return root.get("name") or fmt.short_name(root.get("qualified_name"))
+
+
+def _place_name(info):
+    if info.get("file_node"):
+        return info.get("file") or "?"
+    return info.get("name") or fmt.short_name(info.get("qualified_name"))
+
+
+def _hop_target(info):
+    if info.get("contract"):
+        return info.get("name") or fmt.short_name(info.get("qualified_name"))
+    return _place_name(info)
+
+
+def _outcome(failure, hop, entry):
+    """What happens at a place: what its catch does with the failure, or
+    what a failure or change does at an entry point."""
+    caught, handling = (hop[4], hop[5]) if len(hop) > 5 else (None, None)
+    kind, label = entry if entry else (None, None)
+    if failure:
+        if handling:
+            if handling == "returns the error":
+                return "returns the error to its callers"
+            return handling
+        if caught:
+            return "catches the error"
+        if kind in _ENTRY_FAILS:
+            return _ENTRY_FAILS[kind].format(label=label or "the request")
+        if kind == "test":
+            return "the test fails"
+        if kind:
+            return "the error reaches whatever calls it from outside the graph"
+        return "the error passes to its callers"
+    if kind in _ENTRY_IS:
+        return "entry point: " + _ENTRY_IS[kind].format(label=label or "a route")
+    return None
+
+
+def _places(
+    subject,
+    root,
+    seeds,
+    nodes,
+    depth,
+    parent,
+    entries,
+    components,
+    generated,
+    completeness,
+    behind,
+    failure,
+    group,
+):
+    """The answer in the shared format (``answer_format``): one line per
+    place, by component, what happens there; what only passes the change on
+    counted; what sits behind a handled failure counted per handler."""
+    entry_of = {node: (kind, label) for kind, label, node in entries}
+
+    def direct(node):
+        return depth.get(node) == 0 or bool(nodes[node].get("contract"))
+
+    def nearest(node):
+        """The code nearest the subject on ``node``'s chain."""
+        found, seen = None, set()
+        while node in parent and node not in seen:
+            seen.add(node)
+            if direct(parent[node][0]):
+                return node
+            node = parent[node][0]
+        return found
+
+    def ask(name):
+        return f"getBlastRadius(subject={subject!r}, group={name!r})"
+
+    places, tests, held = [], [], defaultdict(list)
+    for node, info in nodes.items():
+        if not depth.get(node) or info.get("contract"):
+            continue
+        if node in behind:
+            held[behind[node]].append(node)
+            continue
+        hop = parent[node]
+        target = nodes[hop[0]]
+        entry = entry_of.get(node)
+        caught = bool(len(hop) > 4 and hop[4])
+        if hop[1] in _HOP_WORDS:
+            words, rank = _HOP_WORDS[hop[1]]
+            words = words.format(t=_hop_target(target))
+        else:
+            words, rank = fmt.mechanism([hop[1]], [target.get("qualified_name")])
+            if target.get("contract"):
+                words = words.replace(
+                    fmt.short_name(target.get("qualified_name")) or "it",
+                    _hop_target(target),
+                    1,
+                )
+        first = nearest(node)
+        if first is not None and first not in (node, hop[0]):
+            words += f" (through {_place_name(nodes[first])})"
+        if caught:
+            rank = min(rank, 15)
+        file = info.get("file")
+        place = fmt.Place(
+            file=file,
+            line=None if info.get("file_node") else hop[2] or info.get("start_line"),
+            name=_place_name(info),
+            mechanism=words,
+            rank=rank,
+            outcome=_outcome(failure, hop, entry),
+            component=components.get(file, "./"),
+            generated=file in generated,
+            passes_on=hop[1] in _PASS_ON
+            and not direct(hop[0])
+            and not caught
+            and entry is None,
+        )
+        (tests if entry and entry[0] == "test" or _is_test(file) else places).append(
+            place
+        )
+    subject_words = _subject_words(root)
+    if group == "tests":
+        return {
+            "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
+            "tests": [p.line_text() for p in sorted(tests, key=_order)],
+        }
+    shown = fmt.grouped(places, ask=ask, group=group)
+    if group is not None and not shown["by_component"]:
+        names = sorted({p.component or "./" for p in places})
+        raise ValueError(
+            f"no group {group}; pass a component from by_component"
+            + (f" ({', '.join(names[:8])})" if names else "")
+            + " or tests"
+        )
+    changing = [p for p in places if not p.passes_on]
+    passing = len(places) - len(changing)
+    behind_total = sum(len(v) for v in held.values())
+    if failure:
+        says = f"If {subject_words} fails, {fmt.counted(changing)} are affected"
+        handled = sum(1 for p in changing if p.outcome and "error" not in p.outcome)
+        fails = sum(
+            1
+            for p in changing
+            if p.outcome and p.outcome.endswith(("fails", "shows an error"))
+        )
+        parts = []
+        if handled:
+            parts.append(f"{handled:,} handle the error and carry on")
+        if fails:
+            parts.append(f"{fails:,} entry points fail")
+        if passing:
+            parts.append(f"{passing:,} more only pass the error on")
+        if behind_total:
+            parts.append(
+                f"{behind_total:,} behind a handled error get a fallback instead"
+            )
+    else:
+        says = f"Changing {subject_words} reaches {fmt.counted(changing)}"
+        parts = [f"{passing:,} more only pass it on"] if passing else []
+    if tests:
+        parts.append(f"{fmt.counted(tests, unit='test')}: {ask('tests')}")
+    answer = {"says": says + (": " + "; ".join(parts) if parts else "") + "."}
+    answer.update(shown)
+    if group is not None:
+        return answer
+    if held:
+        lines = []
+        for catcher, members in sorted(
+            held.items(), key=lambda kv: (-len(kv[1]), _place_name(nodes[kv[0]]))
+        ):
+            hop = parent[catcher]
+            info = nodes[catcher]
+            where = info.get("file") or "?"
+            if hop[2] or info.get("start_line"):
+                where += f":{hop[2] or info.get('start_line')}"
+            lines.append(
+                f"{fmt.counted([_fake(nodes[m], components) for m in members])} "
+                f"behind {_place_name(info)} ({where}): they get its fallback "
+                f"({hop[5] if len(hop) > 5 and hop[5] else 'caught'}), not the error"
+            )
+        answer["behind_handled_errors"] = lines[:_BEHIND_LISTED]
+        if len(lines) > _BEHIND_LISTED:
+            answer["behind_handled_errors"].append(
+                f"{len(lines) - _BEHIND_LISTED} more handlers"
+            )
+    contracts = sorted(
+        {
+            f"{(nodes[n].get('contract_kind') or 'contract').lower()} "
+            f"{nodes[n].get('name')}"
+            for n in depth
+            if depth[n] > 0 and nodes[n].get("contract")
+        }
+    )
+    if contracts:
+        answer["crosses"] = ", ".join(contracts[:20]) + (
+            f" and {len(contracts) - 20} more" if len(contracts) > 20 else ""
+        )
+    blind = []
+    if not completeness["walk"].startswith("complete"):
+        blind.append(f"the walk was {completeness['walk']}")
+    for language, status in completeness.get("calls_not_compiler_linked", {}).items():
+        blind.append(
+            f"{language} calls were not all linked by a compiler "
+            f"({status.replace('_', ' ')})"
+        )
+    answer["completeness"] = fmt.completeness(
+        unlinked=completeness["unresolved_by_name"],
+        ambiguous=completeness["ambiguous_calls_naming_these"],
+        blind=blind,
+    )
+    with_more = [
+        g["component"]
+        for g in shown["by_component"]
+        if g.get("more") or g.get("only_pass_it_on")
+    ]
+    if with_more:
+        answer["next"] = (
+            f"To list every place in {with_more[0]}, those that only pass it on "
+            f"included: {ask(with_more[0])}"
+        )
+    elif held:
+        top = max(held, key=lambda k: len(held[k]))
+        answer["next"] = (
+            "To see who relies on a fallback, ask about its handler: "
+            f"getBlastRadius(subject={nodes[top].get('qualified_name')!r})"
+        )
+    else:
+        answer["next"] = "Each line says where to look and what happens there."
+    answer["copy"] = fmt.copy_list(changing)
+    return json.loads(json.dumps(answer))
+
+
+def _order(place):
+    return (place.file or "", place.line or 0, place.name)
+
+
+def _fake(info, components):
+    """A stand-in place for counting: its file and component."""
+    file = info.get("file")
+    return fmt.Place(file, None, "", "", component=components.get(file, "./"))
 
 
 # The "via" layer: declarations up to this many code hops from the change,
@@ -1097,7 +1703,11 @@ _READING = (
     "chain: entry > ... > change, shortest; 'X ...' continues as an earlier "
     "chain; [brackets] are routes, messages or tables between services. "
     "Roles: api handles a route, RPC or GraphQL field; consumer reads a "
-    "queue; run is a job or callback that runs inside the change (an "
+    "queue; receives_value is downstream of a changed value (a variable, "
+    "configuration key, field or column the change sets, writes or is): a "
+    "declaration its readers pass what they derive from it to, or the "
+    "handler of a request carrying it, '(receives value from)' on the chain; "
+    "run is a job or callback that runs inside the change (an "
     "implementation of an interface method a caller calls in a function it "
     "passes to the change, such as a job inside a lock); interface is an interface method nothing calls, run through it; "
     "managed is an uncalled method of a class with decorators or base types "

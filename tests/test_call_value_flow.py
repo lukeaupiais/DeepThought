@@ -102,6 +102,80 @@ class FlowTextTests(unittest.TestCase):
         )
 
 
+def value_from(language, suffix, source):
+    content = source.encode()
+    tree = make_parser(language, suffix).parse(content)
+    definitions = extract(tree, content, "r", "x" + suffix)
+    return {
+        (s.line, s.callee): s.value_from
+        for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+    }
+
+
+class ValueFromTests(unittest.TestCase):
+    """Where each argument's value comes from (``CallSite.value_from``)."""
+
+    def test_go(self):
+        found = value_from(
+            "go",
+            ".go",
+            """package p
+func (r *R) Report(ctx context.Context, other int) error {
+	phase := r.cfg.Phase
+	status := compute(phase)
+	req := &Req{}
+	req.Status = status
+	log(other)
+	go func() { send(ctx, req) }()
+	return r.client.Update(ctx, req)
+}
+""",
+        )
+        self.assertEqual(found[(4, "compute")], ("0:3,4",))
+        # The parameter's position; a context.Context is no value.
+        self.assertEqual(found[(7, "log")], ("0:7,p1",))
+        # A value stored into a field of a local reaches it, in closures too.
+        self.assertEqual(found[(8, "send")], ("0:8", "1:3,4,5,6,8"))
+        self.assertEqual(found[(9, "r.client.Update")], ("0:9", "1:3,4,5,6,9"))
+
+    def test_go_unnamed_parameters(self):
+        found = value_from("go", ".go", "package p\nfunc f(int, string) { g(1) }\n")
+        self.assertEqual(found[(2, "g")], ("0:2",))
+
+    def test_typescript(self):
+        found = value_from(
+            "typescript",
+            ".ts",
+            """function f(a: number) {
+  const s = process.env.X;
+  let y = { v: s };
+  g(y);
+  h(a);
+  k(2);
+}
+""",
+        )
+        self.assertEqual(found[(4, "g")], ("0:2,3,4",))
+        self.assertEqual(found[(5, "h")], ("0:5,p0",))
+        self.assertEqual(found[(6, "k")], ("0:6",))
+
+    def test_python(self):
+        found = value_from(
+            "python",
+            ".py",
+            """def f(self, a, *, b):
+    s = os.environ["X"]
+    t = [s]
+    g(t, key=a)
+    h(b)
+    k()
+""",
+        )
+        self.assertEqual(found[(4, "g")], ("0:2,3,4", "*:4,p0"))
+        self.assertEqual(found[(5, "h")], ("0:5,p1",))
+        self.assertIsNone(found[(6, "k")])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -225,3 +299,147 @@ class CaughtTests(unittest.TestCase):
         self.assertIsNone(found[(5, "log")])
         self.assertIsNone(found[(7, "first")])
         self.assertIsNone(found[(10, "plain")])
+
+
+class CatchHandlingTests(unittest.TestCase):
+    """``CallSite.catch_handling``: what the handler does with the failure."""
+
+    @staticmethod
+    def handling(language, suffix, source):
+        content = source.encode()
+        tree = make_parser(language, suffix).parse(content)
+        definitions = extract(tree, content, "r", "x" + suffix)
+        return {
+            s.line: s.catch_handling
+            for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+            if s.catch_handling
+        }
+
+    def test_typescript_handlers(self):
+        found = self.handling(
+            "typescript",
+            ".ts",
+            """async function f() {
+  try { await a(); } catch (e) { throw new LockError("x"); }
+  try { await b(); } catch (e) { throw e; }
+  try { await c(); } catch (e) { log.warn("c", e); }
+  try { await d(); } catch (e) { return undefined; }
+  try { await g(); } catch (e) { return false; }
+  try { await h(); } catch (e) { return []; }
+  try { await i(); } catch (e) { return defaultProvider; }
+  try { await j(); } catch {}
+  try { await k(); } catch (e) { metrics.inc(); notifyUser(e); }
+  for (const x of xs) {
+    try { await l(x); } catch (e) { console.error(e); continue; }
+  }
+  m().catch(() => null);
+  n().catch((e) => console.error(e));
+  o().catch(handleError);
+  p().catch(() => fallback());
+}
+""",
+        )
+        self.assertEqual(
+            found,
+            {
+                2: "rethrows as LockError",
+                3: "rethrows",
+                4: "logs and continues (silent)",
+                5: "returns nothing (silent)",
+                6: "returns false (silent)",
+                7: "returns [] (silent)",
+                8: "falls back to defaultProvider",
+                9: "ignores it (silent)",
+                10: "handles with inc",
+                12: "skips this iteration (silent)",
+                14: "returns nothing (silent)",
+                15: "logs and continues (silent)",
+                16: "passes to handleError",
+                17: "handles with fallback",
+            },
+        )
+
+    def test_python_handlers(self):
+        found = self.handling(
+            "python",
+            ".py",
+            """def f():
+    try:
+        a()
+    except KeyError as e:
+        raise LookupFailed(str(e)) from e
+    try:
+        b()
+    except Exception:
+        logger.exception("b")
+    try:
+        c()
+    except Exception:
+        return None
+    try:
+        d()
+    except Exception:
+        pass
+""",
+        )
+        self.assertEqual(
+            found,
+            {
+                3: "rethrows as LookupFailed",
+                7: "logs and continues (silent)",
+                11: "returns nothing (silent)",
+                15: "ignores it (silent)",
+            },
+        )
+
+    def test_go_error_checks(self):
+        found = self.handling(
+            "go",
+            ".go",
+            """package x
+
+func f() (int, error) {
+	v, err := a.Get(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("get: %w", err)
+	}
+	if err := b.Do(); err != nil {
+		log.Error(err)
+		return 0, nil
+	}
+	x, err := e.Load()
+	if err != nil {
+		return 0, status.Error(codes.Internal, "x")
+	}
+	z, err := m.Get()
+	if err != nil {
+		return defaultCount, nil
+	}
+	if _, err := k.Ping(); err != nil {
+		log.Fatal(err)
+	}
+	for _, s := range xs {
+		if err := s.Run(); err != nil {
+			continue
+		}
+	}
+	w, err := q.Read()
+	if err != nil {
+		log.Printf("read: %v", err)
+	}
+	return d.X()
+}
+""",
+        )
+        self.assertEqual(
+            found,
+            {
+                4: "returns the error",
+                8: "returns 0 (silent)",
+                12: "returns the error as status.Error",
+                16: "falls back to defaultCount",
+                20: "panics",
+                24: "skips this iteration (silent)",
+                28: "logs and continues (silent)",
+            },
+        )

@@ -800,10 +800,34 @@ the chat model. The port answers from stored edges only:
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
+  A changed value also flows forwards. When the walk reaches a value as
+  changed (the subject is an environment variable, a configuration key, a
+  field, a column or a table, or the change sets or writes one, or it is
+  read from such a value), its readers are not the end. Each Python,
+  JavaScript, TypeScript and Go call records `value_from` on its CALLS (and
+  HAS_UNRESOLVED_CALL) edge: for each argument (`i:` by position, `*:` for
+  a keyword or spread argument), the lines of its declaration whose values
+  reach it (its own lines, and the right sides of the assignments to the
+  names it reads, transitively, in any order) and `pN` when the
+  declaration's own parameter N does (a Go `context.Context` is no value).
+  A call of a reader with an argument from a line where it reads the value
+  passes the value on (PASSES_VALUE): the callee receives it in that
+  argument, and passes it on through the calls whose arguments come from
+  that parameter. A request a declaration sends from such a call (or from
+  the line it reads the value on) carries the value to its contract
+  (SENDS_VALUE), and the contract's handlers receive it (RECEIVES_VALUE).
+  What receives the value changes with it, so the walk goes on from it only
+  by value hops and into what it writes, publishes or sets (whose readers
+  then change); not to its other callers, nor to the contract's other
+  clients. Chains show these hops as `(receives value from)`, and an end of
+  them is the entry role `receives_value`.
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
   - `consumer`: consumes a message destination.
+  - `receives_value`: downstream of a changed value (the forward value flow
+    above); for a handler, the contract it receives the value through.
   - `run`: a job or callback that runs inside the change (the forward hop
     above), listed whoever else calls it.
   - `interface`: an interface method nothing calls; its implementations run
@@ -819,7 +843,7 @@ the chat model. The port answers from stored edges only:
   - `test`.
 
   `groups` gathers the entry points by role and by where they are: the class,
-  or the file of a function, for api, consumer, run, interface and managed; the
+  or the file of a function, for api, consumer, receives_value, run, interface and managed; the
   component for the rest. A component is the innermost one a manifest
   declares, else the directory two levels down. Each group has an id, its
   count, the class header (cut to 100 characters) and examples with their
@@ -881,6 +905,46 @@ the chat model. The port answers from stored edges only:
   chain is caught (`caught_on_chain`) and those it reaches (`propagates`).
   Only the shortest chain shown is judged; another path to the same entry
   point may not be guarded.
+
+  What the handler then does is stored too, as `catch_handling` on the
+  CALLS edge (`CallSite.catch_handling`, read from the handler's syntax):
+  `rethrows [as X]`, `returns nothing`, `returns false` (or another empty
+  value), `falls back to <value>`, `skips this iteration`, `logs and
+  continues`, `ignores it`, `handles with <call>`, `passes to <function>`;
+  one that leaves the caller with no error and nothing to show for it is
+  marked `(silent)`. A Go call is caught when its error result is checked:
+  it is the whole right side of `v, err := f()` (or `err = f()`) and an
+  `if err != nil` follows it or is the `if` it initializes (`caught` is
+  `"err"`); the block `returns the error` (itself, or wrapped with
+  `fmt.Errorf`, `errors.Wrap`), `returns the error as status.Error` (a new
+  error), `panics` (`panic`, `log.Fatal`, `os.Exit`), or falls back, skips,
+  logs and continues as above. The facts revision went to 2, so a warm
+  re-index parses every file again.
+
+  By default the answer is in the shared answer format
+  (`src/deepthought/answer_format.py`; `view="places"`): `says`, one
+  sentence; `by_component`, one line per place, `file:line Name: how the
+  change reaches it, what happens there` (`calls DataCache.get, falls back
+  to the database`), where the line is the call or use that reaches the
+  change; `completeness`, `next` and `copy` (every place as `file:line`). A
+  place is code that uses the subject itself or across a contract (a route's
+  client, a table's reader), code whose call toward the change is caught,
+  an entry point, or a value hop; code that only calls on (CALLS,
+  interface dispatch, function values, fixtures) is counted per component
+  as passing it on, and `group=<component>` lists all of it. Tests are
+  counted apart (`group="tests"`). The walk is a failure (`failure=true`,
+  the default for a datastore, a message destination or a deployed
+  service): the outcome is what the catch does, or that the error passes
+  to the callers, or what fails at an entry point (`GET /x fails`, `the
+  program fails`). A caught call whose handler carries on (anything but
+  rethrowing, returning the error, panicking or passing it to a named
+  handler) is held back: the walk first reaches everything the failure
+  reaches otherwise, then walks on from the handlers, and what it reaches
+  only through one is counted under `behind_handled_errors` (`12 places in
+  4 files behind DataCacheRedis.get (cache.go:40): they get its fallback
+  (falls back to the database), not the error`), not listed. A change
+  (`failure=false`) stops at nothing. `view="entry_points"` keeps the
+  answer below.
 
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.
@@ -3982,11 +4046,14 @@ run ingested, never another tool's facts, so each runs in a process of its
 own, forked once those indexes are in memory, beside the first: one per CPU
 (`DEEPTHOUGHT_TOOL_PROCESSES` overrides this; 1 runs them one after another
 in the run's own process), each started only while the memory available
-holds a copy of the run's (a child may come to copy the pages it shares).
-A child hands its output back pickled; one stopped by a signal (the kernel,
-for memory) runs again in the run's process. On an unchanged Gitpod
-re-index the tools take 467 s instead of 781 s, with identical facts; the
-memory in use peaks at 11.1 GB instead of 6.8 GB.
+holds the run's resident size once for the run's own growth and once more
+per child (a child may come to copy the pages it shares); none starts when
+memory cannot be read. Children carry `oom_score_adj` 1000, so the kernel,
+short of memory, stops a child rather than the run, and a child stopped by
+a signal runs again in the run's process. A child hands its output back
+pickled. On an unchanged Gitpod re-index the tools take 467 s instead of
+781 s with all three beside tree-sitter, with identical facts; twenty beside
+Neo4j on a 15.7 GB machine runs them in the run's own process.
 
 A tool after the first that raises does not stop the run: the snapshot
 holds the other tools' facts, its metadata lists the tool and its error
@@ -6116,6 +6183,62 @@ grpc-tools static codegen (`*_grpc_pb.js`) is read too. In grpc-node's
 servers and clients) give 11 new edges: 5 `HANDLES` and 6 `REQUESTS`, all
 correct. Destructured requires (`const {XClient} = require(...)`) are not
 read.
+
+### Kubernetes annotation and label keys
+
+A program often hands a value to another through an object's metadata:
+ws-manager sets `annotations[wsk8s.WorkspaceNetConnLimitAnnotation] =
+"true"` on a workspace pod and ws-daemon reads
+`ws.Pod.Annotations[kubernetes.WorkspaceNetConnLimitAnnotation]`. Each key
+is a `MetadataKey` node (`kind` `annotation` or `label`, qualified name
+`<repo>::k8s-<kind>::<key>`; `service_contracts.k8s_metadata`, rule
+`service-contracts.k8s-metadata-key`, pattern_matched, from the syntax):
+
+- `SETS_METADATA` from the innermost declaration around `x[K] = v` where
+  `x` ends in `annotations` or `labels` (any case), or around a key of a
+  `map[string]string{K: v}` given as `Annotations:` / `Labels:` or assigned
+  to such a name;
+- `READS_METADATA` from the one around any other `x[K]`, or
+  `GetAnnotations()[K]` / `GetLabels()[K]`.
+
+`K` is a string literal or a constant declared once in the repository's Go
+code with a literal value. `getBlastRadius` walks from a writer to the key
+and back to its readers, and takes a key's name as its subject. On Gitpod,
+14 keys have both a writer and a reader.
+
+### Records-API hooks
+
+A class a records API runs for one object's operation, registered by
+twenty's `@WorkspaceQueryHook('workflowVersion.destroyOne')` (or `{ key,
+type: WorkspaceQueryHookType.POST_HOOK }`), gets a `HOOKS` edge from its
+`execute()` (else the class) to the workspace entity class of the object:
+the class `@WorkspaceEntity({ nameSingular })` names it with, else the one
+class named `<Object>WorkspaceEntity` (`service_contracts.query_hooks`, rule
+`service-contracts.workspace-query-hook`, pattern_matched). The edge carries
+`object`, `operation` (`createOne`, `updateMany`, `destroyOne`, ...) and
+`phase` (`pre` or `post`). `getBlastRadius` follows HOOKS backwards, so a
+change to the entity reaches the hooks that run on its records; the
+`query_hooks` metric counts linked hooks and those whose object or class is
+not found.
+
+### JSON-RPC methods
+
+A JSON-RPC method is a `JsonRpcMethod` contract named by the method's name
+(`qualified_name` `<repo>::jsonrpc::<name>`; `service_contracts.jsonrpc`),
+one namespace per repository:
+
+| Edge | Rule | Evidence | What it reads |
+|---|---|---|---|
+| code -[:REQUESTS]-> JsonRpcMethod | `service-contracts.jsonrpc-go-call` | resolved | a Go call go/types resolves to `Call`, `Notify` or `DispatchCall` of `github.com/sourcegraph/jsonrpc2` (a `*Conn` or the package's interfaces), the method argument folded by gofacts (`gp.C.Call(ctx, "getWorkspace", params, &res)`); `request`, `function`, `line`, `column` |
+| interface method -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-proxy-interface` | pattern_matched | each method of a TypeScript interface named as the type argument of `JsonRpcProxy`, `JsonRpcProxyFactory`, `RpcProxy` or `RpcProxyFactory` (or the bound of a type parameter given there: `type P<S extends GitpodServer> = JsonRpcProxy<S>`), and of the interfaces it extends: the vscode-jsonrpc proxies Theia and Gitpod use call the target's methods by name. Interfaces are found by name and read when declared once |
+
+A Go request to a method no interface serves is not linked
+(`jsonrpc_requests_unserved`). An implementation reaches its interface
+method backwards over DISPATCHES_TO, so `getBlastRadius` from a server
+method walks to the JSON-RPC method and on to every client that requests it
+in any language. On Gitpod, the Go client of `GitpodServer`
+(`components/gitpod-protocol/go`), which supervisor, gitpod-cli and
+local-app call, requests the methods `GitpodServerImpl` implements.
 
 ### Message destinations
 
