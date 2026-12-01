@@ -26,6 +26,28 @@ FALLBACK_INSTRUCTIONS = (
     "getBlastRadius first."
 )
 
+# The layer-by-layer planning workflow, as an MCP prompt.
+PLAN_A_CHANGE = (
+    "Plan this change without editing any code: {change}\n\n"
+    "1. Open a plan with openPlan on the latest complete snapshot.\n"
+    "2. Contracts and services first: find the routes, RPCs, topics and "
+    "tables the change touches (searchContracts) and add an edit for each "
+    "with addPlanEdit. Read each answer: close every new gap at this layer "
+    "before going on.\n"
+    "3. Components and files next: add edits for the files and packages "
+    "that serve or call those contracts, again closing new gaps.\n"
+    "4. Declarations last: add an edit for every remaining forced place. "
+    "Follow each answer's next step. When coverage says the graph is not "
+    "complete here, search the code for the names it lists and add edits "
+    "for real users, or accept them as blind spots.\n"
+    "For a migration or a replacement, start from the top: add a replace "
+    "edit for the old contract or declaration with its replacement, then "
+    "close its gaps layer by layer as above.\n"
+    "5. Finish with reviewPlan and report its verdict, open gaps, blind "
+    "spots, risks and waves (expand, migrate by component, contract) with "
+    "the plan."
+)
+
 
 async def startup_instructions(timeout=30):
     """The map of what the database's graph holds (``graph_map``), which the
@@ -361,9 +383,12 @@ def create_server(instructions=None):
 
         ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
         optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
-        ``change_signature``, ``remove``, ``rename`` or ``move`` (its users
-        must change), ``change_behaviour`` (its users need re-testing) or
-        ``add`` (recorded, not checked). ``target`` is a qualified name, a
+        ``change_signature``, ``remove``, ``rename``, ``move`` or
+        ``replace`` (its users must change; ``replace`` also names its
+        ``replacement``, and its users move to it), ``change_behaviour``
+        (its users need re-testing), ``deprecate`` (its users are listed to
+        move later) or ``add`` (recorded, not checked). ``target`` is a
+        qualified name, a
         place (``file:line``), a file path or a contract (``GET /api/x``, a
         gRPC method, a table). The plan is checked against the snapshot and
         never stored in it.
@@ -419,11 +444,14 @@ def create_server(instructions=None):
             "remove",
             "rename",
             "move",
+            "replace",
             "change_behaviour",
+            "deprecate",
             "add",
         ],
         target: str,
         ctx: Context,
+        replacement: str | None = None,
         id: str | None = None,
         note: str | None = None,
     ) -> dict:
@@ -440,6 +468,8 @@ def create_server(instructions=None):
         ``next``, the one step to take now.
         """
         edit = {"op": op, "target": target}
+        if replacement:
+            edit["replacement"] = replacement
         if id:
             edit["id"] = id
         if note:
@@ -476,6 +506,47 @@ def create_server(instructions=None):
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.tool()
+    async def reviewPlan(
+        ctx: Context,
+        session_id: str | None = None,
+        edits: list[dict] | None = None,
+        repository_id: str | None = None,
+        snapshot_id: str | None = None,
+        title: str | None = None,
+        format: Literal["json", "markdown"] = "json",
+        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
+    ) -> dict:
+        """Review a whole plan before it is carried out.
+
+        Pass an open plan's ``session_id``, or ``edits`` with
+        ``repository_id`` and ``snapshot_id``. The report: the verdict and
+        summary of checkPlan, coverage per layer (contracts and services,
+        components, declarations), the scope gap, blind spots, each edit's
+        re-test scope, the plan by component with owners from CODEOWNERS
+        (when a workspace is configured), and risks, each with the rule
+        that found it (a breaking change across a contract with no expand
+        step, gap places on weak evidence, blind spots, components with
+        forced places but no edit). ``format`` "markdown" returns the same
+        report as a design-doc section.
+        """
+        try:
+            return await ctx.request_context.lifespan_context.review_plan(
+                session_id=session_id,
+                plan=None if edits is None else {"title": title, "edits": edits},
+                repo_url=repository_id,
+                snapshot_id=snapshot_id,
+                format=format,
+                max_items=max_elements,
+            )
+        except ValueError as error:
+            return {"status": "invalid_input", "error": str(error)[:500]}
+
+    @server.prompt(name="plan-a-change")
+    def plan_a_change(change: str) -> str:
+        """Plan a change layer by layer, with an answer to every edit."""
+        return PLAN_A_CHANGE.format(change=change)
 
     @server.tool()
     async def checkPlanImplementation(

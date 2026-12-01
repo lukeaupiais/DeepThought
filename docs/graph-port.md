@@ -779,9 +779,12 @@ the chat model. The port answers from stored edges only:
   (`src/deepthought/plan_check.py`). A plan is a list of typed edits, each
   an `op` and a `target` (anything `get_blast_radius` takes), with an
   optional `id` and `note`. The ops are `change_signature`, `remove`,
-  `rename` and `move` (the target's users must change), `change_behaviour`
-  (they need re-testing) and `add` (recorded, not checked). The plan is
-  checked against one complete snapshot and never written into it.
+  `rename`, `move` and `replace` (the target's users must change; a
+  `replace` also names its `replacement`, which its users move to before
+  the target goes), `change_behaviour` (they need re-testing), `deprecate`
+  (they are listed under `to_migrate_later`, not forced) and `add`
+  (recorded, not checked). The plan is checked against one complete
+  snapshot and never written into it.
 
   For each breaking edit, the places that must change are its direct
   dependents over the relations `get_impact` follows; for a contract, also
@@ -845,6 +848,32 @@ the chat model. The port answers from stored edges only:
   the whole plan, including `plan`, the edits as `check_plan` and
   `gate_plan` take them. Sessions live in the serving process, at most 32,
   oldest dropped first.
+
+  Every session answer also carries `layers`: per layer (contracts and
+  services, components, declarations) its edits, the forced places its
+  edits leave open and its blind edits, and `now`, the highest layer with
+  open places. The gap, `first_unplanned_break` and `next` put places
+  forced from a higher layer first. The MCP instructions and the
+  `plan-a-change` prompt give the workflow: contracts first, then
+  components, then declarations, closing each layer before the next.
+
+- `review_plan` (`src/deepthought/plan_review.py`, MCP reviewPlan) reviews a
+  session or a plan file: `check_plan`'s verdict, coverage per layer, the
+  scope gap, blind spots with the unlinked names, each edit's re-test
+  scope, the plan by component (nearest package of each edited or gap
+  file) with owners from the workspace's CODEOWNERS (last matching rule
+  wins), and risks, each with its rule: `no_expand_step` (a breaking edit
+  whose users reach it across a contract or store, in a plan that adds
+  nothing, unless it is a `replace` whose replacement the snapshot already
+  holds), `weak_evidence` (gap places on name or pattern matches),
+  `blind_spot` and `component_without_edits`; and `waves`. With no
+  breaking edit across a contract or store the plan is one change.
+  Otherwise its edits split into expand (additions, deprecations and edits
+  that touch neither side), migrate (edits that move users across the
+  contract, one shard per component with its owners, and a count of users
+  no edit moves yet) and contract (the breaking edits, with the edits on
+  their own side of the contract). `format="markdown"` renders it as a
+  design-doc section.
 
 All three take `--max-depth` (1 to 5, default 3) and an optional evidence filter
 that limits which edges may be crossed. Each dependent is listed once, with
