@@ -984,6 +984,15 @@ the chat model. The port answers from stored edges only:
   snapshot), and `summary` says it in one sentence. Gap and covered lists
   are cut at `max_sites` (default 50) and always counted in full.
 
+  Through MCP, checkPlan answers in the shared answer format
+  (`plan_session.check`): `says` whether the plan misses anything, `edits`
+  gives each edit in one line (what it breaks, or its re-test scope with the
+  entry points it reaches), `missed` lists each uncovered place as
+  `file:line Name: how it uses the change`, grouped by component (`group`
+  lists one in full, `max_items` lines per component), then `complete`,
+  `next` (the edit to add to the list) and `copy`. reviewPlan's markdown
+  lists edits and gap places in the same lines.
+
 - `gate_plan(plan, diff)` (`deepthought-graph gate-plan --plan PLAN.json
   --diff CHANGE.diff [--workspace DIR]`, MCP checkPlanImplementation)
   checks code written for a plan against that plan
