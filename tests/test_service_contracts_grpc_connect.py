@@ -120,6 +120,21 @@ export class UsageImpl implements Partial<UsageServiceImplementation> {
 }
 """
 
+# grpc-js through grpc-tools' typings: server.addService(UsageService, impl).
+GRPC_JS_SERVER = """\
+import { IUsageServer } from "@acme/api/lib/usage_grpc_pb";
+import { Server as HttpServer } from "http";
+
+export class LegacyUsage implements IUsageServer {
+  getBalance(call: {}, callback: {}) {}
+}
+
+// Not a service of the protos.
+export class Web implements HttpServer {
+  listen() {}
+}
+"""
+
 # A test double serves nothing.
 FAKE = CONNECT_SERVER.replace("UsersAPI", "FakeUsers")
 
@@ -152,6 +167,7 @@ FILES = {
     "packages/server/src/billing.ts": SERVER,
     "packages/server/src/users-api.ts": CONNECT_SERVER,
     "packages/server/src/usage-impl.ts": NICE_SERVER,
+    "packages/server/src/legacy-usage.ts": GRPC_JS_SERVER,
     "packages/server/src/users-api.spec.ts": FAKE,
 }
 
@@ -237,6 +253,11 @@ class ConnectClientTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                (
+                    "LegacyUsage.getBalance",
+                    "a.v1.Usage/GetBalance",
+                    "service-contracts.grpc-js-server-interface",
+                ),
                 ("UsageImpl.getBalance", "a.v1.Usage/GetBalance", CONNECT_IMPL),
                 ("UsersAPI.find", "b.v1.Users/Find", CONNECT_IMPL),
                 ("UsersAPI.remove", "b.v1.Users/Remove", CONNECT_IMPL),
