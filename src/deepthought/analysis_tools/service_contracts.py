@@ -1335,6 +1335,19 @@ GRPC_SERVER_RULES = {
         ),
     )
 }
+GRPC_SERVER_RULES[grpc_contracts.CONNECT_TS_IMPL] = register_rule(
+    EvidenceRule(
+        grpc_contracts.CONNECT_TS_IMPL,
+        "pattern_matched",
+        "A TypeScript class declared to implement service X, as "
+        "ServiceImpl<typeof X> (what a Connect router's router.service(X, impl) "
+        "takes; Partial<...> too) or ts-proto's XServiceImplementation (what "
+        "nice-grpc's server.add takes), with X the generated descriptor followed "
+        "through imports as for Connect clients; the class's method named as an "
+        "rpc of X (lowerCamel) serves it. Test files (.spec, .test, __tests__) "
+        "are not read. Where the class is registered is not checked.",
+    )
+)
 # The registration is matched by its generated name; the Go type checker
 # gives the serving value's type. Contract coverage reports sites as
 # parser_rules, so these are pattern_matched like the other site rules.

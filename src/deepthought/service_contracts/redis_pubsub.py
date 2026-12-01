@@ -20,6 +20,7 @@ from pathlib import Path
 import re
 
 from ..syntax import make_parser
+from .http import PLACEHOLDER
 from .messaging import MessageUnread, _Sites, _walk
 
 # scip-typescript's symbol of a Redis client package's method:
@@ -60,6 +61,16 @@ def candidates(tree, content, repository_id, file, definitions):
     return found
 
 
+class _OnDisk:
+    """Repository paths, for module resolution: those that are files."""
+
+    def __init__(self, root):
+        self.root = root
+
+    def __contains__(self, path):
+        return (self.root / path).is_file()
+
+
 class _Files:
     """Parsed scripts by repository path: the analyzed ones, and others
     read when a definition is in them."""
@@ -67,6 +78,16 @@ class _Files:
     def __init__(self, root, parsed):
         self.root = root
         self.parsed = dict(parsed)  # file -> (tree, content)
+        self._resolve = None
+
+    def resolve(self, file, module):
+        """The repository script an import of ``module`` in ``file`` names
+        (relative, tsconfig paths, workspace package), or None."""
+        if self._resolve is None:
+            from .grpc import script_resolver
+
+            self._resolve = script_resolver(self.root, _OnDisk(self.root))
+        return self._resolve(file, module)
 
     def get(self, file):
         if file not in self.parsed:
@@ -122,6 +143,19 @@ def _values(file, node, indexed, files, depth=0):
     value = _string(node, content)
     if value is not None:
         return [value]
+    if node.type == "template_string" or (
+        node.type == "binary_expression"
+        and content[
+            node.child_by_field_name("operator").start_byte : node.child_by_field_name(
+                "operator"
+            ).end_byte
+        ]
+        == b"+"
+    ):
+        # A name built from constants; from the first part that is not one
+        # on, PLACEHOLDER (``chan:${id}`` is the channel family ``chan:*``).
+        text = _joined(file, node, indexed, files, depth)
+        return None if text is None else [text]
     if node.type == "array":
         found = []
         for element in node.named_children:
@@ -135,7 +169,7 @@ def _values(file, node, indexed, files, depth=0):
     row, column = node.start_point
     sites = indexed.definition_sites(file, row + 1, column)
     if not sites:
-        return None
+        return _syntax_values(file, node, indexed, files, depth)
     found = []
     for site_file, line, site_column in sites:
         defined = _declared(site_file, line, site_column, indexed, files, depth + 1)
@@ -143,6 +177,126 @@ def _values(file, node, indexed, files, depth=0):
             return None
         found += defined
     return found
+
+
+def _joined(file, node, indexed, files, depth):
+    """The text a template string or ``+`` concatenation builds, with
+    PLACEHOLDER from the first part that is not one fixed string on; None
+    when it starts that way."""
+    _, content = files.get(file)
+    if node.type == "binary_expression":
+        parts = [node.child_by_field_name("left"), node.child_by_field_name("right")]
+    else:
+        parts = []
+        last = node.start_byte + 1
+        for child in node.named_children:
+            if child.type == "template_substitution":
+                parts.append(content[last : child.start_byte])
+                parts.append(child.named_children[0] if child.named_children else None)
+                last = child.end_byte
+        parts.append(content[last : node.end_byte - 1])
+    text = ""
+    for part in parts:
+        if isinstance(part, bytes):
+            text += part.decode("utf-8", "replace")
+            continue
+        values = (
+            None if part is None else _values(file, part, indexed, files, depth + 1)
+        )
+        if values is None or len(values) != 1:
+            text += PLACEHOLDER
+            break
+        text += values[0]
+        if PLACEHOLDER in values[0]:
+            break
+    text = text.split(PLACEHOLDER)[0] + (PLACEHOLDER if PLACEHOLDER in text else "")
+    return None if text.startswith(PLACEHOLDER) else text
+
+
+def _syntax_values(file, node, indexed, files, depth):
+    """The strings a name holds when the index does not define it: the
+    ``const x of [...]`` loop or ``const`` declaration around it, a
+    top-level ``const`` of the file, or one exported by the module an
+    import of it names."""
+    entry = files.get(file)
+    if entry is None:
+        return None
+    tree, content = entry
+    name = content[node.start_byte : node.end_byte]
+    outer = node.parent
+    while outer is not None:
+        if outer.type == "for_in_statement":
+            left = outer.child_by_field_name("left")
+            if left is not None and content[left.start_byte : left.end_byte] == name:
+                return _declared(
+                    file,
+                    left.start_point[0] + 1,
+                    left.start_point[1],
+                    indexed,
+                    files,
+                    depth + 1,
+                )
+        if outer.type in ("statement_block", "program", "class_body"):
+            for statement in outer.named_children:
+                if statement.start_byte >= node.start_byte and outer.type != "program":
+                    break
+                declaration = (
+                    statement.child_by_field_name("declaration")
+                    if statement.type == "export_statement"
+                    else statement
+                )
+                if declaration is None or declaration.type != "lexical_declaration":
+                    continue
+                for item in declaration.named_children:
+                    declared = item.child_by_field_name("name")
+                    if (
+                        item.type == "variable_declarator"
+                        and declared is not None
+                        and content[declared.start_byte : declared.end_byte] == name
+                    ):
+                        return _declared(
+                            file,
+                            declared.start_point[0] + 1,
+                            declared.start_point[1],
+                            indexed,
+                            files,
+                            depth + 1,
+                        )
+        outer = outer.parent
+    from .connect_clients import imports
+
+    found = imports(tree.root_node, content).get(name.decode("utf-8", "replace"))
+    if found is None or found[1] in (None, "default"):
+        return None
+    target = files.resolve(file, found[0])
+    entry = None if target is None else files.get(target)
+    if entry is None:
+        return None
+    for statement in entry[0].root_node.named_children:
+        if statement.type != "export_statement":
+            continue
+        declaration = statement.child_by_field_name("declaration")
+        if declaration is None or declaration.type != "lexical_declaration":
+            continue
+        for item in declaration.named_children:
+            declared = item.child_by_field_name("name")
+            if (
+                item.type == "variable_declarator"
+                and declared is not None
+                and entry[1][declared.start_byte : declared.end_byte].decode(
+                    "utf-8", "replace"
+                )
+                == found[1]
+            ):
+                return _declared(
+                    target,
+                    declared.start_point[0] + 1,
+                    declared.start_point[1],
+                    indexed,
+                    files,
+                    depth + 1,
+                )
+    return None
 
 
 def _declared(file, line, column, indexed, files, depth):
@@ -205,11 +359,6 @@ def endpoints(root, found, indexed, parsed):
         client = "ioredis" if matched[0].group(1) == "ioredis" else "node-redis"
         role = _METHODS[method]
         line = node.start_point[0] + 1
-        if method == "psubscribe":
-            sites.unread.append(
-                MessageUnread(sites.file, line, role, "channel_pattern")
-            )
-            continue
         arguments = node.child_by_field_name("arguments")
         first = (
             arguments.named_children[0]

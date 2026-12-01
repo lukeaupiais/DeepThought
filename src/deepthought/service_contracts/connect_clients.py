@@ -18,12 +18,18 @@ of that service's rpc.
 
 from __future__ import annotations
 
+import re
+
 from .grpc import GrpcCall, _enclosing
 from ..syntax import identifier
 
 CONNECT_CALL = "service-contracts.grpc-connect-client-call"
+CONNECT_IMPL = "service-contracts.grpc-ts-service-impl"  # grpc.CONNECT_TS_IMPL
 FACTORIES = frozenset(
     {"createPromiseClient", "createClient", "createCallbackClient", "create"}
+)
+_TEST_FILE = re.compile(
+    r"(?:^|/)__tests__/|\.(?:spec|test)(?:\.[\w-]+)?\.[cm]?[jt]sx?$"
 )
 CLIENT_TYPES = frozenset({"PromiseClient", "Client", "CallbackClient"})
 
@@ -133,7 +139,10 @@ def imports(root, content):
 
 def descriptors(root, content):
     """({descriptor name: full service name}, {client type name: full
-    service name}) of a generated file's top-level constants."""
+    service name}, {server interface name: full service name}) of a
+    generated file's top-level declarations: ts-proto's nice-grpc output
+    declares ``XClient`` and ``XServiceImplementation`` beside
+    ``XDefinition``."""
     found, interfaces = {}, set()
     for name, value, declaration, _ in _exported(root):
         if name is None:
@@ -149,13 +158,15 @@ def descriptors(root, content):
         )
         if full and "." in full:
             found[_text(name, content)] = full
-    types = {}
+    types, implementations = {}, {}
     for name, full in found.items():
         if name.endswith("Definition"):
-            client = name.removesuffix("Definition") + "Client"
-            if client in interfaces:
-                types[client] = full
-    return found, types
+            stem = name.removesuffix("Definition")
+            if stem + "Client" in interfaces:
+                types[stem + "Client"] = full
+            if stem + "Implementation" in interfaces:
+                implementations[stem + "Implementation"] = full
+    return found, types, implementations
 
 
 def _parameters(function):
@@ -240,10 +251,15 @@ class Scripts:
         self.trees = trees  # {path: (content, tree)}
         self.resolve = resolve  # (file, module) -> path or None
         self.imports, self.descriptors, self.types, self.wrappers = {}, {}, {}, {}
+        self.implementations = {}
         for path, (content, tree) in trees.items():
             root = tree.root_node
             self.imports[path] = imports(root, content)
-            self.descriptors[path], self.types[path] = descriptors(root, content)
+            (
+                self.descriptors[path],
+                self.types[path],
+                self.implementations[path],
+            ) = descriptors(root, content)
             self.wrappers[path] = wrappers(root, content)
         self.exported = {}  # {path: {name: full service}}
         self._wrapper_table = {
@@ -347,6 +363,90 @@ class Scripts:
                 )
             type_node = name
         return self._lookup(self.types, file, type_node, content)
+
+    def implemented(self, file, type_node, content):
+        """The full service name a class's ``implements`` type serves:
+        ``ServiceImpl<typeof X>`` (Connect) or ts-proto's
+        ``XServiceImplementation``, also inside ``Partial<...>``."""
+        if type_node is None:
+            return None
+        if type_node.type == "generic_type":
+            name = type_node.child_by_field_name("name")
+            arguments = type_node.child_by_field_name("type_arguments")
+            written = _text(name, content).rpartition(".")[2] if name else ""
+            inner = (
+                arguments.named_children[0]
+                if arguments is not None and len(arguments.named_children) == 1
+                else None
+            )
+            if written == "Partial" and inner is not None:
+                return self.implemented(file, inner, content)
+            if (
+                written == "ServiceImpl"
+                and inner is not None
+                and inner.type == "type_query"
+                and inner.named_children
+            ):
+                return self.descriptor(file, inner.named_children[0], content)
+            type_node = name
+        return self._lookup(self.implementations, file, type_node, content)
+
+
+def providers(scripts, definitions, index):
+    """GrpcHandlers of classes that implement a service: ``class C
+    implements ServiceImpl<typeof X>`` (what a Connect router's
+    ``router.service(X, impl)`` takes) or ts-proto's
+    ``XServiceImplementation`` (nice-grpc's ``server.add``). The method
+    of C named as an rpc (lowerCamel) serves it."""
+    from .grpc import GrpcHandler, lower_camel
+
+    by_file = {}
+    for d in definitions:
+        if d.kind in ("Class", "Method"):
+            by_file.setdefault(d.file, []).append(d)
+    found = set()
+    for file, (content, tree) in scripts.trees.items():
+        if _TEST_FILE.search(file):
+            continue  # a test's fake serves nothing
+        own = by_file.get(file, [])
+        for node in _walk(tree.root_node):
+            if node.type not in ("class_declaration", "abstract_class_declaration"):
+                continue
+            heritage = next(
+                (c for c in node.named_children if c.type == "class_heritage"), None
+            )
+            clause = (
+                None
+                if heritage is None
+                else next(
+                    (
+                        c
+                        for c in heritage.named_children
+                        if c.type == "implements_clause"
+                    ),
+                    None,
+                )
+            )
+            if clause is None:
+                continue
+            services = {
+                s
+                for t in clause.named_children
+                if (s := scripts.implemented(file, t, content)) is not None
+            }
+            line = node.start_point.row + 1
+            owners = [d for d in own if d.kind == "Class" and d.line == line]
+            if len(owners) != 1:
+                continue
+            for service in sorted(services):
+                for rpc in sorted({m for s, m in index.methods if s == service}):
+                    symbol = f"{owners[0].symbol}.{lower_camel(rpc)}"
+                    found.update(
+                        GrpcHandler(d.file, d.line, d.id, service, rpc, CONNECT_IMPL)
+                        for d in own
+                        if d.kind == "Method" and d.symbol == symbol
+                    )
+    return found
 
 
 def _bound(scripts, file, content, root):

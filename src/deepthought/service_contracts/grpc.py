@@ -618,6 +618,7 @@ GO_REGISTER = "service-contracts.grpc-go-register"
 GO_REGISTER_CONSTRUCTOR = "service-contracts.grpc-go-register-constructor"
 GO_REGISTER_TYPED = "service-contracts.grpc-go-register-typed"
 GO_CONNECT_HANDLER = "service-contracts.connect-go-handler"
+CONNECT_TS_IMPL = "service-contracts.grpc-ts-service-impl"
 PYTHON_SERVICER = "service-contracts.grpc-python-servicer"
 JAVA_IMPL_BASE = "service-contracts.grpc-java-impl-base"
 CSHARP_SERVICE_BASE = "service-contracts.grpc-csharp-service-base"
@@ -1258,14 +1259,12 @@ def collect(
         if language in ("javascript", "typescript")
     }
     if scripts and index.full:
-        from .connect_clients import Scripts, extract as connect_calls
+        from .connect_clients import Scripts, extract as connect_calls, providers
 
+        read = Scripts(scripts, script_resolver(root, scripts))
+        handlers.update(providers(read, definitions, index))
         seen = {(c.file, c.line, c.column) for c in calls}
-        for call in connect_calls(
-            Scripts(scripts, script_resolver(root, scripts)),
-            repository_id,
-            definitions,
-        ):
+        for call in connect_calls(read, repository_id, definitions):
             if (call.file, call.line, call.column) not in seen:
                 calls.append(call)
     calls.sort(key=lambda c: (c.file, c.line, c.column, c.id))

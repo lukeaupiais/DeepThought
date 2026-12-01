@@ -28,6 +28,7 @@ func Run(ctx context.Context, rdb *redis.Client, topic string) {
 \trdb.Subscribe(ctx, Updates)
 \trdb.Subscribe(ctx, topic)
 \trdb.PSubscribe(ctx, "chan:*")
+\trdb.Publish(ctx, "chan:"+topic, "x")
 }
 """
 
@@ -116,6 +117,8 @@ class GoRedisTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                ("redis chan:*", "CONSUMES", "go-redis", 15),
+                ("redis chan:*", "PUBLISHES", "go-redis", 16),
                 ("redis chan:updates", "CONSUMES", "go-redis", 13),
                 ("redis chan:updates", "PUBLISHES", "go-redis", 12),
             ],
@@ -139,6 +142,7 @@ class GoRedisTests(unittest.TestCase):
                 ("Lookup", "Get", 6),
                 ("Run", "PSubscribe", 15),
                 ("Run", "Publish", 12),
+                ("Run", "Publish", 16),
                 ("Run", "Subscribe", 13),
                 ("Run", "Subscribe", 14),
             ],
@@ -182,7 +186,7 @@ class GoRedisTests(unittest.TestCase):
 
     def test_unread(self):
         unread = self.output.metadata.custom_metrics["unread"]
-        self.assertEqual(unread.get("consume:channel_pattern"), 1)
+        self.assertIsNone(unread.get("consume:channel_pattern"))
         self.assertEqual(unread.get("consume:destination_not_literal"), 1)
 
 

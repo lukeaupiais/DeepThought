@@ -104,3 +104,54 @@ class FlowTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunsInTests(unittest.TestCase):
+    """``CallSite.runs_in``: the calls a function literal around a call is
+    passed to, innermost first."""
+
+    @staticmethod
+    def runs(language, suffix, source):
+        content = source.encode()
+        tree = make_parser(language, suffix).parse(content)
+        definitions = extract(tree, content, "r", "x" + suffix)
+        return {
+            (s.line, s.callee): s.runs_in
+            for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+        }
+
+    def test_typescript_callbacks_nest(self):
+        found = self.runs(
+            "typescript",
+            ".ts",
+            """class Runner {
+  async run(job: Job) {
+    await this.mutex.using([job.name], 10, async (signal) => {
+      await withContext(ctx, async () => {
+        await job.run();
+      });
+    });
+    const later = () => job.stop();
+    job.done();
+  }
+}
+""",
+        )
+        self.assertEqual(found[(5, "job.run")], ("4:12", "3:10"))
+        self.assertEqual(found[(4, "withContext")], ("3:10",))
+        # A literal that is stored, not passed, runs under no call here.
+        self.assertIsNone(found[(8, "job.stop")])
+        self.assertIsNone(found[(9, "job.done")])
+        self.assertIsNone(found[(3, "this.mutex.using")])
+
+    def test_python_and_go_literals(self):
+        python = self.runs(
+            "python", ".py", "def f(job):\n    lock(lambda: job.run())\n"
+        )
+        self.assertEqual(python[(2, "job.run")], ("2:4",))
+        go = self.runs(
+            "go",
+            ".go",
+            "package p\nfunc f(j Job) {\n\tlock(func() {\n\t\tj.Run()\n\t})\n}\n",
+        )
+        self.assertEqual(go[(4, "j.Run")], ("3:1",))
