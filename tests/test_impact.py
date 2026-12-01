@@ -24,6 +24,7 @@ from deepthought.storage.graph import (
 
 from evidence_fixtures import FIXTURE_EVIDENCE
 from go_stubs import needs_go
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -1900,6 +1901,81 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         self.assertIn("page > running > [DbTable instances]", chains)
+
+    @needs_typescript
+    async def test_receivers_that_only_log_a_value_or_are_mocks_are_counted(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "package.json": (
+                '{"name": "agent", "dependencies": {"winston": "3.0.0"}}\n'
+            ),
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+            "node_modules/winston/package.json": (
+                '{"name": "winston", "version": "3.0.0", "types": "index.d.ts"}\n'
+            ),
+            "node_modules/winston/index.d.ts": (
+                "export declare function info(message: string, meta?: unknown): void;\n"
+            ),
+            "src/fake.ts": (
+                "export function record(where: string): number {\n"
+                "  return where.length;\n"
+                "}\n"
+            ),
+            "src/app.ts": (
+                'import { info } from "winston";\n'
+                'import { record } from "./fake";\n'
+                "export function note(where: string): void {\n"
+                '  info("root", where);\n'
+                "}\n"
+                "export function trace(where: string): void {\n"
+                "  note(where);\n"
+                "}\n"
+                "export function apply(where: string): void {\n"
+                "  process.chdir(where);\n"
+                "}\n"
+                "export function run(): void {\n"
+                '  const where = process.env.REPO_ROOT ?? "";\n'
+                "  trace(where);\n"
+                "  apply(where);\n"
+                "  record(where);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "REPO_ROOT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # apply changes the directory; note only logs the value, and trace
+        # only passes it to note; record is a fake.
+        self.assertTrue(
+            any(c.startswith("apply (receives value from) run") for c in chains), chains
+        )
+        self.assertFalse(
+            any(c.startswith(("note", "trace", "record")) for c in chains), chains
+        )
+        self.assertEqual(
+            radius["left_out"],
+            "Not listed: 2 declarations that only log, count or trace the "
+            "changed value and 1 test double (mocks and fakes) that receive it.",
+        )
 
     async def test_a_changed_value_flows_through_returns_and_fields(self):
         repo = "impact-" + uuid4().hex

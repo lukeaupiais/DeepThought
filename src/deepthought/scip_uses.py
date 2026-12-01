@@ -443,6 +443,7 @@ class PackageUse:
     column: int
     sites: int
     producer: tuple
+    lines: tuple = ()  # the lines it uses the package on, at most _LINES
 
 
 def _short_symbol(manager, descriptor):
@@ -556,12 +557,20 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
             site = (reference.line, column)
             earlier = grouped.get(key)
             if earlier is None:
-                grouped[key] = [parts[3], [symbol], site, 1, (view.tool, view.receipt)]
+                grouped[key] = [
+                    parts[3],
+                    [symbol],
+                    site,
+                    1,
+                    (view.tool, view.receipt),
+                    {reference.line},
+                ]
             else:
                 if symbol not in earlier[1]:
                     earlier[1].append(symbol)
                 earlier[2] = min(earlier[2], site)
                 earlier[3] += 1
+                earlier[5].add(reference.line)
     uses = [
         PackageUse(
             file,
@@ -574,6 +583,7 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
             site[1],
             count,
             producer,
+            tuple(sorted(lines)[:_LINES]),
         )
         for (file, source, manager, package), (
             version,
@@ -581,6 +591,7 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
             site,
             count,
             producer,
+            lines,
         ) in grouped.items()
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.package))

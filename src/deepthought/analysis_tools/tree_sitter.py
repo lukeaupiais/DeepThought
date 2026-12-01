@@ -1821,6 +1821,7 @@ class TreeSitterTool(AnalysisTool):
                         "column": use.column,
                         "sites": use.sites,
                         "symbols": list(use.symbols[:20]),
+                        **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **(
                             {"symbols_total": len(use.symbols)}
                             if len(use.symbols) > 20
