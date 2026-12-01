@@ -296,9 +296,13 @@ class GraphWriter:
                 "MERGE (s:AnalysisSnapshot {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
                 "ON CREATE SET s.status='writing',s.content_hash=$fingerprint,"
                 "s.writer=$token,s.heartbeat=timestamp() "
-                # Setting a property locks the marker for the rest of this
-                # transaction, so a takeover below is decided alone.
-                "SET s.status=s.status "
+                # Writing a property locks the marker for the rest of this
+                # transaction, so a takeover below is decided alone. It must
+                # not read the marker first: SET s.status=s.status read the
+                # status before waiting for the lock and wrote it back,
+                # turning a writer's just-committed 'complete' into 'writing'
+                # with no writer, which the next writer then took over.
+                "SET s._lock=true REMOVE s._lock "
                 "RETURN s.status AS status,s.content_hash AS content_hash,"
                 "s.writer AS writer,timestamp()-coalesce(s.heartbeat,0) AS idle",
                 **scope,
