@@ -402,6 +402,65 @@ async def _rows(tx, query, **parameters):
     return [record.data() async for record in result]
 
 
+async def _by_name(tx, scope):
+    """The subject's nodes when it is not a qualified name: a service or
+    package by its name, its directory or its bare name (``bridge`` for
+    ``Deployment/bridge``), all of them together, since a service is its
+    package and the units that deploy it; else the one declaration with
+    that name. Several declarations, or none, raise with the qualified
+    names to pass instead."""
+    subject = scope["subject"]
+    named = await _rows(
+        tx,
+        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE (s:Component AND ($subject IN [s.name, s.display_name, s.root] "
+        "OR s.name ENDS WITH '/' + $subject)) "
+        "OR (s:Symbol AND s.name = $subject AND s.source_definition_id IS NULL) "
+        "RETURN elementId(s) AS id, s " + _NODE + " AS node "
+        "ORDER BY s.qualified_name LIMIT 50",
+        **scope,
+    )
+    components = [r for r in named if r["node"].get("contract_kind") == "Component"]
+    if components:
+        return components
+    if len(named) == 1:
+        return named
+    if not named:
+        tail = re.split(r"[/:.@]", subject.rstrip("/:."))[-1] or subject
+        named = await _rows(
+            tx,
+            "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+            "WHERE (s:Component OR s:Contract OR s:Symbol) "
+            "AND toLower(s.name) CONTAINS toLower($tail) "
+            "AND s.source_definition_id IS NULL "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node "
+            "ORDER BY s:Component DESC, s:Contract DESC, "
+            "size(s.name), s.qualified_name LIMIT 10",
+            tail=tail,
+            **scope,
+        )
+        if not named:
+            raise ValueError(f"nothing named {subject} in this snapshot")
+        raise ValueError(
+            f"nothing named {subject} in this snapshot. Similar names, "
+            "each a subject to pass as written: "
+            + "; ".join(_candidate(r["node"]) for r in named)
+        )
+    raise ValueError(
+        f"{len(named)} declarations are named {subject}; pass one's qualified "
+        "name as the subject: " + "; ".join(_candidate(r["node"]) for r in named[:10])
+    )
+
+
+def _candidate(node):
+    """A subject to retry with: its qualified name, and where it is."""
+    kind = node.get("contract_kind") or node.get("kind") or "symbol"
+    where = node.get("file")
+    if where and node.get("start_line"):
+        where += f":{node['start_line']}"
+    return f"{node['qualified_name']} ({kind}" + (f", {where})" if where else ")")
+
+
 async def _seeds(tx, subject, repo_url, snapshot_id):
     scope = dict(
         repo_url=repo_url,
@@ -425,8 +484,13 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         **scope,
     )
     if not found:
-        raise ValueError(f"nothing named {subject} in this snapshot")
-    contracts = [row for row in found if row["node"]["contract"]]
+        found = await _by_name(tx, scope)
+    # A service's units (its package and what deploys it) are one subject.
+    contracts = [
+        row
+        for row in found
+        if row["node"]["contract"] and row["node"]["contract_kind"] != "Component"
+    ]
     if len(contracts) > 1 and len(contracts) == len(found):
         raise ValueError(
             f"several contracts are named {subject}: "

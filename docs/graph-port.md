@@ -1905,6 +1905,13 @@ key joins its readers to the workloads that set it. `getBlastRadius` walks
 READS_CONFIG back from a ConfigKey, and takes a ConfigKey or
 EnvironmentVariable by qualified name or name as its subject.
 
+A subject that is no qualified name resolves by name: a service by its
+name as the startup map shows it (`Deployment/bridge`), its package name,
+its directory or the bare name after the slash (`bridge`, which takes the
+package and every unit that deploys it together); a declaration by its
+short name when only one has it. Several declarations with that name, or
+no match at all, fail with up to ten qualified names to pass instead.
+
 The deployment's other configuration files (Helm values and templates,
 Compose and `.env` files, ConfigMap manifests) are `File` nodes with
 `deployment_config: true`, so the startup map lists the tracked files left

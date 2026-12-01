@@ -488,7 +488,8 @@ def _system_lines(facts):
                 f"{_n(c['n'])} {c['kind']} ({_names(c['names'], c['n'])})"
                 for c in components
             )
-            + "."
+            + ". Each name is a getBlastRadius subject as written; a bare "
+            "service name (the part after a slash) takes all its units."
         )
     else:
         lines.append("Components: none declared by manifests or deploy files.")

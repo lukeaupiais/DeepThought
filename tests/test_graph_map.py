@@ -77,7 +77,7 @@ class RenderTests(unittest.TestCase):
             "Calls: go linked by scip-go@0.1 in 3/3 files",
             "IMPORTS python not_linked (tree-sitter, parser_rules)",
             "4 into code outside the repository; scip_no_occurrence 1.",
-            "Components: 1 go_module (shop).",
+            "Components: 1 go_module (shop). Each name is a getBlastRadius subject",
             "HttpRoute 2 (2 with a provider, 1 with a client)",
             "None extracted: DbTable, GraphqlField, GrpcMethod, JsonRpcMethod, MessageDestination.",
             "API handlers 2, message consumers 0, main functions 1, tests 0.",

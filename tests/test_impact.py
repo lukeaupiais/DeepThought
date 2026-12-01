@@ -1,5 +1,6 @@
 """Deterministic impact queries over stored edges."""
 
+import re
 import importlib.util
 import json
 import os
@@ -2051,6 +2052,32 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         self.assertIn("page > running > [DbTable instances]", chains)
+        # The name the startup map shows resolves, and so does the bare
+        # service name, which takes the deployment and its package together.
+        for name in ("Deployment/bridge", "bridge"):
+            by_name = await self.service.get_blast_radius(
+                name, repo, snapshot_id=snapshot, view="entry_points"
+            )
+            self.assertIn(
+                "page > running > [DbTable instances]",
+                [
+                    e["chain"]
+                    for g in by_name["groups"]
+                    for e in g["examples"]
+                    if "chain" in e
+                ],
+            )
+        # A declaration's short name resolves when it is the only one.
+        await self.service.get_blast_radius(
+            "save_phase", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        # A miss names the subjects to pass instead.
+        with self.assertRaisesRegex(
+            ValueError, r"nothing named @acme/bridge.*" + re.escape(deployment)
+        ):
+            await self.service.get_blast_radius(
+                "@acme/bridge", repo, snapshot_id=snapshot, view="entry_points"
+            )
 
     async def test_a_stopped_service_reaches_the_readers_of_what_it_writes(self):
         from deepthought.analysis_tools.components import ComponentsTool
