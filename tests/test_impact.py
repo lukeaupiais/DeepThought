@@ -1501,7 +1501,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # The digest: every affected declaration once, the subscriber
         # that uses the datastore first, the entry point last.
         digest = await self.service.get_blast_radius(
-            "redis", repo, snapshot_id=snapshot
+            "redis", repo, snapshot_id=snapshot, view="digest"
         )
         self.assertEqual(
             digest["totals"],
@@ -1526,7 +1526,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("groups", digest)
         # A page, and the offset that continues it.
         page = await self.service.get_blast_radius(
-            "redis", repo, snapshot_id=snapshot, max_declarations=3, offset=3
+            "redis",
+            repo,
+            snapshot_id=snapshot,
+            max_declarations=3,
+            offset=3,
+            view="digest",
         )
         self.assertEqual(
             page["totals"],
@@ -1534,6 +1539,29 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(page["next_offset"], 6)
         self.assertEqual(page["affected"][0]["listed"], listed["listed"][3:6])
+        # The units: the subscriber class once, with its affected methods,
+        # and the function that registers with it.
+        units = await self.service.get_blast_radius("redis", repo, snapshot_id=snapshot)
+        self.assertEqual(
+            units["totals"],
+            "7 units (8 declarations) in 1 component outside tests; "
+            "this page shows 7; that is all of them",
+        )
+        (listed,) = units["affected"]
+        self.assertEqual(
+            listed["listed"][0],
+            "Subscriber.start (server/src/subscriber.ts:8) consumer h1 propagates "
+            "serves redis chan:*, redis chan:instance-updates, "
+            "redis chan:prebuild-updates",
+        )
+        self.assertEqual(
+            listed["listed"][-2:],
+            [
+                "Subscriber (server/src/subscriber.ts:5) class h2 propagates: listen",
+                "stream (server/src/stream.ts:2) function h3 propagates entry uncalled",
+            ],
+        )
+        self.assertNotIn("tests", units)
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_says_where_a_failure_is_caught(self):
@@ -1592,7 +1620,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # The digest marks each declaration: the catcher first, with the
         # other direct user, and the entry point behind the catcher last.
         digest = await self.service.get_blast_radius(
-            "lib/cache.ts:1", repo, snapshot_id=snapshot
+            "lib/cache.ts:1", repo, snapshot_id=snapshot, view="digest"
         )
         self.assertEqual(
             [line for c in digest["affected"] for line in c["listed"]],
@@ -1603,6 +1631,69 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(digest["failure"], {"catch_or_fall_back": 2, "propagates": 1})
+
+    @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
+    async def test_blast_radius_units_roll_methods_into_their_class(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "lib/token.ts": (
+                "export function sign(v: string) {\n  return v;\n}\n"
+                "export function verifyToken(v: string) {\n  return sign(v);\n}\n"
+                "export function refreshToken(v: string) {\n  return sign(v);\n}\n"
+            ),
+            "app/session.ts": (
+                'import { verifyToken, refreshToken } from "../lib/token";\n'
+                "export class Sessions {\n"
+                "  open(v: string) {\n    return verifyToken(v);\n  }\n"
+                "  renew(v: string) {\n"
+                "    try {\n      return refreshToken(v);\n"
+                "    } catch (e) {\n      return null;\n    }\n"
+                "  }\n"
+                "}\n"
+            ),
+            "app/session.test.ts": (
+                'import { Sessions } from "./session";\n'
+                'it("opens", () => new Sessions().open("x"));\n'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        units = await self.service.get_blast_radius(
+            "lib/token.ts:1", repo, snapshot_id=snapshot
+        )
+        # Each function in the token file is a unit of its own; the class
+        # is one, with the methods it reaches the change through; the test
+        # is counted, not listed.
+        self.assertEqual(
+            units["totals"],
+            "3 units (4 declarations) in 2 components outside tests; "
+            "this page shows 3; that is all of them",
+        )
+        self.assertEqual(
+            [line for c in units["affected"] for line in c["listed"]],
+            [
+                "verifyToken (lib/token.ts:4) function h1 propagates",
+                "refreshToken (lib/token.ts:7) function h1 propagates",
+                "Sessions (app/session.ts:2) class h2 propagates (catches in renew) "
+                "entry uncalled: open, renew",
+            ],
+        )
+        self.assertEqual(units["components"], {"lib/": 2, "app/": 1})
+        self.assertEqual(
+            units["tests"],
+            '1 test declaration in 1 file, not listed (view="digest" lists them)',
+        )
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_reaches_code_reacting_to_an_error_code(self):

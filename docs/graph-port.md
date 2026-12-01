@@ -761,7 +761,25 @@ the chat model. The port answers from stored edges only:
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
-  The default answer (`view="digest"`) is a digest: every affected
+  The default answer (`view="units"`) lists the reviewable units the
+  change reaches outside tests, one line each: `name (file:line) <kind>
+  h<fewest code hops> <effect> [serves <routes, destinations>] [entry
+  <role>] [crosses <contracts>][: <affected methods>]`. A unit is a class
+  or interface (its affected methods roll up into it; a Go receiver type
+  the graph holds no node for rolls up by name), an API handler, a message
+  consumer, a job the change runs, a main, a UI component or hook, a file's
+  top level, or a top-level function; handlers, consumers and jobs stay
+  units of their own even inside one class, and functions in one file are
+  never merged. A class whose methods both propagate and catch reads
+  `propagates (catches in m)`. Units rank like the digest by their member
+  nearest the change. Test code is counted under `tests`, not listed.
+  `totals` reads "N units (D declarations) in M components outside tests;
+  this page shows K", with `max_declarations` units per page. On G5 the
+  digest's 1,671 declarations led the agent to summarise by theme and
+  report about a third of the places its answers held; a unit is what a
+  reviewer writes down.
+
+  `view="digest"` is a digest: every affected
   declaration once, by component, one line each, `name (file:line) h<code
   hops from the change> <effect> [<entry point role> <what it serves>]`.
   The effect is `catches` (a try/catch or `.catch` around its call toward

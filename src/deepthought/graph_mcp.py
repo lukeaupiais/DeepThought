@@ -337,7 +337,7 @@ def create_server(instructions=None):
         max_groups: Annotated[int, Field(ge=1, le=200)] = 12,
         group: str | None = None,
         offset: Annotated[int, Field(ge=0)] = 0,
-        view: Literal["digest", "chains"] = "digest",
+        view: Literal["units", "digest", "chains"] = "units",
         max_declarations: Annotated[int, Field(ge=1, le=2000)] = 200,
     ) -> dict:
         """Everything a change can reach, transitively, up to the entry points that run it.
@@ -355,7 +355,16 @@ def create_server(instructions=None):
         backwards, and across services through the routes, messages and
         tables that join them, breadth first, as deep as ``max_depth``.
 
-        The default ``view="digest"`` lists every affected declaration
+        The default ``view="units"`` lists the reviewable units the change
+        reaches outside tests, one line each: a class (its affected methods
+        after the colon), an API handler, a consumer, a job, a UI component or
+        a top-level function, with its file:line, kind, code hops, effect
+        (propagates, catches, fallback), what it serves and the contracts its
+        chain crosses, ranked like the digest; tests are only counted.
+        ``max_declarations`` units per page, ``offset=next_offset`` pages on.
+        Every listed unit is affected: report each one.
+
+        ``view="digest"`` lists every affected declaration
         once, by component, one line each: where it is, its code hops from
         the change, whether it catches the failure, sees a fallback or
         propagates it, and its entry point role. Lines are ranked by where

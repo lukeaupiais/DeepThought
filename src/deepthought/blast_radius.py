@@ -199,7 +199,7 @@ async def blast_radius(
     group=None,
     offset=0,
     timeout=30,
-    view="digest",
+    view="units",
     max_declarations=200,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
@@ -219,13 +219,16 @@ async def blast_radius(
     ``group`` (an id from ``groups`` or ``by_component``) lists that group's
     entry points instead, ``max_entries`` from ``offset``.
 
-    ``view`` "digest" (the default) answers instead with every affected
-    declaration once, by component, ranked by where behaviour changes
-    (``max_declarations`` from ``offset``); "chains" gives the groups of
-    entry points with their chains.
+    ``view`` "units" (the default) answers with the reviewable units the
+    change reaches outside tests (a class, a handler, a job, a top-level
+    function or UI component), one line each, ranked by where behaviour
+    changes (``max_declarations`` units from ``offset``); "digest" with
+    every affected declaration once, tests included (``max_declarations``
+    from ``offset``); "chains" with the groups of entry points and their
+    chains.
     """
-    if view not in ("digest", "chains"):
-        raise ValueError('view must be "digest" or "chains"')
+    if view not in ("units", "digest", "chains"):
+        raise ValueError('view must be "units", "digest" or "chains"')
     if type(max_declarations) is not int or not 1 <= max_declarations <= 2000:
         raise ValueError("max_declarations must be an integer from 1 to 2000")
     if type(max_depth) is not int or not 1 <= max_depth <= 30:
@@ -450,8 +453,26 @@ async def _walk(
     completeness = await _completeness(
         tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
     )
+    if view == "units" and group is None:
+        # Every reached declaration's class, to roll methods up into it.
+        rest = [
+            n
+            for n in depth
+            if n not in owners
+            and depth[n] > 0
+            and not nodes[n].get("contract")
+            and not nodes[n].get("file_node")
+        ]
+        for start in range(0, len(rest), 5000):
+            owners.update(
+                await _owners(tx, rest[start : start + 5000], repo_url, snapshot_id)
+            )
     view_of = _View(nodes, depth, parent, owners, components)
-    if view == "digest" and group is None:
+    if view == "units" and group is None:
+        answer = view_of.units(
+            root, seeds, entries, completeness, max_declarations, offset
+        )
+    elif view == "digest" and group is None:
         answer = view_of.digest(
             root, seeds, entries, completeness, max_declarations, offset
         )
@@ -525,6 +546,7 @@ async def _owners(tx, ids, repo_url, snapshot_id):
         "AND (o:Class OR o:Interface OR o:Struct OR o:Trait OR o:Enum) "
         "OPTIONAL MATCH (o)-[:INHERITS_FROM|IMPLEMENTS]->(b) "
         "RETURN id, o.name AS name, o.file_path AS file, o:Interface AS interface, "
+        "o.start_line AS line, o.qualified_name AS qualified_name, "
         "o.signature AS header, collect(DISTINCT b.name) AS bases",
         ids=ids,
         repo_url=repo_url,
@@ -756,6 +778,235 @@ class _View:
         hop = self.parent.get(node)
         return bool(hop and len(hop) > 4 and hop[4])
 
+    def tier(self, n, roles):
+        """Where behaviour changes, most first."""
+        if self.code_hops(n) <= 1:
+            return 0  # uses the change or the resource itself
+        if self.catches(n):
+            return 1  # turns a failure into a fallback
+        if n in roles:
+            return 4  # the other entry points last
+        if self.code_hops(n) <= _VIA_HOPS:
+            return 2  # the wrappers callers reach it through
+        return 3
+
+    def effect(self, n):
+        if self.catches(n):
+            return "catches"
+        return "fallback" if self.caught_at(n) is not None else "propagates"
+
+    def crossed(self, node):
+        """The contracts on ``node``'s chain from the change, nearest the
+        change first."""
+        memo = self.__dict__.setdefault("_crossed", {})
+        chain, current = [], node
+        while current in self.parent and current not in memo:
+            chain.append(current)
+            current = self.parent[current][0]
+        found = memo.get(current, ())
+        for n in reversed(chain):
+            up = self.parent[n][0]
+            if (
+                self.nodes[up].get("contract")
+                and self.depth.get(up)
+                and up not in found
+            ):
+                found = found + (up,)
+            memo[n] = found
+        return memo.get(node, found)
+
+    def unit_of(self, n, roles):
+        """(key, kind, name, file) of the reviewable unit ``n`` belongs to:
+        a handler, consumer or job is its own; a method rolls up into its
+        class; a file's top level into the file; anything else is its own."""
+        info = self.nodes[n]
+        path = info.get("file") or "?"
+        role = roles.get(n, (None, None))[0]
+        if role in ("api", "consumer", "run", "main"):
+            return ("decl", n), role, None, path
+        owner = self.owners.get(n)
+        if owner is not None:
+            kind = "interface" if owner.get("interface") else "class"
+            key = owner.get("qualified_name") or (owner["name"], owner["file"])
+            return ("owner", key), kind, owner, owner.get("file") or path
+        if info.get("file_node"):
+            return ("file", path), "module", None, path
+        name = info.get("name") or ""
+        if "." in name and not name.startswith(("describe(", "it(", "test(")):
+            # A method whose type the graph does not hold (a Go receiver).
+            owner = {"name": name.rsplit(".", 1)[0], "file": path}
+            return ("owner", (owner["name"], path)), "type", owner, path
+        if path.endswith(_UI_SUFFIXES):
+            return ("decl", n), "ui", None, path
+        return ("decl", n), "function", None, path
+
+    def units(self, root, seeds, entries, completeness, limit, offset):
+        """The reviewable units the change reaches outside tests, one line
+        each, ranked by where behaviour changes, with stable totals."""
+        nodes, depth = self.nodes, self.depth
+        code = [n for n in depth if depth[n] > 0 and not nodes[n].get("contract")]
+        roles = {node: (kind, label) for kind, label, node in entries}
+        order = {kind: i for i, kind in enumerate(KINDS)}
+        tests = [n for n in code if _is_test(nodes[n].get("file"))]
+        test_files = {nodes[n].get("file") for n in tests}
+        units = {}
+        for n in code:
+            if _is_test(nodes[n].get("file")):
+                continue
+            key, kind, owner, path = self.unit_of(n, roles)
+            unit = units.get(key)
+            if unit is None:
+                unit = units[key] = {
+                    "kind": kind,
+                    "owner": owner,
+                    "file": path,
+                    "members": [],
+                }
+            unit["members"].append(n)
+        effects = ("propagates", "catches", "fallback")
+
+        def rank(unit):
+            members = unit["members"]
+            best = min(
+                members,
+                key=lambda n: (
+                    self.tier(n, roles),
+                    self.code_hops(n),
+                    nodes[n].get("start_line") or 0,
+                ),
+            )
+            unit["best"] = best
+            role = min((order[roles[n][0]] for n in members if n in roles), default=-1)
+            return (
+                self.tier(best, roles),
+                role,
+                self.code_hops(best),
+                self.component(best),
+                unit["file"],
+                self.line(unit),
+                self.name(unit),
+            )
+
+        ranked = sorted(units.values(), key=rank)
+        totals = defaultdict(int)
+        for unit in ranked:
+            totals[self.component(unit["best"])] += 1
+        page = ranked[offset : offset + limit]
+        listed = {}
+        for unit in page:
+            members = sorted(
+                unit["members"],
+                key=lambda n: (
+                    nodes[n].get("start_line") or 0,
+                    nodes[n]["qualified_name"],
+                ),
+            )
+            found = {self.effect(n) for n in members}
+            effect = next(e for e in effects if e in found)
+            if effect == "propagates" and "catches" in found:
+                catching = [
+                    (nodes[n].get("name") or "?").split(".")[-1]
+                    for n in members
+                    if self.catches(n)
+                ]
+                effect += f" (catches in {', '.join(dict.fromkeys(catching))})"
+            line = (
+                f"{self.name(unit)} ({unit['file']}:{self.line(unit)}) "
+                f"{unit['kind']} h{self.code_hops(unit['best'])} {effect}"
+            )
+            labels = sorted({roles[n][1] for n in members if roles.get(n, ("", ""))[1]})
+            if labels:
+                line += " serves " + ", ".join(labels[:3])
+                if len(labels) > 3:
+                    line += f" +{len(labels) - 3}"
+            kinds = sorted(
+                {roles[n][0] for n in members if n in roles} - {unit["kind"]},
+                key=order.get,
+            )
+            if kinds:
+                line += " entry " + "/".join(kinds)
+            contracts = []
+            for n in members:
+                for c in self.crossed(n):
+                    if c not in contracts:
+                        contracts.append(c)
+            if contracts:
+                line += " crosses " + "; ".join(_short(nodes[c]) for c in contracts[:3])
+                if len(contracts) > 3:
+                    line += f" +{len(contracts) - 3}"
+            if unit["owner"] is not None:
+                names = [(nodes[n].get("name") or "?").split(".")[-1] for n in members]
+                names = list(dict.fromkeys(names))
+                line += ": " + ", ".join(names[:6])
+                if len(names) > 6:
+                    line += f" +{len(names) - 6}"
+            listed.setdefault(self.component(unit["best"]), []).append(line)
+        counts = defaultdict(int)
+        for kind, _, _ in entries:
+            counts[kind] += 1
+        files = {nodes[n].get("file") for n in code if nodes[n].get("file")}
+        answer = {
+            "subject": _short(root),
+            "changed_declarations": len(seeds),
+            "dependents": len(code),
+            "files": len(files),
+            "entry_points": {kind: counts[kind] for kind in KINDS if counts[kind]},
+            "totals": (
+                f"{len(ranked)} unit{'' if len(ranked) == 1 else 's'} "
+                f"({len(code) - len(tests)} declarations) in "
+                f"{len(totals)} component{'' if len(totals) == 1 else 's'} "
+                f"outside tests; this page shows {len(page)}"
+                + (f" from {offset + 1}" if offset else "")
+                + (
+                    f"; next offset={offset + len(page)}"
+                    if offset + len(page) < len(ranked)
+                    else "; that is all of them"
+                )
+            ),
+            "affected": [
+                {"component": name, "units": totals[name], "listed": lines}
+                for name, lines in listed.items()
+            ],
+            "components": dict(sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))),
+        }
+        if tests:
+            answer["tests"] = (
+                f"{len(tests)} test declaration{'' if len(tests) == 1 else 's'} in "
+                f"{len(test_files)} file{'' if len(test_files) == 1 else 's'}, "
+                'not listed (view="digest" lists them)'
+            )
+        if offset + len(page) < len(ranked):
+            answer["next_offset"] = offset + len(page)
+        answer["completeness"] = completeness
+        contracts = sorted(
+            {
+                _short(nodes[n])
+                for n in depth
+                if depth[n] > 0 and nodes[n].get("contract")
+            }
+        )
+        if contracts:
+            answer["crosses_contracts"] = contracts[:20]
+            if len(contracts) > 20:
+                answer["crosses_contracts_total"] = len(contracts)
+        answer["reading"] = _UNITS_READING
+        return json.loads(json.dumps(answer))
+
+    def name(self, unit):
+        if unit["owner"] is not None:
+            return unit["owner"]["name"]
+        n = unit["members"][0]
+        if unit["kind"] == "module":
+            return f"{unit['file']} (top level)"
+        return self.nodes[n].get("name") or self.nodes[n].get("qualified_name")
+
+    def line(self, unit):
+        if unit["owner"] is not None and unit["owner"].get("line") is not None:
+            return unit["owner"]["line"]
+        return min(
+            (self.nodes[n].get("start_line") or 0 for n in unit["members"]), default=0
+        )
+
     def digest(self, root, seeds, entries, completeness, limit, offset):
         """Every affected declaration once, ranked by where behaviour
         changes, a page of them by component, with stable totals."""
@@ -765,20 +1016,9 @@ class _View:
         order = {kind: i for i, kind in enumerate(KINDS)}
 
         def tier(n):
-            if self.code_hops(n) <= 1:
-                return 0  # uses the change or the resource itself
-            if self.catches(n):
-                return 1  # turns a failure into a fallback
-            if n in roles:
-                return 4  # the other entry points last
-            if self.code_hops(n) <= _VIA_HOPS:
-                return 2  # the wrappers callers reach it through
-            return 3
+            return self.tier(n, roles)
 
-        def effect(n):
-            if self.catches(n):
-                return "catches"
-            return "fallback" if self.caught_at(n) is not None else "propagates"
+        effect = self.effect
 
         ranked = sorted(
             code,
@@ -1183,6 +1423,30 @@ _READING = (
     "declarations 1 to 3 code hops from the change that are not entry "
     "points (the wrappers callers reach it through), nearest first, with "
     "how many entry points reach the change through each."
+)
+
+_UNITS_READING = (
+    "affected: the reviewable units the change reaches outside tests, one "
+    "line each, by component: a class (its affected methods after the "
+    "colon), an API handler, a message consumer, a job the change runs, a "
+    "main, a UI component or hook, or a top-level function. Units are ranked "
+    "by where behaviour changes: first those that use the change or resource "
+    "itself (h1), then those that catch its failure, then the wrappers 2 to "
+    "3 hops out, then the rest, entry points last. Each line: name "
+    "(file:line), kind, h<fewest code hops from the change>, effect "
+    "(propagates: the failure reaches at least one of its declarations; "
+    "catches: a try/catch or .catch in it handles the failure; fallback: "
+    "code between it and the change catches, so it sees a fallback value), "
+    "what it serves (routes, destinations, roles) and the contracts its "
+    "chain crosses. totals counts every unit; when a page does not show "
+    "them all, call again with offset=next_offset. Every unit listed is "
+    "affected: report each one, with its file:line. tests counts test code "
+    'reached. view="digest" lists every declaration, tests included; '
+    'view="chains" groups the entry points with the chain from each to the '
+    "change. shared_resources: datastores, message destinations and "
+    "configuration keys the change itself uses; getBlastRadius with one's "
+    "subject reaches every place that uses it, across files and services, "
+    "in one call."
 )
 
 _DIGEST_READING = (

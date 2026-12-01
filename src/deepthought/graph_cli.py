@@ -351,9 +351,10 @@ def parser():
     radius.add_argument("--offset", type=int, default=0)
     radius.add_argument(
         "--view",
-        choices=("digest", "chains"),
-        default="digest",
-        help="digest: every affected declaration once, ranked; chains: entry "
+        choices=("units", "digest", "chains"),
+        default="units",
+        help="units: the reviewable units outside tests, one line each; "
+        "digest: every affected declaration once, ranked; chains: entry "
         "point groups with their chains",
     )
     radius.add_argument("--max-declarations", type=int, default=200)
