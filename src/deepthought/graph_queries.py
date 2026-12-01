@@ -1670,6 +1670,39 @@ class GraphQueryService:
             self, plan, repo_url, snapshot_id=snapshot_id, **options
         )
 
+    async def open_plan(self, repo_url, *, snapshot_id, **options):
+        """Start a plan session that answers each edit as it is added
+        (``plan_session.open_plan``)."""
+        from .plan_session import open_plan
+
+        return await open_plan(self, repo_url, snapshot_id=snapshot_id, **options)
+
+    async def add_plan_edit(self, session_id, edit):
+        """Add one edit to a plan session; the answer is what it changes."""
+        from .plan_session import add_edit
+
+        return await add_edit(self, session_id, edit)
+
+    async def drop_plan_edit(self, session_id, edit_id):
+        """Drop one edit from a plan session; the answer is what reopens."""
+        from .plan_session import drop_edit
+
+        return await drop_edit(self, session_id, edit_id)
+
+    async def review_plan(self, **options):
+        """A whole-plan review: coverage per layer, gap, blind spots,
+        re-test scope, components and owners, risks
+        (``plan_review.review_plan``)."""
+        from .plan_review import review_plan
+
+        return await review_plan(self, **options)
+
+    def plan_status(self, session_id, **options):
+        """The whole plan a session holds, with its coverage and gap."""
+        from .plan_session import plan_status
+
+        return plan_status(self, session_id, **options)
+
     async def gate_plan(self, plan, diff, repo_url, *, snapshot_id, **options):
         """Whether an implementation carries out a plan: planned edits not
         done, changes not in the plan, and users of changed code left as
