@@ -133,6 +133,61 @@ class ContractToolGrammarGapTests(unittest.TestCase):
                 )
 
 
+class RubyGrammarGapTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("shutil").which("ruby"), "needs ruby")
+    def test_ruby_checks_its_own_syntax(self):
+        # Ruby 3.1's anonymous block argument; hatchet's Ruby SDK uses it.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "forward.rb").write_text(
+            "def make(name, **opts, &)\n"
+            "  Task.new(\n    name: name,\n    **opts,\n    &\n  )\nend\n"
+        )
+        (root / "broken.rb").write_text("def broken(\n  a\n")
+        result = analyze_repository(root, repository_id="r", languages=("ruby",))
+        after, gaps = with_grammar_gaps(result, root)
+        self.assertEqual([g.file for g in gaps], ["forward.rb"])
+        self.assertEqual(
+            [(d.code, d.file) for d in after.diagnostics],
+            [("syntax_error", "broken.rb")],
+        )
+
+
+class OutsideFocusTests(unittest.TestCase):
+    def test_a_syntax_error_outside_the_focus_languages_is_a_warning(self):
+        from deepthought.grammar_gaps import OUTSIDE_FOCUS, settled
+
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "broken.rb").write_text("def broken(\n  a\n")
+        (root / "Broken.java").write_text("class Broken { void f( }\n")
+        (root / "app.go").write_text("package app\n\nfunc Run() {}\n")
+        result = analyze_repository(
+            root, repository_id="r", languages=("go", "java", "ruby")
+        )
+        self.assertEqual(result.status, "partial")
+        # No parser settles either file: Ruby's rejects it, Java has none.
+        after, notes = settled(result, root)
+        self.assertEqual(after.status, "succeeded")
+        self.assertEqual(
+            sorted((n.code, n.file) for n in notes),
+            [(OUTSIDE_FOCUS, "Broken.java"), (OUTSIDE_FOCUS, "broken.rb")],
+        )
+        # A focus language's syntax error still holds the run back.
+        (root / "broken.go").write_text("package app\n\nfunc Broken( {\n}\n")
+        result = analyze_repository(
+            root, repository_id="r", languages=("go", "java", "ruby")
+        )
+        after, _ = settled(result, root)
+        self.assertEqual(after.status, "partial")
+        self.assertEqual(
+            [(d.code, d.file) for d in after.diagnostics],
+            [("syntax_error", "broken.go")],
+        )
+
+
 class GeneratedOversizeTests(unittest.TestCase):
     def test_an_oversized_generated_file_is_left_out(self):
         import subprocess
