@@ -3076,8 +3076,9 @@ def _value_sources(function, content):
 def _parameter_lines(function, content):
     """``"line:N,M"`` for each line of ``function``'s body that reads its
     own parameters N and M, or a local that holds their value
-    (``_value_sources``), in line order (not where an assignment stores
-    into them); None when there is none."""
+    (``_value_sources``), whole (not a field or element of it, nor where
+    an assignment stores into it), in line order; None when there is
+    none."""
     body = function.child_by_field_name("body")
     if body is None:
         return None
@@ -3093,8 +3094,15 @@ def _parameter_lines(function, content):
         if current.type in _VALUE_NAMES or current.type == (
             "shorthand_property_identifier"
         ):
+            outer = current.parent
             positions = held.get(_text(current, content))
-            if positions:
+            if positions and not (
+                outer is not None
+                and outer.type in _VALUE_PARTS
+                and outer.child_by_field_name(_VALUE_PARTS[outer.type]) == current
+            ):
+                # Only the parameter itself: a field or element of it
+                # (``o.Title``) is another value.
                 found[current.start_point.row + 1] |= positions
         fields = _VALUE_ASSIGNMENTS.get(current.type)
         right = None if fields is None else current.child_by_field_name(fields[1])
