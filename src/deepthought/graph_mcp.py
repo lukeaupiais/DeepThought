@@ -210,6 +210,7 @@ def create_server(instructions=None):
     Roles = list[Literal["test", "example", "generated"]] | None
     ContractKind = (
         Literal[
+            "Datastore",
             "DbColumn",
             "DbTable",
             "GraphqlField",

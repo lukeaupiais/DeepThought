@@ -25,7 +25,7 @@ _IDENTIFIER = re.compile(r"[A-Za-z_$][\w$]*")
 # the dependent's side) and forwards (from the changed side).
 _IMPACT_BACKWARD = (
     "CALLS|INHERITS_FROM|IMPLEMENTS|DISPATCHES_TO|USES_FIXTURE|USES_DEPENDENCY"
-    "|REQUESTS|CONSUMES|READS"
+    "|REQUESTS|CONSUMES|READS|USES_DATASTORE"
     "|REFERENCES_TABLE|CARRIES|READS_COLUMN|USES_TYPE|REFERENCES_FUNCTION"
     "|READS_FIELD|WRITES_FIELD"
 )
@@ -76,6 +76,7 @@ _IMPACT_ACTIONS = {
 }
 # The labels a Contract node carries beside ``Contract``.
 CONTRACT_KINDS = (
+    "Datastore",
     "DbColumn",
     "DbTable",
     "GraphqlField",
@@ -1707,7 +1708,7 @@ class GraphQueryService:
             "WHERE toLower(coalesce(text, '')) CONTAINS toLower($query))) "
             "OPTIONAL MATCH (provider)-[:HANDLES|PUBLISHES|WRITES|MAPS_TO|DECLARES]->(c) "
             "WITH c, count(DISTINCT provider) AS providers "
-            "OPTIONAL MATCH (client)-[:REQUESTS|CONSUMES|READS]->(c) "
+            "OPTIONAL MATCH (client)-[:REQUESTS|CONSUMES|READS|USES_DATASTORE]->(c) "
             "WITH c, providers, count(DISTINCT client) AS clients "
             "RETURN c.qualified_name AS qualified_name, "
             "[label IN labels(c) WHERE label IN $kinds][0] AS kind, "

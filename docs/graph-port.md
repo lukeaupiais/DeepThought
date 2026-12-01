@@ -1419,6 +1419,28 @@ opentelemetry-helm-charts gives 386 settings and 50 links
 (`Deployment/checkout` to `Service/kafka`, `KAFKA_ADDR` at
 `charts/opentelemetry-demo/values.yaml:403-404`).
 
+**Datastore clients code calls.** The service-contracts tool links the
+innermost declaration around each call on a Redis client (else the file)
+to the repository's `Datastore` contract `redis` with a `USES_DATASTORE`
+edge (`line`, `column`, `method`, `client`, `file_path`;
+`service_contracts.datastores`), every command, not only pub/sub, so a
+Redis outage or a change to what is stored there reaches the code that
+reads and writes it. A Go call is one when go/types resolves the method to
+go-redis (`github.com/redis/go-redis`, `github.com/go-redis/redis`, any
+major version) on a client, ring, cluster, connection, transaction,
+pipeline or pub/sub type (a command's result, `StringCmd.Result()`, is not
+counted again), or to go-redsync, whose locks live in Redis. Every Go file
+of a module whose `go.mod` requires one is checked, since a client
+reaches files that do not import it through fields and parameters. A
+JavaScript or TypeScript call is one when the scip-typescript index names
+its method as an `ioredis`, `redis`, `@redis/*` or `redlock` method, in a
+package that depends on one of them. Rules
+`service-contracts.datastore-go-redis`, `-go-redsync`, `-ioredis`,
+`-node-redis`, `-redlock`; evidence resolved. `getBlastRadius redis` walks
+USES_DATASTORE back from the datastore to every entry point that reaches
+Redis. Which server a client talks to is decided where it is built, so the
+repository has one `redis` datastore however many servers it runs.
+
 `tools/kubernetes_selector_oracle` is a Go program that decodes every YAML
 file with the Kubernetes API types (client-go scheme) and matches selectors
 with apimachinery's `labels.SelectorFromSet`, under the same namespace and
