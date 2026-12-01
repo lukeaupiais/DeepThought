@@ -3526,6 +3526,9 @@ bytes or inputs changed. scip-go and scip-typescript indexes are also kept in
 the cache directory (`scip-indexes/`), one slot per indexer, workspace,
 module and settings; a later run whose receipt inputs, indexer executable
 and Go version all match reads the kept index instead of indexing again.
+An index built while its dependencies failed or only partly installed
+(`dependencies.status` `failed` or `partial`) is never kept or reused, so
+the next run installs them again.
 Run settings keep symbols stable: scip-python gets
 `--project-version 0` and the workspace and `src` on `PYTHONPATH` (so a
 src-layout package resolves without being installed), plus the `src` of each
@@ -3920,6 +3923,17 @@ another. Declarations and calls, the components that manifests and deploy
 files declare (Compose, Helm, kustomize, with their environment settings and
 links), the contracts between services and the tables code uses then come
 from one command.
+
+The tools after the first read only the workspace and the SCIP indexes the
+run ingested, never another tool's facts, so each runs in a process of its
+own, forked once those indexes are in memory, beside the first: one per CPU
+(`DEEPTHOUGHT_TOOL_PROCESSES` overrides this; 1 runs them one after another
+in the run's own process), each started only while the memory available
+holds a copy of the run's (a child may come to copy the pages it shares).
+A child hands its output back pickled; one stopped by a signal (the kernel,
+for memory) runs again in the run's process. On an unchanged Gitpod
+re-index the tools take 467 s instead of 781 s, with identical facts; the
+memory in use peaks at 11.1 GB instead of 6.8 GB.
 
 A tool after the first that raises does not stop the run: the snapshot
 holds the other tools' facts, its metadata lists the tool and its error

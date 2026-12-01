@@ -1154,7 +1154,7 @@ def run_indexer(
             "dropped_outside_workspace": len(outside),
         }
         _write_pair(output, data, receipt_path, receipt)
-        _keep(slot, output, receipt_path)
+        _keep(slot, output, receipt_path, run.dependencies)
     run.status, run.index = "indexed", str(output)
     run.receipt_sha256 = _digest(receipt)
     run.position_encoding = spec.position_encoding
@@ -1303,6 +1303,7 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
             != (spec.name, spec.version)
             or producer.get("executable_sha256") != _hash(executable.resolve())
             or (spec.name == "scip-go" and producer.get("go_version") != toolchain)
+            or not _dependencies_complete(producer.get("dependencies"))
         ):
             return False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1317,9 +1318,19 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
     return True
 
 
-def _keep(slot, output, receipt_path):
+def _dependencies_complete(dependencies):
+    """Whether an index was built with every dependency it needed: one
+    built while an install failed or only partly succeeded is never kept or
+    reused, so the next run installs again."""
+    return not (
+        isinstance(dependencies, dict)
+        and dependencies.get("status") in {"partial", "failed"}
+    )
+
+
+def _keep(slot, output, receipt_path, dependencies=None):
     """Keep a fresh index as its run's slot, replacing the one before."""
-    if slot is None:
+    if slot is None or not _dependencies_complete(dependencies):
         return
     try:
         slot.mkdir(parents=True, exist_ok=True)
