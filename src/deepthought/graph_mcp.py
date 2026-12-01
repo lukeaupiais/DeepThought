@@ -1185,7 +1185,7 @@ def create_server(instructions=None):
             """
             service = ctx.request_context.lifespan_context
             if (format or default_format) == "text":
-                return await service.query_cypher_text(
+                text = await service.query_cypher_text(
                     query,
                     parameters,
                     repository_id,
@@ -1193,6 +1193,9 @@ def create_server(instructions=None):
                     allow_database_scope=True,
                     limit=max_elements,
                 )
+                if isinstance(text, str) and _walks(query) and _empty_text(text):
+                    text += "\n" + _BLAST_HINT
+                return text
             rows = await service.query_cypher(
                 query,
                 parameters,
@@ -1201,6 +1204,8 @@ def create_server(instructions=None):
                 allow_database_scope=True,
                 limit=max_elements,
             )
+            if isinstance(rows, dict) and not rows.get("returned") and _walks(query):
+                rows["hint"] = _BLAST_HINT
             # Rows keep their structured content, as with an annotated tool.
             return CallToolResult(
                 content=[
@@ -1226,6 +1231,26 @@ def main():
         print(f"DeepThought: no graph map at startup: {error}", file=sys.stderr)
         instructions = None
     create_server(instructions).run(transport="stdio")
+
+
+# A path query that finds nothing is often an impact question: say which
+# tool walks every kind of link at once.
+_BLAST_HINT = (
+    "Nothing matched this path query. For what a change, a stopped service "
+    "or a changed setting reaches, call getBlastRadius(subject=...) first: "
+    "one call follows calls, contracts, data, messages and deploy settings "
+    "across services and lists every place."
+)
+
+
+def _walks(query):
+    """Whether a Cypher query follows variable-length paths."""
+    text = query.lower()
+    return "shortestpath" in text or "*" in text.replace("count(*)", "")
+
+
+def _empty_text(text):
+    return text.lstrip().lower().startswith(("no ", "0 ", "nothing"))
 
 
 if __name__ == "__main__":
