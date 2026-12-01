@@ -65,6 +65,9 @@ BACKWARD = (
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
     "NAMES_SERVICE",
+    # A unit whose environment names a service, and code that looks a
+    # deployed unit up by name (a dev tool forwarding a port to its pods).
+    "CONNECTS_TO",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
     # Code that reads a Kubernetes annotation or label another program sets.

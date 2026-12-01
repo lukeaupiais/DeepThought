@@ -1662,6 +1662,22 @@ image-builder-mk3 to the services their config files address.
 `get_component_impact` follows CONNECTS_TO backwards, so a service's impact
 reaches the units whose environment or mounted configuration names it.
 
+Code that looks a deployed unit up by name connects to it too: a developer
+tool finding a service's pods to forward a port, as gpctl's
+`util.FindAnyPodForComponent(clientSet, namespace, "ws-manager-bridge")`.
+The service-contracts tool reads Go calls whose function name looks up
+pods, Services or workloads (`Find`/`Get`/`Lookup`/`WaitFor` with
+`Pod`/`Service`/`Deployment`/`StatefulSet`/`DaemonSet`/`Component`) or
+forwards a port (`PortForward`, `ForwardPort`) and their string arguments
+(literals, or constants declared once; `service_contracts.unit_lookups`).
+When the tool outputs are combined, an argument equal to a deployment
+unit's name, else to a package's directory name, else to a package's
+name without its `@scope`, gives a `CONNECTS_TO` edge from the calling declaration
+to that component (`components.unit-lookup`, pattern matched; a name more
+than two components share links to none). `getBlastRadius` follows
+CONNECTS_TO backwards, so a stopped service reaches the tools that connect
+to it.
+
 **Environment variables code reads.** The service-contracts tool links the
 innermost declaration around each read (else the file) to the
 `EnvironmentVariable` it names with a `READS_ENV` edge (`line`, `column`,
