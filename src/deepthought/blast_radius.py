@@ -1223,7 +1223,7 @@ DATA_HOPS = (
 )
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
-_LINES = 150
+_LINES = 250
 _PASS_EXAMPLES = 3
 # What a catch does that hands the failure on to the caller after all.
 _PASSES_FAILURE = ("rethrows", "returns the error", "panics", "passes to")
@@ -1439,8 +1439,11 @@ def _places(
             outcome=_outcome(failure, hop, entry, stale),
             component=components.get(file, "./"),
             generated=file in generated,
+            # In a change, a caller of changed code only passes it on; in a
+            # failure, every caller sees the error or the stale data.
             passes_on=(
-                hop[1] in _PASS_ON
+                not failure
+                and hop[1] in _PASS_ON
                 and not direct(hop[0])
                 and not guarded
                 and entry is None

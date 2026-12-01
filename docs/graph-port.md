@@ -952,8 +952,9 @@ the chat model. The port answers from stored edges only:
   once. Each component's pass-on count names
   three of them. Places rank by how the change reaches them: catches,
   shared resources and contracts first, routes, consumers, jobs and
-  programs next, uncalled methods and modules last. An answer over about
-  150 lines lists fewer per group (at least 5) and says, per group, how
+  programs next, uncalled methods and modules last. In a failure nothing is
+  a pass-on: every caller sees the error or the stale data. An answer over
+  about 250 lines lists fewer per group (at least 5) and says, per group, how
   many more there are and the call that lists them; `paste` holds the
   listed places. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is

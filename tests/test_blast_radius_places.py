@@ -131,7 +131,7 @@ class PlacesTests(unittest.TestCase):
             )
         answer = walk(False, extra)
         listed = sum(len(g["places"]) for g in answer["by_component"])
-        self.assertLessEqual(listed, 160)
+        self.assertLessEqual(listed, 260)
         pasted = answer["paste"].split("\n")
         self.assertEqual(len(pasted) - 1, listed)
         self.assertTrue(pasted[0].startswith(f"Listed {listed} of "), pasted[0])

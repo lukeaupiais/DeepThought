@@ -2371,12 +2371,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         lines = [line for g in failing["by_component"] for line in g["places"]]
         # liveView handles the failure and carries on: render, behind it, gets
-        # its fallback and is counted, not listed. step only passes the error
-        # on to runJob.
+        # its fallback and is counted, not listed. In a failure, step, which
+        # only calls on, is listed too: the error reaches it.
         self.assertEqual(
             sorted(lines),
             [
                 "app/job.ts:3 load: calls readCache, the error passes to its callers",
+                "app/job.ts:6 step: calls load, the error passes to its callers",
                 "app/job.ts:9 runJob: calls step (through load), the error "
                 "reaches whatever calls it from outside the graph",
                 "app/live.ts:4 liveView: calls readCache, returns nothing (silent)",
@@ -2389,30 +2390,28 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "its fallback (returns nothing (silent)), not the error"
             ],
         )
-        self.assertIn("1 more only pass the error on", failing["says"])
+        self.assertNotIn("only pass", failing["says"])
         self.assertIn("1 handle the error and carry on", failing["says"])
         self.assertEqual(
             failing["paste"].split("\n"),
             [
-                "3 places. Paste every line into your answer, one place per "
+                "4 places. Paste every line into your answer, one place per "
                 "line: each is a separate place to check or change.",
                 "app/job.ts:3 load",
+                "app/job.ts:6 step",
                 "app/job.ts:9 runJob",
                 "app/live.ts:4 liveView",
             ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))
+        # In a change, step only passes it on: listed with its group.
         (component,) = [g["component"] for g in failing["by_component"]]
         listed = await self.service.get_blast_radius(
-            "lib/cache.ts:1",
-            repo,
-            snapshot_id=snapshot,
-            failure=True,
-            group=component,
+            "lib/cache.ts:1", repo, snapshot_id=snapshot, group=component
         )
         self.assertEqual(
             listed["by_component"][0]["only_pass_it_on"],
-            ["app/job.ts:6 step: calls load, the error passes to its callers"],
+            ["app/job.ts:6 step: calls load"],
         )
         # A change, not a failure: catches stop nothing, render is listed.
         changing = await self.service.get_blast_radius(
