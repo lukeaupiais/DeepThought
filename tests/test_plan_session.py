@@ -33,50 +33,55 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             plan, {"id": "sig", "op": "change_signature", "target": names["helper"]}
         )
         self.assertLess(time.perf_counter() - started, 5)
-        self.assertEqual(answer["added"]["forces"], 3)
-        self.assertEqual(answer["added"]["layer"], "edits")
-        self.assertEqual(answer["coverage"]["text"], "0 of 3 forced place(s) covered")
-        self.assertTrue(answer["coverage"]["graph_complete_here"])
+        self.assertIn("sig: change the signature of helper", answer["says"])
+        self.assertIn("breaks 3 places in 3 files", answer["says"])
+        self.assertIn("its edits cover 0, 3 still open", answer["plan_now"])
+        self.assertTrue(answer["complete"].startswith("Complete:"))
         self.assertEqual(
-            [i["name"] for i in answer["new_gaps"]["items"]],
-            ["use", "Base.run", "test_helper"],
+            names_in(answer["must_change"]), ["use", "Base.run", "test_helper"]
         )
-        self.assertEqual(answer["first_unplanned_break"]["name"], "use")
-        self.assertTrue(answer["next"].startswith("Add an edit for use (app.py:4)"))
+        self.assertIn("app.py:4 use: calls helper", lines(answer["must_change"]))
+        self.assertTrue(
+            answer["next"].startswith(
+                'addPlanEdit(op="change_behaviour", target="app.py:4")'
+            )
+        )
+        self.assertIn("app.py:4", answer["copy"])
+        self.assertNotIn("qualified_name", str(answer))
 
         # Changing the class covers its method, and re-tests its users.
         answer = await self.service.add_plan_edit(
             plan, {"id": "base", "op": "change_behaviour", "target": names["Base"]}
         )
-        self.assertEqual(answer["added"]["layer"], "edits")
         self.assertEqual(
-            [i["name"] for i in answer["now_covered"]["items"]], ["Base.run"]
+            [n.split(":")[-1] for n in answer["now_covered"]], [" calls helper"]
         )
-        self.assertEqual(answer["coverage"]["covered"], 1)
-        self.assertEqual(answer["new_gaps"]["count"], 0)
-        self.assertIn("direct_dependents", answer["retest"])
+        self.assertIn("Base.run", answer["now_covered"][0])
+        self.assertIn("its edits cover 1, 2 still open", answer["plan_now"])
+        self.assertNotIn("must_change", answer)
+        self.assertNotIn("reopened", answer)
 
         answer = await self.service.add_plan_edit(
             plan, {"op": "change_behaviour", "target": "app.py:3"}
         )
-        self.assertEqual(answer["added"]["id"], "e1")
+        self.assertEqual(answer["edit"], "e1")
         answer = await self.service.add_plan_edit(
             plan, {"op": "change_behaviour", "target": "tests/test_base.py"}
         )
-        self.assertEqual(answer["added"]["layer"], "components")
-        self.assertEqual(answer["coverage"]["text"], "3 of 3 forced place(s) covered")
-        self.assertIsNone(answer["first_unplanned_break"])
-        self.assertTrue(answer["next"].startswith("No known gaps"))
+        self.assertIn("its edits cover 3, 0 still open", answer["plan_now"])
+        self.assertTrue(answer["next"].startswith("Nothing open"))
 
         # Dropping an edit reopens what only it covered.
         answer = await self.service.drop_plan_edit(plan, "base")
-        self.assertEqual([i["name"] for i in answer["reopened"]["items"]], ["Base.run"])
-        self.assertEqual(answer["gap"]["places"], 1)
+        self.assertTrue(answer["says"].startswith("Dropped base: change the behaviour"))
+        self.assertEqual(names_in(answer["reopened"]), ["Base.run"])
+        self.assertIn("1 still open", answer["plan_now"])
         self.assertIn("Base.run", answer["next"])
 
         # The session's plan is a plan checkPlan takes, with the same answer.
         status = self.service.plan_status(plan)
-        self.assertEqual(status["coverage"]["not_covered"], 1)
+        self.assertIn("1 still open", status["says"])
+        self.assertEqual(names_in(status["open"]), ["Base.run"])
         report = await self.service.check_plan(
             status["plan"], repo, snapshot_id=snapshot
         )
@@ -90,17 +95,16 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         answer = await self.service.add_plan_edit(
             plan, {"op": "rename", "target": names["helper"]}
         )
-        self.assertFalse(answer["coverage"]["graph_complete_here"])
-        self.assertEqual(answer["coverage"]["blind_edits"], ["e1"])
-        self.assertGreater(answer["unknowns"]["unlinked_calls_by_name"]["helper"], 0)
+        self.assertTrue(answer["complete"].startswith("Not complete:"))
+        self.assertIn("named helper could not be linked", answer["complete"])
         for target in (names["Base"], "app.py", "tests/test_base.py"):
             answer = await self.service.add_plan_edit(
                 plan, {"op": "change_behaviour", "target": target}
             )
-        self.assertEqual(answer["gap"]["places"], 0)
+        self.assertIn("0 still open", answer["plan_now"])
         status = self.service.plan_status(plan)
         self.assertIn("calls named helper", status["next"])
-        self.assertFalse(status["coverage"]["graph_complete_here"])
+        self.assertTrue(status["complete"].startswith("Not complete:"))
 
     async def test_bad_targets_and_sessions(self):
         _, _, names, plan = await self.open()
@@ -108,7 +112,13 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             plan, {"op": "remove", "target": "nothing.here"}
         )
         self.assertEqual(answer["status"], "unknown_target")
-        self.assertIn("nothing named nothing.here", answer["reason"])
+        self.assertIn("Nothing", answer["says"])
+        # A near miss answers with what it could have meant.
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "remove", "target": "base.Run"}
+        )
+        self.assertIn("Base.run", answer["did_you_mean"][0])
+        self.assertTrue(answer["next"].startswith('addPlanEdit(op="remove", target="'))
         self.assertEqual(self.service.plan_status(plan)["edits"], [])
         with self.assertRaisesRegex(ValueError, "no open plan session"):
             await self.service.add_plan_edit("plan-x", {"op": "add", "target": "x"})
@@ -123,6 +133,16 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             )
         with self.assertRaisesRegex(ValueError, "no edit 'b'"):
             await self.service.drop_plan_edit(plan, "b")
+
+
+def lines(grouped):
+    """Every place line of a grouped answer."""
+    return [line for g in grouped["by_component"] for line in g["places"]]
+
+
+def names_in(grouped):
+    """The place names of a grouped answer, in order."""
+    return [line.split(" ", 1)[1].split(":")[0] for line in lines(grouped)]
 
 
 if __name__ == "__main__":

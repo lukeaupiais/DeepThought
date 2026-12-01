@@ -36,13 +36,15 @@ PLAN_A_CHANGE = (
     "before going on.\n"
     "3. Components and files next: add edits for the files and packages "
     "that serve or call those contracts, again closing new gaps.\n"
-    "4. Declarations last: add an edit for every remaining forced place. "
-    "Follow each answer's next step. When coverage says the graph is not "
-    "complete here, search the code for the names it lists and add edits "
-    "for real users, or accept them as blind spots.\n"
+    "4. Declarations last: add an edit for every place still listed as "
+    "must change. Each answer's next is the call to make now. When an "
+    "answer's complete line says it is not complete, grep for the names it "
+    "lists and add edits for real users, or accept them as blind spots.\n"
     "For a migration or a replacement, start from the top: add a replace "
-    "edit for the old contract or declaration with its replacement, then "
-    "close its gaps layer by layer as above.\n"
+    "edit for the old contract, package or declaration with its "
+    "replacement, then close its gaps layer by layer as above. A target "
+    "the graph does not know answers did_you_mean: retry with one of "
+    "those.\n"
     "5. Finish with reviewPlan and report its verdict, open gaps, blind "
     "spots, risks and waves (expand, migrate by component, contract) with "
     "the plan."
@@ -464,15 +466,16 @@ def create_server(instructions=None):
     ) -> dict:
         """Add one typed edit to an open plan and get its effect at once.
 
-        ``op`` and ``target`` are as for checkPlan. The answer, in order:
-        ``added`` (what the target resolved to, its layer, how many places
-        it forces), ``coverage`` (forced places covered so far, and whether
-        the graph saw every call naming the changed code), ``new_gaps``
-        (places this edit forces that no edit covers, strongest evidence
-        first) and ``first_unplanned_break``, ``now_covered`` (earlier
-        gaps this edit closes), ``retest`` (direct users of a behaviour
-        change), ``unknowns`` (calls naming it that no rule linked) and
-        ``next``, the one step to take now.
+        ``op`` and ``target`` are as for checkPlan. The answer: ``says``
+        (what the edit is and what it breaks), ``plan_now`` (what the whole
+        plan must change and covers), ``must_change`` (the places this edit
+        adds that no edit covers, by component, one line each:
+        ``file:line Name: how it uses the change``; generated code apart, to
+        regenerate), ``now_covered`` and ``reopened``, ``retest`` (users of a
+        behaviour change), ``step`` (where the top-down walk stands),
+        ``complete`` (whether every use was seen), ``next`` (the one call to
+        make now) and ``copy`` (the places as file:line). An unknown target
+        answers ``did_you_mean``.
         """
         edit = {"op": op, "target": target}
         if replacement:
@@ -503,13 +506,16 @@ def create_server(instructions=None):
         session_id: str,
         ctx: Context,
         max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
+        group: str | None = None,
     ) -> dict:
-        """The whole plan an open session holds: its edits, coverage, gap
-        and next step, and ``plan`` (the edits as checkPlan and
+        """The whole plan an open session holds: what it must change, what is
+        still open (by component, ``max_elements`` lines per component;
+        ``group`` lists one component in full), whether that is complete,
+        the next step, and ``plan`` (the edits as checkPlan and
         checkPlanImplementation take them)."""
         try:
             return ctx.request_context.lifespan_context.plan_status(
-                session_id, max_items=max_elements
+                session_id, max_items=max_elements, group=group
             )
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}

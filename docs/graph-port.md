@@ -954,26 +954,40 @@ the chat model. The port answers from stored edges only:
   snapshot. `add_edit` resolves that edit, reads its direct dependents and
   the calls naming it that no rule linked, and caches them; coverage is then
   recomputed from the cache, so an edit costs one bounded read and no walk.
-  The answer, in order: `added` (the resolved target, its layer:
-  `services_and_contracts` for a contract, `components` for a file, `edits`
-  for a declaration, and how many places it forces), `coverage` (forced
-  places covered, and `graph_complete_here`, false while any edit has
-  unlinked or ambiguous calls naming it), `new_gaps` and
-  `first_unplanned_break`, `now_covered` (earlier gaps this edit closes),
+  Answers follow the shared answer format (below): `says` (the edit as
+  resolved and what it breaks, in places and files), `plan_now` (what the
+  whole plan must change and how much its edits cover), `must_change` (the
+  places this edit adds that no edit covers), `now_covered`, `reopened`,
   `retest` (direct users of a behaviour change; `check_plan` gives the
-  transitive scope), `unknowns` and `next`, the one step to take now.
-  `drop_edit` answers with the places that reopen. `plan_status` returns
-  the whole plan, including `plan`, the edits as `check_plan` and
-  `gate_plan` take them. Sessions live in the serving process, at most 32,
-  oldest dropped first.
-
-  Every session answer also carries `layers`: per layer (contracts and
-  services, components, declarations) its edits, the forced places its
-  edits leave open and its blind edits, and `now`, the highest layer with
-  open places. The gap, `first_unplanned_break` and `next` put places
-  forced from a higher layer first. The MCP instructions and the
+  transitive scope) or `to_migrate_later`, `step` (where the top-down walk
+  stands: contracts and services, then files and components, then
+  declarations), `complete` (whether every use was seen, and what to grep
+  if not), `next` (one call to copy, `addPlanEdit(op=..., target="file:line")`)
+  and `copy` (the places as file:line). An unknown target answers
+  `did_you_mean`: declarations, contracts and packages whose names hold the
+  target's words, contracts first, tests last. `drop_edit` answers with
+  what reopens. `plan_status` (getPlan) returns the whole plan: its edits
+  one line each, what is still `open`, `complete`, `next`, `copy` and
+  `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
+  lists one component in full. Sessions live in the serving process, at
+  most 32, oldest dropped first. The MCP instructions and the
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
+
+- The shared answer format (`src/deepthought/answer_format.py`) is how
+  graph and planning answers read, so an agent reads them as it reads grep
+  or a file. A plain opening sentence; then every place, one line each,
+  `file:line Name: how it is touched, outcome` (`calls DurableTask`,
+  `implements V1DispatcherServer`, `uses package google.golang.org/grpc`,
+  `serves GET /api/x`), grouped by component (a component that spans many
+  directories splits by directory), largest first, ordered by mechanism
+  (shared resources, contracts served or called, implementations, calls,
+  types and fields, packages, settings). Generated code (`File.
+  generated_by`) is listed apart by file, to regenerate. Places that only
+  pass the subject on, and lines past a group's cap, become a count with
+  the call that lists them, never dropped. Then `complete`, one `next` and
+  `copy`. Counts are in places and files; names are short, never qualified
+  names, relation types or ids, except an id the agent passes back.
 
 - `review_plan` (`src/deepthought/plan_review.py`, MCP reviewPlan) reviews a
   session or a plan file: `check_plan`'s verdict, coverage per layer, the

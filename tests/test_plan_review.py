@@ -51,7 +51,7 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         repo, snapshot, names = await self.write(SERVICES, contracts=True)
         opened = await self.service.open_plan(repo, snapshot_id=snapshot)
         plan = opened["session_id"]
-        self.assertEqual(opened["layers"]["now"], "done")
+        self.assertEqual(opened["says"], "The plan has no edits yet.")
         answer = await self.service.add_plan_edit(
             plan,
             {
@@ -60,14 +60,15 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 "target": "GET /api/items/{item_id}",
             },
         )
-        self.assertEqual(answer["added"]["layer"], "services_and_contracts")
-        self.assertEqual(answer["layers"]["now"], "services_and_contracts")
-        self.assertEqual(answer["layers"]["services_and_contracts"]["open_places"], 2)
+        self.assertIn("close the services and contracts first", answer["step"])
+        self.assertIn("services and contracts 2", answer["step"])
         answer = await self.service.add_plan_edit(
             plan, {"op": "change_signature", "target": "orders/main.py"}
         )
-        self.assertEqual(answer["added"]["layer"], "components")
-        self.assertEqual([i["name"] for i in answer["now_covered"]["items"]], ["item"])
+        self.assertEqual(len(answer["now_covered"]), 1)
+        self.assertIn(
+            " item: serves GET /api/items/{item_id}", answer["now_covered"][0]
+        )
         self.assertIn("fetch", answer["next"])
 
     async def test_a_review_names_gap_components_owners_and_risks(self):
@@ -127,11 +128,8 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 "replacement": "GET /api/v2/items/{item_id}",
             },
         )
-        self.assertEqual(
-            answer["added"]["replacement"],
-            {"name": "GET /api/v2/items/{item_id}", "status": "new"},
-        )
-        self.assertEqual(answer["added"]["forces"], 2)
+        self.assertIn("with GET /api/v2/items/{item_id} (new)", answer["says"])
+        self.assertIn("breaks 2 places", answer["says"])
         for edit in (
             {"id": "server", "op": "change_signature", "target": names["item"]},
             {"id": "client", "op": "change_behaviour", "target": names["fetch"]},
@@ -163,8 +161,10 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         answer = await self.service.add_plan_edit(
             opened["session_id"], {"op": "deprecate", "target": names["helper"]}
         )
-        self.assertEqual(answer["to_migrate_later"]["direct_dependents"], 3)
-        self.assertEqual(answer["coverage"]["forced_places"], 0)
+        self.assertEqual(
+            sum(len(g["places"]) for g in answer["to_migrate_later"]["by_component"]), 3
+        )
+        self.assertIn("forces no place", answer["plan_now"])
         report = await self.service.check_plan(
             [{"op": "deprecate", "target": names["helper"]}],
             repo,
