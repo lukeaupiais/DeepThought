@@ -1052,8 +1052,16 @@ the chat model. The port answers from stored edges only:
   what reopens. `plan_status` (getPlan) returns the whole plan: its edits
   one line each, what is still `open`, `complete`, `next`, `copy` and
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
-  lists one component in full. Sessions live in the serving process, at
-  most 32, oldest dropped first. The MCP instructions and the
+  lists one component in full. A breaking edit on a gRPC method also
+  changes the code a gRPC generator writes for its service (in generated
+  files: the service's client, server, stub, servicer and definition types,
+  their constructors and registration, and that method's stream types), so
+  their users must change too. Replacing such a method points `next` at
+  the libraries that generated code imports, with their hand-written
+  users, until an edit replaces them: moving a transport replaces its
+  library. `next` never points at generated code, which is regenerated. Places in
+  tests are listed apart by file (`tests`), like generated code.
+  Sessions live in the serving process, at most 32, oldest dropped first. The MCP instructions and the
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
 

@@ -167,9 +167,9 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         answer = await self.service.add_plan_edit(
             opened["session_id"], {"op": "deprecate", "target": names["helper"]}
         )
-        self.assertEqual(
-            sum(len(g["places"]) for g in answer["to_migrate_later"]["by_component"]), 3
-        )
+        later = answer["to_migrate_later"]
+        self.assertEqual(sum(len(g["places"]) for g in later["by_component"]), 2)
+        self.assertEqual(later["tests"]["files"], ["tests/test_base.py"])
         self.assertIn("forces no place", answer["plan_now"])
         report = await self.service.check_plan(
             [{"op": "deprecate", "target": names["helper"]}],

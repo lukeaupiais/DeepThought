@@ -26,7 +26,7 @@ import re
 from uuid import uuid4
 
 from . import answer_format as fmt
-from .blast_radius import _CONTRACT_KINDS, _components, _rows, _seeds
+from .blast_radius import _CONTRACT_KINDS, _NODE, _components, _is_test, _rows, _seeds
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
@@ -50,6 +50,61 @@ _AMBIGUOUS = (
     "AND any(c IN u.candidates WHERE c IN $qualified) "
     "RETURN count(u) AS n"
 )
+# The code a gRPC code generator writes for a service: its client and server
+# types, their constructors and registration, and one method's stream types.
+# Replacing or re-shaping the method regenerates them, so their users change.
+_CODEGEN = (
+    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE f.generated_by IS NOT NULL "
+    "MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "file_path: f.path}) WHERE NOT s:Field AND NOT s:Method "
+    "AND (s.name IN $names OR s.name STARTS WITH $stream) "
+    "RETURN elementId(s) AS id, s " + _NODE + " AS node"
+)
+
+
+# The RPC libraries that generated code runs on (its transport, not its
+# message encoding), with how many hand-written declarations use each:
+# moving the contract's transport replaces them too.
+_RUNTIME = (
+    "UNWIND $files AS path "
+    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path})"
+    "-[:IMPORTS_PACKAGE]->(p:ExternalPackage) "
+    "WHERE toLower(p.name) CONTAINS 'rpc' "
+    "WITH DISTINCT p "
+    "RETURN p.name AS name, COUNT { MATCH (u)-[:USES_PACKAGE]->(p) "
+    "WHERE NOT EXISTS { MATCH (g:File {repo_url: $repo_url, "
+    "snapshot_id: $snapshot_id, path: u.file_path}) "
+    "WHERE g.generated_by IS NOT NULL } } AS users ORDER BY users DESC, name"
+)
+
+
+def _codegen_names(contract):
+    """``Dispatcher/Listen`` -> the generated names of its service."""
+    service, _, method = (contract.get("name") or "").rpartition("/")
+    service = service.rsplit(".", 1)[-1]
+    if not (service.isidentifier() and method.isidentifier()):
+        return None
+    names = [
+        service + suffix
+        for suffix in (
+            "Client",
+            "Server",
+            "Stub",
+            "Servicer",
+            "Definition",
+            "ServiceImplementation",
+        )
+    ] + [
+        f"Unimplemented{service}Server",
+        f"Unsafe{service}Server",
+        f"Register{service}Server",
+        f"New{service}Client",
+        f"add_{service}Servicer_to_server",
+    ]
+    return {"names": names, "stream": f"{service}_{method}"}
+
+
 _GENERATED = (
     "UNWIND $files AS path "
     "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path}) "
@@ -143,6 +198,39 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     snapshot_id=snapshot_id,
                     contract_kinds=_CONTRACT_KINDS,
                 )
+            runtime = []
+            codegen = (
+                _codegen_names(root)
+                if edit["op"] in BREAKING and root.get("contract_kind") == "GrpcMethod"
+                else None
+            )
+            if codegen:
+                made = await _rows(
+                    tx,
+                    _CODEGEN,
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    contract_kinds=_CONTRACT_KINDS,
+                    **codegen,
+                )
+                if made:
+                    runtime = await _rows(
+                        tx,
+                        _RUNTIME,
+                        files=sorted({row["node"]["file"] for row in made}),
+                        repo_url=repo_url,
+                        snapshot_id=snapshot_id,
+                    )
+                    seeds = {**seeds, **{row["id"]: row["node"] for row in made}}
+                    rows = await _rows(
+                        tx,
+                        _DIRECT,
+                        ids=sorted(seeds),
+                        removes=edit["op"] == "remove",
+                        repo_url=repo_url,
+                        snapshot_id=snapshot_id,
+                        contract_kinds=_CONTRACT_KINDS,
+                    )
             declared = [
                 n
                 for n in seeds.values()
@@ -190,6 +278,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "forced": found if edit["op"] in BREAKING else {},
         "retest": {} if edit["op"] in BREAKING else found,
         "replacement": replacement,
+        "runtime": [r for r in runtime if r["users"]],
         "unseen": {
             "ambiguous_calls_naming_it": ambiguous[0]["n"] if ambiguous else 0,
             "unlinked_calls_by_name": {r["name"]: r["n"] for r in unresolved[:8]},
@@ -328,6 +417,7 @@ def _place(site):
         rank=rank,
         component=site.get("component"),
         generated=bool(site.get("generated")),
+        test=_is_test(site["file"] or ""),
     )
 
 
@@ -400,9 +490,53 @@ def _step(session, places):
     )
 
 
+def _transport(session):
+    """The libraries the plan's replaced contracts run on that no edit
+    replaces yet, with their hand-written users: ``[(name, users)]``."""
+    edited = {
+        state["root"].get("name")
+        for state in session["edits"].values()
+        if state["edit"]["op"] in ("replace", "remove")
+    }
+    pending = {}
+    for state in session["edits"].values():
+        if state["edit"]["op"] != "replace":
+            continue
+        for row in state.get("runtime", ()):
+            if row["name"] not in edited:
+                pending[row["name"]] = max(pending.get(row["name"], 0), row["users"])
+    return sorted(pending.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def _transport_next(pending):
+    name, users = pending[0]
+    rest = (
+        f" ({len(pending) - 1} more: {', '.join(n for n, _ in pending[1:4])})"
+        if len(pending) > 1
+        else ""
+    )
+    return (
+        f'addPlanEdit(op="replace", target="{name}", replacement="..."): the '
+        f"replaced contracts' generated code runs on {name}, used by "
+        f"{fmt._plural(users, 'declaration')} outside generated code; moving "
+        f"the transport replaces it too{rest}."
+    )
+
+
+def _hand_first(sites, key):
+    """Sites in order, hand-written ones first: generated code is
+    regenerated, not edited, so it is never the next edit."""
+    return sorted(
+        sites,
+        key=lambda s: (bool(s.get("generated")), _is_test(s["file"] or ""), key(s)),
+    )
+
+
 def _next(gap, new_gaps, state, dropped=False, key=_order):
+    new_gaps = [s for s in new_gaps if not s.get("generated")]
+    gap = [s for s in gap if not s.get("generated")]
     if new_gaps:
-        first = sorted(new_gaps, key=key)[0]
+        first = _hand_first(new_gaps, key)[0]
         return (
             f"{_call(first)}: {first['name']} must change with "
             f"{', '.join(sorted(first['edits']))} and nothing in the plan covers it."
@@ -420,7 +554,7 @@ def _next(gap, new_gaps, state, dropped=False, key=_order):
             "check them before trusting the coverage."
         )
     if gap:
-        first = sorted(gap, key=key)[0]
+        first = _hand_first(gap, key)[0]
         return (
             f"{_call(first)}: {len(gap)} place(s) still must change and no edit "
             f"covers them; {first['name']} is first."
@@ -665,6 +799,9 @@ async def add_edit(service, session_id, edit):
         _merged(session),
         key=_gap_key(session),
     )
+    pending = _transport(session)
+    if pending:
+        answer["next"] = _transport_next(pending)
     if new_gaps:
         answer["copy"] = fmt.copy_list(_places(new_gaps))
     return json.loads(json.dumps(answer))
@@ -722,6 +859,9 @@ def plan_status(service, session_id, *, max_items=50, group=None):
         out["step"] = _step(session, places)
     out["complete"] = _complete(session)
     out["next"] = _next(gap, [], _merged(session), key=_gap_key(session))
+    pending = _transport(session)
+    if pending:
+        out["next"] = _transport_next(pending)
     if gap:
         out["copy"] = fmt.copy_list(_places(gap))
     out["plan"] = {
@@ -760,8 +900,11 @@ def _status(service, session_id):
                     "edits": [s["edit"] for s in session["edits"].values()],
                 },
                 "next": _next(gap, [], _merged(session), key=_gap_key(session)),
-                # The open places as an agent reads them, in gap order.
-                "open": [p.line_text() for p in (_place(s) for s in gap)],
+                # The open places as an agent reads them, by component,
+                # generated code apart by file.
+                "open": fmt.grouped(
+                    _places(gap), ask=_ask(session["id"]), per_group=10**6
+                ),
                 "complete": _complete(session),
             }
         )
@@ -820,6 +963,9 @@ async def check(
         complete = _complete(session)
         step = _step(session, places) if gap else None
         nxt = _next(gap, [], merged, key=key)
+        pending = _transport(session)
+        if pending:
+            nxt = _transport_next(pending)
         kept = [state["edit"] for state in session["edits"].values()]
     finally:
         _sessions(service).pop(ident, None)
@@ -887,8 +1033,12 @@ async def check(
     out["complete"] = complete
     # Without a session the next edit goes into the plan's own list.
     out["next"] = re.sub(
-        r'addPlanEdit\(op="(\w+)", target="([^"]*)"\)',
-        r'Add {"op": "\1", "target": "\2"} to the edits and check again',
+        r'addPlanEdit\(op="(\w+)", target="([^"]*)"(, replacement="[^"]*")?\)',
+        lambda m: (
+            f'Add {{"op": "{m[1]}", "target": "{m[2]}"'
+            + (', "replacement": "..."' if m[3] else "")
+            + "} to the edits and check again"
+        ),
         nxt,
     ).replace("run checkPlan for", "read the re-test scope above for")
     if gap:
