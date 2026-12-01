@@ -1848,6 +1848,71 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Apply > limited > [MetadataKey example.io/limit] > Annotate"],
         )
 
+    async def test_a_changed_value_flows_through_returns_and_fields(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "agent"\n',
+            "agent/status.py": "import os\n"
+            "\n"
+            "class Client:\n"
+            "    def __init__(self):\n"
+            '        self.location = ""\n'
+            "\n"
+            "    def describe(self):\n"
+            "        return self.location\n"
+            "\n"
+            "def root():\n"
+            '    return os.environ.get("REPO_ROOT")\n'
+            "\n"
+            "def publish(status):\n"
+            "    print(status)\n"
+            "\n"
+            "def report():\n"
+            "    where = root()\n"
+            "    publish(where)\n"
+            "\n"
+            "def configure(client: Client):\n"
+            '    client.location = os.environ.get("REPO_ROOT")\n'
+            "\n"
+            "def show(text):\n"
+            "    print(text)\n"
+            "\n"
+            "def tick(client: Client):\n"
+            "    text = client.describe()\n"
+            "    show(text)\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "REPO_ROOT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # report takes what root returns and passes it on; configure stores
+        # it in a field, which describe reads and tick passes on.
+        self.assertTrue(
+            any(c.startswith("publish (receives value from) report") for c in chains),
+            chains,
+        )
+        self.assertTrue(
+            any(c.startswith("show (receives value from) tick") for c in chains), chains
+        )
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

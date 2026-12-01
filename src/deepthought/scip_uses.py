@@ -70,6 +70,10 @@ class Field:
     producer: tuple
 
 
+# At most this many lines of a use's sites are kept.
+_LINES = 50
+
+
 @dataclass(frozen=True)
 class Use:
     kind: str
@@ -80,6 +84,8 @@ class Use:
     column: int
     sites: int
     producer: tuple
+    # The lines of its sites, at most _LINES of them.
+    lines: tuple = ()
 
     @property
     def rule_id(self):
@@ -369,13 +375,32 @@ def bind_uses(result: AnalysisResult, indexes, root):
                     site,
                     1,
                     (view.tool, view.receipt),
+                    {reference.line},
                 ]
             else:
                 earlier[2] = min(earlier[2], site)
                 earlier[3] += 1
+                earlier[5].add(reference.line)
     uses = [
-        Use(kind, file, source, target, site[0], site[1], count, producer)
-        for (kind, _, target), (file, source, site, count, producer) in grouped.items()
+        Use(
+            kind,
+            file,
+            source,
+            target,
+            site[0],
+            site[1],
+            count,
+            producer,
+            tuple(sorted(lines)[:_LINES]),
+        )
+        for (kind, _, target), (
+            file,
+            source,
+            site,
+            count,
+            producer,
+            lines,
+        ) in grouped.items()
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))
     return uses, sorted(fields.values(), key=lambda f: (f.file, f.line, f.column))
