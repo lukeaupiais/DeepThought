@@ -1350,6 +1350,84 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
 
     @needs_go
+    @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
+    async def test_blast_radius_follows_a_variable_from_its_setter_to_its_readers(
+        self,
+    ):
+        from deepthought import indexers
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        if not indexers.locate(indexers.INDEXERS["scip-go"]):
+            self.skipTest("Install scip-go")
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            **go_stub_files(),
+            "manager/go.mod": go_mod(
+                "example.test/manager", "k8s.io/api", "k8s.io/apimachinery"
+            ),
+            "manager/env.go": (
+                "package manager\n\n"
+                'import corev1 "k8s.io/api/core/v1"\n\n'
+                "func Environment(class string) []corev1.EnvVar {\n"
+                '\treturn []corev1.EnvVar{{Name: "WORKSPACE_CLASS", Value: class}}\n'
+                "}\n"
+            ),
+            "supervisor/go.mod": "module example.test/supervisor\n\ngo 1.22\n",
+            "supervisor/config.go": (
+                "package main\n\n"
+                "type Config struct {\n"
+                '\tClass string `env:"WORKSPACE_CLASS"`\n'
+                "}\n\n"
+                "func describe(c Config) string { return c.Class }\n\n"
+                "func main() { _ = describe(Config{}) }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            report = indexers.index_workspace(
+                Path(directory),
+                Path(directory) / ".out",
+                languages=("go",),
+            )
+            indexes = indexers.ingest_indexed(report, repo, Path(directory))
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages=("go",), scip_indexes=indexes
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (setter,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "Environment"
+        ]
+        radius = await self.service.get_blast_radius(setter, repo, snapshot_id=snapshot)
+        # The setter sets the variable a decoder fills the field from: the
+        # field's readers, and their callers, change with it.
+        self.assertEqual(
+            [
+                e["chain"]
+                for g in radius["groups"]
+                for e in g["examples"]
+                if "chain" in e
+            ],
+            [
+                "main > describe > Config.Class > "
+                "[EnvironmentVariable WORKSPACE_CLASS] > Environment",
+            ],
+        )
+        self.assertIn(
+            "EnvironmentVariable WORKSPACE_CLASS", radius["crosses_contracts"]
+        )
+
+    @needs_go
     async def test_blast_radius_reaches_json_rpc_clients_in_other_languages(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
         from go_stubs import go_mod, go_stub_files

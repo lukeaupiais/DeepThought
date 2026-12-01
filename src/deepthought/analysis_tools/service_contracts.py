@@ -1658,6 +1658,18 @@ ENV_READ_RULES = {
         )
         for function in ("process.env", "import.meta.env")
     },
+    **{
+        function: register_rule(
+            EvidenceRule(
+                "service-contracts.env-go-set-" + function.lower().replace(".", "-"),
+                "resolved",
+                "The type checker (go/types) resolves a keyed composite literal "
+                f"to {function} and folds its Name (constants, locals assigned "
+                "once): the code sets this variable for a container it starts.",
+            )
+        )
+        for function in environment_reads.GO_ENV_SETTERS.values()
+    },
 }
 JSONRPC_GO_CALL_RULE = register_rule(
     EvidenceRule(
@@ -2968,7 +2980,7 @@ def _go_messaging_facts(root, sources):
         for c, content, _ in sources
         if c.language == "go"
         and c.file.endswith(".go")
-        and (b"Getenv" in content or b"LookupEnv" in content)
+        and (b"Getenv" in content or b"LookupEnv" in content or b"EnvVar" in content)
     ]
     # JSON-RPC clients (sourcegraph/jsonrpc2).
     jsonrpc = [
@@ -3074,8 +3086,9 @@ def _go_messaging_facts(root, sources):
         fiber_next,
         facts.structs,
         facts.proto_files,
-        environment_reads.go_reads(
-            c for c in facts.calls if c.file in set(environment)
+        environment_reads.go_reads(c for c in facts.calls if c.file in set(environment))
+        + environment_reads.go_sets(
+            item for item in facts.literals if item.file in set(environment)
         ),
         (
             datastores.go_uses(
@@ -5633,7 +5646,7 @@ class ServiceContractTool(AnalysisTool):
             )
             relationships.append(
                 RelationshipData(
-                    "READS_ENV",
+                    "SETS_ENV" if read.sets else "READS_ENV",
                     source[0],
                     {"qualified_name": source[1], "repo_url": repo_url},
                     ["EnvironmentVariable"],
