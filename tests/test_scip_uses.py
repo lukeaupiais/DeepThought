@@ -384,5 +384,57 @@ class FieldTypeUsesTest(unittest.TestCase):
         self.assertIn(("USES_TYPE", "Options.credentials", "Credentials"), edges)
 
 
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-go"])
+    and shutil.which("go")
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-go, Go and the scip extra",
+)
+class GoEnvironmentTagTest(unittest.TestCase):
+    def test_a_tagged_field_reads_its_variable(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/sup\n\ngo 1.21\n")
+            (root / "config.go").write_text(
+                "package sup\n\n"
+                "type Config struct {\n"
+                '\tClass string `env:"WORKSPACE_CLASS"`\n'
+                '\tURL   string `json:"url" env:"WORKSPACE_URL,required"`\n'
+                '\tPlain string `json:"plain"`\n'
+                "}\n\n"
+                "func describe(c Config) string { return c.Class + c.URL }\n"
+            )
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("go",)
+            )
+            indexes = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                TreeSitterTool(root).analyze(
+                    "r", languages=["go"], scip_indexes=indexes
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+
+        def edges(kind):
+            return {
+                (
+                    names[r.source_match["qualified_name"]],
+                    names[r.target_match["qualified_name"]],
+                )
+                for r in output.relationships
+                if r.type == kind
+            }
+
+        self.assertEqual(
+            edges("READS_ENV"),
+            {("Config.Class", "WORKSPACE_CLASS"), ("Config.URL", "WORKSPACE_URL")},
+        )
+        self.assertIn(("describe", "Config.Class"), edges("READS_FIELD"))
+
+
 if __name__ == "__main__":
     unittest.main()

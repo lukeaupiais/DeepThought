@@ -35,6 +35,8 @@ from ..pytest_fixtures import FixtureUse
 from ..python_ast_facts import ast_facts
 from ..python_runtime import read_ast_facts
 from .. import scip_uses
+from ..service_contracts import environment_reads
+from .components import environment_name
 from .. import scip_imports
 from .. import go_callgraph
 from ..syntax import (
@@ -112,6 +114,15 @@ USE_RULES = {
         "del, or the key of a Go composite literal element (T{Field: v}).",
     }.items()
 }
+ENV_TAG_RULE = register_rule(
+    EvidenceRule(
+        "tree-sitter.env-go-struct-tag",
+        "pattern_matched",
+        'The Go struct field (a SCIP-defined Field) has an env:"NAME" tag, '
+        "the tag Netflix/go-env and caarlos0/env decode the variable NAME "
+        "into; whether the struct is decoded is not checked.",
+    )
+)
 FIELD_RULE = register_rule(
     EvidenceRule(
         scip_uses.FIELD_RULE,
@@ -1036,6 +1047,23 @@ def _flow(site):
     return found
 
 
+def _env_tags(root, field, cache):
+    """The environment variables a Go field's tag names (``env:"NAME"``)."""
+    if field.file not in cache:
+        try:
+            cache[field.file] = (
+                (Path(root) / field.file)
+                .read_text(encoding="utf-8", errors="replace")
+                .splitlines()
+            )
+        except OSError:
+            cache[field.file] = []
+    lines = cache[field.file]
+    if not 0 < field.line <= len(lines):
+        return []
+    return environment_reads.go_tag_names(lines[field.line - 1])
+
+
 def _produced(producer):
     """The indexer (``name@version``) and receipt digest behind a call an
     index decided; nothing for the parser's."""
@@ -1631,6 +1659,8 @@ class TreeSitterTool(AnalysisTool):
             else ((), ())
         )
         field_names = {}
+        environment_nodes = {}
+        line_cache = {}
         for field in fields:
             owner = qualified[field.owner_id]
             symbol = f"{symbols[field.owner_id]}.{field.name}"
@@ -1657,6 +1687,39 @@ class TreeSitterTool(AnalysisTool):
                     },
                 )
             )
+            # A Go field filled from an environment variable by its tag:
+            # its readers read the variable.
+            if field.file.endswith(".go"):
+                for variable in _env_tags(self.repo_path, field, line_cache):
+                    environment = environment_name(repo_url, variable)
+                    environment_nodes.setdefault(
+                        environment,
+                        NodeData(
+                            ["EnvironmentVariable"],
+                            {
+                                "qualified_name": environment,
+                                "repo_url": repo_url,
+                                "name": variable,
+                                "display_name": variable,
+                            },
+                        ),
+                    )
+                    relationships.append(
+                        RelationshipData(
+                            "READS_ENV",
+                            ["Field", "Symbol"],
+                            {"qualified_name": name, "repo_url": repo_url},
+                            ["EnvironmentVariable"],
+                            {"qualified_name": environment, "repo_url": repo_url},
+                            {
+                                "line": field.line,
+                                "column": field.column,
+                                "file_path": field.file,
+                                "function": "struct tag",
+                                **_evidence(ENV_TAG_RULE),
+                            },
+                        )
+                    )
             # A type contains its fields, as it contains its methods.
             relationships.append(
                 RelationshipData(
@@ -1668,6 +1731,7 @@ class TreeSitterTool(AnalysisTool):
                     {"line": field.line, **_evidence(FIELD_RULE)},
                 )
             )
+        nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
         for use in uses:
             use_counts[use.kind] = use_counts.get(use.kind, 0) + 1
             if use.source_id is None:
