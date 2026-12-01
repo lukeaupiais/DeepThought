@@ -384,6 +384,27 @@ def _contract_site_lines(coverage):
                 dict(sorted(skipped.items(), key=lambda i: (-i[1], i[0])))
             )
         lines.append(text + ".")
+    requests = Counter()
+    for c in coverage:
+        if c.get("family") == "REQUESTS" and c.get("protocol") == "http":
+            for key in ("sites", "linked", "ambiguous", "no_path", "external"):
+                requests[key] += c.get(key, 0)
+    if requests["sites"]:
+        called = requests["sites"] - requests["no_path"] - requests["external"]
+        text = (
+            f"HTTP requests with a literal path, called in the repository: "
+            f"{_n(called)}, linked to a route: {_n(requests['linked'])}"
+        )
+        if requests["ambiguous"]:
+            text += f", ambiguous: {_n(requests['ambiguous'])}"
+        unlinked = called - requests["linked"] - requests["ambiguous"]
+        if unlinked:
+            text += f", no route found: {_n(unlinked)}"
+        text += (
+            f"; besides, {_n(requests['external'])} go to outside hosts and "
+            f"{_n(requests['no_path'])} build their whole URL at run time."
+        )
+        lines.append(text)
     if missing:
         lines.append(
             "No contract reader: "

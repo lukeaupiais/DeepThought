@@ -366,7 +366,9 @@ def python_path(workspace, base):
     return own + [r for r in python_source_roots(workspace) if r not in own]
 
 
-def _environment(spec, root, environ, platform=None, dependencies=None, base=None):
+def _environment(
+    spec, root, environ, platform=None, dependencies=None, base=None, tags=()
+):
     env = dict(os.environ if environ is None else environ)
     if spec.name == "scip-python":
         roots = [str((root / r).resolve()) for r in python_path(root, base or root)]
@@ -379,7 +381,7 @@ def _environment(spec, root, environ, platform=None, dependencies=None, base=Non
             env["PYTHONNOUSERSITE"] = "1"
         env["PYTHONPATH"] = os.pathsep.join(roots)
     if spec.name == "scip-go":
-        env.update(_go_environment(platform or GO_PLATFORM))
+        env.update(_go_environment(platform or GO_PLATFORM, tags))
         if dependencies is not None:
             env.update(_go_cache_environment(dependencies))
     if spec.name == "scip-typescript":
@@ -405,18 +407,19 @@ PNPM_ENVIRONMENT = {"npm_config_manage_package_manager_versions": "false"}
 GO_PLATFORM = "linux/amd64"
 
 
-def _go_environment(platform):
+def _go_environment(platform, tags=()):
     goos, goarch = platform.split("/")
-    return {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0", "GOFLAGS": ""}
+    flags = "-tags=" + ",".join(tags) if tags else ""
+    return {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0", "GOFLAGS": flags}
 
 
-def _go_command(arguments, cwd, environ, platform=GO_PLATFORM):
+def _go_command(arguments, cwd, environ, platform=GO_PLATFORM, tags=()):
     """Output of the go command, or None where it is missing or fails."""
     env = dict(os.environ if environ is None else environ)
     go = shutil.which("go", path=env.get("PATH"))
     if go is None:
         return None
-    env.update(_go_environment(platform))
+    env.update(_go_environment(platform, tags))
     try:
         result = subprocess.run(
             [go, *arguments],
@@ -432,7 +435,7 @@ def _go_command(arguments, cwd, environ, platform=GO_PLATFORM):
     return result.stdout if result.returncode == 0 else None
 
 
-def go_broken_packages(root, module, directories, environ=None):
+def go_broken_packages(root, module, directories, environ=None, tags=()):
     """The module-relative package directories, of those named, that the go
     command cannot load (an error in the package or its dependencies); None
     when the go command is missing or fails."""
@@ -447,6 +450,8 @@ def go_broken_packages(root, module, directories, environ=None):
         ],
         base,
         environ,
+        GO_PLATFORM,
+        tags,
     )
     if listed is None:
         return None
@@ -479,17 +484,18 @@ def go_platforms(environ=None):
     ]
 
 
-def go_package_files(root, module, platform, environ=None):
+def go_package_files(root, module, platform, environ=None, tags=()):
     """Workspace-relative Go files the go command compiles in ``module`` for
-    ``platform`` (sources and tests), and those it ignores there because of
-    build constraints."""
+    ``platform`` and build ``tags`` (sources and tests), and those it ignores
+    there because of build constraints. A package whose every file is
+    excluded is not listed at all: ./... skips it."""
     base = root if module == "." else root / module
     template = (
         '{{.Dir}}\t{{join .GoFiles " "}} {{join .TestGoFiles " "}} '
         '{{join .XTestGoFiles " "}}\t{{join .IgnoredGoFiles " "}}'
     )
     listed = _go_command(
-        ["list", "-e", "-f", template, "./..."], base, environ, platform
+        ["list", "-e", "-f", template, "./..."], base, environ, platform, tags
     )
     built, ignored = set(), set()
     for line in (listed or "").splitlines():
@@ -501,6 +507,84 @@ def go_package_files(root, module, platform, environ=None):
         for names, into in ((compiled, built), (skipped, ignored)):
             into.update((relative / n).as_posix() for n in names.split())
     return built, ignored
+
+
+# Build constraint terms that are not custom tags: platforms, toolchains,
+# cgo, Go versions, and ignore, which by convention marks a file never built
+# (a go:generate program of its own).
+_GO_BUILTIN_TERMS = {
+    "ignore",
+    "cgo",
+    "gc",
+    "gccgo",
+    "unix",
+    "boringcrypto",
+    "goexperiment",
+    "aix",
+    "android",
+    "darwin",
+    "dragonfly",
+    "freebsd",
+    "hurd",
+    "illumos",
+    "ios",
+    "js",
+    "linux",
+    "nacl",
+    "netbsd",
+    "openbsd",
+    "plan9",
+    "solaris",
+    "wasip1",
+    "windows",
+    "zos",
+    "386",
+    "amd64",
+    "amd64p32",
+    "arm",
+    "arm64",
+    "arm64be",
+    "armbe",
+    "loong64",
+    "mips",
+    "mips64",
+    "mips64le",
+    "mips64p32",
+    "mips64p32le",
+    "mipsle",
+    "ppc",
+    "ppc64",
+    "ppc64le",
+    "riscv",
+    "riscv64",
+    "s390",
+    "s390x",
+    "sparc",
+    "sparc64",
+    "wasm",
+}
+_GO_BUILD_LINE = re.compile(r"^//go:build\s+(.+)$", re.MULTILINE)
+
+
+def go_build_tags(path):
+    """The custom build tags (e2e, integration) a Go file's //go:build line
+    names, wanted or negated: those a build-tags pass may set."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            head = handle.read(8192)
+    except OSError:
+        return set()
+    # The constraint comes before the package clause.
+    head = re.split(r"^package\s", head, maxsplit=1, flags=re.MULTILINE)[0]
+    match = _GO_BUILD_LINE.search(head)
+    if match is None:
+        return set()
+    return {
+        term
+        for term in re.findall(r"[A-Za-z0-9_.]+", match.group(1))
+        if term not in _GO_BUILTIN_TERMS
+        and not term.startswith(("go1.", "goexperiment."))
+    }
 
 
 def _json(path):
@@ -671,6 +755,7 @@ class IndexRun:
     wall_seconds: float = 0.0
     module: str | None = None
     platform: str | None = None
+    tags: tuple = ()
     dependencies: dict | None = None
     fixture_probes: dict | None = None
 
@@ -689,6 +774,7 @@ class IndexRun:
             "wall_seconds": round(self.wall_seconds, 3),
             **({"module": self.module} if self.module is not None else {}),
             **({"platform": self.platform} if self.platform is not None else {}),
+            **({"tags": list(self.tags)} if self.tags else {}),
             **(
                 {"dependencies": self.dependencies}
                 if self.dependencies is not None
@@ -715,6 +801,7 @@ def run_indexer(
     platform=None,
     dependencies_dir=None,
     exclude_dirs=(),
+    tags=(),
 ):
     """Run one pinned indexer; return an IndexRun, never raise for tool failures.
 
@@ -730,8 +817,8 @@ def run_indexer(
     """
     if files is not None and spec.name not in {"scip-typescript", "scip-go"}:
         raise ValueError("Only scip-typescript and scip-go index chosen files")
-    if platform is not None and spec.name != "scip-go":
-        raise ValueError("Only scip-go indexes for another platform")
+    if (platform is not None or tags) and spec.name != "scip-go":
+        raise ValueError("Only scip-go indexes for another platform or build tags")
     if module is not None and spec.name not in {
         "scip-go",
         "scip-typescript",
@@ -753,6 +840,7 @@ def run_indexer(
         "failed",
         module=module,
         platform=(platform or GO_PLATFORM) if spec.name == "scip-go" else None,
+        tags=tuple(tags),
     )
     # A nested Go module is indexed from its own directory; its document
     # paths are then made workspace-relative.
@@ -891,7 +979,7 @@ def run_indexer(
                     "provided",
                 )
             }
-        env = _environment(spec, root, environ, platform, dependencies, base)
+        env = _environment(spec, root, environ, platform, dependencies, base, tags)
         if "--yarn-workspaces" in argv:
             # scip-typescript runs `yarn workspaces info`: the pinned Yarn,
             # which the engine installs itself when it is not on PATH.
@@ -1035,6 +1123,7 @@ def run_indexer(
                 **(
                     {
                         "platform": platform or GO_PLATFORM,
+                        **({"tags": list(tags)} if tags else {}),
                         "go_version": (
                             _go_command(["env", "GOVERSION"], base, environ) or ""
                         ).strip(),
@@ -1661,6 +1750,62 @@ def _index_workspace(
             for path in extra.documents:
                 passes[path] = (extra, {"pass": "platform", "platform": platform})
             missing -= set(extra.documents)
+    # Go files that build only with a custom tag (//go:build e2e) get a scip-go
+    # pass with every tag those files name. A package whose every file needs
+    # the tag is not even listed without it, so the files' own constraint
+    # lines say which ones these are.
+    for module, run in sorted(go_runs.items()):
+        if run.status != "indexed":
+            continue
+        tagged = {}
+        for path, language in sources.items():
+            if (
+                language == "go"
+                and go_module_of(path, list(go_runs)) == module
+                and path not in run.documents
+                and path not in passes
+            ):
+                wanted = go_build_tags(root / path)
+                if wanted:
+                    tagged[path] = wanted
+        if not tagged:
+            continue
+        constrained |= set(tagged)
+        tags = tuple(sorted(set().union(*tagged.values())))
+        built, _ = go_package_files(root, module, GO_PLATFORM, environ, tags)
+        prefix = "" if module == "." else module + "/"
+        # scip-go fails a whole run on one package that does not load.
+        broken = go_broken_packages(
+            root,
+            module,
+            sorted({Path(p[len(prefix) :]).parent.as_posix() for p in tagged}),
+            environ,
+            tags,
+        )
+        chosen = sorted(
+            p
+            for p in set(tagged) & built
+            if broken is not None
+            and Path(p[len(prefix) :]).parent.as_posix() not in broken
+        )
+        if not chosen:
+            continue
+        name = "scip-go" + ("" if module == "." else "-" + module.replace("/", "__"))
+        extra = run_indexer(
+            INDEXERS["scip-go"],
+            root,
+            directory / f"{name}-build-tags.scip",
+            project_name=project_name,
+            timeout=timeout,
+            environ=environ,
+            files=chosen,
+            module=module,
+            dependencies_dir=packages,
+            tags=tags,
+        )
+        runs.append(extra)
+        for path in extra.documents:
+            passes[path] = (extra, {"pass": "build_tags", "tags": list(tags)})
     coverage = {}
     for path, language in sorted(sources.items()):
         run = by_language.get(language)

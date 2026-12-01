@@ -1056,32 +1056,91 @@ def _router_middleware(node, content):
     return node
 
 
-def express_routers(tree, content, is_router=None, is_mount=None):
+def router_key(folder, node, content):
+    """The name an Express router bound to the identifier ``node`` goes by in
+    ``express_routers``: its name at module level, else its name and the
+    position of its binding, so that the routers each function or getter
+    builds (``const router = express.Router()``) stay apart."""
+    name = text(node, content)
+    found = folder.binding(node)
+    if found is None or folder.scope_of(found[0]) is folder.root:
+        return name
+    return f"{name}@{found[0].start_point.row + 1}:{found[0].start_point.column}"
+
+
+def _returned_router(function, routers, folder, content):
+    """The router key a function or getter returns (``return router``), when
+    each of its own return statements returns the same router."""
+    returned = set()
+    stack = list(function.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type in _SCRIPT_FUNCTIONS:
+            continue
+        if node.type == "return_statement":
+            value = next((c for c in node.named_children if c.type != "comment"), None)
+            if value is None or value.type != "identifier":
+                return None
+            returned.add(router_key(folder, value, content))
+            continue
+        stack.extend(node.named_children)
+    if len(returned) != 1:
+        return None
+    (key,) = returned
+    return key if key in routers else None
+
+
+_SCRIPT_FUNCTIONS = (
+    "function_declaration",
+    "function_expression",
+    "arrow_function",
+    "method_definition",
+    "generator_function_declaration",
+)
+
+
+def express_routers(tree, content, is_router=None, is_mount=None, externals=None):
     """Express apps and routers of one script file, what it exports and the
     routers it mounts, for composing route prefixes across files
     (``compose_express_prefixes``).
 
-    Returns (routers, exports, mounts, modules). ``routers`` is the set of
-    names bound exactly once to an Express app or Router; ``exports`` maps
+    Returns (routers, exports, mounts, modules, members). ``routers`` is
+    the set of names (``router_key``) bound exactly once to an Express app
+    or Router; ``exports`` maps
     "default" (``module.exports = x``, ``export default x``) and each named
     export (``exports.n = x``, ``export const n = ...``) to the local name;
     ``mounts`` lists (parent name, prefixes, children) for each
     ``parent.use([path,] ...)``: the folded path (several for an array, ""
     for none) and each argument that may be a router, as ("local", name) or
-    (module specifier, export name). ``modules`` is ``_js_modules``.
+    (module specifier, export name), or a member read
+    (``this.controller.router``) as ("member", (line, column)) of its
+    property, for the caller to resolve to its definition. ``modules`` is
+    ``_js_modules``; ``members`` maps the (line, column) of the name of
+    each function, method or getter that returns a router it builds to that
+    router.
     ``is_router(value)``, when given, also counts a bound value the SCIP
     index resolves to a router constructor (``new Router()`` of
     koa-router, ``new Hono()``); ``is_mount(property node)`` a method other
     than ``use`` that mounts a router under a path (Hono's ``route``)."""
     root = tree.root_node
     modules = _js_modules(root, content)
-    folder = Folder("javascript", root, content)
+    folder = Folder("javascript", root, content, externals)
     bound, exports, mounts = {}, {}, []
 
     def child_of(node):
         if node.type == "identifier":
             name = text(node, content)
-            return ("local", name) if name not in modules else ("import", modules[name])
+            if name in modules:
+                return ("import", modules[name])
+            return ("local", router_key(folder, node, content))
+        if node.type == "member_expression":
+            name = node.child_by_field_name("property")
+            if name is None or name.type not in (
+                "property_identifier",
+                "private_property_identifier",
+            ):
+                return None
+            return ("member", (name.start_point.row + 1, name.start_point.column))
         if _router_middleware(node, content) is not node:
             # koa-router mounts a router as its middleware: router.routes().
             return child_of(_router_middleware(node, content))
@@ -1098,7 +1157,7 @@ def express_routers(tree, content, is_router=None, is_mount=None):
         if node.type == "variable_declarator":
             name = node.child_by_field_name("name")
             if name is not None and name.type == "identifier":
-                bound.setdefault(text(name, content), []).append(
+                bound.setdefault(router_key(folder, name, content), []).append(
                     node.child_by_field_name("value")
                 )
                 ancestor = node.parent.parent if node.parent is not None else None
@@ -1161,8 +1220,7 @@ def express_routers(tree, content, is_router=None, is_mount=None):
                 continue
             first = positional[0]
             if first.type in ("string", "template_string", "binary_expression") or (
-                first.type == "identifier"
-                and text(first, content) not in modules
+                first.type in ("identifier", "member_expression")
                 and folder.evaluate(first).startswith("/")
             ):
                 prefixes, rest = [folder.evaluate(first)], positional[1:]
@@ -1179,7 +1237,7 @@ def express_routers(tree, content, is_router=None, is_mount=None):
             if children and prefixes:
                 mounts.append(
                     (
-                        text(parent, content)
+                        router_key(folder, parent, content)
                         if parent.type == "identifier"
                         else "<in place>",
                         [base + p for p in prefixes],
@@ -1197,10 +1255,21 @@ def express_routers(tree, content, is_router=None, is_mount=None):
             )
         )
     }
-    return routers, exports, mounts, modules
+    members = {}
+    for node in _walk(root):
+        if node.type not in ("method_definition", "function_declaration"):
+            continue
+        name = node.child_by_field_name("name")
+        body = node.child_by_field_name("body")
+        if name is None or body is None:
+            continue
+        key = _returned_router(body, routers, folder, content)
+        if key is not None:
+            members[(name.start_point.row + 1, name.start_point.column)] = key
+    return routers, exports, mounts, modules, members
 
 
-def compose_express_prefixes(found, resolve):
+def compose_express_prefixes(found, resolve, define=None):
     """Full prefixes of Express routers mounted with ``use``.
 
     ``found`` maps each script file to its ``express_routers`` result and
@@ -1208,12 +1277,20 @@ def compose_express_prefixes(found, resolve):
     None. Returns {(file, router name): sorted full prefixes}: the parent's
     prefixes joined with each mount path. A mount on a name that is not a
     known router counts as mounted at the root; routers never mounted are
-    left out."""
+    left out. ``define(file, line, column)``, when given, gives the
+    (file, line, column) definitions of a mounted member
+    (``this.controller.router``): a getter or method returning a router it
+    builds is that router."""
 
     def target(file, kind, value, depth=0):
         if depth > 4:
             return None
-        routers, exports, _, modules = found[file]
+        routers, exports, _, modules, _ = found[file]
+        if kind == "member":
+            for other, line, column in (define and define(file, *value)) or ():
+                if other in found and (line, column) in found[other][4]:
+                    return (other, found[other][4][(line, column)])
+            return None
         if kind == "local":
             if value in routers:
                 return (file, value)
@@ -1232,7 +1309,7 @@ def compose_express_prefixes(found, resolve):
         return target(other, "local", name, depth + 1) if name else None
 
     parents = {}
-    for file, (routers, _, mounts, _) in found.items():
+    for file, (routers, _, mounts, _, _) in found.items():
         for parent, prefixes, children in mounts:
             for kind, value in children:
                 child = target(file, kind, value)
@@ -1598,7 +1675,12 @@ def _typed_script_route(context, node, function, positional, framework, method):
         if outer.parent is not None and outer.parent.type == "variable_declarator":
             named = outer.parent.child_by_field_name("name")
     declared = _own_prefix(context, owner) + context.folder.evaluate(path_node)
-    for prefix in context.mounts.get(text(named, content), [""]):
+    mounted = (
+        router_key(context.folder, named, content)
+        if named.type == "identifier"
+        else text(named, content)
+    )
+    for prefix in context.mounts.get(mounted, [""]):
         path, base_unknown = _express_path(prefix + declared), False
         if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
             path, base_unknown = _unknown_base(path)
@@ -1797,7 +1879,10 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 )
                 methods = [ANY_METHOD] if verb == "all" else [_VERBS[verb]]
                 declared = context.folder.evaluate(positional[0])
-                for prefix in context.mounts.get(owner, [""]):
+                mounted = router_key(
+                    context.folder, function.child_by_field_name("object"), content
+                )
+                for prefix in context.mounts.get(mounted, [""]):
                     path, base_unknown = _express_path(prefix + declared), False
                     if prefix.startswith(PLACEHOLDER):
                         # Mounted at a path that is not literal.
@@ -2381,9 +2466,12 @@ def extract_go(context, package, go_routes):
     content, root = context.content, context.root
     imports = _go_imports(root, content)
     http_names = {n for n, p in imports.items() if p == "net/http"}
-    routing = bool(http_names) or any(
-        p in ("github.com/gorilla/mux",) for p in imports.values()
-    )
+    # protoc-gen-connect-go's handlers serve each RPC at its procedure
+    # path; the RPC contract (``grpc``) stands for them.
+    routing = (
+        bool(http_names)
+        or any(p in ("github.com/gorilla/mux",) for p in imports.values())
+    ) and b"Code generated by protoc-gen-connect-go" not in content
     for node in _walk(root):
         if node.type != "call_expression":
             continue
@@ -2419,6 +2507,10 @@ def extract_go(context, package, go_routes):
             pattern = re.match(r"^([A-Z]+) (/.*)$", path)
             if pattern and pattern.group(1) in HTTP_METHODS:
                 methods, path = [pattern.group(1)], pattern.group(2)
+            if not path.startswith(("/", PLACEHOLDER)):
+                # Not a path: another router's Handle (grpc-gateway's
+                # ``mux.Handle("GET", pattern, ...)``).
+                continue
             parent = node.parent
             if (
                 parent is not None

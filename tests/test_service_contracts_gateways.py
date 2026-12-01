@@ -10,6 +10,7 @@ from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
 from deepthought.service_contracts.gateways import (
     GatewayRoute,
+    caddy_routes,
     forward,
     nginx_routes,
     ocelot_routes,
@@ -229,6 +230,53 @@ OCELOT = """{
 """
 
 
+CADDY = """(upstream) {
+	reverse_proxy server.{$KUBE_NAMESPACE}.svc.{$KUBE_DOMAIN}:3000 {
+		flush_interval -1
+	}
+}
+
+https://{$GITPOD_DOMAIN} {
+	handle /api/health {
+		respond 200
+	}
+
+	handle /api/v1 {
+		uri strip_prefix /api
+		import upstream
+	}
+
+	# the backend
+	@backend path /api/* /prebuild-logs/*
+	handle @backend {
+		uri strip_prefix /api
+		import upstream
+	}
+
+	@analytics {
+		path /_analytics*
+	}
+	handle @analytics {
+		reverse_proxy server.{$KUBE_NAMESPACE}:3000
+	}
+	handle_path /public-api/* {
+		reverse_proxy public-api-server.{$KUBE_NAMESPACE}:9002
+	}
+	handle /static/* {
+		reverse_proxy https://cdn.example.com
+	}
+	@versioned path /v1.*
+	handle @versioned {
+		reverse_proxy server:3000
+	}
+	handle /old/* {
+		uri replace /old /new
+		reverse_proxy server:3000
+	}
+}
+"""
+
+
 class GatewayReaderTests(unittest.TestCase):
     @unittest.skipUnless(YAML, "pyyaml is not installed")
     def test_spring_cloud_gateway(self):
@@ -347,6 +395,27 @@ class GatewayReaderTests(unittest.TestCase):
             ["location_not_prefix", "location_not_prefix", "proxy_pass_not_literal"],
         )
 
+    def test_caddy(self):
+        routes, unread = caddy_routes(CADDY, "proxy/Caddyfile")
+        self.assertEqual(
+            [(r.line, r.prefix, r.replacement, r.target, r.max_rest) for r in routes],
+            [
+                (12, ("api", "v1"), ("v1",), "server", 0),
+                (19, ("api",), (), "server", None),
+                (19, ("prebuild-logs",), ("prebuild-logs",), "server", None),
+                (27, ("_analytics",), ("_analytics",), "server", None),
+                (30, ("public-api",), (), "public-api-server", None),
+                (33, ("static",), ("static",), "cdn.example.com", None),
+            ],
+        )
+        self.assertEqual(
+            [(u.line, u.reason) for u in unread],
+            [(37, "caddy_path_not_prefix"), (40, "caddy_path_not_read")],
+        )
+        self.assertEqual(
+            [r.replacement for r in forward(routes, ("api", "auth", "jwt"))], [()]
+        )
+
     def test_forward_takes_the_longest_prefix(self):
         a = GatewayRoute("f", 1, "nginx", ("api",), (), "a")
         b = GatewayRoute("f", 2, "nginx", ("api", "b"), (), "b")
@@ -387,7 +456,9 @@ class GatewayResolutionTests(unittest.TestCase):
             _request("through", "/api/vet/vets"),
             _request("unknown-base", U + "/api/cart/7"),
             # A literal host is not the gateway's: no forwarding.
-            _request("literal", "http://example.org/api/vet/vets"),
+            _request("literal", "http://backend:8080/api/vet/vets"),
+            # A public DNS name no deployment names is an outside API.
+            _request("outside", "https://api.example.org/api/vet/vets"),
             _request("tie", "/twice/x"),
             _request("not-forwarded", "/cart/1"),
         ]
@@ -410,6 +481,10 @@ class GatewayResolutionTests(unittest.TestCase):
             (found["literal"].route_id, found["literal"].rule_id), ("direct", HTTP_PATH)
         )
         self.assertIsNone(found["literal"].gateway)
+        self.assertEqual(
+            (found["outside"].status, found["outside"].reason),
+            ("unresolved", "external_host"),
+        )
         self.assertEqual(
             (found["tie"].status, found["tie"].reason),
             ("ambiguous", "several_gateways"),

@@ -45,6 +45,11 @@ def resolve_requests(
     ``http-path``). The most specific compatible route wins (see
     ``http.best_routes``); a tie is ambiguous.
 
+    A request whose literal host is a public DNS name (dotted, not an IP
+    address or a cluster-internal name) that no service or ``hosts`` entry
+    names is sent outside the repository: it stays unresolved with reason
+    ``external_host``.
+
     A request with no literal host that names no known service, whose path
     starts with the literal prefix of a gateway route, is forwarded: the
     longest prefix wins, its replacement takes its place, and the route's
@@ -93,6 +98,22 @@ def resolve_requests(
             )
             continue
         service = request.target_service or (hosts or {}).get(target.host, target.host)
+        if (
+            _external(target.host)
+            and service == target.host
+            and service not in services
+        ):
+            # A public DNS name nothing in the repository deploys or names:
+            # an outside API (api.linkedin.com), not one of these routes.
+            resolutions.append(
+                RequestResolution(
+                    request.id,
+                    "unresolved",
+                    reason="external_host",
+                    target_service=target.host,
+                )
+            )
+            continue
         segments, gateway, forwarded = target.segments, None, False
         if service not in services and target.host is None:
             matches = forward(gateways, target.segments, request.method)
@@ -183,6 +204,19 @@ def resolve_requests(
                 )
             )
     return resolutions
+
+
+_INTERNAL_SUFFIXES = (".svc", ".local", ".internal", ".localhost", ".cluster.local")
+
+
+def _external(host):
+    """Whether ``host`` is a public DNS name: dotted, not an IP address, not
+    a cluster-internal name (``orders.default.svc``)."""
+    if not host or "." not in host or host in LOOPBACK:
+        return False
+    if all(part.isdigit() for part in host.split(".")):
+        return False
+    return not host.endswith(_INTERNAL_SUFFIXES) and ".svc." not in host
 
 
 def _under_unknown_base(method, segments, candidates):

@@ -13,7 +13,7 @@ from collections import Counter, defaultdict
 from hashlib import sha256
 import contextlib
 import dataclasses
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import functools
 import json
 import os
@@ -51,6 +51,7 @@ from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
+    caddy_routes,
     nginx_routes,
     ocelot_routes,
     spring_gateway_routes,
@@ -1458,6 +1459,28 @@ DATASTORE_RULES = {
     )
 }
 DATASTORE_ADDRESS_RULES = {
+    "script-config": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-script-config",
+            "name_matched",
+            "SCIP resolves the call to a Redis client constructor (ioredis, "
+            "node-redis) or to a repository function that calls one; an "
+            "argument, or the declared value of a name it uses, reads an "
+            "address from a configuration chain (config.redis.address), "
+            "keyed by the chain after its root object; the key joins the "
+            "deployed configuration files' key of that name.",
+        )
+    ),
+    "script-env": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-script-env",
+            "name_matched",
+            "SCIP resolves the call to a Redis client constructor (ioredis, "
+            "node-redis) or to a repository function that calls one; an "
+            "argument, or the declared value of a name it uses, reads an "
+            "address from process.env.NAME.",
+        )
+    ),
     "config": register_rule(
         EvidenceRule(
             "service-contracts.datastore-address-config",
@@ -1980,7 +2003,8 @@ def _deployed(root, deployments, routes, requests):
 def _gateways(root, config, sources):
     """Gateway routes: Spring Cloud Gateway routes in the configuration of
     the analyzed Java files' modules, nginx proxy locations in ``*.conf``
-    and ``*.conf.template`` files outside hidden and dependency folders, and
+    and ``*.conf.template`` files and Caddyfile ``reverse_proxy`` handlers
+    outside hidden and dependency folders, and
     YARP and Ocelot routes in the JSON configuration of analyzed C#
     projects."""
     routes, unread, seen = [], [], set()
@@ -2018,6 +2042,33 @@ def _gateways(root, config, sources):
         if "proxy_pass" not in text:
             continue
         found = nginx_routes(text, relative.as_posix())
+        routes.extend(found[0])
+        unread.extend(found[1])
+    caddyfiles = []
+    for directory, folders, files in os.walk(root):
+        folders[:] = sorted(
+            f
+            for f in folders
+            if not f.startswith(".") and f not in ("node_modules", "vendor")
+        )
+        caddyfiles.extend(
+            Path(directory) / f
+            for f in files
+            if f.lower() == "caddyfile"
+            or f.lower().startswith("caddyfile.")
+            or f.lower().endswith(".caddyfile")
+        )
+    for path in sorted(caddyfiles):
+        relative = path.relative_to(root)
+        if _is_test_source(relative.as_posix()):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "reverse_proxy" not in text:
+            continue
+        found = caddy_routes(text, relative.as_posix())
         routes.extend(found[0])
         unread.extend(found[1])
     # .NET gateways: YARP's ReverseProxy section and Ocelot routes in the
@@ -2608,6 +2659,10 @@ _MESSAGING_UNREAD = {
 }
 
 
+# Requests whose URL fixes no path to match: built whole at run time.
+_NO_PATH_REASONS = frozenset({"no_literal_path", "no_host", "base_not_separated"})
+
+
 def contract_coverage(repo_url, languages, coverage, sites, unread=None):
     """One EdgeCoverage node per (edge family, protocol, language of the
     repository's source files), in the shape the call and import coverage
@@ -2619,7 +2674,8 @@ def contract_coverage(repo_url, languages, coverage, sites, unread=None):
     ``not_supported`` when it has no reader; ``files_linked`` is 0.
     ``resolver``; ``files`` (``languages``, from ``source_languages``);
     ``sites``, and for REQUESTS how many were ``linked``, ``ambiguous`` and
-    ``unresolved``; ``unread`` and ``files_unread``, the sites the readers
+    ``unresolved``, and of those unresolved how many fix no path
+    (``no_path``) or go to an outside host (``external``); ``unread`` and ``files_unread``, the sites the readers
     saw but could not read (a path, destination or field that is not a
     literal, a handler without its declaration, ...), and the files holding
     them. Calls no reader recognises are in neither count. ``sites`` maps
@@ -2630,11 +2686,17 @@ def contract_coverage(repo_url, languages, coverage, sites, unread=None):
     nodes = []
     for family, protocol in sorted(CONTRACT_READERS):
         counts = {}
-        for file, status in sites.get((family, protocol), ()):
+        for site in sites.get((family, protocol), ()):
+            file, status = site[:2]
             found = counts.setdefault(language_of.get(file), {})
             found["sites"] = found.get("sites", 0) + 1
             if status is not None:
                 found[status] = found.get(status, 0) + 1
+            reason = site[2] if len(site) > 2 else None
+            if reason in _NO_PATH_REASONS:
+                found["no_path"] = found.get("no_path", 0) + 1
+            elif reason == "external_host":
+                found["external"] = found.get("external", 0) + 1
         missed = {}
         for file in (unread or {}).get((family, protocol), ()):
             files = missed.setdefault(language_of.get(file), {})
@@ -2668,7 +2730,13 @@ def contract_coverage(repo_url, languages, coverage, sites, unread=None):
                         **(
                             {
                                 key: found.get(key, 0)
-                                for key in ("linked", "ambiguous", "unresolved")
+                                for key in (
+                                    "linked",
+                                    "ambiguous",
+                                    "unresolved",
+                                    "no_path",
+                                    "external",
+                                )
                             }
                             if family == "REQUESTS"
                             else {}
@@ -3279,10 +3347,11 @@ def _laravel_route_prefixes(root, sources, composer):
     return {target: sorted(settings) for target, settings in found.items()}
 
 
-def _express_mounts(sources, references=None):
+def _express_mounts(sources, references=None, scripts=None):
     """{file: {router name: full prefixes}} of Express routers, and
     koa-router routers the index resolves (``references``), mounted with
-    ``use`` in other routers or apps."""
+    ``use`` in other routers or apps, at paths that may be constants
+    imported from other modules (``scripts``)."""
     found = {
         coverage.file: express_routers(
             tree,
@@ -3293,6 +3362,7 @@ def _express_mounts(sources, references=None):
             None
             if references is None
             else _script_mount_method(references, coverage.file),
+            None if scripts is None else scripts.externals(coverage.file),
         )
         for coverage, content, tree in sources
         if coverage.language in ("javascript", "typescript")
@@ -3308,7 +3378,9 @@ def _express_mounts(sources, references=None):
     files = set(found)
     mounts = {}
     for (file, name), prefixes in compose_express_prefixes(
-        found, lambda f, m: resolve_script_module(f, m, files)
+        found,
+        lambda f, m: resolve_script_module(f, m, files),
+        None if references is None else references.definition_sites,
     ).items():
         mounts.setdefault(file, {})[name] = prefixes
     return mounts
@@ -3763,6 +3835,7 @@ class ServiceContractTool(AnalysisTool):
         # Redis pub/sub calls the TypeScript checker resolves after the loop.
         redis_candidates, redis_packages = [], {}
         datastore_candidates, datastore_packages = [], {}
+        datastore_constructions = []
         graphql_resolvers = []
         graphql_declared = []
         resolver_map_packages = {}
@@ -3998,7 +4071,6 @@ class ServiceContractTool(AnalysisTool):
             ],
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
-        python_mounts.update(_express_mounts(sources, indexed))
         scripts = _script_constants(root, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
@@ -4009,6 +4081,7 @@ class ServiceContractTool(AnalysisTool):
                     }
                 )
             )
+        python_mounts.update(_express_mounts(sources, indexed, scripts))
         axios_exported = {}
 
         def axios_imported(file):
@@ -4232,6 +4305,12 @@ class ServiceContractTool(AnalysisTool):
                     datastore_candidates.extend(
                         datastores.script_candidates(tree, content, coverage.file)
                     )
+                    if coverage.file not in tests and b"edis" in content:
+                        datastore_constructions.extend(
+                            datastores.script_constructions(
+                                tree, content, coverage.file
+                            )
+                        )
             if (
                 coverage.language in ("javascript", "typescript")
                 and coverage.file not in tests
@@ -4375,6 +4454,11 @@ class ServiceContractTool(AnalysisTool):
         if datastore_candidates:
             datastore_uses.extend(datastores.script_uses(datastore_candidates, indexed))
             datastore_candidates = []
+        if datastore_constructions:
+            datastore_addresses.extend(
+                datastores.script_addresses(datastore_constructions, indexed)
+            )
+            datastore_constructions = []
         if redis_candidates:
             found = redis_pubsub.endpoints(
                 root,
@@ -5442,7 +5526,7 @@ class ServiceContractTool(AnalysisTool):
                     },
                 ),
             )
-            if address.source == "env":
+            if address.source.endswith("env"):
                 label = "EnvironmentVariable"
                 key = environment_name(repo_url, address.key)
             else:
@@ -5633,7 +5717,7 @@ class ServiceContractTool(AnalysisTool):
         for item in messaging_unread:
             key = f"{item.role}:{item.reason}"
             unread_counts[key] = unread_counts.get(key, 0) + 1
-        request_status = {r.request_id: r.status for r in resolutions}
+        request_status = {r.request_id: (r.status, r.reason) for r in resolutions}
         unread_sites = defaultdict(list)
         for item in unread:
             if item.kind in ("route", "request"):
@@ -5661,7 +5745,8 @@ class ServiceContractTool(AnalysisTool):
             {
                 ("HANDLES", "http"): [(r.file, None) for r in routes],
                 ("REQUESTS", "http"): [
-                    (q.file, request_status.get(q.id, "unresolved")) for q in requests
+                    (q.file, *request_status.get(q.id, ("unresolved", None)))
+                    for q in requests
                 ],
                 ("HANDLES", "grpc"): [(h.file, None) for h in grpc.handlers],
                 ("REQUESTS", "grpc"): [
