@@ -307,6 +307,50 @@ class CallgraphToolTests(unittest.TestCase):
             ],
         )
 
+    def test_a_program_whose_inputs_are_unchanged_is_not_run_again(self):
+        binary = _pinned()
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache)
+        packages = {"": [".", "lib"], "broken": ["."]}
+        with mock.patch.dict(os.environ, {"DEEPTHOUGHT_CACHE": cache}):
+            first = dynamic_calls(self.root, packages, binary)
+            with mock.patch.object(
+                go_callgraph.subprocess, "Popen", wraps=go_callgraph.subprocess.Popen
+            ) as runs:
+                again = dynamic_calls(self.root, packages, binary)
+            # Only the program that failed is analyzed again.
+            self.assertEqual(
+                [
+                    call.kwargs["cwd"]
+                    for call in runs.call_args_list
+                    if call.args[0][0] == str(binary)
+                ],
+                [Path(self.root).resolve() / "broken"],
+            )
+            self.assertEqual(again, first)
+
+            # lib's program reads lib.go; the main package does not import
+            # it. A changed file is analyzed again, with what it now says.
+            lib = Path(self.root) / "lib" / "lib.go"
+            lib.write_text(LIB.replace("package lib\n", "package lib\n\n"))
+            with mock.patch.object(
+                go_callgraph.subprocess, "Popen", wraps=go_callgraph.subprocess.Popen
+            ) as runs:
+                changed = dynamic_calls(self.root, packages, binary)
+            self.assertEqual(
+                sorted(
+                    call.args[0][2]
+                    for call in runs.call_args_list
+                    if call.args[0][0] == str(binary)
+                ),
+                [".", "./lib"],  # broken's ".", and lib
+            )
+            self.assertEqual(
+                [(c.file, c.line) for c in changed[0] if c.file.startswith("lib/")],
+                [("lib/lib.go", 10)],
+            )
+        self.assertEqual(changed, dynamic_calls(self.root, packages, binary))
+
     def test_graph_edges_carry_the_rule_and_the_producer(self):
         import deepthought.go_callgraph as go_callgraph
 

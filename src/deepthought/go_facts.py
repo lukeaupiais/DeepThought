@@ -27,6 +27,7 @@ are listed with a reason, for the tree-sitter rules to read.
 """
 
 import base64
+import gzip
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache
@@ -247,6 +248,18 @@ class GoSignature:
 
 
 @dataclass(frozen=True)
+class GoConfigRead:
+    """A chain of struct fields, one of them json- or yaml-tagged, that
+    reads a configuration key path (``cfg.Redis.Address``:
+    "redis.address"); ``column`` 0-based."""
+
+    file: str
+    line: int
+    column: int
+    path: str
+
+
+@dataclass(frozen=True)
 class GoTableName:
     file: str
     line: int
@@ -300,6 +313,7 @@ class GopathPackage:
 class GoFacts:
     calls: list[GoCall] = field(default_factory=list)
     table_names: list[GoTableName] = field(default_factory=list)
+    config_reads: list[GoConfigRead] = field(default_factory=list)
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
     # (assigned reference, assigned-from reference) of library-typed values
@@ -820,6 +834,15 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
             toolchain = _info(command)["GOVERSION"]
         except (OSError, subprocess.SubprocessError):
             return _Run("gofacts_build_failed", download=downloaded, resolved=resolved)
+        environment = _environment(command, goroot, modfile)
+        key = None
+        if not gopath and downloaded == "downloaded":
+            key = facts_key(
+                Path(root) / directory, command, binary, toolchain, modfile, environment
+            )
+            kept = _kept_output(key)
+            if kept is not None:
+                return _Run("checked", kept, downloaded, toolchain, resolved)
         try:
             run = subprocess.run(
                 [str(binary), str(Path(root) / directory)],
@@ -828,7 +851,7 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
                 text=True,
                 timeout=timeout,
                 check=True,
-                env=_environment(command, goroot, modfile),
+                env=environment,
             )
         except subprocess.TimeoutExpired:
             status, output = "gofacts_timeout", ""
@@ -836,7 +859,129 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
             status, output = "gofacts_failed", ""
         else:
             status, output = "checked", run.stdout
+            _keep_output(key, output)
         return _Run(status, output, downloaded, toolchain, resolved)
+
+
+# Bumped when what kept gofacts output means changes.
+FACTS_RESULTS_VERSION = 1
+
+
+def facts_key(directory, go, binary, toolchain, modfile, environment):
+    """A SHA-256 naming one module's gofacts output by what decides it: the
+    gofacts binary, the toolchain, the module's resolved go.mod and go.sum,
+    and every package its packages and tests load (``go list -deps
+    -test``), a directory outside the module cache and the toolchain by the
+    bytes of its files, one inside them by its path (which names a
+    version); None when the go command cannot list them all."""
+    try:
+        listed = subprocess.run(
+            [
+                go,
+                "list",
+                "-e",
+                "-deps",
+                "-test",
+                "-f",
+                "{{.Dir}}\t{{if .Error}}error{{end}}{{if .DepsErrors}}error{{end}}",
+                "./...",
+            ],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=True,
+            env=environment,
+        ).stdout
+        settings = subprocess.run(
+            [go, "env", "GOROOT", "GOMODCACHE"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=True,
+            env=environment,
+        ).stdout.split("\n")
+        digest = sha256()
+        for part in (
+            str(FACTS_RESULTS_VERSION),
+            file_digest(binary),
+            toolchain,
+            file_digest(modfile),
+            file_digest(Path(modfile).with_name("go.sum"))
+            if Path(modfile).with_name("go.sum").is_file()
+            else "",
+        ):
+            digest.update(part.encode() + b"\0")
+        goroot, modcache = Path(settings[0]), Path(settings[1])
+        directories = set()
+        for line in listed.splitlines():
+            found, _, error = line.partition("\t")
+            if error:
+                return None
+            if found:
+                directories.add(found)
+        for found in sorted(directories):
+            path = Path(found)
+            for base, kind in ((modcache, "mod"), (goroot, "std")):
+                if path.is_relative_to(base):
+                    identity = f"{kind}:{path.relative_to(base).as_posix()}"
+                    break
+            else:
+                where = os.path.relpath(path, directory)
+                identity = f"src:{where}:{directory_digest(path)}"
+            digest.update(identity.encode() + b"\0")
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return None
+    return digest.hexdigest()
+
+
+def file_digest(path):
+    digest = sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def directory_digest(directory):
+    """SHA-256 over the names and bytes of a directory's files (embedded
+    files and cgo sources too, not its subdirectories)."""
+    digest = sha256()
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return "missing"
+    for name in names:
+        path = Path(directory) / name
+        if path.is_file():
+            digest.update(name.encode() + b"\0" + file_digest(path).encode())
+    return digest.hexdigest()
+
+
+def _kept_path(key):
+    return _cache_directory() / "gofacts-results" / key[:2] / f"{key}.json.gz"
+
+
+def _kept_output(key):
+    if key is None:
+        return None
+    try:
+        return gzip.decompress(_kept_path(key).read_bytes()).decode()
+    except (OSError, EOFError, UnicodeDecodeError, gzip.BadGzipFile):
+        return None
+
+
+def _keep_output(key, output):
+    if key is None:
+        return
+    path = _kept_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staged = path.with_name(f".{path.name}.{os.getpid()}")
+        staged.write_bytes(gzip.compress(output.encode(), compresslevel=1))
+        os.replace(staged, path)
+    except OSError:
+        pass
 
 
 def _resolved(modfile):
@@ -1154,6 +1299,15 @@ def _read(text, directory, members, facts):
                         for t in item.get("types") or ()
                     ),
                 )
+            )
+        elif kind == "config_read":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "config_read")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.config_reads.append(
+                GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
             )
         elif kind == "table_name":
             file = relative(item["file"])

@@ -528,7 +528,36 @@ class EnvironmentTests(unittest.TestCase):
             ],
         )
         keys = [n.properties["name"] for n in output.nodes if "ConfigKey" in n.labels]
-        self.assertEqual(sorted(keys), ["redis.address", "server"])
+        # Every key the mounted file sets, whether or not it names a service.
+        self.assertEqual(sorted(keys), ["name", "redis.address", "server"])
+        sets = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"],
+                r.properties["value"],
+                r.properties["file_path"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "SETS_CONFIG"
+        )
+        self.assertEqual(
+            sets,
+            [
+                (
+                    "Deployment/shop/usage",
+                    f"repo::config-key::{key}",
+                    value,
+                    "k8s/app.yaml",
+                    "components.config-kubernetes-mounted-config",
+                )
+                for key, value in (
+                    ("name", "usage"),
+                    ("redis.address", "redis.shop.svc.cluster.local:6379"),
+                    ("server", "http://server:3000"),
+                )
+            ],
+        )
 
 
 class HostTests(unittest.TestCase):

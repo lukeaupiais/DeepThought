@@ -8,6 +8,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 from deepthought import indexers
 from deepthought._scip import scip_pb2
@@ -132,6 +133,12 @@ class IndexersTest(unittest.TestCase):
         self.bin.mkdir()
         self.out = Path(scratch.name) / "out"
         self.args_log = Path(scratch.name) / "args.txt"
+        # Kept indexes go to this test's own cache.
+        cache = mock.patch.dict(
+            os.environ, {"DEEPTHOUGHT_CACHE": str(Path(scratch.name) / "cache")}
+        )
+        cache.start()
+        self.addCleanup(cache.stop)
 
     def fake(self, name):
         path = self.bin / name
@@ -372,6 +379,40 @@ class IndexersTest(unittest.TestCase):
         receipt = indexers.validate_receipt(self.root, self.out / "scip-go-svc.scip")
         self.assertEqual(receipt["documents"], ["svc/main.go"])
         self.assertEqual(receipt["producer"]["module"], "svc")
+
+    def test_an_unchanged_run_reads_the_index_kept_from_the_last(self):
+        (self.root / "go.mod").write_text("module example.com/app\n")
+        (self.root / "main.go").write_text("package main\n")
+        self.fake("scip-go")
+        environ = self.environ(
+            FAKE_NAME="scip-go", FAKE_VERSION="0.2.7", FAKE_DOCUMENTS="main.go"
+        )
+
+        def index(out):
+            self.args_log.unlink(missing_ok=True)
+            report = indexers.index_workspace(
+                self.root, out, languages=("go",), environ=environ
+            )
+            run = report["runs"][0]
+            return run, Path(run["index"]).read_bytes(), self.args_log.exists()
+
+        first, data, ran = index(self.out / "1")
+        self.assertTrue(ran)
+        again, kept, ran = index(self.out / "2")
+        self.assertFalse(ran)
+        self.assertEqual((kept, again["status"]), (data, "indexed"))
+        self.assertEqual(again["receipt_sha256"], first["receipt_sha256"])
+        indexers.validate_receipt(self.root, again["index"])
+        # A changed input, or another indexer build, runs the indexer again.
+        (self.root / "main.go").write_text("package main\n\nfunc main() {}\n")
+        changed, _, ran = index(self.out / "3")
+        self.assertTrue(ran)
+        self.assertNotEqual(changed["receipt_sha256"], first["receipt_sha256"])
+        indexers.validate_receipt(self.root, changed["index"])
+        with (self.bin / "scip-go").open("a") as stream:
+            stream.write("# another build\n")
+        _, _, ran = index(self.out / "4")
+        self.assertTrue(ran)
 
     def test_go_files_for_another_platform_get_a_pass_for_it(self):
         (self.root / "go.mod").write_text("module example.com/m\n")

@@ -398,9 +398,14 @@ def kubernetes_settings(manifest, documents, locate):
 
 
 def _strings(value, path=""):
-    """(path, text) of each string in a parsed JSON or YAML value."""
+    """(path, text) of each string, number and boolean in a parsed JSON or
+    YAML value (``true``, ``8080`` as YAML writes them)."""
     if isinstance(value, str):
         yield path, value
+    elif isinstance(value, bool):
+        yield path, "true" if value else "false"
+    elif isinstance(value, (int, float)):
+        yield path, str(value)
     elif isinstance(value, dict):
         for key, item in value.items():
             if isinstance(key, str):
@@ -411,9 +416,9 @@ def _strings(value, path=""):
 
 
 def _config_values(text):
-    """(path, text) of each value of a configuration file that names a
-    host: its strings when it is a JSON or YAML mapping or list, else the
-    whole text."""
+    """(path, text) of each value of a configuration file: its scalars when
+    it is a JSON or YAML mapping or list, else the whole text that names a
+    host."""
     import yaml
 
     try:
@@ -422,11 +427,14 @@ def _config_values(text):
         parsed = yaml.safe_load(text.replace(PLACEHOLDER, _UNFIXED_LABEL))
     except yaml.YAMLError:
         parsed = None
-    found = list(_strings(parsed)) if isinstance(parsed, (dict, list)) else [("", text)]
-    found = [
-        (path, value.replace(PLACEHOLDER, _UNFIXED_LABEL)) for path, value in found
-    ]
-    return [(path, value) for path, value in found if hosts(value, qualified=True)]
+    if isinstance(parsed, (dict, list)):
+        return [
+            (path, value.replace(PLACEHOLDER, _UNFIXED_LABEL))
+            for path, value in _strings(parsed)
+            if path
+        ]
+    text = text.replace(PLACEHOLDER, _UNFIXED_LABEL)
+    return [("", text)] if hosts(text, qualified=True) else []
 
 
 def mounted_settings(manifest, documents, place):
