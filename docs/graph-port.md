@@ -3924,6 +3924,17 @@ files declare (Compose, Helm, kustomize, with their environment settings and
 links), the contracts between services and the tables code uses then come
 from one command.
 
+The tools after the first read only the workspace and the SCIP indexes the
+run ingested, never another tool's facts, so each runs in a process of its
+own, forked once those indexes are in memory, beside the first: one per CPU
+(`DEEPTHOUGHT_TOOL_PROCESSES` overrides this; 1 runs them one after another
+in the run's own process), each started only while the memory available
+holds a copy of the run's (a child may come to copy the pages it shares).
+A child hands its output back pickled; one stopped by a signal (the kernel,
+for memory) runs again in the run's process. On an unchanged Gitpod
+re-index the tools take 467 s instead of 781 s, with identical facts; the
+memory in use peaks at 11.1 GB instead of 6.8 GB.
+
 A tool after the first that raises does not stop the run: the snapshot
 holds the other tools' facts, its metadata lists the tool and its error
 under `failed_tools` (also in the command's report), and the startup map

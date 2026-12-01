@@ -7,6 +7,7 @@ configuration and are never accepted as command-line arguments or emitted.
 
 import argparse
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -503,7 +504,8 @@ async def _execute(args, scip_report, scip_indexes):
                 raise ValueError("--scip-index belongs to the scip tool")
             if args.max_files is not None and "data-contracts" not in names:
                 raise ValueError("--max-files belongs to the data-contracts tool")
-            for name in names:
+
+            def make_tool(name):
                 tool = tool_registry.get_tool(
                     name,
                     args.workspace,
@@ -524,6 +526,9 @@ async def _execute(args, scip_report, scip_indexes):
                 )
                 if tool is None:
                     raise ValueError("Unknown AnalysisTool: " + name)
+                return tool
+
+            async def analyze(name, tool):
                 # The indexes this run ingested once serve every tool that
                 # resolves names through them.
                 options = (
@@ -536,29 +541,71 @@ async def _execute(args, scip_report, scip_indexes):
                 try:
                     if not await tool.check_availability():
                         raise ValueError("Requested AnalysisTool is unavailable")
-                    outputs.append(
-                        await tool.analyze(
-                            args.repository_id,
-                            languages=set(args.language) if args.language else None,
-                            file_patterns=args.include,
-                            skip_patterns=args.exclude,
-                            **options,
-                        )
-                    )
-                    if name == "tree-sitter":
-                        analysis, reuse = tool.last_analysis, dict(tool.last_reuse)
-                except Exception as error:
-                    # The source graph (the first tool) is what every other
-                    # tool's facts attach to; any other tool that crashes
-                    # leaves its facts out and is named in the snapshot.
-                    if name == names[0] or len(names) == 1:
-                        raise
-                    logger.exception("AnalysisTool %s failed", name)
-                    failed_tools.append(
-                        {"tool": name, "error": f"{type(error).__name__}: {error}"}
+                    return await tool.analyze(
+                        args.repository_id,
+                        languages=set(args.language) if args.language else None,
+                        file_patterns=args.include,
+                        skip_patterns=args.exclude,
+                        **options,
                     )
                 finally:
                     await tool.cleanup()
+
+            from .tool_processes import (
+                affordable_children,
+                fork_analysis,
+                tool_processes,
+            )
+
+            for name in names:
+                make_tool(name)
+            # Every tool after the first reads only the workspace and the
+            # indexes ingested above, never another tool's facts: each runs
+            # in a process of its own, forked once the indexes are in memory,
+            # side by side with the first (as many as $DEEPTHOUGHT_TOOL_
+            # PROCESSES and the memory available allow; any left over run here
+            # after the first).
+            later = names[1 : tool_processes()]
+            forked = {
+                name: fork_analysis(lambda n=name: analyze(n, make_tool(n)))
+                for name in later[: affordable_children(len(later))]
+            }
+            if forked:
+                gc.unfreeze()
+            try:
+                for name in names:
+                    try:
+                        if name in forked:
+                            output = await asyncio.to_thread(forked[name].result)
+                            if output is None:
+                                # Stopped by a signal (most likely the kernel,
+                                # for memory): run again here, alone.
+                                output = await analyze(name, make_tool(name))
+                        else:
+                            tool = make_tool(name)
+                            output = await analyze(name, tool)
+                            if name == "tree-sitter":
+                                analysis, reuse = (
+                                    tool.last_analysis,
+                                    dict(tool.last_reuse),
+                                )
+                        outputs.append(output)
+                    except Exception as error:
+                        # The source graph (the first tool) is what every other
+                        # tool's facts attach to; any other tool that crashes
+                        # leaves its facts out and is named in the snapshot.
+                        if name == names[0] or len(names) == 1:
+                            raise
+                        logger.exception("AnalysisTool %s failed", name)
+                        failed_tools.append(
+                            {
+                                "tool": name,
+                                "error": f"{getattr(error, 'kind', type(error).__name__)}: {error}",
+                            }
+                        )
+            finally:
+                for child in forked.values():
+                    child.stop()
             coordinator = WriteCoordinator(
                 driver, args.workspace, database=config["database"]
             )
