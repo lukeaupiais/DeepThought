@@ -93,3 +93,33 @@ class AnswerFormatTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PasteTests(unittest.TestCase):
+    def test_every_listed_place_once_with_its_name_and_a_header(self):
+        places = [
+            fmt.Place("b.py", 3, "B.run", "calls x"),
+            fmt.Place("a.py", 9, "A.go", "calls x"),
+            fmt.Place("a.py", 9, "A.go", "uses x"),
+            fmt.Place("gen.py", 1, "G", "calls x", generated=True),
+            fmt.Place("t.py", 1, "test_x", "calls x", test=True),
+        ]
+        self.assertEqual(
+            fmt.paste(places).split("\n"),
+            [
+                "2 places. Paste every line into your answer, one place per "
+                "line: each is a separate place to check or change.",
+                "a.py:9 A.go",
+                "b.py:3 B.run",
+            ],
+        )
+
+    def test_a_partial_list_says_so_and_how_to_get_the_rest(self):
+        head = fmt.paste(
+            [fmt.Place("a.py", 1, "A", "calls x")], total=40, rest="getPlan(group='x')"
+        ).split("\n")[0]
+        self.assertEqual(
+            head,
+            "Listed 1 of 40 places. Paste every line into your answer, one "
+            "place per line, then list the rest: getPlan(group='x').",
+        )

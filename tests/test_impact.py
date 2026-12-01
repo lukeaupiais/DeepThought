@@ -2251,7 +2251,14 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 more only pass the error on", failing["says"])
         self.assertIn("1 handle the error and carry on", failing["says"])
         self.assertEqual(
-            failing["copy"], ["app/job.ts:3", "app/job.ts:9", "app/live.ts:4"]
+            failing["paste"].split("\n"),
+            [
+                "3 places. Paste every line into your answer, one place per "
+                "line: each is a separate place to check or change.",
+                "app/job.ts:3 load",
+                "app/job.ts:9 runJob",
+                "app/live.ts:4 liveView",
+            ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))
         (component,) = [g["component"] for g in failing["by_component"]]

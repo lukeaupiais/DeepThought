@@ -132,7 +132,10 @@ class PlacesTests(unittest.TestCase):
         answer = walk(False, extra)
         listed = sum(len(g["places"]) for g in answer["by_component"])
         self.assertLessEqual(listed, 160)
-        self.assertEqual(len(answer["copy"]), listed)
+        pasted = answer["paste"].split("\n")
+        self.assertEqual(len(pasted) - 1, listed)
+        self.assertTrue(pasted[0].startswith(f"Listed {listed} of "), pasted[0])
+        self.assertIn("then list the rest: getBlastRadius(", pasted[0])
         groups = [g for g in answer["by_component"] if g.get("only_pass_it_on")]
         self.assertTrue(groups)
         self.assertTrue(all(", e.g. " in g["only_pass_it_on"] for g in groups))

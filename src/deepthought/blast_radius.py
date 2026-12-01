@@ -1452,7 +1452,12 @@ def _places(
         answer["next"] = "Each line says where to look and what happens there."
     listed = {line for g in shown["by_component"] for line in g["places"]}
     answer["list_a_group"] = call("<component, tests or logging>")
-    answer["copy"] = fmt.copy_list([p for p in changing if p.line_text() in listed])
+    hand = [p for p in changing if not p.generated]
+    answer["paste"] = fmt.paste(
+        [p for p in hand if p.line_text() in listed],
+        total=len(hand),
+        rest=answer["list_a_group"] + " for each group with more",
+    )
     return json.loads(json.dumps(answer))
 
 

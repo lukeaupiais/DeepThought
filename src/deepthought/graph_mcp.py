@@ -370,8 +370,9 @@ def create_server(instructions=None):
         what lies behind is counted under ``behind_handled_errors``; code
         that reads what the failed side writes or sends works on stale or
         missing data. ``completeness`` says whether the
-        list is everything, ``next`` the one next step, ``copy`` every
-        place as ``file:line``.
+        list is everything, ``next`` the one next step, ``paste`` the
+        listed places as ``file:line Name`` lines under a header that says
+        how many there are: put every line in your answer.
 
         ``view="entry_points"`` answers instead with counts and the entry
         points (api, consumer, main, ui, test ...) grouped by role, each with
