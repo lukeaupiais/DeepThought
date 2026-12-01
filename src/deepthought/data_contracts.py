@@ -7032,6 +7032,29 @@ def _go_value_type(node, content, imports, variables):
     return None
 
 
+def _go_table_model(node, content, imports, variables):
+    """The model whose ``TableName()`` a ``Table`` argument calls:
+    ``(&T{}).TableName()``, or such a call among ``fmt.Sprintf``'s
+    arguments (``fmt.Sprintf("%s as t", (&T{}).TableName())``)."""
+    if node is None or node.type != "call_expression":
+        return None
+    function = node.child_by_field_name("function")
+    if function is None or function.type != "selector_expression":
+        return None
+    method = _text(function.child_by_field_name("field"), content)
+    if method == "TableName":
+        return _go_value_type(
+            function.child_by_field_name("operand"), content, imports, variables
+        )
+    if method == "Sprintf":
+        arguments = node.child_by_field_name("arguments")
+        for value in arguments.named_children if arguments is not None else []:
+            kind = _go_table_model(value, content, imports, variables)
+            if kind is not None:
+                return kind
+    return None
+
+
 def _go_variables(function, content, imports):
     """{name: type} of a function's parameters and of the locals it
     declares with a type or a typed value; a name declared twice with
@@ -7171,6 +7194,101 @@ def extract_gorm(tree, content, file, definitions):
             scopes[function.id] = {**outer, **_go_variables(function, content, imports)}
         return scopes[function.id]
 
+    def chain_after(call):
+        """The methods called on ``call``'s result, in order, up to an
+        ``Association``."""
+        chain = []
+        node = call
+        while (
+            node.parent is not None
+            and node.parent.type == "selector_expression"
+            and node.parent.parent is not None
+            and node.parent.parent.type == "call_expression"
+        ):
+            link = _text(node.parent.child_by_field_name("field"), content)
+            if link == "Association":
+                break
+            chain.append(link)
+            node = node.parent.parent
+        return chain
+
+    def chain_model(node):
+        """The model a call chain names before ``node`` (``Model(&T{})``,
+        ``Table((&T{}).TableName())``), walking down its receivers."""
+        while node is not None and node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            if function is None or function.type != "selector_expression":
+                return None
+            method = _text(function.child_by_field_name("field"), content)
+            arguments = node.child_by_field_name("arguments")
+            values = arguments.named_children if arguments is not None else []
+            if method in ("Model", "Table") and values:
+                kind = (
+                    _go_value_type(values[0], content, imports, variables(node))
+                    if method == "Model"
+                    else _go_table_model(values[0], content, imports, variables(node))
+                )
+                if kind is not None:
+                    return kind
+            node = function.child_by_field_name("operand")
+        return None
+
+    # Per function: a variable that holds a chain with a model
+    # (q := db.Table((&T{}).TableName()).Where(...)); the chains continued on
+    # it (q = q.Where(...); q.Find(&r)) read or write that model's table.
+    chained = {}
+
+    def chain_variables(node):
+        function = next(
+            (
+                a
+                for a in _ancestors(node)
+                if a.type
+                in ("function_declaration", "method_declaration", "func_literal")
+            ),
+            None,
+        )
+        if function is None:
+            return {}
+        if function.id not in chained:
+            found = {}
+            for assign in [
+                *_descendants(function, "short_var_declaration"),
+                *_descendants(function, "assignment_statement"),
+            ]:
+                left = assign.child_by_field_name("left")
+                right = assign.child_by_field_name("right")
+                if left is None or right is None:
+                    continue
+                if len(left.named_children) != 1 or len(right.named_children) != 1:
+                    continue
+                name, value = left.named_children[0], right.named_children[0]
+                if name.type != "identifier":
+                    continue
+                kind = chain_model(value)
+                if kind is None:
+                    # q = q.Where(...): the model the variable already has.
+                    base = value
+                    while base is not None and base.type == "call_expression":
+                        selector = base.child_by_field_name("function")
+                        if selector is None or selector.type != "selector_expression":
+                            base = None
+                            break
+                        base = selector.child_by_field_name("operand")
+                    if (
+                        base is not None
+                        and base.type == "identifier"
+                        and _text(base, content) == _text(name, content)
+                    ):
+                        continue
+                key = _text(name, content)
+                if key in found and found[key] != kind:
+                    found[key] = None
+                else:
+                    found[key] = kind
+            chained[function.id] = {k: v for k, v in found.items() if v is not None}
+        return chained[function.id]
+
     for call in _descendants(root, "call_expression"):
         function = call.child_by_field_name("function")
         if function is None or function.type != "selector_expression":
@@ -7178,7 +7296,31 @@ def extract_gorm(tree, content, file, definitions):
         method = _text(function.child_by_field_name("field"), content)
         arguments = call.child_by_field_name("arguments")
         values = arguments.named_children if arguments is not None else []
-        if method == "AutoMigrate" and gorm:
+        operand = function.child_by_field_name("operand")
+        held = (
+            chain_variables(call).get(_text(operand, content))
+            if operand is not None and operand.type == "identifier"
+            else None
+        )
+        if held is not None and method not in ("Model", "Table"):
+            # The first call of a chain continued on a variable holding a
+            # model's chain, and the calls after it.
+            kind = held
+            chain = [method, *chain_after(call)]
+            reads = any(m in GORM_CHAIN_READS | GORM_READ_WRITES for m in chain)
+            writes = any(m in GORM_CHAIN_WRITES | GORM_READ_WRITES for m in chain)
+        elif method == "Table":
+            kind = (
+                _go_table_model(values[0], content, imports, variables(call))
+                if values
+                else None
+            )
+            if kind is None:
+                continue
+            chain = chain_after(call)
+            reads = any(m in GORM_CHAIN_READS | GORM_READ_WRITES for m in chain)
+            writes = any(m in GORM_CHAIN_WRITES | GORM_READ_WRITES for m in chain)
+        elif method == "AutoMigrate" and gorm:
             for value in values:
                 kind = _go_value_type(value, content, imports, {})
                 if kind is not None:
@@ -7193,7 +7335,7 @@ def extract_gorm(tree, content, file, definitions):
                         )
                     )
             continue
-        if method == "Model":
+        elif method == "Model":
             kind = (
                 _go_value_type(values[0], content, imports, variables(call))
                 if values
@@ -7201,19 +7343,7 @@ def extract_gorm(tree, content, file, definitions):
             )
             if kind is None:
                 continue
-            chain = []
-            node = call
-            while (
-                node.parent is not None
-                and node.parent.type == "selector_expression"
-                and node.parent.parent is not None
-                and node.parent.parent.type == "call_expression"
-            ):
-                link = _text(node.parent.child_by_field_name("field"), content)
-                if link == "Association":
-                    break
-                chain.append(link)
-                node = node.parent.parent
+            chain = chain_after(call)
             reads = any(m in GORM_CHAIN_READS | GORM_READ_WRITES for m in chain)
             writes = any(m in GORM_CHAIN_WRITES | GORM_READ_WRITES for m in chain)
             if gorm:
@@ -7239,18 +7369,19 @@ def extract_gorm(tree, content, file, definitions):
             writes = method in GORM_WRITES | GORM_READ_WRITES
         else:
             continue
-        if reads or writes:
-            uses.append(
-                GormUse(
-                    file,
-                    _innermost(definitions, file, call),
-                    kind,
-                    reads,
-                    writes,
-                    call.start_point.row + 1,
-                    call.start_point.column,
-                )
+        # A chain that neither reads nor writes (q := db.Table(...).Where(...))
+        # still names its model, for the columns its strings name.
+        uses.append(
+            GormUse(
+                file,
+                _innermost(definitions, file, call),
+                kind,
+                reads,
+                writes,
+                call.start_point.row + 1,
+                call.start_point.column,
             )
+        )
     return models, uses, naming
 
 
