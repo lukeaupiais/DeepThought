@@ -1345,7 +1345,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             facts["shared"],
             [{"kind": "Datastore", "n": 1, "top": [{"name": "redis", "users": 1}]}],
         )
-        self.assertEqual(facts["named_services"], [{"name": cache, "keys": 1}])
+        self.assertEqual(
+            facts["named_services"], [{"name": cache, "keys": 1, "datastore": True}]
+        )
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_says_where_a_failure_is_caught(self):

@@ -156,7 +156,10 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "'ConfigKey']][0] AS kind "
         "CALL { WITH c MATCH (u)-[:USES_DATASTORE|PUBLISHES|CONSUMES|READS_CONFIG]"
         "->(c) RETURN count(DISTINCT u) AS users } "
+        # A configuration key counts when the deployment sets it and code
+        # reads it; a key only code reads (id, hosturl) is a code name.
         "WITH kind, c, users WHERE users > 0 "
+        "AND (NOT c:ConfigKey OR EXISTS { ()-[:SETS_CONFIG]->(c) }) "
         "ORDER BY users DESC, c.name "
         "RETURN kind, count(c) AS n, collect({name: c.name, users: users})[..3] "
         "AS top ORDER BY kind",
@@ -165,8 +168,11 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
     services = await _rows(
         tx,
         "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[:NAMES_SERVICE]"
-        "->(v:Component) RETURN v.qualified_name AS name, count(DISTINCT k) AS keys "
-        "ORDER BY keys DESC, name LIMIT 3",
+        "->(v:Component) "
+        "RETURN v.qualified_name AS name, count(DISTINCT k) AS keys, "
+        # Infrastructure: a service a datastore client's address names.
+        "EXISTS { (:Datastore)-[:ADDRESSED_BY]->(:GraphNode)-[:NAMES_SERVICE]->(v) } "
+        "AS datastore ORDER BY datastore DESC, keys DESC, name",
         **scope,
     )
     unresolved = await _rows(
@@ -516,26 +522,51 @@ def _system_lines(facts):
     return lines
 
 
+# Shared resources in the order the map names them: infrastructure first.
+_SHARED_ORDER = ("Datastore", "MessageDestination", "ConfigKey")
+_SERVICES_SHOWN = 8
+
+
 def _shared_lines(facts):
     """The shared resources, each a getBlastRadius subject that reaches
     every place using it in one call."""
-    parts = [
-        f"{row['kind']} {_n(row['n'])} ("
-        + ", ".join(f"{t['name']} used by {_n(t['users'])}" for t in row["top"])
-        + ")"
-        for row in facts.get("shared", [])
-    ]
+    shared = sorted(
+        facts.get("shared", []),
+        key=lambda row: (
+            _SHARED_ORDER.index(row["kind"])
+            if row["kind"] in _SHARED_ORDER
+            else len(_SHARED_ORDER)
+        ),
+    )
+    parts = []
+    for row in shared:
+        name = row["kind"]
+        if name == "ConfigKey":
+            name = "ConfigKey set by the deployment and read by code"
+        parts.append(
+            f"{name} {_n(row['n'])} ("
+            + ", ".join(f"{t['name']} used by {_n(t['users'])}" for t in row["top"])
+            + ")"
+        )
     services = facts.get("named_services", [])
     if services:
-        parts.append(
+        shown = [s["name"] for s in services[:_SERVICES_SHOWN]]
+        parts.insert(
+            sum(1 for row in shared if row["kind"] != "ConfigKey"),
             "deployed Service named by a client address ("
-            + ", ".join(s["name"] for s in services)
-            + ")"
+            + _names(shown, len(services))
+            + ")",
         )
     if not parts:
         return []
-    example = next(
-        (t["name"] for row in facts.get("shared", []) for t in row["top"]), None
+    # The example is infrastructure when there is any: a datastore, then a
+    # message destination, then a deployed service, then a key.
+    tops = {row["kind"]: row["top"][0]["name"] for row in shared if row["top"]}
+    example = (
+        tops.get("Datastore")
+        or tops.get("MessageDestination")
+        or (services[0]["name"] if services else None)
+        or tops.get("ConfigKey")
     )
     return [
         "Shared resources (a getBlastRadius subject that reaches every place "

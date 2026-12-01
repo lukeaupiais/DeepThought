@@ -804,7 +804,11 @@ the chat model. The port answers from stored edges only:
   how many places use it, the deployed services its client address names, and
   the subject to pass (its name, or its qualified name when another contract
   or key has the same name). The startup map's "Shared resources" line names
-  the most used of each kind with an example call. On Gitpod, G5's agent
+  the most used datastores, message destinations and configuration keys
+  (only keys the deployment sets and code reads, not code names like `id`),
+  and the deployed services client addresses name, those a datastore client
+  points at first (Gitpod's redis). Its example call is a datastore, else a
+  message destination, else a deployed service, else a key. On Gitpod, G5's agent
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
 
