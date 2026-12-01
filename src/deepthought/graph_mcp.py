@@ -360,11 +360,13 @@ def create_server(instructions=None):
         what happens there``: ``calls DataCache.get, falls back to the
         database``). Code that only passes the change on to its callers is
         counted per component with the call that lists it; ``group`` (a
-        component, or ``tests``) lists all of one. A failure of a
-        datastore, a message destination or a deployed service is walked as
-        a failure (``failure`` overrides): where a caller handles the error
-        and carries on, the walk stops, and what lies behind is counted
-        under ``behind_handled_errors``. ``completeness`` says whether the
+        component, or ``tests``) lists all of one; a long answer lists
+        fewer lines per group and says how to get the rest. A datastore or a
+        deployed service is walked as a failure (``failure`` overrides):
+        where a caller handles the error and carries on, the walk stops, and
+        what lies behind is counted under ``behind_handled_errors``; code
+        that reads what the failed side writes or sends works on stale or
+        missing data. ``completeness`` says whether the
         list is everything, ``next`` the one next step, ``copy`` every
         place as ``file:line``.
 

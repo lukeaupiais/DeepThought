@@ -932,11 +932,20 @@ the chat model. The port answers from stored edges only:
   an entry point, or a value hop; code that only calls on (CALLS,
   interface dispatch, function values, fixtures) is counted per component
   as passing it on, and `group=<component>` lists all of it. Tests are
-  counted apart (`group="tests"`). The walk is a failure (`failure=true`,
-  the default for a datastore, a message destination or a deployed
-  service): the outcome is what the catch does, or that the error passes
-  to the callers, or what fails at an entry point (`GET /x fails`, `the
-  program fails`). A caught call whose handler carries on (anything but
+  counted apart (`group="tests"`), and each component's pass-on count names
+  three of them. Places rank by how the change reaches them: catches,
+  shared resources and contracts first, routes, consumers, jobs and
+  programs next, uncalled methods and modules last. An answer over about
+  150 lines lists fewer per group (at least 8) and says, per group, how
+  many more there are and the call that lists them; `copy` holds the
+  listed places. The walk is a failure (`failure=true`, the default for a
+  datastore or a deployed service; a message destination's failure is
+  stale data and is walked as a change): the outcome is what the catch
+  does, or that the error passes to the callers, or what fails at an entry
+  point (`GET /x fails`, `the program fails`). Code reached across data
+  (READS, READS_COLUMN, READS_FIELD, CONSUMES, the value hops) gets no
+  error: it `works on stale or missing data`, and its catches stop
+  nothing. In a change, catches neither make a place nor stop the walk. A caught call whose handler carries on (anything but
   rethrowing, returning the error, panicking or passing it to a named
   handler) is held back: the walk first reaches everything the failure
   reaches otherwise, then walks on from the handlers, and what it reaches
