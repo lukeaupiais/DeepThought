@@ -291,8 +291,9 @@ def resolve_selectors(components):
 
 def resolve_workload_deployments(components):
     """(workload, package component, rule): the package whose root is the
-    workload's Skaffold context (resolved), or else, for a workload with one
-    image, the one package named like the image (name_matched)."""
+    workload's Skaffold context (resolved), or else, for each of the
+    workload's images, the one package named like the image
+    (name_matched)."""
     from .components import PACKAGE_KINDS
 
     packages = [c for c in components if c.kind in PACKAGE_KINDS]
@@ -311,8 +312,10 @@ def resolve_workload_deployments(components):
             ):
                 found.append((workload, target, SKAFFOLD_CONTEXT))
             continue
-        if len(workload.images) == 1:
-            named = by_name.get(image_name(workload.images[0]), [])
+        # Each container's image: a sidecar (a proxy, a log shipper) names
+        # no package of the repository, the main container its own.
+        for image in sorted(set(workload.images)):
+            named = by_name.get(image_name(image), [])
             if len(named) == 1:
                 found.append((workload, named[0], K8S_IMAGE_NAME))
     return found

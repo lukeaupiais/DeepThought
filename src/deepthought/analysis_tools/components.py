@@ -140,10 +140,11 @@ DEPLOYS_RULES[deployments.K8S_IMAGE_NAME] = register_rule(
     EvidenceRule(
         "components." + deployments.K8S_IMAGE_NAME,
         "name_matched",
-        "The workload has one container image and no Skaffold context; the "
-        "image's last path segment, without tag or digest, equals the name (or "
-        "the last /-segment of the name) of exactly one package component. The "
-        "image may be built from other sources.",
+        "The workload has no Skaffold context; one of its container images' "
+        "last path segment, without tag or digest, equals the name (or the "
+        "last /-segment of the name) of exactly one package component (a "
+        "sidecar's image names none). The image may be built from other "
+        "sources.",
     )
 )
 SELECTS_RULE = register_rule(

@@ -1551,7 +1551,7 @@ was only partly typed and its Redis client's address was unread.
 |------|------|----------|
 | Service -> SELECTS -> workload | `components.k8s-service-selector`: the nonempty selector is a subset of the pod template labels, same namespace as written, same directory | resolved |
 | workload -> DEPLOYS -> package component | `components.k8s-skaffold-context`: the Skaffold context is the component's root | resolved |
-| workload -> DEPLOYS -> package component | `components.k8s-image-name`: one image and no Skaffold context; the image's last path segment equals exactly one package name | name_matched |
+| workload -> DEPLOYS -> package component | `components.k8s-image-name`: no Skaffold context; one of the workload's images (each container's, so a sidecar's names none) has a last path segment equal to exactly one package name | name_matched |
 
 Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
@@ -1791,7 +1791,13 @@ since what stops when it is down is its output, whether or not anything
 calls it: the tables and columns its code WRITES, the destinations it
 PUBLISHES to, the routes and RPCs it HANDLES, and the variables,
 configuration keys and Kubernetes metadata it sets are seeds of the walk,
-so their readers, consumers and clients are reached.
+so their readers, consumers and clients are reached. Its code writes and
+publishes through helpers and shared data libraries, so the outputs of the
+declarations it calls, up to 4 calls (CALLS, DISPATCHES_TO) down and 20,000
+declarations, count too; the routes and RPCs only of its own code. A
+deployment unit as the subject runs the packages it DEPLOYS: they are seeds
+too (so code that CONNECTS_TO them is reached), and their code's outputs are
+its outputs.
 
 **One Datastore per address.** Separate deployments run separate Redis
 servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;
