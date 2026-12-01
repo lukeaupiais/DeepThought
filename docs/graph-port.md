@@ -83,6 +83,11 @@ ends a multi-line argument list (hatchet's `sdks/ruby/src/lib/hatchet/workflow.r
 A rejected publication names the tool's status and, for a partial run, the
 warnings that say why (up to ten, grammar gaps and skipped generated files left
 out).
+A syntax error in a file of a language outside the engine's focus (Go,
+JavaScript, Python, TypeScript), such as Ruby or Java, never makes a run
+`partial`: the file counts as analyzed and the run warns
+`outside_focus_syntax_error` on it, since what is inside the unparsed part is
+missing. A focus language's syntax error that no parser settles still does.
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested

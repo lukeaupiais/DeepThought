@@ -93,7 +93,11 @@ def _merge_properties(previous, incoming, config):
 
 
 # Warnings that never make a run partial: left out of a rejection's reasons.
-_SETTLED_WARNINGS = ("grammar_gap:", "generated_file_skipped:")
+_SETTLED_WARNINGS = (
+    "grammar_gap:",
+    "generated_file_skipped:",
+    "outside_focus_syntax_error:",
+)
 
 
 def _reasons(warnings):

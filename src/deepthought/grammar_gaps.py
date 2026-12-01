@@ -249,10 +249,70 @@ def without_generated_oversize(result, root):
     )
 
 
+# The languages the engine is built for. A syntax error in a file of any
+# other language (Ruby, Java, PHP, ...) never makes a run partial: it is
+# recorded as an ``outside_focus_syntax_error`` warning on that file.
+FOCUS_LANGUAGES = frozenset({"go", "javascript", "python", "typescript"})
+OUTSIDE_FOCUS = "outside_focus_syntax_error"
+
+
+def without_outside_focus_errors(result):
+    """(``result`` with each syntax error in a file outside
+    ``FOCUS_LANGUAGES`` no longer counted against it, the status recomputed;
+    one ``outside_focus_syntax_error`` Diagnostic per such error)."""
+    if result.status != "partial":
+        return result, ()
+    languages = {c.file: c.language for c in result.coverage}
+    outside = {
+        d.file
+        for d in result.diagnostics
+        if d.code == SYNTAX_ERROR
+        and d.file in languages
+        and languages[d.file] not in FOCUS_LANGUAGES
+    }
+    if not outside:
+        return result, ()
+    noted = tuple(
+        Diagnostic(
+            OUTSIDE_FOCUS,
+            f"{languages[d.file]} is outside the engine's focus languages, so "
+            "its syntax error does not hold the run back; declarations and "
+            "calls inside the unparsed part are missing",
+            d.file,
+            d.line,
+        )
+        for d in result.diagnostics
+        if d.code == SYNTAX_ERROR and d.file in outside
+    )
+    diagnostics = tuple(
+        d
+        for d in result.diagnostics
+        if not (d.code == SYNTAX_ERROR and d.file in outside)
+    )
+    coverage = tuple(
+        dataclasses.replace(c, status="analyzed")
+        if c.file in outside and c.status == "partial"
+        else c
+        for c in result.coverage
+    )
+    status = result.status
+    if not diagnostics and all(c.status == "analyzed" for c in coverage):
+        status = "succeeded"
+    return (
+        dataclasses.replace(
+            result, status=status, diagnostics=diagnostics, coverage=coverage
+        ),
+        noted,
+    )
+
+
 def settled(result, root):
-    """``result`` with grammar gaps and oversized generated files no longer
-    counted against it (``with_grammar_gaps``, ``without_generated_oversize``),
-    and the Diagnostics of both, for the run's warnings."""
+    """``result`` with grammar gaps, oversized generated files and syntax
+    errors outside the focus languages no longer counted against it
+    (``with_grammar_gaps``, ``without_generated_oversize``,
+    ``without_outside_focus_errors``), and the Diagnostics of all three, for
+    the run's warnings."""
     result, gaps = with_grammar_gaps(result, root)
     result, skipped = without_generated_oversize(result, root)
-    return result, gaps + skipped
+    result, outside = without_outside_focus_errors(result)
+    return result, gaps + skipped + outside
