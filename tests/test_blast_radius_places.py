@@ -1,0 +1,143 @@
+"""The places answer of getBlastRadius on a hand-built walk."""
+
+import unittest
+
+from deepthought.blast_radius import _places
+
+
+def code(name, file, line):
+    return {
+        "name": name,
+        "qualified_name": f"r::{file}::{name}",
+        "file": file,
+        "start_line": line,
+    }
+
+
+def walk(failure, extra=()):
+    """redis <- Writer.save (uses it) <- Job.run (calls save); a table
+    Writer.save writes <- Reader.load (reads it) <- Page.show (calls load,
+    catches, falls back)."""
+    nodes = {
+        "redis": {
+            "name": "redis",
+            "qualified_name": "r::datastore::redis",
+            "contract": True,
+            "contract_kind": "Datastore",
+        },
+        "save": code("Writer.save", "svc/writer.ts", 3),
+        "run": code("Job.run", "svc/job.ts", 5),
+        "table": {
+            "name": "items",
+            "qualified_name": "r::db-table::items",
+            "contract": True,
+            "contract_kind": "DbTable",
+        },
+        "load": code("Reader.load", "web/reader.ts", 8),
+        "show": code("Page.show", "web/page.ts", 2),
+    }
+    parent = {
+        "save": ("redis", "USES_DATASTORE", 4, None, None, None),
+        "run": ("save", "CALLS", 6, None, None, None),
+        "table": ("save", "WRITES", 5, None, None, None),
+        "load": ("table", "READS", 9, None, None, None),
+        "show": ("load", "CALLS", 3, None, "try", "falls back to []"),
+    }
+    depth = {"redis": 0, "save": 1, "run": 2, "table": 2, "load": 3, "show": 4}
+    for name, node, hop in extra:
+        nodes[name], parent[name] = node, hop
+        depth[name] = depth[hop[0]] + 1
+    crossed = {"load", "show"} | {n for n, _, h in extra if h[0] in ("load", "show")}
+    entries = [("main", None, "run"), ("uncalled", None, "show")]
+    entries += [("api", f"GET /{n}", n) for n, _, _ in extra if n.startswith("e")]
+    components = {
+        n["file"]: n["file"].split("/")[0] + "/"
+        for n in nodes.values()
+        if n.get("file")
+    }
+    return _places(
+        "redis",
+        nodes["redis"],
+        {"redis": nodes["redis"]},
+        nodes,
+        depth,
+        parent,
+        entries,
+        components,
+        set(),
+        {
+            "walk": "complete over the stored links",
+            "unresolved_by_name": {},
+            "ambiguous_calls_naming_these": 0,
+        },
+        {},
+        failure,
+        None,
+        crossed,
+    )
+
+
+class PlacesTests(unittest.TestCase):
+    def lines(self, answer):
+        return sorted(line for g in answer["by_component"] for line in g["places"])
+
+    def test_readers_of_what_a_failure_writes_get_stale_data(self):
+        answer = walk(True)
+        self.assertEqual(
+            self.lines(answer),
+            [
+                "svc/job.ts:6 Job.run: calls Writer.save, the program fails",
+                "svc/writer.ts:4 Writer.save: uses redis, "
+                "the error passes to its callers",
+                "web/page.ts:3 Page.show: calls Reader.load, "
+                "works on stale or missing data",
+                "web/reader.ts:9 Reader.load: reads items, works on stale or missing data",
+            ],
+        )
+        self.assertIn("2 work on stale or missing data", answer["says"])
+        self.assertNotIn("handle the error", answer["says"])
+
+    def test_a_change_lists_no_catch_outcome(self):
+        lines = self.lines(walk(False))
+        self.assertIn(
+            "web/page.ts:3 Page.show: calls Reader.load, entry point: nothing "
+            "in the graph calls it",
+            lines,
+        )
+
+    def test_long_answers_list_fewer_lines_and_name_pass_on_examples(self):
+        extra = []
+        for i in range(400):
+            extra.append(
+                (
+                    f"c{i}",
+                    code(f"Caller{i}.go", f"web/d{i % 5}/c{i}.ts", 1),
+                    ("load", "CALLS", 2, None, None, None),
+                )
+            )
+            extra.append(
+                (
+                    f"p{i}",
+                    code(f"Pass{i}.on", f"web/d{i % 5}/p{i}.ts", 1),
+                    (f"c{i}", "CALLS", 3, None, None, None),
+                )
+            )
+            extra.append(
+                (
+                    f"e{i}",
+                    code(f"Api{i}.get", f"web/d{i % 5}/e{i}.ts", 1),
+                    (f"p{i}", "CALLS", 4, None, None, None),
+                )
+            )
+        answer = walk(False, extra)
+        listed = sum(len(g["places"]) for g in answer["by_component"])
+        self.assertLessEqual(listed, 160)
+        self.assertEqual(len(answer["copy"]), listed)
+        groups = [g for g in answer["by_component"] if g.get("only_pass_it_on")]
+        self.assertTrue(groups)
+        self.assertTrue(all(", e.g. " in g["only_pass_it_on"] for g in groups))
+        self.assertTrue(any("more" in g for g in answer["by_component"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
