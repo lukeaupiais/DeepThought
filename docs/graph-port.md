@@ -822,6 +822,16 @@ the chat model. The port answers from stored edges only:
   clients. Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
 
+  Receivers that only observe the value are counted, not listed
+  (`left_out`): a declaration whose every call that passes the value out
+  of the repository is on a line where it uses a logging, metrics, tracing
+  or error-reporting library (`observability.LIBRARIES`, by package name;
+  USES_PACKAGE keeps each use's `lines`), and whose receivers in the
+  repository only observe it too (a log wrapper such as `log.WithError`);
+  and receivers that are test doubles, by the `test` and `mock` source
+  roles (`mock.go`, `mock_client.go`, `client_mock.go`, `api.mock.ts`,
+  `mocks/`, `__mocks__/`, `fakes/`).
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
