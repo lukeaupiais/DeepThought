@@ -351,6 +351,38 @@ class CallgraphToolTests(unittest.TestCase):
             )
         self.assertEqual(changed, dynamic_calls(self.root, packages, binary))
 
+    def test_a_run_stopped_part_way_keeps_the_programs_it_finished(self):
+        binary = _pinned()
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache)
+        packages = {"": [".", "lib"]}
+        popen = go_callgraph.subprocess.Popen
+
+        def stopped(*args, **kwargs):
+            # The second program never finishes: the run is interrupted.
+            if args[0][0] == str(binary) and args[0][2] == "./lib":
+                raise KeyboardInterrupt
+            return popen(*args, **kwargs)
+
+        environ = {"DEEPTHOUGHT_CACHE": cache, go_callgraph.WORKERS_VARIABLE: "1"}
+        with mock.patch.dict(os.environ, environ):
+            with mock.patch.object(go_callgraph.subprocess, "Popen", stopped):
+                with self.assertRaises(KeyboardInterrupt):
+                    dynamic_calls(self.root, packages, binary)
+            with mock.patch.object(
+                go_callgraph.subprocess, "Popen", wraps=popen
+            ) as runs:
+                dynamic_calls(self.root, packages, binary)
+        # Only the program the interrupted run did not finish runs again.
+        self.assertEqual(
+            [
+                call.args[0][2]
+                for call in runs.call_args_list
+                if call.args[0][0] == str(binary)
+            ],
+            ["./lib"],
+        )
+
     def test_graph_edges_carry_the_rule_and_the_producer(self):
         import deepthought.go_callgraph as go_callgraph
 
