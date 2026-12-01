@@ -2209,11 +2209,30 @@ class TypeormScipTests(unittest.TestCase):
                 "not_an_entity": 0,
                 "builders": 3,
                 "relation_builders": 1,
+                "receiver_packages": "present",
             },
         )
         # The decorator and getRepository name rule gives way in the file.
         self.assertEqual(orm["typeorm_name_rule_replaced"], 3)
         self.assertEqual(orm["typeorm_linked"], 0)
+
+    def test_the_name_rule_stays_where_the_checker_typed_no_receiver(self):
+        # The index names TypeORM's methods but the checker types no
+        # Repository<E> receiver (no TypeORM declarations to type it with):
+        # nothing is linked through the index from the repositories, so the
+        # name rule's links stay; the query builders still link.
+        with mock.patch(
+            "deepthought.analysis_tools.data_contracts._receiver_facts",
+            return_value=([], "failed"),
+        ):
+            edges, counts, orm = self.analyze(True)
+        self.assertEqual(counts["receiver_packages"], "failed")
+        self.assertEqual(orm["typeorm_name_rule_kept"], 3)
+        self.assertEqual(orm["typeorm_name_rule_replaced"], 0)
+        self.assertIn(
+            ("READS", "UserService.constructor", "users", "typeorm-repository"),
+            edges,
+        )
 
     def test_calls_the_index_could_not_type_are_counted(self):
         # Without symbols at the repository's names, the index read nothing
@@ -3149,6 +3168,7 @@ class ScriptOrmTests(unittest.TestCase):
                 "typeorm_not_an_entity": 1,
                 "typeorm_wrapper_not_an_entity": 0,
                 "typeorm_name_rule_replaced": 0,
+                "typeorm_name_rule_kept": 0,
                 "typeorm_index_unresolved": 0,
             },
         )
@@ -3327,6 +3347,7 @@ class ScriptOrmTests(unittest.TestCase):
                 "typeorm_not_an_entity": 0,
                 "typeorm_wrapper_not_an_entity": 1,
                 "typeorm_name_rule_replaced": 0,
+                "typeorm_name_rule_kept": 0,
                 "typeorm_index_unresolved": 0,
             },
         )
@@ -3545,6 +3566,7 @@ class PrismaSchemaTests(unittest.TestCase):
                 "typeorm_index_unresolved": 0,
                 "typeorm_linked": 0,
                 "typeorm_name_rule_replaced": 0,
+                "typeorm_name_rule_kept": 0,
                 "typeorm_not_an_entity": 0,
                 "typeorm_wrapper_not_an_entity": 0,
             },
@@ -7340,3 +7362,110 @@ class SqlalchemyColumnTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TYPED_REPOSITORY = {
+    "db/package.json": json.dumps(
+        {"name": "db", "private": True, "dependencies": {"typeorm": "0.3.28"}}
+    ),
+    "db/tsconfig.json": json.dumps(
+        {
+            "compilerOptions": {
+                "experimentalDecorators": True,
+                "strict": False,
+                "target": "es2020",
+                "module": "commonjs",
+            },
+            "include": ["src"],
+        }
+    ),
+    "db/src/user.entity.ts": (
+        'import { Column, Entity, PrimaryColumn } from "typeorm";\n'
+        '@Entity("users")\n'
+        "export class User {\n"
+        "  @PrimaryColumn() id: string;\n"
+        "  @Column() email: string;\n"
+        "}\n"
+    ),
+    "db/src/user.service.ts": (
+        'import { Repository } from "typeorm";\n'
+        'import { User } from "./user.entity";\n'
+        "export class UserService {\n"
+        "  constructor(private readonly repo: Repository<User>) {}\n"
+        "  async rename(id: string, email: string) {\n"
+        "    await this.repo.save({ id, email });\n"
+        "  }\n"
+        "}\n"
+    ),
+    "db/go/go.mod": "module example.com/db\n\ngo 1.22\n",
+    "db/go/store.go": (
+        "package store\n\n"
+        'import (\n\t"context"\n\t"database/sql"\n)\n\n'
+        "type Store struct{ db *sql.DB }\n\n"
+        "func (s *Store) Email(ctx context.Context, id string) *sql.Row {\n"
+        '\treturn s.db.QueryRowContext(ctx, "SELECT email FROM users WHERE id = $1", id)\n'
+        "}\n"
+    ),
+}
+
+
+@unittest.skipUnless(
+    NODE, "TypeORM's declarations are installed with npm from its registry"
+)
+@unittest.skipUnless(
+    os.environ.get("DEEPTHOUGHT_SCIP_TYPESCRIPT"),
+    "Provision the pinned scip-typescript",
+)
+class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
+    def test_a_typed_repository_field_writes_the_table_a_nested_go_module_reads(
+        self,
+    ):
+        # A fresh checkout: no node_modules. The indexer installs TypeORM
+        # into a copy it removes; the checker typing this.repo's
+        # Repository<User> installs its own. The Go module inside the
+        # package reads the same table node.
+        from deepthought.indexers import index_for_analysis
+
+        def unchecked(root, files, modules):
+            return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            write(directory, TYPED_REPOSITORY)
+            _, indexes = index_for_analysis(
+                directory, scratch, repository_id="r", languages=["typescript"]
+            )
+            self.assertFalse((Path(directory) / "db/node_modules").exists())
+            with mock.patch("deepthought.go_facts.collect", side_effect=unchecked):
+                output = asyncio.run(
+                    DataContractTool(directory).analyze(
+                        "r", languages=["typescript", "go"], scip_indexes=indexes
+                    )
+                )
+        users = "r::db/package.json::db-table::users"
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES", "WRITES_COLUMN")
+        )
+        self.assertIn(("WRITES", "UserService.rename", users, "typeorm-scip"), edges)
+        self.assertIn(("READS", "Store.Email", users, "go-sql"), edges)
+        self.assertIn(
+            (
+                "WRITES_COLUMN",
+                "UserService.rename",
+                users + "::column::email",
+                "typeorm-column-key",
+            ),
+            edges,
+        )
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(metrics["typeorm_scip"]["receiver_packages"], "installed")
+        self.assertEqual(metrics["typeorm_scip"]["entity_unknown"], 0)

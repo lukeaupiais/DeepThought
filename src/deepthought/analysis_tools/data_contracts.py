@@ -4237,16 +4237,19 @@ class DataContractTool(AnalysisTool):
         # (its imports did not resolve, as in a package importing its own
         # unbuilt dist): the index read nothing there, and the run counts
         # it (typeorm_index_unresolved).
-        orm_counts.update(typeorm_name_rule_replaced=0, typeorm_index_unresolved=0)
-        for use in typeorm_uses:
-            if references.covers(use.file):
-                called = references.symbols(
-                    use.file, use.callee_line, use.callee_column
-                )
-                if any(not c.startswith("local ") for c in called or ()):
-                    orm_counts["typeorm_name_rule_replaced"] += 1
-                    continue
-                orm_counts["typeorm_index_unresolved"] += 1
+        # Where the index did type it, the name rule waits for the index's
+        # reading (below) and links only where that reading linked nothing
+        # in the same file to the entity's table, or left a repository
+        # call there whose entity it could not tell (the checker did not
+        # type its receiver): typeorm_name_rule_kept counts those.
+        orm_counts.update(
+            typeorm_name_rule_replaced=0,
+            typeorm_name_rule_kept=0,
+            typeorm_index_unresolved=0,
+        )
+        typeorm_waiting, typeorm_scip_linked, typeorm_scip_unknown = [], set(), set()
+
+        def typeorm_name_rule(use, waited=False):
             targets = _nearest(typeorm_targets.get(use.model, set()), scope(use.file))
             if len(targets) != 1:
                 orm_counts[
@@ -4254,7 +4257,16 @@ class DataContractTool(AnalysisTool):
                     if use.wrapper
                     else "typeorm_not_an_entity"
                 ] += 1
-                continue
+                return
+            target = next(iter(targets))
+            if waited:
+                if (
+                    use.file not in typeorm_scip_unknown
+                    and (use.file, target) in typeorm_scip_linked
+                ):
+                    orm_counts["typeorm_name_rule_replaced"] += 1
+                    return
+                orm_counts["typeorm_name_rule_kept"] += 1
             orm_counts["typeorm_linked"] += 1
             source = code(use.file, use.caller_id)
             kinds = ("READS",) * use.reads + ("WRITES",) * use.writes
@@ -4262,10 +4274,21 @@ class DataContractTool(AnalysisTool):
                 link(
                     kind,
                     source,
-                    next(iter(targets)),
+                    target,
                     TYPEORM_WRAPPER_RULE if use.wrapper else TYPEORM_REPOSITORY_RULE,
                     {"entity": use.model, "line": use.line, "column": use.column},
                 )
+
+        for use in typeorm_uses:
+            if references.covers(use.file):
+                called = references.symbols(
+                    use.file, use.callee_line, use.callee_column
+                )
+                if any(not c.startswith("local ") for c in called or ()):
+                    typeorm_waiting.append(use)
+                    continue
+                orm_counts["typeorm_index_unresolved"] += 1
+            typeorm_name_rule(use)
         typeorm_scip_counts = {
             "linked": 0,
             "no_scip_index": 0,
@@ -4321,6 +4344,7 @@ class DataContractTool(AnalysisTool):
             receiver_entities = _checked_receivers(
                 self.repo_path, result, references, candidates
             )
+            typeorm_scip_counts["receiver_packages"] = receiver_entities.packages
             for call in candidates:
                 content, tree = ts_trees[call.file]
                 if call.method == "createQueryBuilder":
@@ -4346,6 +4370,7 @@ class DataContractTool(AnalysisTool):
                         continue
                     typeorm_scip_counts["linked"] += 1
                     typeorm_scip_counts["builders"] += 1
+                    typeorm_scip_linked.add((call.file, targets[0]))
                     tool, receipt = references.tool(call.file)
                     properties = {
                         "method": call.method,
@@ -4380,6 +4405,8 @@ class DataContractTool(AnalysisTool):
                 )
                 if status != "resolved":
                     typeorm_scip_counts[status] += 1
+                    if status == "entity_unknown":
+                        typeorm_scip_unknown.add(call.file)
                     continue
                 targets = sorted(
                     {
@@ -4393,6 +4420,7 @@ class DataContractTool(AnalysisTool):
                     typeorm_scip_counts["not_an_entity"] += 1
                     continue
                 typeorm_scip_counts["linked"] += 1
+                typeorm_scip_linked.add((call.file, targets[0]))
                 tool, receipt = references.tool(call.file)
                 writes = call.method in _TYPEORM_WRITES
                 properties = {
@@ -4431,6 +4459,8 @@ class DataContractTool(AnalysisTool):
                     TYPEORM_SCIP_RULE,
                     properties,
                 )
+        for use in typeorm_waiting:
+            typeorm_name_rule(use, waited=True)
         # Sequelize: migrations, models and their static calls.
         sequelize_models, sequelize_inits, sequelize_uses, defines = [], {}, [], []
         for path in _sql_files(root, include, exclude, ".json"):
@@ -5717,8 +5747,9 @@ def _checked_receivers(root, result, references, calls):
     for d in result.definitions:
         if d.kind == "Class":
             classes[d.file].append(d)
+    facts, packages = _receiver_facts(root, wanted, checked_calls)
     found = defaultdict(set)
-    for fact in checked_calls(root, wanted):
+    for fact in facts:
         key = wanted.get((fact.file, fact.line, fact.character))
         if key is None:
             continue
@@ -5734,7 +5765,29 @@ def _checked_receivers(root, result, references, calls):
     def receiver_entities(call):
         return tuple(found.get((call.file, call.line, call.column), ()))
 
+    receiver_entities.packages = packages
     return receiver_entities
+
+
+def _receiver_facts(root, wanted, checked_calls):
+    """The checker's facts for ``wanted`` calls, and how the packages it
+    types them with were found. The checker types ``Repository<E>`` only
+    with TypeORM's declarations in ``node_modules``: a workspace that
+    declares packages and has none (a fresh checkout; the indexers install
+    into a copy they remove) is copied and installed as for scip-typescript
+    (``deepthought.js_dependencies``), and the checker runs on the copy,
+    whose paths are the workspace's."""
+    from ..indexers import INSTALL_TIMEOUT_FLOOR_SECONDS, install_timeout
+    from ..js_dependencies import prepare
+    from ..scratch import temporary_directory
+
+    if not wanted:
+        return [], "none"
+    with temporary_directory("deepthought-receivers-") as scratch:
+        prepared = prepare(
+            root, scratch, timeout=install_timeout(INSTALL_TIMEOUT_FLOOR_SECONDS)
+        )
+        return checked_calls(prepared["root"], wanted), prepared["status"]
 
 
 def _from_tables(clause):
