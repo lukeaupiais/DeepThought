@@ -340,33 +340,39 @@ def create_server(instructions=None):
         max_groups: Annotated[int, Field(ge=1, le=200)] = 12,
         group: str | None = None,
         offset: Annotated[int, Field(ge=0)] = 0,
+        view: Literal["places", "entry_points"] = "places",
+        failure: bool | None = None,
     ) -> dict:
-        """Everything a change can reach, transitively, up to the entry points that run it.
+        """Every place a change or a failure reaches, across files and services.
 
-        ``subject`` is a qualified name, a place (``file:line``: the
-        declaration there), a file path (all its declarations), a contract
-        (``GET /api/x``, a gRPC method, a table) or a shared resource: a
-        datastore (``redis``), a message destination (``chan:prebuilds``), a
-        configuration key (``redis.address``) or a deployed service's
-        qualified name. A shared resource reaches every place that uses it,
-        across files and services, in one call: prefer it to one call per
-        file. A code subject's answer lists the shared resources it uses
-        under ``shared_resources``, each with the subject to pass. Walks callers, interface
-        dispatch, function values, pytest fixtures and FastAPI dependencies
-        backwards, and across services through the routes, messages and
-        tables that join them, breadth first, as deep as ``max_depth``.
-        Answers with counts (dependents by depth, files, entry points by
-        role: api, consumer, interface, managed, main, ui, module, uncalled,
-        test) and ``groups``: the entry points by role and the class, file or
-        component holding them, each with its count, the class header
-        (decorators, base types) and examples with the shortest chain to the
-        change. ``max_entries`` examples in all, spread so every group listed
-        gets one first; groups are picked one per role, then one per
-        component and role, then by size. ``by_component`` counts dependents
-        and entry points for every component reached. ``completeness`` says whether a limit cut the walk and
-        which calls naming these declarations no rule linked. Pass
-        ``group`` (an id from groups or by_component) to list that group's
-        entry points, ``max_entries`` from ``offset``.
+        ``subject`` is what changes or fails: a qualified name, a place
+        (``file:line``), a file path, a contract (``GET /api/x``, a gRPC
+        method, a table) or a shared resource: a datastore (``redis``), a
+        message destination (``chan:prebuilds``), a configuration key
+        (``redis.address``) or a deployed service's qualified name. A shared
+        resource reaches every place that uses it in one call: prefer it to
+        one call per file. Walks callers, interface dispatch, function
+        values, and the routes, messages, tables and settings that join
+        services, as deep as ``max_depth``.
+
+        Answers like grep: ``says`` in one sentence, then ``by_component``,
+        one line per place (``file:line Name: how the change reaches it,
+        what happens there``: ``calls DataCache.get, falls back to the
+        database``). Code that only passes the change on to its callers is
+        counted per component with the call that lists it; ``group`` (a
+        component, or ``tests``) lists all of one. A failure of a
+        datastore, a message destination or a deployed service is walked as
+        a failure (``failure`` overrides): where a caller handles the error
+        and carries on, the walk stops, and what lies behind is counted
+        under ``behind_handled_errors``. ``completeness`` says whether the
+        list is everything, ``next`` the one next step, ``copy`` every
+        place as ``file:line``.
+
+        ``view="entry_points"`` answers instead with counts and the entry
+        points (api, consumer, main, ui, test ...) grouped by role, each with
+        its chain to the change: ``max_entries`` examples over at most
+        ``max_groups`` groups, ``group`` (an id from groups or by_component)
+        and ``offset`` to page one group.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -378,6 +384,8 @@ def create_server(instructions=None):
             max_groups=max_groups,
             group=group,
             offset=offset,
+            view=view,
+            failure=failure,
         )
 
     @server.tool()

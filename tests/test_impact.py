@@ -182,6 +182,48 @@ func main() {
 """
 
 
+# A Go service whose callers of a Redis read handle its error differently.
+REDIS_FALLBACK_APP = """package main
+
+import (
+\t"context"
+\t"fmt"
+
+\t"github.com/redis/go-redis/v9"
+)
+
+func Lookup(ctx context.Context) (string, error) {
+\trdb := redis.NewClient(&redis.Options{Addr: "cache:6379"})
+\treturn rdb.Get(ctx, "k").Result()
+}
+
+func Cached(ctx context.Context) string {
+\tv, err := Lookup(ctx)
+\tif err != nil {
+\t\treturn "default"
+\t}
+\treturn v
+}
+
+func Strict(ctx context.Context) (string, error) {
+\tv, err := Lookup(ctx)
+\tif err != nil {
+\t\treturn "", fmt.Errorf("strict: %w", err)
+\t}
+\treturn v, nil
+}
+
+func Page(ctx context.Context) string {
+\treturn Cached(ctx)
+}
+
+func main() {
+\tStrict(context.Background())
+\tPage(context.Background())
+}
+"""
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
@@ -850,7 +892,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         }
         repo, snapshot, names = await self.write(TreeSitterTool, sources, "tree-sitter")
         radius = await self.service.get_blast_radius(
-            names["helper"], repo, snapshot_id=snapshot
+            names["helper"],
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(radius["subject"], "helper (base.py:5)")
         self.assertEqual(
@@ -918,7 +964,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         # One group, in full: its entry points from an offset.
         expanded = await self.service.get_blast_radius(
-            names["helper"], repo, snapshot_id=snapshot, group="component:./"
+            names["helper"],
+            repo,
+            snapshot_id=snapshot,
+            group="component:./",
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(
             [(e["role"], e["entry"]) for e in expanded["entries"]],
@@ -932,6 +983,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             group="component:./",
             offset=1,
             max_entries=1,
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(
             ([e["entry"] for e in page["entries"]], page["remaining"]),
@@ -939,7 +992,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         with self.assertRaisesRegex(ValueError, "no group"):
             await self.service.get_blast_radius(
-                names["helper"], repo, snapshot_id=snapshot, group="api:nope"
+                names["helper"],
+                repo,
+                snapshot_id=snapshot,
+                group="api:nope",
+                view="entry_points",
+                failure=False,
             )
         completeness = radius["completeness"]
         self.assertEqual(completeness["walk"], "complete over the stored links")
@@ -949,7 +1007,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # stopped at is called, so it is no entry point, and the answer says
         # the walk was cut.
         near = await self.service.get_blast_radius(
-            names["helper"], repo, snapshot_id=snapshot, max_depth=1, exclude_tests=True
+            names["helper"],
+            repo,
+            snapshot_id=snapshot,
+            max_depth=1,
+            exclude_tests=True,
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(near["dependents"], 2)
         self.assertEqual(near["entry_points"], {"uncalled": 1})
@@ -959,7 +1023,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         # A place names the declaration there, and a file all of its own.
         place = await self.service.get_blast_radius(
-            "base.py:5", repo, snapshot_id=snapshot, max_entries=0
+            "base.py:5",
+            repo,
+            snapshot_id=snapshot,
+            max_entries=0,
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(place["dependents"], radius["dependents"])
         # No examples, but every group still counted.
@@ -972,11 +1041,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         whole = await self.service.get_blast_radius(
-            "base.py", repo, snapshot_id=snapshot
+            "base.py", repo, snapshot_id=snapshot, view="entry_points", failure=False
         )
         self.assertEqual(whole["changed_declarations"], 4)
         with self.assertRaisesRegex(ValueError, "nothing named"):
-            await self.service.get_blast_radius("nope", repo, snapshot_id=snapshot)
+            await self.service.get_blast_radius(
+                "nope", repo, snapshot_id=snapshot, view="entry_points", failure=False
+            )
 
     @unittest.skipUnless(SCIP_READY, "Provision the scip extra")
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
@@ -1000,7 +1071,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
         repo, snapshot, names = await self.write(GoTool, files, "tree-sitter")
         radius = await self.service.get_blast_radius(
-            names["Lock"], repo, snapshot_id=snapshot, max_entries=10
+            names["Lock"],
+            repo,
+            snapshot_id=snapshot,
+            max_entries=10,
+            view="entry_points",
+            failure=False,
         )
         chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
         # Runner runs each job inside Lock: the jobs are reached too.
@@ -1031,7 +1107,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
         repo, snapshot, names = await self.write(GoTool, files, "tree-sitter")
         radius = await self.service.get_blast_radius(
-            names["Mutex.Using"], repo, snapshot_id=snapshot, max_entries=10
+            names["Mutex.Using"],
+            repo,
+            snapshot_id=snapshot,
+            max_entries=10,
+            view="entry_points",
+            failure=False,
         )
         chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
         self.assertIn("Clean.Run > Mutex.Using", chains)
@@ -1047,7 +1128,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         }
         repo, snapshot, names = await self.write(TreeSitterTool, sources, "tree-sitter")
         radius = await self.service.get_blast_radius(
-            names["helper"], repo, snapshot_id=snapshot, max_entries=1
+            names["helper"],
+            repo,
+            snapshot_id=snapshot,
+            max_entries=1,
+            view="entry_points",
+            failure=False,
         )
         # Nothing calls the methods, but the class is decorated: a framework
         # or container runs them. One group, both counted, one example.
@@ -1085,7 +1171,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             if "Symbol" in n.labels
         }
         radius = await self.service.get_blast_radius(
-            names["StatsController.compute"], repo, snapshot_id=snapshot
+            names["StatsController.compute"],
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         # The reader's class names no base type and carries no annotation.
         self.assertEqual(radius["entry_points"], {"api": 1, "uncalled": 1})
@@ -1115,7 +1205,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(radius["crosses_contracts"], ["HttpRoute GET /stats/latest"])
         # A contract is a subject too: its clients and their callers.
         route = await self.service.get_blast_radius(
-            "GET /stats/latest", repo, snapshot_id=snapshot
+            "GET /stats/latest",
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(
             [e["chain"] for g in route["groups"] for e in g["examples"]],
@@ -1261,6 +1355,56 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
+    async def test_a_datastore_failure_stops_where_go_code_handles_the_error(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("app", "github.com/redis/go-redis/v9"),
+            "app/main.go": REDIS_FALLBACK_APP,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        # A datastore is walked as a failure by default.
+        radius = await self.service.get_blast_radius(
+            "redis", repo, snapshot_id=snapshot
+        )
+        lines = sorted(
+            line.split(" ", 1)[1]
+            for g in radius["by_component"]
+            for line in g["places"]
+        )
+        self.assertEqual(
+            lines,
+            [
+                'Cached: calls Lookup, falls back to "default"',
+                "Lookup: uses redis, the error passes to its callers",
+                "Strict: calls Lookup, returns the error to its callers",
+                "main: calls Strict (through Lookup), the program fails",
+            ],
+        )
+        self.assertEqual(len(radius["behind_handled_errors"]), 1)
+        self.assertTrue(
+            radius["behind_handled_errors"][0].startswith(
+                "1 place in 1 file behind Cached (app/main.go:"
+            )
+        )
+        self.assertTrue(radius["says"].startswith("If datastore redis fails, "))
+
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    @needs_go
     async def test_blast_radius_reaches_redis_users_from_the_deployed_service(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
@@ -1299,7 +1443,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for n in components.nodes
             if "Component" in n.labels and n.properties.get("name") == "cache"
         ]
-        radius = await self.service.get_blast_radius(cache, repo, snapshot_id=snapshot)
+        radius = await self.service.get_blast_radius(
+            cache, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
         self.assertEqual(
             sorted(e["chain"] for g in radius["groups"] for e in g["examples"]),
             [
@@ -1309,7 +1455,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("Datastore redis", radius["crosses_contracts"])
         # The datastore is a subject too.
-        store = await self.service.get_blast_radius("redis", repo, snapshot_id=snapshot)
+        store = await self.service.get_blast_radius(
+            "redis", repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
         self.assertEqual(
             [e["chain"] for g in store["groups"] for e in g["examples"]],
             ["main > Lookup > [Datastore redis]"],
@@ -1317,7 +1465,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # A file's answer names the shared resource it uses: one call on it
         # reaches every user.
         source = await self.service.get_blast_radius(
-            "app/main.go", repo, snapshot_id=snapshot
+            "app/main.go",
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         self.assertEqual(
             source["shared_resources"],
@@ -1408,7 +1560,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for n in trees.nodes
             if n.properties.get("name") == "Environment"
         ]
-        radius = await self.service.get_blast_radius(setter, repo, snapshot_id=snapshot)
+        radius = await self.service.get_blast_radius(
+            setter, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
         # The setter sets the variable a decoder fills the field from: the
         # field's readers, and their callers, change with it.
         self.assertEqual(
@@ -1474,7 +1628,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for n in trees.nodes
             if n.properties.get("name") == "Server.getWorkspace"
         ]
-        radius = await self.service.get_blast_radius(method, repo, snapshot_id=snapshot)
+        radius = await self.service.get_blast_radius(
+            method, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
         self.assertEqual(
             sorted(
                 e["chain"]
@@ -1550,7 +1706,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         ).write_outputs([trees, tables, contracts], repo, snapshot_id=snapshot)
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
-            "WORKSPACE_PHASE", repo, snapshot_id=snapshot
+            "WORKSPACE_PHASE",
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         chains = sorted(
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
@@ -1641,7 +1801,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
         async def reached(subject):
             radius = await self.service.get_blast_radius(
-                subject, repo, snapshot_id=snapshot
+                subject, repo, snapshot_id=snapshot, view="entry_points", failure=False
             )
             return sorted(
                 e["chain"].split(" > ")[0]
@@ -1708,7 +1868,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
-            "redis", repo, snapshot_id=snapshot
+            "redis", repo, snapshot_id=snapshot, view="entry_points", failure=False
         )
         chains = {e["chain"] for g in radius["groups"] for e in g["examples"]}
         # The stream registers with the subscriber, which receives from a
@@ -1774,7 +1934,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         ).write_outputs([trees], repo, snapshot_id=snapshot)
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
-            "lib/cache.ts:1", repo, snapshot_id=snapshot
+            "lib/cache.ts:1",
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         examples = {
             e["chain"]: e.get("caught_at")
@@ -1789,6 +1953,103 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(radius["failure"], {"caught_on_chain": 1, "propagates": 1})
+
+    async def test_blast_radius_lists_places_and_stops_at_handled_failures(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "lib/cache.ts": (
+                "export async function readCache(key: string) {\n  return key;\n}\n"
+            ),
+            "app/live.ts": (
+                'import { readCache } from "../lib/cache";\n'
+                "export async function liveView(key: string) {\n"
+                "  try {\n"
+                "    return await readCache(key);\n"
+                "  } catch (e) {\n"
+                "    return null;\n"
+                "  }\n"
+                "}\n"
+                "export async function render(key: string) {\n"
+                "  return liveView(key);\n"
+                "}\n"
+            ),
+            "app/job.ts": (
+                'import { readCache } from "../lib/cache";\n'
+                "export async function load(key: string) {\n"
+                "  return readCache(key);\n"
+                "}\n"
+                "export async function step(key: string) {\n"
+                "  return load(key);\n"
+                "}\n"
+                "export async function runJob(key: string) {\n"
+                "  return step(key);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        failing = await self.service.get_blast_radius(
+            "lib/cache.ts:1", repo, snapshot_id=snapshot, failure=True
+        )
+        lines = [line for g in failing["by_component"] for line in g["places"]]
+        # liveView handles the failure and carries on: render, behind it, gets
+        # its fallback and is counted, not listed. step only passes the error
+        # on to runJob.
+        self.assertEqual(
+            sorted(lines),
+            [
+                "app/job.ts:3 load: calls readCache, the error passes to its callers",
+                "app/job.ts:9 runJob: calls step (through load), the error "
+                "reaches whatever calls it from outside the graph",
+                "app/live.ts:4 liveView: calls readCache, returns nothing (silent)",
+            ],
+        )
+        self.assertEqual(
+            failing["behind_handled_errors"],
+            [
+                "1 place in 1 file behind liveView (app/live.ts:4): they get "
+                "its fallback (returns nothing (silent)), not the error"
+            ],
+        )
+        self.assertIn("1 more only pass the error on", failing["says"])
+        self.assertIn("1 handle the error and carry on", failing["says"])
+        self.assertEqual(
+            failing["copy"], ["app/job.ts:3", "app/job.ts:9", "app/live.ts:4"]
+        )
+        self.assertTrue(failing["completeness"].startswith("Complete"))
+        (component,) = [g["component"] for g in failing["by_component"]]
+        listed = await self.service.get_blast_radius(
+            "lib/cache.ts:1",
+            repo,
+            snapshot_id=snapshot,
+            failure=True,
+            group=component,
+        )
+        self.assertEqual(
+            listed["by_component"][0]["only_pass_it_on"],
+            ["app/job.ts:6 step: calls load, the error passes to its callers"],
+        )
+        # A change, not a failure: catches stop nothing, render is listed.
+        changing = await self.service.get_blast_radius(
+            "lib/cache.ts:1", repo, snapshot_id=snapshot
+        )
+        self.assertNotIn("behind_handled_errors", changing)
+        self.assertIn(
+            "app/live.ts:10 render: calls liveView, entry point: nothing in "
+            "the graph calls it",
+            [line for g in changing["by_component"] for line in g["places"]],
+        )
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_reaches_code_reacting_to_an_error_code(self):
@@ -1890,7 +2151,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for n in trees.nodes
             if "Symbol" in n.labels and n.properties["name"] == "findProject"
         ]
-        radius = await self.service.get_blast_radius(find, repo, snapshot_id=snapshot)
+        radius = await self.service.get_blast_radius(
+            find, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
         chains = sorted(e["chain"] for g in radius["groups"] for e in g["examples"])
         # Its caller is reached, but not through the caller's own CONFLICT.
         self.assertIn(
@@ -2154,7 +2417,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             for n in trees.nodes
             if n.properties.get("name") == "stop"
         ]
-        radius = await self.service.get_blast_radius(stop, repo, snapshot_id=snapshot)
+        radius = await self.service.get_blast_radius(
+            stop, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
         chains = sorted(
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
@@ -2316,7 +2581,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
-            writer.properties["qualified_name"], repo, snapshot_id=snapshot
+            writer.properties["qualified_name"],
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
         )
         self.assertIn(
             "page > find > [DbColumn users.email] > set_email",

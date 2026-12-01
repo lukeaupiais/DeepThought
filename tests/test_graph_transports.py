@@ -480,8 +480,16 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             self.assertEqual(
                                 (paged["offset"], paged["next_offset"]), (5, None)
                             )
-                            radius = await call(
+                            places = await call(
                                 "getBlastRadius", subject=edge["target_qname"]
+                            )
+                            # Nothing depends on it: no place to list.
+                            self.assertTrue(places["says"].startswith("Changing "))
+                            self.assertEqual(places["by_component"], [])
+                            radius = await call(
+                                "getBlastRadius",
+                                subject=edge["target_qname"],
+                                view="entry_points",
                             )
                             # Nothing calls it: it is its own entry point.
                             self.assertEqual(radius["dependents"], 0)

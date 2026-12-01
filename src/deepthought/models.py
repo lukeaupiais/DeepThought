@@ -497,7 +497,8 @@ class CallSite:
     runs_in: tuple[str, ...] | None = None
     # JavaScript, TypeScript and Python calls whose failure the caller
     # handles: ``"try"`` (inside a try body with a catch or except clause) or
-    # ``"catch"`` (a promise ``.catch(...)`` chained on it). None elsewhere.
+    # ``"catch"`` (a promise ``.catch(...)`` chained on it); Go calls whose
+    # error result an ``if err != nil`` checks: ``"err"``. None elsewhere.
     caught: str | None = None
     # Python, JavaScript, TypeScript and Go calls in a declaration: where
     # each argument's value comes from, from the syntax: ``"i:tokens"`` for
@@ -508,6 +509,10 @@ class CallSite:
     # ``pN`` when the declaration's own parameter N does (not a Go
     # ``context.Context``). None when the call has no arguments.
     value_from: tuple[str, ...] | None = None
+    # What the handler does with the failure (``_catch_handling``):
+    # ``rethrows as X``, ``returns nothing (silent)``, ``falls back to v``,
+    # ``logs and continues (silent)`` and the like. None where not caught.
+    catch_handling: str | None = None
 
     def __post_init__(self):
         if self.callee_at is not None and (
@@ -1009,6 +1014,8 @@ class AnalysisResult:
                 del item["caught"]
             if item["value_from"] is None:
                 del item["value_from"]
+            if item["catch_handling"] is None:
+                del item["catch_handling"]
             if item["type_qualified"] is None:
                 del item["type_qualified"]
             if item["receiver_inherits"] is None:

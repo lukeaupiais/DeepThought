@@ -906,6 +906,46 @@ the chat model. The port answers from stored edges only:
   Only the shortest chain shown is judged; another path to the same entry
   point may not be guarded.
 
+  What the handler then does is stored too, as `catch_handling` on the
+  CALLS edge (`CallSite.catch_handling`, read from the handler's syntax):
+  `rethrows [as X]`, `returns nothing`, `returns false` (or another empty
+  value), `falls back to <value>`, `skips this iteration`, `logs and
+  continues`, `ignores it`, `handles with <call>`, `passes to <function>`;
+  one that leaves the caller with no error and nothing to show for it is
+  marked `(silent)`. A Go call is caught when its error result is checked:
+  it is the whole right side of `v, err := f()` (or `err = f()`) and an
+  `if err != nil` follows it or is the `if` it initializes (`caught` is
+  `"err"`); the block `returns the error` (itself, or wrapped with
+  `fmt.Errorf`, `errors.Wrap`), `returns the error as status.Error` (a new
+  error), `panics` (`panic`, `log.Fatal`, `os.Exit`), or falls back, skips,
+  logs and continues as above. The facts revision went to 2, so a warm
+  re-index parses every file again.
+
+  By default the answer is in the shared answer format
+  (`src/deepthought/answer_format.py`; `view="places"`): `says`, one
+  sentence; `by_component`, one line per place, `file:line Name: how the
+  change reaches it, what happens there` (`calls DataCache.get, falls back
+  to the database`), where the line is the call or use that reaches the
+  change; `completeness`, `next` and `copy` (every place as `file:line`). A
+  place is code that uses the subject itself or across a contract (a route's
+  client, a table's reader), code whose call toward the change is caught,
+  an entry point, or a value hop; code that only calls on (CALLS,
+  interface dispatch, function values, fixtures) is counted per component
+  as passing it on, and `group=<component>` lists all of it. Tests are
+  counted apart (`group="tests"`). The walk is a failure (`failure=true`,
+  the default for a datastore, a message destination or a deployed
+  service): the outcome is what the catch does, or that the error passes
+  to the callers, or what fails at an entry point (`GET /x fails`, `the
+  program fails`). A caught call whose handler carries on (anything but
+  rethrowing, returning the error, panicking or passing it to a named
+  handler) is held back: the walk first reaches everything the failure
+  reaches otherwise, then walks on from the handlers, and what it reaches
+  only through one is counted under `behind_handled_errors` (`12 places in
+  4 files behind DataCacheRedis.get (cache.go:40): they get its fallback
+  (falls back to the database), not the error`), not listed. A change
+  (`failure=false`) stops at nothing. `view="entry_points"` keeps the
+  answer below.
+
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.
 
