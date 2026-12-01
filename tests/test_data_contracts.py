@@ -4831,7 +4831,40 @@ class GormTests(unittest.TestCase):
         metrics = output.metadata.custom_metrics
         self.assertEqual(metrics["gorm_default_table_names"], 2)
         self.assertEqual(
-            metrics["gorm_access_resolution"], {"linked": 5, "not_a_model": 1}
+            metrics["gorm_access_resolution"], {"linked": 6, "not_a_model": 1}
+        )
+
+    def test_chains_through_table_and_variables(self):
+        from deepthought.data_contracts import extract_gorm
+        from deepthought.syntax import make_parser
+
+        source = b"""package db
+
+import (
+\t"fmt"
+
+\t"gorm.io/gorm"
+)
+
+func Summary(conn *gorm.DB, id string) {
+\tq := conn.Table((&Usage{}).TableName()).Select("sum(credits)").Where("id = ?", id)
+\tq = q.Where("draft = ?", false)
+\tvar result Totals
+\tq.Find(&result)
+\tconn.Table(fmt.Sprintf("%s as u", (&Usage{}).TableName())).Delete(nil)
+}
+"""
+        tree = make_parser("go", ".go").parse(source)
+        _, uses, _ = extract_gorm(tree, source, "db/usage.go", [])
+        self.assertEqual(
+            [(u.model.name, u.reads, u.writes, u.line) for u in uses],
+            [
+                # The chain the variable holds names the model.
+                ("Usage", False, False, 10),
+                ("Usage", False, False, 11),
+                ("Usage", True, False, 13),
+                ("Usage", False, True, 14),
+            ],
         )
 
     @needs_go
