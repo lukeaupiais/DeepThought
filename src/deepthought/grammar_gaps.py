@@ -6,11 +6,12 @@ A grammar lags its language: tree-sitter-go 0.25 rejects Go 1.26's
 named ``using`` after ``await``. The file still parses around the error, but
 the analysis would count it as broken source and stop the run from being
 published. The language's own parser decides instead: ``gofmt -e`` (the Go
-toolchain's parser) for Go, and the pinned TypeScript compiler's parser for
-JavaScript and TypeScript. A file it accepts keeps its partial coverage and
-its diagnostic, recoded ``grammar_gap``; the run's status no longer counts
-it. A file it rejects, or a language with no parser here, stays a syntax
-error.
+toolchain's parser) for Go, the pinned TypeScript compiler for JavaScript and
+TypeScript, and ``ruby -c`` for Ruby where a ruby is on PATH
+(tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument ``&``).
+A file it accepts counts as analyzed, and its diagnostic becomes a
+``grammar_gap`` warning for the run. A file it rejects, or a language with no
+parser here, stays a syntax error.
 """
 
 import dataclasses
@@ -88,6 +89,28 @@ def _script_rejected(root, files, environ, timeout):
     return {f for f in files if parsed.get(f, True)}
 
 
+def _ruby_rejected(root, files, environ, timeout):
+    """The files of ``files`` ``ruby -c`` finds a syntax error in, or None
+    when no ruby is on PATH."""
+    ruby = shutil.which("ruby", path=environ.get("PATH"))
+    if ruby is None:
+        return None
+    rejected = set()
+    for file in files:
+        try:
+            completed = subprocess.run(
+                [ruby, "-c", str(Path(root) / file)],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if completed.returncode or "Syntax OK" not in completed.stdout:
+            rejected.add(file)
+    return rejected
+
+
 def accepted_by_compiler(root, files_by_language, environ=None, timeout=600):
     """The files (workspace-relative, keyed by language) their language's
     own parser accepts."""
@@ -105,6 +128,11 @@ def accepted_by_compiler(root, files_by_language, environ=None, timeout=600):
         rejected = _script_rejected(root, scripts, environ, timeout)
         if rejected is not None:
             accepted.update(set(scripts) - rejected)
+    ruby = sorted(files_by_language.get("ruby", ()))
+    if ruby:
+        rejected = _ruby_rejected(root, ruby, environ, timeout)
+        if rejected is not None:
+            accepted.update(set(ruby) - rejected)
     return accepted
 
 

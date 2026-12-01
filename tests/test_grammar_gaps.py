@@ -133,6 +133,27 @@ class ContractToolGrammarGapTests(unittest.TestCase):
                 )
 
 
+class RubyGrammarGapTests(unittest.TestCase):
+    @unittest.skipUnless(__import__("shutil").which("ruby"), "needs ruby")
+    def test_ruby_checks_its_own_syntax(self):
+        # Ruby 3.1's anonymous block argument; hatchet's Ruby SDK uses it.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        (root / "forward.rb").write_text(
+            "def make(name, **opts, &)\n"
+            "  Task.new(\n    name: name,\n    **opts,\n    &\n  )\nend\n"
+        )
+        (root / "broken.rb").write_text("def broken(\n  a\n")
+        result = analyze_repository(root, repository_id="r", languages=("ruby",))
+        after, gaps = with_grammar_gaps(result, root)
+        self.assertEqual([g.file for g in gaps], ["forward.rb"])
+        self.assertEqual(
+            [(d.code, d.file) for d in after.diagnostics],
+            [("syntax_error", "broken.rb")],
+        )
+
+
 class GeneratedOversizeTests(unittest.TestCase):
     def test_an_oversized_generated_file_is_left_out(self):
         import subprocess

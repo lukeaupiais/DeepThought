@@ -77,6 +77,12 @@ generated, with a `generated_file_skipped` warning, instead of counting the run
 `partial`: Gitpod's protoc output `WorkspaceOuterClass.java` (2.7 MB) made
 every contract run there unpublishable. Every source diagnostic a tool reports
 as a warning names its file (`syntax_error: a/b.go: ...`).
+Ruby files are checked with `ruby -c` where a ruby is on PATH:
+tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument `&` when it
+ends a multi-line argument list (hatchet's `sdks/ruby/src/lib/hatchet/workflow.rb`).
+A rejected publication names the tool's status and, for a partial run, the
+warnings that say why (up to ten, grammar gaps and skipped generated files left
+out).
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested
