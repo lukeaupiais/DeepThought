@@ -1049,7 +1049,8 @@ the chat model. The port answers from stored edges only:
   their users must change too. Replacing such a method points `next` at
   the libraries that generated code imports, with their hand-written
   users, until an edit replaces them: moving a transport replaces its
-  library. `next` never points at generated code, which is regenerated.
+  library. `next` never points at generated code, which is regenerated. Places in
+  tests are listed apart by file (`tests`), like generated code.
   Sessions live in the serving process, at most 32, oldest dropped first. The MCP instructions and the
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
