@@ -290,6 +290,13 @@ def resolve_selectors(components):
     return found
 
 
+def _names_image(image):
+    """Whether an image reference names an image: its last path segment is
+    known (a program's unknown parts are NUL characters)."""
+    name = image_name(image).strip()
+    return bool(name) and "\x00" not in name
+
+
 def resolve_workload_deployments(components):
     """(workload, package component, rule): the package whose root is the
     workload's Skaffold context (resolved), or else, for each of the
@@ -322,7 +329,7 @@ def resolve_workload_deployments(components):
             if len(named) == 1:
                 found.append((workload, named[0], K8S_IMAGE_NAME))
                 linked = True
-        if not linked and not any(image_name(i).strip() for i in workload.images):
+        if not linked and not any(_names_image(i) for i in workload.images):
             # Images a program builds from parts it does not fix (Gitpod's
             # installer: repository, name and tag from its configuration)
             # name nothing; the workload's own name does.

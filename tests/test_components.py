@@ -1337,7 +1337,10 @@ class WorkloadPackageTests(unittest.TestCase):
         from deepthought.components import Component
 
         built = Component(
-            "k8s_workload", "install/go.mod", "Deployment/bridge", images=(" / : ",)
+            "k8s_workload",
+            "install/go.mod",
+            "Deployment/bridge",
+            images=("\x00/\x00:\x00",),
         )
         named = Component(
             "k8s_workload", "deploy/x.yaml", "Deployment/x", images=("redis:7",)
