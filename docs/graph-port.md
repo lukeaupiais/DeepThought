@@ -932,11 +932,25 @@ the chat model. The port answers from stored edges only:
   an entry point, or a value hop; code that only calls on (CALLS,
   interface dispatch, function values, fixtures) is counted per component
   as passing it on, and `group=<component>` lists all of it. Tests are
-  counted apart (`group="tests"`). The walk is a failure (`failure=true`,
-  the default for a datastore, a message destination or a deployed
-  service): the outcome is what the catch does, or that the error passes
-  to the callers, or what fails at an entry point (`GET /x fails`, `the
-  program fails`). A caught call whose handler carries on (anything but
+  counted apart (`group="tests"`), and so are loggers, metrics,
+  tracing and mocks (a file under `log`, `metrics`, `mocks` ... , a `Mock`
+  name, or a value passed to `info`, `inc` and the like; `group="logging"`). A place's group line
+  names its group (`group='server'`); `list_a_group` gives the whole call
+  once. Each component's pass-on count names
+  three of them. Places rank by how the change reaches them: catches,
+  shared resources and contracts first, routes, consumers, jobs and
+  programs next, uncalled methods and modules last. An answer over about
+  150 lines lists fewer per group (at least 5) and says, per group, how
+  many more there are and the call that lists them; `copy` holds the
+  listed places. The walk is a failure (`failure=true`, the default for a
+  datastore or a deployed service; a message destination's failure is
+  stale data and is walked as a change): the outcome is what the catch
+  does, or that the error passes to the callers, or what fails at an entry
+  point (`GET /x fails`, `the program fails`). Code reached across data
+  (READS, READS_COLUMN, READS_FIELD, CONSUMES, the value hops) gets no
+  error: it `works on stale or missing data`, and its catches stop
+  nothing. In a change, a caught call is still a place (it decides what
+  its callers see) but stops nothing. A caught call whose handler carries on (anything but
   rethrowing, returning the error, panicking or passing it to a named
   handler) is held back: the walk first reaches everything the failure
   reaches otherwise, then walks on from the handlers, and what it reaches
@@ -1042,8 +1056,16 @@ the chat model. The port answers from stored edges only:
   what reopens. `plan_status` (getPlan) returns the whole plan: its edits
   one line each, what is still `open`, `complete`, `next`, `copy` and
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
-  lists one component in full. Sessions live in the serving process, at
-  most 32, oldest dropped first. The MCP instructions and the
+  lists one component in full. A breaking edit on a gRPC method also
+  changes the code a gRPC generator writes for its service (in generated
+  files: the service's client, server, stub, servicer and definition types,
+  their constructors and registration, and that method's stream types), so
+  their users must change too. Replacing such a method points `next` at
+  the libraries that generated code imports, with their hand-written
+  users, until an edit replaces them: moving a transport replaces its
+  library. `next` never points at generated code, which is regenerated. Places in
+  tests are listed apart by file (`tests`), like generated code.
+  Sessions live in the serving process, at most 32, oldest dropped first. The MCP instructions and the
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
 

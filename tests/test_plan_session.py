@@ -37,8 +37,10 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("breaks 3 places in 3 files", answer["says"])
         self.assertIn("its edits cover 0, 3 still open", answer["plan_now"])
         self.assertTrue(answer["complete"].startswith("Complete:"))
+        self.assertEqual(names_in(answer["must_change"]), ["use", "Base.run"])
+        # Tests are listed apart, by file.
         self.assertEqual(
-            names_in(answer["must_change"]), ["use", "Base.run", "test_helper"]
+            answer["must_change"]["tests"]["files"], ["tests/test_base.py"]
         )
         self.assertIn("app.py:4 use: calls helper", lines(answer["must_change"]))
         self.assertTrue(
@@ -106,7 +108,10 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer["edits"][0].startswith("sig: change the signature"))
         self.assertIn("re-test 2 places", answer["edits"][1])
         self.assertEqual(answer["edits"][1].count("re-test"), 1)
-        self.assertEqual(names_in(answer["missed"]), ["Base.run", "test_helper"])
+        self.assertEqual(names_in(answer["missed"]), ["Base.run"])
+        self.assertIn(
+            "1 place in 1 file are in tests", answer["missed"]["tests"]["says"]
+        )
         self.assertTrue(answer["next"].startswith('Add {"op": "change_'))
         self.assertNotIn("addPlanEdit", answer["next"])
         self.assertNotIn("qualified_name", str(answer))
@@ -158,6 +163,43 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             )
         with self.assertRaisesRegex(ValueError, "no edit 'b'"):
             await self.service.drop_plan_edit(plan, "b")
+
+
+class CodegenTests(unittest.TestCase):
+    def test_a_grpc_method_names_its_generated_service_code(self):
+        from deepthought.plan_session import _codegen_names
+
+        names = _codegen_names({"name": "v1.V1Dispatcher/DurableTask"})
+        self.assertIn("V1DispatcherClient", names["names"])
+        self.assertIn("UnimplementedV1DispatcherServer", names["names"])
+        self.assertIn("add_V1DispatcherServicer_to_server", names["names"])
+        self.assertEqual(names["stream"], "V1Dispatcher_DurableTask")
+        self.assertIsNone(_codegen_names({"name": "GET /x"}))
+
+    def test_a_replaced_contract_points_to_its_transport_until_replaced(self):
+        from deepthought.plan_session import _transport, _transport_next
+
+        def state(op, name, runtime=()):
+            return {"edit": {"op": op}, "root": {"name": name}, "runtime": runtime}
+
+        session = {
+            "edits": {
+                "e1": state(
+                    "replace",
+                    "Dispatcher/Register",
+                    [{"name": "grpc", "users": 9}, {"name": "nice-grpc", "users": 3}],
+                ),
+                "e2": state("change_signature", "x", [{"name": "other", "users": 50}]),
+            }
+        }
+        self.assertEqual(_transport(session), [("grpc", 9), ("nice-grpc", 3)])
+        self.assertTrue(
+            _transport_next(_transport(session)).startswith(
+                'addPlanEdit(op="replace", target="grpc"'
+            )
+        )
+        session["edits"]["e3"] = state("replace", "grpc")
+        self.assertEqual(_transport(session), [("nice-grpc", 3)])
 
 
 def lines(grouped):

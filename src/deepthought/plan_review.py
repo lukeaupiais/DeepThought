@@ -425,11 +425,32 @@ def _markdown(review, status):
             f"{part['open_places']} open place(s)"
         )
     lines += ["", "## Scope gap", ""]
-    shown = status["open"][: len(review["scope_gap"]["items"]) or None]
-    lines += [f"- {line}" for line in shown] or ["- none found over the stored links"]
-    if len(status["open"]) > len(shown):
-        lines.append(f"- and {len(status['open']) - len(shown)} more")
-    lines += ["", f"{status['complete']}", ""]
+    # Every hand-written place, one line each, by component; generated
+    # files to regenerate apart.
+    cap = len(review["scope_gap"]["items"]) or 50
+    groups = status["open"].get("by_component", [])
+    for group in groups:
+        lines += [f"### {group['component']}: {group['says']}", ""]
+        lines += [f"- {line}" for line in group["places"][:cap]]
+        if len(group["places"]) > cap:
+            lines.append(
+                f"- and {len(group['places']) - cap} more in {group['component']}: "
+                f'getPlan(session_id, group="{group["component"]}")'
+            )
+        lines.append("")
+    made = status["open"].get("generated")
+    if made:
+        lines += [f"Generated: {made['says']}.", ""]
+        lines += [f"- {path}" for path in made["files"]]
+        lines.append("")
+    tests = status["open"].get("tests")
+    if tests:
+        lines += [f"Tests: {tests['says']}.", ""]
+        lines += [f"- {path}" for path in tests["files"]]
+        lines.append("")
+    if not groups and not made and not tests:
+        lines += ["- none found over the stored links", ""]
+    lines += [f"{status['complete']}", ""]
     lines += ["## Risks", ""]
     lines += [f"- {r['risk']}" for r in review["risks"]] or ["- none found"]
     lines += ["", "## By component", ""]
