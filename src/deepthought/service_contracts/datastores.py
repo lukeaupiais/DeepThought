@@ -190,3 +190,197 @@ def script_uses(found, indexed):
             )
         )
     return uses
+
+
+# scip-typescript's symbols of a Redis client constructor: ioredis's
+# ``new Redis(...)``/``new Cluster(...)`` (the class or its constructor) and
+# node-redis's ``createClient(...)``/``createCluster(...)``.
+_SCRIPT_CONSTRUCTOR = re.compile(
+    r"scip-typescript npm (ioredis|redis|@redis/\S+) \S+ "
+    r".*(?:/(?:Redis|Cluster)#(?:`<constructor>`\(\)\.)?|/create(?:Client|Cluster)\(\)\.)$"
+)
+# A key or variable that holds a server's address.
+_ADDRESS_NAME = re.compile(
+    r"(?i)(addr|address|host|hostname|url|uri|endpoint|server|servers|nodes|dsn)$"
+)
+_SCRIPT_FUNCTIONS = (
+    "function_declaration",
+    "function_expression",
+    "arrow_function",
+    "method_definition",
+    "generator_function_declaration",
+)
+
+
+def script_constructions(tree, content, file):
+    """(file, call node, callee name node) of each ``new X(...)`` and
+    ``f(...)``/``o.f(...)`` call of one JavaScript or TypeScript file: the
+    sites that may build a Redis client, directly or through a factory."""
+    found = []
+    for node in _walk(tree.root_node):
+        if node.type == "new_expression":
+            callee = node.child_by_field_name("constructor")
+        elif node.type == "call_expression":
+            callee = node.child_by_field_name("function")
+        else:
+            continue
+        if callee is not None and callee.type == "member_expression":
+            callee = callee.child_by_field_name("property")
+        if callee is not None and callee.type in ("identifier", "property_identifier"):
+            found.append((file, node, callee, content))
+    return found
+
+
+def _enclosing_function(node):
+    current = node.parent
+    while current is not None and current.type not in _SCRIPT_FUNCTIONS:
+        current = current.parent
+    return current
+
+
+def _function_name(function):
+    """The name node of a function declaration or method, or of the
+    variable an arrow function or function expression is bound to."""
+    if function is None:
+        return None
+    name = function.child_by_field_name("name")
+    if name is not None:
+        return name
+    parent = function.parent
+    if parent is not None and parent.type == "variable_declarator":
+        return parent.child_by_field_name("name")
+    return None
+
+
+def _declared_value(identifier, content):
+    """The value of the one declaration of ``identifier``'s name (as a
+    plain name or inside a destructuring pattern) in its function, else in
+    the enclosing ones."""
+    name = content[identifier.start_byte : identifier.end_byte]
+    top = identifier
+    while top.parent is not None:
+        top = top.parent
+    scope = _enclosing_function(identifier)
+    while True:
+        root = scope if scope is not None else top
+        values = []
+        for node in _walk(root):
+            if node.type != "variable_declarator" or (
+                _enclosing_function(node) != scope
+            ):
+                continue
+            pattern = node.child_by_field_name("name")
+            if pattern is not None and any(
+                part.type
+                in (
+                    "identifier",
+                    "shorthand_property_identifier_pattern",
+                )
+                and content[part.start_byte : part.end_byte] == name
+                for part in _walk(pattern)
+            ):
+                values.append(node.child_by_field_name("value"))
+        if values:
+            return values[0] if len(values) == 1 else None
+        if scope is None:
+            return None
+        scope = _enclosing_function(scope)
+
+
+def _chain(node, content):
+    """The property names of a member chain ``a.b.c`` read from a name or
+    ``this``, root first, or None."""
+    parts = []
+    while node.type == "member_expression":
+        name = node.child_by_field_name("property")
+        if name is None or name.type != "property_identifier":
+            return None
+        parts.append(content[name.start_byte : name.end_byte].decode())
+        node = node.child_by_field_name("object")
+    if node.type not in ("identifier", "this"):
+        return None
+    parts.append(content[node.start_byte : node.end_byte].decode())
+    return parts[::-1]
+
+
+def _address_reads(arguments, content, depth=0):
+    """("config", key path) and ("env", name) of the configuration chains
+    (``config.redis.address``) and ``process.env`` reads holding an
+    address, in ``arguments`` and the declared values of the names it
+    uses."""
+    found = set()
+    for node in _walk(arguments):
+        if node.type == "member_expression":
+            if node.parent is not None and node.parent.type == "member_expression":
+                if node.parent.child_by_field_name("object") == node:
+                    outer = _chain(node.parent, content)
+                    if outer is not None and _ADDRESS_NAME.search(outer[-1]):
+                        continue  # the longer chain is read instead
+            parts = _chain(node, content)
+            if parts is None or not _ADDRESS_NAME.search(parts[-1]):
+                continue
+            if parts[:2] == ["process", "env"] and len(parts) == 3:
+                found.add(("env", parts[2]))
+                continue
+            # Drop the configuration object: its name, or this and the
+            # field holding it.
+            keys = parts[2:] if parts[0] == "this" else parts[1:]
+            if len(keys) >= 2:
+                found.add(("config", ".".join(keys).lower()))
+        elif node.type in ("identifier", "shorthand_property_identifier") and depth < 2:
+            parent = node.parent
+            if parent is not None and parent.type == "member_expression":
+                continue
+            value = _declared_value(node, content)
+            if value is not None:
+                found |= _address_reads(value, content, depth + 1)
+    return found
+
+
+def script_addresses(found, indexed):
+    """DatastoreAddresses of the Redis clients built where the SCIP index
+    (``ScipReferences``) resolves a construction (``script_constructions``)
+    to a Redis client constructor, or to a function of the repository that
+    builds one (``newRedisClient(...)``): from the configuration chains and
+    ``process.env`` reads holding an address that its arguments use."""
+    built, factories = [], set()
+    for file, node, name, content in found:
+        symbols = indexed.symbols(file, name.start_point[0] + 1, name.start_point[1])
+        matched = next(
+            filter(None, map(_SCRIPT_CONSTRUCTOR.match, symbols or ())), None
+        )
+        if matched is None:
+            continue
+        package = matched.group(1)
+        client = "ioredis" if package == "ioredis" else "node-redis"
+        built.append((file, node, client, content))
+        declared = _function_name(_enclosing_function(node))
+        if declared is not None:
+            factories.add(
+                (file, declared.start_point[0] + 1, declared.start_point[1], client)
+            )
+    sites = {(f, line, column): client for f, line, column, client in factories}
+    for file, node, name, content in found:
+        defined = indexed.definition_sites(
+            file, name.start_point[0] + 1, name.start_point[1]
+        )
+        client = next((sites[d] for d in defined or () if d in sites), None)
+        if client is not None:
+            built.append((file, node, client, content))
+    addresses = []
+    for file, node, client, content in built:
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None:
+            continue
+        for source, key in sorted(_address_reads(arguments, content)):
+            addresses.append(
+                DatastoreAddress(
+                    file,
+                    node.start_point[0] + 1,
+                    "redis",
+                    client,
+                    f"script-{source}",
+                    key,
+                )
+            )
+    return addresses

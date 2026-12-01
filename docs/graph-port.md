@@ -1511,6 +1511,19 @@ it from:
 | a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
 | an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
+A JavaScript or TypeScript client is built where the SCIP index resolves a
+call to a Redis client constructor (ioredis's `new Redis(...)` or `new
+Cluster(...)`, node-redis's `createClient(...)`), or to a repository
+function that calls one (Gitpod's `newRedisClient(...)` in gitpod-db). The
+call's arguments, and the declared values of the names they use (a
+destructured `const [host, port] = config.redis.address.split(":")`
+included), give the address:
+
+| Address | Node | Rule | Evidence |
+|---------|------|------|----------|
+| a property chain ending in an address name (`addr`, `address`, `host`, `url`, `uri`, `endpoint`, ...), keyed by the chain after its root object (after `this` and its field), at least two keys, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-script-config` | name_matched |
+| `process.env.NAME`, an address name | `EnvironmentVariable NAME` | `service-contracts.datastore-address-script-env` | name_matched: the name is read, but its flow into the client is only through the call's arguments |
+
 The components tool links each setting whose value names a service (the
 CONNECTS_TO links above) to that service with a NAMES_SERVICE edge, from
 the `EnvironmentVariable`, or from the `ConfigKey` of a mounted JSON or
@@ -1520,9 +1533,8 @@ it. `getBlastRadius` takes a deployment unit's qualified name too, and
 walks NAMES_SERVICE, ADDRESSED_BY and USES_DATASTORE back from it, so
 `Service/redis` reaches the code of every service whose client the
 deployment points at it. A key the code and the files both name joins
-them however many services use it; a client whose address is a local
-variable or a parameter, and JavaScript/TypeScript clients, give no
-ADDRESSED_BY yet.
+them however many services use it; a Go client whose address is a local
+variable or a parameter gives no ADDRESSED_BY yet.
 
 `tools/kubernetes_selector_oracle` is a Go program that decodes every YAML
 file with the Kubernetes API types (client-go scheme) and matches selectors
