@@ -60,6 +60,16 @@ A new revision preserves old facts for explicit selection, so removed definition
 cannot leak into queries for the new revision. Applications choose revision
 retention; this port does not silently delete prior graphs. Failed or partial
 analysis rejects the publication, and any write error rolls back the transaction.
+A syntax error tree-sitter reports in a Go, JavaScript or TypeScript file the
+language's own parser accepts is the grammar's gap, not broken source
+(`deepthought.grammar_gaps`): tree-sitter-go 0.25 rejects Go 1.26's
+`new(expr)`, and tree-sitter-javascript 0.25 a call to a function named
+`using` after `await`. `gofmt -e` (the Go toolchain's parser) and the pinned
+TypeScript compiler's parser decide; a file they accept counts as analyzed,
+and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
+run, since declarations and calls inside the unparsed part are missing. A file
+they reject, or one with no such parser here, keeps its `syntax_error`. On
+hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested

@@ -1,0 +1,159 @@
+"""Syntax errors the tree-sitter grammar reports in source its language's own
+parser accepts.
+
+A grammar lags its language: tree-sitter-go 0.25 rejects Go 1.26's
+``new(expr)``, and tree-sitter-javascript 0.25 rejects a call to a function
+named ``using`` after ``await``. The file still parses around the error, but
+the analysis would count it as broken source and stop the run from being
+published. The language's own parser decides instead: ``gofmt -e`` (the Go
+toolchain's parser) for Go, and the pinned TypeScript compiler's parser for
+JavaScript and TypeScript. A file it accepts keeps its partial coverage and
+its diagnostic, recoded ``grammar_gap``; the run's status no longer counts
+it. A file it rejects, or a language with no parser here, stays a syntax
+error.
+"""
+
+import dataclasses
+import json
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+from .models import Diagnostic
+
+SYNTAX_ERROR = "syntax_error"
+GRAMMAR_GAP = "grammar_gap"
+_HELPER = Path(__file__).with_name("tsmodules") / "parse.js"
+_SCRIPT_LANGUAGES = {"javascript", "typescript"}
+
+
+def _go_rejected(root, files, environ, timeout):
+    """The files of ``files`` gofmt finds a syntax error in, or None when
+    gofmt cannot be run."""
+    go = shutil.which("go", path=environ.get("PATH"))
+    gofmt = shutil.which("gofmt", path=environ.get("PATH"))
+    if gofmt is None and go is not None:
+        candidate = Path(go).resolve().with_name("gofmt")
+        gofmt = str(candidate) if candidate.is_file() else None
+    if gofmt is None:
+        return None
+    rejected = set()
+    paths = [str(Path(root) / f) for f in files]
+    for start in range(0, len(paths), 200):
+        try:
+            completed = subprocess.run(
+                [gofmt, "-e", "-l", *paths[start : start + 200]],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in completed.stderr.splitlines():
+            match = re.match(r"(.+?):\d+:\d+: ", line)
+            if match:
+                rejected.add(match.group(1))
+        if completed.returncode and not completed.stderr.strip():
+            return None
+    return {f for f, p in zip(files, paths) if p in rejected}
+
+
+def _script_rejected(root, files, environ, timeout):
+    """The files of ``files`` the TypeScript compiler's parser finds a
+    syntax error in, or None when it cannot be run."""
+    from .ts_modules import TypeScriptUnavailable, locate_typescript
+
+    try:
+        node, typescript = locate_typescript(environ)
+    except TypeScriptUnavailable:
+        return None
+    try:
+        completed = subprocess.run(
+            [node, str(_HELPER), typescript],
+            input=json.dumps({"root": str(Path(root).resolve()), "files": files}),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode:
+        return None
+    parsed = {}
+    for row in map(json.loads, completed.stdout.splitlines()):
+        parsed[row["file"]] = bool(row["errors"])
+    # A file the helper could not read is not known to be accepted.
+    return {f for f in files if parsed.get(f, True)}
+
+
+def accepted_by_compiler(root, files_by_language, environ=None, timeout=600):
+    """The files (workspace-relative, keyed by language) their language's
+    own parser accepts."""
+    environ = os.environ if environ is None else environ
+    accepted = set()
+    go = sorted(files_by_language.get("go", ()))
+    if go:
+        rejected = _go_rejected(root, go, environ, timeout)
+        if rejected is not None:
+            accepted.update(set(go) - rejected)
+    scripts = sorted(
+        f for language in _SCRIPT_LANGUAGES for f in files_by_language.get(language, ())
+    )
+    if scripts:
+        rejected = _script_rejected(root, scripts, environ, timeout)
+        if rejected is not None:
+            accepted.update(set(scripts) - rejected)
+    return accepted
+
+
+def with_grammar_gaps(result, root, environ=None, timeout=600):
+    """(``result`` with each file whose syntax errors its language's own
+    parser rejects nothing of counted as analyzed, its ``syntax_error``
+    diagnostics dropped and the status recomputed; one ``grammar_gap``
+    Diagnostic per such file, for the run's warnings)."""
+    if result.status != "partial":
+        return result, ()
+    languages = {c.file: c.language for c in result.coverage}
+    errored = {}
+    for diagnostic in result.diagnostics:
+        if diagnostic.code == SYNTAX_ERROR and diagnostic.file in languages:
+            errored.setdefault(languages[diagnostic.file], set()).add(diagnostic.file)
+    if not errored:
+        return result, ()
+    accepted = accepted_by_compiler(root, errored, environ, timeout)
+    if not accepted:
+        return result, ()
+    gaps = tuple(
+        Diagnostic(
+            GRAMMAR_GAP,
+            f"{d.file}: the tree-sitter grammar cannot parse syntax the "
+            "language's own parser accepts; declarations and calls inside "
+            "the unparsed part are missing",
+            d.file,
+            d.line,
+        )
+        for d in result.diagnostics
+        if d.code == SYNTAX_ERROR and d.file in accepted
+    )
+    diagnostics = tuple(
+        d
+        for d in result.diagnostics
+        if not (d.code == SYNTAX_ERROR and d.file in accepted)
+    )
+    coverage = tuple(
+        dataclasses.replace(c, status="analyzed")
+        if c.file in accepted and c.status == "partial"
+        else c
+        for c in result.coverage
+    )
+    status = result.status
+    if not diagnostics and all(c.status == "analyzed" for c in coverage):
+        status = "succeeded"
+    return (
+        dataclasses.replace(
+            result, status=status, diagnostics=diagnostics, coverage=coverage
+        ),
+        gaps,
+    )

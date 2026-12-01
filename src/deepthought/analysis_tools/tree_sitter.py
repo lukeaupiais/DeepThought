@@ -19,6 +19,7 @@ from .._version import __version__
 from .. import calls as call_rules
 from .. import imports as import_rules
 from .. import go_interfaces
+from .. import grammar_gaps
 from .. import inheritance as base_rules
 from ..engine import RUST_ITEM_MACROS, analyze_repository
 from ..generated_files import generated_files
@@ -1140,6 +1141,11 @@ class TreeSitterTool(AnalysisTool):
         # JavaScript and TypeScript imports, and the calls bound through
         # them, are the TypeScript compiler's.
         result = ts_modules.with_compiler_modules(result, self.repo_path)
+        # A syntax error in source the language's own parser accepts is the
+        # grammar's gap, not broken source.
+        result, grammar_gaps_found = grammar_gaps.with_grammar_gaps(
+            result, self.repo_path
+        )
         self.last_analysis = result
         self.last_scip_report = None
         if scip_indexes is None and result.status == "failed":
@@ -2074,7 +2080,8 @@ class TreeSitterTool(AnalysisTool):
                 f"go call graph: package {directory} not loaded: {error}"
                 for directory, error in sorted(go_dynamic["failures"].items())
             ]
-            + ([f"jelly_failed: {points_to['error']}"] if points_to["error"] else []),
+            + ([f"jelly_failed: {points_to['error']}"] if points_to["error"] else [])
+            + [f"{gap.code}: {gap.message}" for gap in grammar_gaps_found],
             custom_metrics={
                 "analysis_status": result.status,
                 "model_tokens": 0,
