@@ -940,7 +940,10 @@ the chat model. The port answers from stored edges only:
   sentence; `by_component`, one line per place, `file:line Name: how the
   change reaches it, what happens there` (`calls DataCache.get, falls back
   to the database`), where the line is the call or use that reaches the
-  change; `completeness`, `next` and `copy` (every place as `file:line`). A
+  change; `completeness`, `next` and `paste` (`answer_format.paste`: a
+  header with the count, then each listed place as `file:line Name`, to put
+  into an answer line for line; a partial list says `Listed X of N` and how
+  to get the rest). A
   place is code that uses the subject itself or across a contract (a route's
   client, a table's reader), code whose call toward the change is caught,
   an entry point, or a value hop; code that only calls on (CALLS,
@@ -955,7 +958,7 @@ the chat model. The port answers from stored edges only:
   shared resources and contracts first, routes, consumers, jobs and
   programs next, uncalled methods and modules last. An answer over about
   150 lines lists fewer per group (at least 5) and says, per group, how
-  many more there are and the call that lists them; `copy` holds the
+  many more there are and the call that lists them; `paste` holds the
   listed places. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is
   stale data and is walked as a change): the outcome is what the catch
@@ -1064,11 +1067,12 @@ the chat model. The port answers from stored edges only:
   stands: contracts and services, then files and components, then
   declarations), `complete` (whether every use was seen, and what to grep
   if not), `next` (one call to copy, `addPlanEdit(op=..., target="file:line")`)
-  and `copy` (the places as file:line). An unknown target answers
+  and `paste` (the places as `file:line Name` lines to paste into an answer,
+  at most 300, then the call for the rest). An unknown target answers
   `did_you_mean`: declarations, contracts and packages whose names hold the
   target's words, contracts first, tests last. `drop_edit` answers with
   what reopens. `plan_status` (getPlan) returns the whole plan: its edits
-  one line each, what is still `open`, `complete`, `next`, `copy` and
+  one line each, what is still `open`, `complete`, `next`, `paste` and
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
   lists one component in full. A breaking edit on a gRPC method also
   changes the code a gRPC generator writes for its service (in generated

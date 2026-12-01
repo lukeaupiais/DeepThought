@@ -253,6 +253,39 @@ def copy_list(places):
     return out
 
 
+def paste(places, *, total=None, rest=None):
+    """The listed places as one block to paste into an answer: a header that
+    says how many there are, and asks for every line, then ``file:line
+    Name`` per place, once, in file order. An agent that rewrites a long list
+    into themes (``methods such as ...``) drops places; one it can paste
+    keeps them. ``total`` is how many places there are in all when fewer
+    are listed, ``rest`` the call that lists the others."""
+    seen, lines = set(), []
+    for place in sorted(
+        (p for p in places if not p.generated and not p.test and p.file),
+        key=lambda p: (p.file, p.line or 0, p.name),
+    ):
+        text = (
+            place.where if place.name == place.file else f"{place.where} {place.name}"
+        )
+        if text not in seen:
+            seen.add(text)
+            lines.append(text)
+    if total is not None and total > len(lines):
+        head = (
+            f"Listed {len(lines):,} of {_plural(total, 'place')}. Paste every "
+            "line into your answer, one place per line"
+            + (f", then list the rest: {rest}." if rest else ".")
+        )
+    else:
+        head = (
+            f"{_plural(len(lines), 'place')}. Paste every line into your "
+            "answer, one place per line: each is a separate place to check "
+            "or change."
+        )
+    return "\n".join([head, *lines])
+
+
 def completeness(*, unlinked=None, ambiguous=0, blind=(), covered_by_graph=True):
     """Whether the places listed are all there are, in words."""
     unlinked = {k: v for k, v in (unlinked or {}).items() if v}

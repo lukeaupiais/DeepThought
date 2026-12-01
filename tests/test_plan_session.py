@@ -48,7 +48,8 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
                 'addPlanEdit(op="change_behaviour", target="app.py:4")'
             )
         )
-        self.assertIn("app.py:4", answer["copy"])
+        self.assertIn("\napp.py:4 use", answer["paste"])
+        self.assertTrue(answer["paste"].startswith("2 places. Paste every line"))
         self.assertNotIn("qualified_name", str(answer))
 
         # Changing the class covers its method, and re-tests its users.
