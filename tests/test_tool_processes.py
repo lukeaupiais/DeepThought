@@ -3,6 +3,7 @@
 import os
 import signal
 import unittest
+from unittest import mock
 
 from deepthought import tool_processes
 from deepthought.tool_processes import (
@@ -22,11 +23,24 @@ class SettingTests(unittest.TestCase):
 
     def test_a_child_starts_only_while_memory_holds_a_copy_of_this_one(self):
         gb = 1 << 30
-        self.assertEqual(affordable_children(3, available=10 * gb, resident=3 * gb), 3)
-        self.assertEqual(affordable_children(3, available=7 * gb, resident=3 * gb), 2)
-        self.assertEqual(affordable_children(3, available=2 * gb, resident=3 * gb), 0)
-        # Nothing to go by: as many as asked.
-        self.assertEqual(affordable_children(3, available=None, resident=gb), 3)
+        # Room for this process to grow by its size, and a copy per child.
+        self.assertEqual(affordable_children(3, available=13 * gb, resident=3 * gb), 3)
+        self.assertEqual(affordable_children(3, available=10 * gb, resident=3 * gb), 2)
+        # twenty on a 15.7 GB machine beside Neo4j: 4.5 GB resident, 7.5 GB
+        # available; a child there was killed for memory, so none starts.
+        self.assertEqual(
+            affordable_children(3, available=7.5 * gb, resident=4.5 * gb), 0
+        )
+        # Nothing to go by: none, the tools run here.
+        with mock.patch("deepthought.go_callgraph.available_memory", return_value=None):
+            self.assertEqual(affordable_children(3, resident=gb), 0)
+
+    def test_the_kernel_stops_a_child_before_this_process(self):
+        async def analyze():
+            with open("/proc/self/oom_score_adj") as adjust:
+                return int(adjust.read())
+
+        self.assertEqual(fork_analysis(analyze).result(), 1000)
 
 
 class ForkTests(unittest.TestCase):
