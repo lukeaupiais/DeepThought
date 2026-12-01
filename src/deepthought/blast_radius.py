@@ -124,6 +124,10 @@ _HERITAGE = re.compile(r"\b(?:extends|implements)\b")
 # an interface method called there reaches each implementation it
 # dispatches to, the jobs that run inside the lock.
 RUNS = "RUNS"
+# A reached declaration that writes a table or column through a function
+# it calls (a data-access helper: InsertUsage(ctx, conn, records...)):
+# what it writes changes with it, so the table's readers depend on it.
+WRITES_VIA = "WRITES_VIA"
 # A publisher on a channel that lives on a reached datastore: down with it.
 PUBLISHES_ON = "PUBLISHES_ON"
 # The other methods of a class that subscribes to a destination: what it
@@ -137,6 +141,10 @@ _STEP = (
     "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[:CALLS]->(w)-[r:WRITES|WRITES_COLUMN]->(d) "
+    "WHERE NOT (t)-[:WRITES|WRITES_COLUMN]->(d) "
+    "RETURN d, r, '" + WRITES_VIA + "' AS kind "
     "UNION WITH t "
     "MATCH (t:Symbol)-[r:SETS_ENV]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
@@ -336,6 +344,24 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     return found[0]["node"], seeds
 
 
+_DATA_READS = ("READS", "READS_COLUMN")
+
+
+def _reads_changed_data(node, parent):
+    """Whether ``node`` was reached because it, or a function it calls
+    directly, reads data the change writes: what it then writes through
+    its helpers carries the change on."""
+    hop = parent.get(node)
+    if hop is None:
+        return False
+    if hop[1] in _DATA_READS:
+        return True
+    if hop[1] == "CALLS":
+        below = parent.get(hop[0])
+        return below is not None and below[1] in _DATA_READS
+    return False
+
+
 async def _walk(
     tx,
     subject,
@@ -380,6 +406,12 @@ async def _walk(
                 # Only the changed code's own raises: a caller's other error
                 # codes do not change with it.
                 continue
+            if row["type"] == WRITES_VIA and (
+                not _reads_changed_data(target, parent)
+                or _is_test(nodes[target].get("file"))
+            ):
+                # A test's writes set up its own data.
+                continue
             if row["type"] == "READS_ENV" and depth.get(target) != 0:
                 if parent.get(target, (None, None))[1] != "SETS_ENV":
                     # A variable reached from the service its value names
@@ -387,7 +419,7 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in FORWARD or row["type"] in (RUNS, "SETS_ENV"):
+            if row["type"] in FORWARD or row["type"] in (RUNS, WRITES_VIA, "SETS_ENV"):
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])
             else:
