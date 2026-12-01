@@ -201,6 +201,51 @@ class ManagerTest(unittest.TestCase):
             *_, command = self.manager({"yarn.lock": berry})
             self.assertEqual(command[1:], ["yarn"])
 
+    @unittest.skipUnless(shutil.which("node"), "Install node")
+    def test_a_repositorys_constraints_and_engines_never_stop_the_install(self):
+        # A stand-in for the project's Yarn release that fails as Yarn 4
+        # does when the repository's constraints (twenty's yarn.config.cjs
+        # demanding its exact Node release) are checked.
+        release = (
+            "const fs = require('fs');\n"
+            "if (process.env.YARN_ENABLE_CONSTRAINTS_CHECKS !== 'false') {\n"
+            "  console.log('YN0084: Constraint check failed');\n"
+            "  process.exit(1);\n"
+            "}\n"
+            "fs.mkdirSync('node_modules', { recursive: true });\n"
+        )
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "repo"
+            write(
+                root,
+                {
+                    "package.json": json.dumps(
+                        {"name": "app", "engines": {"node": "^99.0.0"}}
+                    ),
+                    "yarn.lock": "__metadata:\n  version: 8\n",
+                    ".yarnrc.yml": (
+                        "enableConstraintsChecks: true\n"
+                        "yarnPath: .yarn/releases/yarn-4.5.0.cjs\n"
+                    ),
+                    ".yarn/releases/yarn-4.5.0.cjs": release,
+                },
+            )
+            install = js_dependencies._install(
+                root,
+                root,
+                ".",
+                "yarn",
+                js_dependencies.YARN_BERRY,
+                "yarn.lock",
+                dict(os.environ),
+                60,
+            )
+        self.assertEqual(install["status"], "installed", install.get("detail"))
+        self.assertEqual(
+            js_dependencies._no_scripts()["npm_config_engine_strict"], "false"
+        )
+        self.assertIn("--ignore-engines", js_dependencies.LOCKFILES[3][2])
+
 
 @unittest.skipUnless(
     indexers.locate(indexers.INDEXERS["scip-typescript"])

@@ -32,6 +32,7 @@ FACTORIES = frozenset(
 _TEST_FILE = re.compile(
     r"(?:^|/)__tests__/|\.(?:spec|test)(?:\.[\w-]+)?\.[cm]?[jt]sx?$"
 )
+_FULL_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 CLIENT_TYPES = frozenset({"PromiseClient", "Client", "CallbackClient"})
 
 
@@ -157,7 +158,8 @@ def descriptors(root, content):
         full = _string(fields.get("typeName"), content) or _string(
             fields.get("fullName"), content
         )
-        if full and "." in full:
+        # A proto without a package names its service alone ("Dispatcher").
+        if full and _FULL_NAME.fullmatch(full):
             found[_text(name, content)] = full
     types, implementations = {}, {}
     for name, full in found.items():
@@ -245,6 +247,78 @@ def wrappers(root, content):
     return found
 
 
+def _class_fields(root, content):
+    """{class name: {field name: declared type node}} of the file's
+    top-level classes."""
+    found = {}
+    for name, _, declaration, _ in _exported(root):
+        if name is None or declaration.type != "class_declaration":
+            continue
+        fields = found.setdefault(_text(name, content), {})
+        body = declaration.child_by_field_name("body")
+        for member in body.named_children if body is not None else ():
+            if member.type in ("public_field_definition", "field_definition"):
+                field = member.child_by_field_name(
+                    "name"
+                ) or member.child_by_field_name("property")
+                kind = member.child_by_field_name("type")
+                if field is not None and kind is not None:
+                    fields[_text(field, content)] = kind
+            elif member.type == "method_definition":
+                # constructor(private readonly x: T)
+                if _text(member.child_by_field_name("name"), content) != "constructor":
+                    continue
+                parameters = member.child_by_field_name("parameters")
+                for parameter in parameters.named_children if parameters else ():
+                    if not any(
+                        c.type in ("accessibility_modifier", "readonly")
+                        or _text(c, content) == "readonly"
+                        for c in parameter.children
+                    ):
+                        continue
+                    pattern = parameter.child_by_field_name("pattern")
+                    kind = parameter.child_by_field_name("type")
+                    if pattern is not None and kind is not None:
+                        fields[_text(pattern, content)] = kind
+    return found
+
+
+def _type_name(kind):
+    """The type identifier a type annotation names, else None."""
+    if kind is not None and kind.type == "type_annotation" and kind.named_children:
+        kind = kind.named_children[0]
+    if kind is not None and kind.type in ("type_identifier", "nested_type_identifier"):
+        return kind
+    return None
+
+
+def _enclosing_class(node, content):
+    """The name of the top-level class declaration around ``node``."""
+    found = None
+    while node is not None:
+        if node.type == "class_declaration":
+            name = node.child_by_field_name("name")
+            found = None if name is None else _text(name, content)
+        node = node.parent
+    return found
+
+
+def _return_types(root, content):
+    """{name: declared return type node} of the file's top-level
+    functions."""
+    found = {}
+    for name, value, declaration, _ in _exported(root):
+        function = declaration if declaration.type == "function_declaration" else value
+        if name is None or function is None:
+            continue
+        if function.type not in ("function_declaration", "arrow_function"):
+            continue
+        kind = function.child_by_field_name("return_type")
+        if kind is not None:
+            found[_text(name, content)] = kind
+    return found
+
+
 class Scripts:
     """Per-file facts of the repository's scripts, and import resolution."""
 
@@ -252,7 +326,8 @@ class Scripts:
         self.trees = trees  # {path: (content, tree)}
         self.resolve = resolve  # (file, module) -> path or None
         self.imports, self.descriptors, self.types, self.wrappers = {}, {}, {}, {}
-        self.implementations = {}
+        self.implementations, self.returns = {}, {}
+        self.fields, self.classes = {}, {}
         for path, (content, tree) in trees.items():
             root = tree.root_node
             self.imports[path] = imports(root, content)
@@ -262,7 +337,14 @@ class Scripts:
                 self.implementations[path],
             ) = descriptors(root, content)
             self.wrappers[path] = wrappers(root, content)
+            self.returns[path] = {
+                name: (path, kind)
+                for name, kind in _return_types(root, content).items()
+            }
+            self.fields[path] = _class_fields(root, content)
+            self.classes[path] = {name: (path, name) for name in self.fields[path]}
         self.exported = {}  # {path: {name: full service}}
+        self._reexport_table = {}
         self._wrapper_table = {
             p: dict.fromkeys(w, True) for p, w in self.wrappers.items()
         }
@@ -292,7 +374,7 @@ class Scripts:
             if name in table.get(file, ()):
                 return table[file][name]
             origin = self.origin(file, name)
-            return None if origin is None else table.get(origin[0], {}).get(origin[1])
+            return None if origin is None else self.exported_from(table, *origin)
         if node.type in ("member_expression", "nested_type_identifier"):
             owner = node.named_children[0]
             last = node.named_children[-1]
@@ -305,9 +387,61 @@ class Scripts:
             return (
                 None
                 if target is None
-                else table.get(target, {}).get(_text(last, content))
+                else self.exported_from(table, target, _text(last, content))
             )
         return None
+
+    def exported_from(self, table, path, name, depth=0):
+        """table[path][name], or the same name a file re-exports from
+        another (``export * from "./x"``, ``export { a as name } from
+        "./x"``, as a barrel index does)."""
+        found = table.get(path, {}).get(name)
+        if found is not None or depth > 8 or path not in self.trees:
+            return found
+        for module, names in self._reexports(path):
+            if names is None:
+                exported = name
+            elif name in names:
+                exported = names[name]
+            else:
+                continue
+            target = self.resolve(path, module)
+            if target is not None and target != path:
+                found = self.exported_from(table, target, exported, depth + 1)
+                if found is not None:
+                    return found
+        return None
+
+    def _reexports(self, path):
+        """[(module, {exported name: name in module} or None for all)] of
+        a file's ``export ... from`` statements."""
+        if path not in self._reexport_table:
+            content, tree = self.trees[path]
+            found = []
+            for node in tree.root_node.named_children:
+                if node.type != "export_statement":
+                    continue
+                module = _string(node.child_by_field_name("source"), content)
+                if module is None:
+                    continue
+                clause = next(
+                    (c for c in node.named_children if c.type == "export_clause"), None
+                )
+                if clause is None:
+                    if not any(
+                        c.type == "namespace_export" for c in node.named_children
+                    ):
+                        found.append((module, None))
+                    continue
+                names = {}
+                for spec in clause.named_children:
+                    if spec.type == "export_specifier":
+                        name = spec.child_by_field_name("name")
+                        alias = spec.child_by_field_name("alias") or name
+                        names[_text(alias, content)] = _text(name, content)
+                found.append((module, names))
+            self._reexport_table[path] = found
+        return self._reexport_table[path]
 
     def descriptor(self, file, node, content):
         return self._lookup(self.descriptors, file, _strip(node), content)
@@ -326,13 +460,21 @@ class Scripts:
             return None
         if node.type != "call_expression":
             return None
+        function = node.child_by_field_name("function")
+        # A repository function declared to return a client type
+        # (``function createEventsRpc(t): EventsServiceClient``).
+        returned = self._lookup(self.returns, file, function, content)
+        if returned is not None:
+            path, kind = returned
+            service = self.typed(path, kind, self.trees[path][0])
+            if service is not None:
+                return service
         service = self.descriptor(file, _first_argument(node), content)
         if service is None:
             return None
         name = _callee(node, content)
         if name in FACTORIES:
             return service
-        function = node.child_by_field_name("function")
         if function is not None and self._lookup(
             self._wrapper_table,
             file,
@@ -341,6 +483,40 @@ class Scripts:
         ):
             return service
         return None
+
+    def field(self, file, receiver, content):
+        """The full service name of ``this.x`` or ``this.x.y`` by the
+        declared types of the enclosing class's fields (``client:
+        XServiceClient``; ``x: Wrapper`` whose ``y`` is one), which the
+        compiler holds every value assigned to them to; else None."""
+        if receiver is None or receiver.type != "member_expression":
+            return None
+        owner = _strip(receiver.child_by_field_name("object"))
+        name = receiver.child_by_field_name("property")
+        if owner is None or name is None:
+            return None
+        cls = _enclosing_class(receiver, content)
+        if cls is None:
+            return None
+        path = file
+        if owner.type == "member_expression":
+            inner = _strip(owner.child_by_field_name("object"))
+            held = owner.child_by_field_name("property")
+            if inner is None or inner.type != "this" or held is None:
+                return None
+            declared = self.fields[file].get(cls, {}).get(_text(held, content))
+            if declared is None:
+                return None
+            found = self._lookup(self.classes, file, _type_name(declared), content)
+            if found is None:
+                return None
+            path, cls = found
+        elif owner.type != "this":
+            return None
+        declared = self.fields[path].get(cls, {}).get(_text(name, content))
+        if declared is None:
+            return None
+        return self.typed(path, declared, self.trees[path][0])
 
     def typed(self, file, type_node, content):
         """The full service name a declared type names, else None."""
@@ -528,10 +704,13 @@ def extract(scripts, repository_id, definitions):
         names = bound[file]
         for local in scripts.imports[file]:
             origin = scripts.origin(file, local)
-            if origin is not None and origin[1] in scripts.exported.get(origin[0], {}):
-                names.setdefault(local, set()).add(
-                    scripts.exported[origin[0]][origin[1]]
-                )
+            service = (
+                None
+                if origin is None
+                else scripts.exported_from(scripts.exported, *origin)
+            )
+            if service is not None:
+                names.setdefault(local, set()).add(service)
         clients = {
             name: next(iter(services))
             for name, services in names.items()
@@ -549,7 +728,9 @@ def extract(scripts, repository_id, definitions):
             method = function.child_by_field_name("property")
             if receiver is None or method is None:
                 continue
-            service = scripts.client(file, receiver, content)
+            service = scripts.client(file, receiver, content) or scripts.field(
+                file, receiver, content
+            )
             if service is None:
                 last = receiver
                 if receiver.type == "member_expression":

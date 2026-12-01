@@ -67,6 +67,32 @@ class CollectTests(unittest.TestCase):
                 go_facts.collect(root, files, ["a", "b", "c"])
                 self.assertEqual(checked.call_count, 4)
 
+    def test_a_replaced_path_under_the_module_is_the_replacement(self):
+        # shop/api is a module of its own at ../shop-api, not shop's api/.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "shop").mkdir()
+            (root / "shop-api" / "config").mkdir(parents=True)
+            (root / "shop" / "go.mod").write_text(
+                "module example.test/shop\n\ngo 1.22\n\n"
+                "require example.test/shop/api v0.0.0\n\n"
+                "replace example.test/shop/api => ../shop-api // local\n"
+            )
+            (root / "shop-api" / "go.mod").write_text(
+                "module example.test/shop/api\n\ngo 1.22\n"
+            )
+            (root / "shop-api" / "config" / "config.go").write_text(
+                "package config\n\ntype Config struct {\n"
+                '\tAddress string `json:"address"`\n}\n'
+            )
+            (root / "shop" / "main.go").write_text(
+                'package main\n\nimport "example.test/shop/api/config"\n\n'
+                "func main() { _ = config.Config{} }\n"
+            )
+            facts = go_facts.collect(root, ["shop/main.go"], ["shop"])
+            self.assertEqual(facts.partial, {})
+            self.assertEqual(facts.checked, {"shop/main.go"})
+
     def test_a_later_process_reads_the_output_kept_for_the_same_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "work"
