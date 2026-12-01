@@ -1,6 +1,8 @@
 """How go_facts.collect runs modules: side by side, and once per source state."""
 
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import unittest
@@ -64,6 +66,52 @@ class CollectTests(unittest.TestCase):
                 (root / "b" / "b.go").write_text(SOURCE.format(name="b") + "\n")
                 go_facts.collect(root, files, ["a", "b", "c"])
                 self.assertEqual(checked.call_count, 4)
+
+    def test_a_later_process_reads_the_output_kept_for_the_same_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "work"
+            for name in ("a", "b"):
+                (root / name).mkdir(parents=True)
+                (root / name / "go.mod").write_text(
+                    f"module example.test/{name}\n\ngo 1.22\n"
+                )
+            (root / "a" / "a.go").write_text(SOURCE.format(name="a"))
+            # b imports a from the repository (a replace directory).
+            (root / "b" / "go.mod").write_text(
+                "module example.test/b\n\ngo 1.22\n\nrequire example.test/a v0.0.0\n"
+                "\nreplace example.test/a => ../a\n"
+            )
+            (root / "b" / "b.go").write_text(
+                'package b\n\nimport "example.test/a"\n\n'
+                "func Hello() string { return a.Hello() }\n"
+            )
+            files = ["a/a.go", "b/b.go"]
+            environ = {"DEEPTHOUGHT_CACHE": str(Path(directory) / "cache")}
+            with mock.patch.dict(os.environ, environ):
+
+                def collect():
+                    # A new process: nothing is remembered in this one.
+                    go_facts._RUNS.clear()
+                    runs = mock.Mock(wraps=subprocess.run)
+                    with mock.patch.object(go_facts.subprocess, "run", runs):
+                        facts = go_facts.collect(root, files, ["a", "b"])
+                    gofacts = [
+                        call
+                        for call in runs.call_args_list
+                        if Path(call.args[0][0]).name.startswith("gofacts")
+                    ]
+                    return facts, len(gofacts)
+
+                first, ran = collect()
+                self.assertEqual(ran, 2)
+                again, ran = collect()
+                self.assertEqual(ran, 0)
+                self.assertEqual(again.modules, first.modules)
+                self.assertEqual(sorted(again.checked), sorted(first.checked))
+                # An edit to a is read again by a and by b, which loads it.
+                (root / "a" / "a.go").write_text(SOURCE.format(name="a") + "\n")
+                _, ran = collect()
+                self.assertEqual(ran, 2)
 
 
 if __name__ == "__main__":
