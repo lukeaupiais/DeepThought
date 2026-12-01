@@ -1511,6 +1511,19 @@ it from:
 | a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
 | an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
+A JavaScript or TypeScript client is built where the SCIP index resolves a
+call to a Redis client constructor (ioredis's `new Redis(...)` or `new
+Cluster(...)`, node-redis's `createClient(...)`), or to a repository
+function that calls one (Gitpod's `newRedisClient(...)` in gitpod-db). The
+call's arguments, and the declared values of the names they use (a
+destructured `const [host, port] = config.redis.address.split(":")`
+included), give the address:
+
+| Address | Node | Rule | Evidence |
+|---------|------|------|----------|
+| a property chain ending in an address name (`addr`, `address`, `host`, `url`, `uri`, `endpoint`, ...), keyed by the chain after its root object (after `this` and its field), at least two keys, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-script-config` | name_matched |
+| `process.env.NAME`, an address name | `EnvironmentVariable NAME` | `service-contracts.datastore-address-script-env` | name_matched: the name is read, but its flow into the client is only through the call's arguments |
+
 The components tool links each setting whose value names a service (the
 CONNECTS_TO links above) to that service with a NAMES_SERVICE edge, from
 the `EnvironmentVariable`, or from the `ConfigKey` of a mounted JSON or
@@ -1520,9 +1533,8 @@ it. `getBlastRadius` takes a deployment unit's qualified name too, and
 walks NAMES_SERVICE, ADDRESSED_BY and USES_DATASTORE back from it, so
 `Service/redis` reaches the code of every service whose client the
 deployment points at it. A key the code and the files both name joins
-them however many services use it; a client whose address is a local
-variable or a parameter, and JavaScript/TypeScript clients, give no
-ADDRESSED_BY yet.
+them however many services use it; a Go client whose address is a local
+variable or a parameter gives no ADDRESSED_BY yet.
 
 `tools/kubernetes_selector_oracle` is a Go program that decodes every YAML
 file with the Kubernetes API types (client-go scheme) and matches selectors
@@ -4271,7 +4283,7 @@ Each request is resolved by `deepthought.service_contracts.resolve`:
 | `service-contracts.flask-route`, `service-contracts.fastapi-route`, `service-contracts.express-route`, `service-contracts.go-handle-func` | pattern_matched | handler (or file) -> HANDLES -> HttpRoute |
 | `service-contracts.http-service-path` | pattern_matched | the request names a service (a Feign client without `url`, or the URL's literal host) equal to exactly one service's `spring.application.name` or deployment name, or to a host name only that service's deployments answer to (see "Services named by their deployments"); only that service's routes are candidates |
 | `service-contracts.locust-host-service-path`, `-path`, `-gateway` | pattern_matched | as the rule after `locust-host-`, for a Locust request written without a host that takes its deployments' `--host` (see below) |
-| `service-contracts.http-path` | pattern_matched | the request names no known service; every route in the repository is a candidate, except that a request whose URL starts with unknown text (a base URL variable, sent to a host configured elsewhere) does not match the routes of its own project (the nearest directory above it with a build manifest: `package.json`, `composer.json`, `pom.xml`, `build.gradle(.kts)`, `go.mod`, `pyproject.toml`, `setup.py`, `requirements.txt`, `Cargo.toml`, `Gemfile` or a `.csproj`); a file with no manifest above it, or under a `go.mod` that holds more than one `package main` directory, has no known project and excludes nothing |
+| `service-contracts.http-path` | pattern_matched | the request names no known service; every route in the repository is a candidate, except that a request whose URL starts with unknown text (a base URL variable, sent to a host configured elsewhere) does not match the routes of its own project (the nearest directory above it with a build manifest: `package.json`, `composer.json`, `pom.xml`, `build.gradle(.kts)`, `go.mod`, `pyproject.toml`, `setup.py`, `requirements.txt`, `Cargo.toml`, `Gemfile` or a `.csproj`); a file with no manifest above it, or under a `go.mod` that holds more than one `package main` directory, has no known project and excludes nothing. A request whose literal host is a public DNS name (dotted, not an IP address, not cluster-internal such as `.svc`, `.local`, `.internal`) that no service or deployed host names goes to an outside API (`api.linkedin.com`): it is unresolved with reason `external_host` and matches no route |
 | `service-contracts.http-gateway` | pattern_matched | the request has no literal host and its path is forwarded by a gateway route; the route's target service (when known) narrows the candidates |
 | `service-contracts.http-path-unknown-base` (`openapi-client-`, `openapi-feign-client-`, `locust-host-`, `oapi-codegen-client-` and `orval-client-` variants as above) | pattern_matched | no candidate fits the request's whole path, and the route is declared under a base written as text the source does not fix (a FastAPI prefix from settings, Go's `baseUrl + "/cart"`, an Express mount path in a variable), so its path is stored without that base. An ASP.NET route on a builder the reader could not follow (an `app` parameter) also has `base_unknown`, but that builder may add nothing, so it does not take part. The request's path fits the route once one or more leading literal segments, taken as that base, are skipped: the fewest skipped segments that fit any route win, the rest of the path must fix some text, and a route with no literal segment (`/{id}`) never takes part. A client calling `/api/v1/items/7` reaches FastAPI's `@router.get("/items/{id}")` under `settings.API_V1_STR`. Not for a request forwarded by a gateway, nor for one with a literal host, which names its server: only a relative path, or one under an unknown base of its own, takes part. Requests to routes of one mount are not yet required to skip the same text, so `/other-service/v1/items/3` reaches a route that `/api/v1/items/7` also reaches |
 
@@ -7329,6 +7341,9 @@ three) and sends a map of a few hundred tokens as its MCP instructions
 - unresolved call sites by reason;
 - components, contracts by kind, and the contract kinds that were not
   extracted;
+- HTTP requests with a literal path called in the repository, and how many
+  link to a route, are ambiguous or find none, apart from those sent to
+  outside hosts and those whose whole URL is built at run time;
 - entry-point counts;
 - which tool to call for impact questions (getBlastRadius first).
 
