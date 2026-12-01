@@ -1366,9 +1366,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "lib/go.mod": go_mod("lib", "github.com/redis/go-redis/v9"),
             "lib/lib.go": (
                 "package lib\n\n"
-                'import (\n\t"context"\n\n\t"github.com/redis/go-redis/v9"\n)\n\n'
+                'import (\n\t"context"\n\t"os"\n\n\t"github.com/redis/go-redis/v9"\n)\n\n'
                 "func Count(ctx context.Context, rdb *redis.Client) {\n"
-                '\trdb.Get(ctx, "n")\n}\n'
+                '\trdb.Get(ctx, os.Getenv("redis"))\n}\n'
             ),
             "compose.yaml": (
                 "services:\n"
@@ -1420,8 +1420,35 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # The shared cache going down reaches its clients and the library
         # whose client may be one of them, not the sidecar's.
         self.assertEqual(await reached(cache), ["Count", "main"])
-        # The store reaches every client.
+        # The store reaches every client. "redis" also names the environment
+        # variable lib reads: the short name walks from both, and the
+        # answer's subject is the store.
         self.assertEqual(await reached("redis"), ["Count", "main", "main"])
+        radius = await self.service.get_blast_radius(
+            "redis", repo, snapshot_id=snapshot
+        )
+        self.assertEqual(radius["subject"], "Datastore redis")
+        self.assertEqual(radius["also_matches"], ["EnvironmentVariable redis"])
+        # The startup map names the store once, with its users at every
+        # address, not each address's Datastore.
+        from deepthought.graph_map import snapshot_facts
+
+        async with self.service.driver.session(
+            database=self.service.database
+        ) as session:
+            facts = await session.execute_read(
+                lambda tx: snapshot_facts(tx, repo, snapshot)
+            )
+        self.assertEqual(
+            [row for row in facts["shared"] if row["kind"] == "Datastore"],
+            [
+                {
+                    "kind": "Datastore",
+                    "n": 1,
+                    "top": [{"name": "redis", "users": 3, "addresses": 2}],
+                }
+            ],
+        )
 
     @unittest.skipUnless(TS_READY and SCIP_READY, "Provision typescript and protobuf")
     async def test_blast_radius_reaches_channels_on_a_datastore(self):
@@ -1545,17 +1572,25 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             units["totals"],
             "7 units (8 declarations) in 1 component outside tests; "
-            "this page shows 7; that is all of them",
+            "this page shows 7; complete: all 7 units shown",
         )
-        (listed,) = units["affected"]
+        # Grouped by what the change does there: the consumer's handling
+        # fails, the rest fail their callers.
         self.assertEqual(
-            listed["listed"][0],
-            "Subscriber.start (server/src/subscriber.ts:8) consumer h1 propagates "
-            "serves redis chan:*, redis chan:instance-updates, "
-            "redis chan:prebuild-updates",
+            units["consequences"],
+            {"jobs or message handling fail": 1, "callers fail (propagates)": 6},
+        )
+        handling, callers = units["affected"]
+        self.assertEqual(
+            handling["listed"],
+            [
+                "Subscriber.start (server/src/subscriber.ts:8) consumer h1 "
+                "propagates serves redis chan:*, redis chan:instance-updates, "
+                "redis chan:prebuild-updates"
+            ],
         )
         self.assertEqual(
-            listed["listed"][-2:],
+            callers["listed"][-2:],
             [
                 "Subscriber (server/src/subscriber.ts:5) class h2 propagates: listen",
                 "stream (server/src/stream.ts:2) function h3 propagates entry uncalled",
@@ -1679,7 +1714,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             units["totals"],
             "5 units (5 declarations) in 2 components outside tests; "
-            "this page shows 3, 2 rolled up; next offset=3",
+            "this page shows 3, 2 rolled up; page 1 of 2, next offset=3",
         )
         self.assertEqual(
             [line for c in units["affected"] for line in c["listed"]],
@@ -1707,6 +1742,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertNotIn("next_offset", page)
+        self.assertTrue(
+            page["totals"].endswith(
+                "this page shows 2 from 4; complete: all 5 units shown across pages 1-2"
+            ),
+            page["totals"],
+        )
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_units_roll_methods_into_their_class(self):
@@ -1754,15 +1795,28 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             units["totals"],
             "3 units (4 declarations) in 2 components outside tests; "
-            "this page shows 3; that is all of them",
+            "this page shows 3; complete: all 3 units shown",
         )
+        # The class whose renew swallows the failure is a silent failure,
+        # listed before the functions that only fail their callers.
         self.assertEqual(
-            [line for c in units["affected"] for line in c["listed"]],
+            [(c["consequence"], c["listed"]) for c in units["affected"]],
             [
-                "verifyToken (lib/token.ts:4) function h1 propagates",
-                "refreshToken (lib/token.ts:7) function h1 propagates",
-                "Sessions (app/session.ts:2) class h2 propagates (catches in renew "
-                "returns nothing (silent)) entry uncalled: open, renew",
+                (
+                    "silent: failure swallowed, data missing",
+                    [
+                        "Sessions (app/session.ts:2) class h2 propagates (catches "
+                        "in renew returns nothing (silent)) entry uncalled: open, "
+                        "renew"
+                    ],
+                ),
+                (
+                    "callers fail (propagates)",
+                    [
+                        "verifyToken (lib/token.ts:4) function h1 propagates",
+                        "refreshToken (lib/token.ts:7) function h1 propagates",
+                    ],
+                ),
             ],
         )
         self.assertEqual(units["components"], {"lib/": 2, "app/": 1})

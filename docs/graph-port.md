@@ -799,7 +799,33 @@ the chat model. The port answers from stored edges only:
   none silently, or see a fallback (h4-h9); offset=N lists them"). Test code is counted under `tests`, not listed.
   `totals` reads "N units (D declarations) in M components outside tests;
   this page shows K", with `max_declarations` units per page (100 by
-  default). On G5 the
+  default), then "page P of Q, next offset=O" or, on the last page,
+  "complete: all N units shown across pages 1-Q".
+
+  The listed units are grouped (`affected`, each with its `consequence`,
+  its unit count over all pages and this page's lines) by what the change
+  does there, most severe first, and `consequences` counts every unit per
+  group: `requests fail (API handlers)` and `startup fails (mains)` for a
+  handler or main the failure propagates to; `silent: work skipped (jobs,
+  loops)` (a silent catch that skips an iteration or stops a loop, or in a
+  job), `silent: messages or updates dropped (consumers)` and `silent:
+  failure swallowed, data missing` for a silent catch; `degraded: falls
+  back to a default or another provider` for a catch that falls back, or
+  code seeing a fallback; `jobs or message handling fail`; `UI shows
+  errors or stale data` for frontend code; `failure caught and handled`;
+  `callers fail (propagates)` for the rest. In run 21 on Gitpod the agent
+  reported by theme and lost the places inside each; the themes now carry
+  their members.
+
+  A short name several contracts share (`redis`: the Datastore and a
+  ConfigKey) walks from all of them; the subject is the most
+  infrastructural (Datastore first) and `also_matches` names the others.
+  It used to fail and ask for a qualified name, while the startup map's
+  example passed the short name. The map lists a store's Datastore once,
+  counting the users of its Datastores at each address (`redis (at 2
+  addresses) used by 43`), not each address apart.
+
+  On G5 the
   digest's 1,671 declarations led the agent to summarise by theme and
   report about a third of the places its answers held; a unit is what a
   reviewer writes down.

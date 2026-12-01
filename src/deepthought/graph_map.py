@@ -151,7 +151,10 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
     shared = await _rows(
         tx,
         "MATCH (c {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
-        "WHERE c:Datastore OR c:MessageDestination OR c:ConfigKey "
+        "WHERE (c:Datastore OR c:MessageDestination OR c:ConfigKey) "
+        # A store's Datastore at one address is counted in the store's: the
+        # store is the one subject reaching all of them.
+        "AND NOT EXISTS { (c)-[:INSTANCE_OF]->() } "
         "WITH c, [l IN labels(c) WHERE l IN ['Datastore','MessageDestination',"
         "'ConfigKey']][0] AS kind "
         # A store's users are those of its Datastores at each address.
@@ -159,15 +162,22 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "WITH c, [c] + collect(x) AS at UNWIND at AS x "
         "MATCH (u)-[:USES_DATASTORE|PUBLISHES|CONSUMES|READS_CONFIG]"
         "->(x) RETURN count(DISTINCT u) AS users } "
+        "CALL { WITH c OPTIONAL MATCH (x:Datastore)-[:INSTANCE_OF]->(c) "
+        "WHERE x.address IS NOT NULL RETURN count(DISTINCT x) AS addresses } "
         # A configuration key counts when the deployment sets it and code
         # reads it; a key only code reads (id, hosturl) is a code name.
-        "WITH kind, c, users WHERE users > 0 "
+        "WITH kind, c, users, addresses WHERE users > 0 "
         "AND (NOT c:ConfigKey OR EXISTS { ()-[:SETS_CONFIG]->(c) }) "
         "ORDER BY users DESC, c.name "
-        "RETURN kind, count(c) AS n, collect({name: c.name, users: users})[..3] "
+        "RETURN kind, count(c) AS n, "
+        "collect({name: c.name, users: users, addresses: addresses})[..3] "
         "AS top ORDER BY kind",
         **scope,
     )
+    for row in shared:
+        for top in row["top"]:
+            if not top["addresses"]:
+                del top["addresses"]
     services = await _rows(
         tx,
         "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[:NAMES_SERVICE]"
@@ -548,7 +558,16 @@ def _shared_lines(facts):
             name = "ConfigKey set by the deployment and read by code"
         parts.append(
             f"{name} {_n(row['n'])} ("
-            + ", ".join(f"{t['name']} used by {_n(t['users'])}" for t in row["top"])
+            + ", ".join(
+                f"{t['name']}"
+                + (
+                    f" (at {_n(t['addresses'])} addresses)"
+                    if t.get("addresses", 0) > 1
+                    else ""
+                )
+                + f" used by {_n(t['users'])}"
+                for t in row["top"]
+            )
             + ")"
         )
     services = facts.get("named_services", [])

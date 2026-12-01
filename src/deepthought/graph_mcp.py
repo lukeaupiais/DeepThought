@@ -347,7 +347,9 @@ def create_server(instructions=None):
         (``GET /api/x``, a gRPC method, a table) or a shared resource: a
         datastore (``redis``), a message destination (``chan:prebuilds``), a
         configuration key (``redis.address``) or a deployed service's
-        qualified name. A shared resource reaches every place that uses it,
+        qualified name. A short name several contracts share (the redis
+        datastore and a ``redis`` key) walks from all of them; the answer
+        names the others under ``also_matches``. A shared resource reaches every place that uses it,
         across files and services, in one call: prefer it to one call per
         file. A code subject's answer lists the shared resources it uses
         under ``shared_resources``, each with the subject to pass. Walks callers, interface
@@ -356,7 +358,11 @@ def create_server(instructions=None):
         tables that join them, breadth first, as deep as ``max_depth``.
 
         The default ``view="units"`` lists the reviewable units the change
-        reaches outside tests, one line each: a class (its affected methods
+        reaches outside tests, one line each, grouped by what the change does
+        there (``consequences`` counts every unit per group: requests fail,
+        startup fails, jobs or message handling fail, silent: work skipped,
+        silent: messages dropped, silent: failure swallowed, degraded:
+        fallback, UI shows errors, failure handled, callers fail): a class (its affected methods
         after the colon), an API handler, a consumer, a job, a UI component or
         a top-level function, with its file:line, kind, code hops, effect
         (propagates, catches, fallback), what it serves and the contracts its
@@ -367,8 +373,9 @@ def create_server(instructions=None):
         into one ``rolled_up`` line per component (``offset`` lists it).
         Within each, like the digest. Tests are only counted.
         ``max_declarations`` units per page (100 by default; 200
-        declarations for the digest), ``offset=next_offset`` pages on.
-        Every listed unit is affected: report each one.
+        declarations for the digest), ``offset=next_offset`` pages on;
+        ``totals`` says which page of how many, and on the last "complete".
+        Every listed unit is affected: report each one under its group.
 
         ``view="digest"`` lists every affected declaration
         once, by component, one line each: where it is, its code hops from

@@ -306,13 +306,19 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     if not found:
         raise ValueError(f"nothing named {subject} in this snapshot")
-    contracts = [row for row in found if row["node"]["contract"]]
-    if len(contracts) > 1 and len(contracts) == len(found):
-        raise ValueError(
-            f"several contracts are named {subject}: "
-            + ", ".join(sorted(row["node"]["qualified_name"] for row in contracts))
-            + "; pass one's qualified name"
+    # A short name several contracts share (the redis Datastore and the
+    # redis ConfigKey) names all of them: the walk starts from every one,
+    # and the answer's subject is the most infrastructural (the
+    # _CONTRACT_KINDS order), the others listed as also matching.
+    found.sort(
+        key=lambda row: (
+            row["node"].get("qualified_name") != subject,
+            _CONTRACT_KINDS.index(row["node"]["contract_kind"])
+            if row["node"].get("contract_kind") in _CONTRACT_KINDS
+            else len(_CONTRACT_KINDS),
+            row["node"].get("qualified_name") or "",
         )
+    )
     seeds = {row["id"]: row["node"] for row in found}
     # A declaration's members, and a file's declarations, change with it.
     members = await _rows(
@@ -328,7 +334,9 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     for row in members:
         seeds.setdefault(row["id"], row["node"])
-    return found[0]["node"], seeds
+    root = dict(found[0]["node"])
+    root["also_matches"] = [_short(row["node"]) for row in found[1:]]
+    return root, seeds
 
 
 async def _walk(
@@ -939,6 +947,40 @@ class _View:
                 return 1 if remote else 0
             return 2 if unit["effect"] == "fallback" else 0
 
+        def consequence(unit, component):
+            """What the change does at ``unit``, as a report theme."""
+            members = unit["members"]
+            kinds = {roles[n][0] for n in members if n in roles}
+            handled = [self.handling(n) or "" for n in members if self.catches(n)]
+            silent = [h for h in handled if "(silent)" in h]
+            if component in frontend or unit["kind"] == "ui":
+                return _CONSEQUENCES[7]
+            if unit["effect"] == "propagates" and "api" in kinds:
+                return _CONSEQUENCES[0]
+            if unit["effect"] == "propagates" and "main" in kinds:
+                return _CONSEQUENCES[1]
+            if silent:
+                if any(h.startswith(("skips", "stops the loop")) for h in silent):
+                    return _CONSEQUENCES[3]
+                if "consumer" in kinds:
+                    return _CONSEQUENCES[4]
+                if "run" in kinds:
+                    return _CONSEQUENCES[3]
+                return _CONSEQUENCES[5]
+            if any(h.startswith("falls back") for h in handled):
+                return _CONSEQUENCES[6]
+            if unit["effect"] == "fallback":
+                return _CONSEQUENCES[6]
+            if unit["effect"] == "catches":
+                return _CONSEQUENCES[8]
+            if "api" in kinds:
+                return _CONSEQUENCES[0]
+            if "main" in kinds:
+                return _CONSEQUENCES[1]
+            if kinds & {"consumer", "run"}:
+                return _CONSEQUENCES[2]
+            return _CONSEQUENCES[9]
+
         def rank(unit):
             members = unit["members"]
             best = min(
@@ -952,6 +994,7 @@ class _View:
             unit["best"] = best
             role = min((order[roles[n][0]] for n in members if n in roles), default=-1)
             unit["strength"] = strength(unit, self.component(best))
+            unit["consequence"] = consequence(unit, self.component(best))
             return (
                 unit["strength"],
                 self.tier(best, roles),
@@ -964,19 +1007,28 @@ class _View:
             )
 
         ranked = sorted(units.values(), key=rank)
-        totals = defaultdict(int)
+        totals, themes = defaultdict(int), defaultdict(int)
         for unit in ranked:
             totals[self.component(unit["best"])] += 1
+            themes[unit["consequence"]] += 1
         # A page stops where the rolled-up units start; a page from inside
         # them lists them.
         rolled_from = next(
             (i for i, unit in enumerate(ranked) if unit["strength"] == 3),
             len(ranked),
         )
-        end = offset + limit
-        if offset < rolled_from:
-            end = min(end, rolled_from)
+
+        def page_end(start):
+            end = start + limit
+            return min(end, rolled_from) if start < rolled_from else end
+
+        # Pages from the first: where this one sits among them.
+        starts = [0]
+        while page_end(starts[-1]) < len(ranked):
+            starts.append(page_end(starts[-1]))
+        end = page_end(offset)
         page = ranked[offset:end]
+        number = sum(1 for start in starts if start <= offset)
         rolled = defaultdict(list)
         if offset < rolled_from <= end:
             for unit in ranked[rolled_from:]:
@@ -1040,13 +1092,18 @@ class _View:
                 line += ": " + ", ".join(names[:6])
                 if len(names) > 6:
                     line += f" +{len(names) - 6}"
-            listed.setdefault(self.component(unit["best"]), []).append(line)
+            listed.setdefault(unit["consequence"], []).append(line)
         counts = defaultdict(int)
         for kind, _, _ in entries:
             counts[kind] += 1
         files = {nodes[n].get("file") for n in code if nodes[n].get("file")}
         answer = {
             "subject": _short(root),
+            **(
+                {"also_matches": root["also_matches"]}
+                if root.get("also_matches")
+                else {}
+            ),
             "changed_declarations": len(seeds),
             "dependents": len(code),
             "files": len(files),
@@ -1059,14 +1116,22 @@ class _View:
                 + (f" from {offset + 1}" if offset else "")
                 + (f", {len(ranked) - rolled_from} rolled up" if rolled else "")
                 + (
-                    f"; next offset={offset + len(page)}"
+                    f"; page {number} of {len(starts)}, "
+                    f"next offset={offset + len(page)}"
                     if offset + len(page) < len(ranked)
-                    else "; that is all of them"
+                    else f"; complete: all {len(ranked)} units shown"
+                    + (f" across pages 1-{len(starts)}" if len(starts) > 1 else "")
                 )
             ),
+            "consequences": {c: themes[c] for c in _CONSEQUENCES if themes.get(c)},
             "affected": [
-                {"component": name, "units": totals[name], "listed": lines}
-                for name, lines in listed.items()
+                {
+                    "consequence": c,
+                    "units": themes[c],
+                    "listed": listed[c],
+                }
+                for c in _CONSEQUENCES
+                if c in listed
             ],
             **(
                 {
@@ -1165,6 +1230,11 @@ class _View:
             counts[kind] += 1
         answer = {
             "subject": _short(root),
+            **(
+                {"also_matches": root["also_matches"]}
+                if root.get("also_matches")
+                else {}
+            ),
             "changed_declarations": len(seeds),
             "dependents": len(code),
             "files": len(files),
@@ -1367,6 +1437,11 @@ class _View:
         components = self.by_component(entries)
         answer = {
             "subject": _short(root),
+            **(
+                {"also_matches": root["also_matches"]}
+                if root.get("also_matches")
+                else {}
+            ),
             "changed_declarations": len(seeds),
             "dependents": len(code),
             "files": len(files),
@@ -1541,9 +1616,24 @@ _READING = (
     "how many entry points reach the change through each."
 )
 
+# What a change does at a unit, the themes of a report, most severe first.
+_CONSEQUENCES = (
+    "requests fail (API handlers)",
+    "startup fails (mains)",
+    "jobs or message handling fail",
+    "silent: work skipped (jobs, loops)",
+    "silent: messages or updates dropped (consumers)",
+    "silent: failure swallowed, data missing",
+    "degraded: falls back to a default or another provider",
+    "UI shows errors or stale data",
+    "failure caught and handled",
+    "callers fail (propagates)",
+)
+
 _UNITS_READING = (
+    "consequences counts every unit by what the change does there. "
     "affected: the reviewable units the change reaches outside tests, one "
-    "line each, by component: a class (its affected methods after the "
+    "line each, grouped by that consequence: a class (its affected methods after the "
     "colon), an API handler, a message consumer, a job the change runs, a "
     "main, a UI component or hook, or a top-level function. Units are ranked "
     "by where behaviour changes: first those that use the change or resource "
@@ -1562,8 +1652,9 @@ _UNITS_READING = (
     "skipped or the data is missing with no error shown: report those as "
     "silent failures, not as safe. "
     "what it serves (routes, destinations, roles) and the contracts its "
-    "chain crosses. totals counts every unit; when a page does not show "
-    "them all, call again with offset=next_offset. Every unit listed is "
+    "chain crosses. totals counts every unit and the pages; when a page "
+    "does not show them all, call again with offset=next_offset, until "
+    "totals says complete. Every unit listed is "
     "affected: report each one, with its file:line. tests counts test code "
     'reached. view="digest" lists every declaration, tests included; '
     'view="chains" groups the entry points with the chain from each to the '
