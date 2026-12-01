@@ -1548,6 +1548,34 @@ def _places(
             node = parent[node][0]
         return found
 
+    def component_of(node):
+        return components.get(nodes[node].get("file"), "./")
+
+    local = {}
+
+    def inside(node):
+        """Code hops from where the change entered ``node``'s component:
+        0 where it crosses in (a data or contract hop, a call from another
+        component, or the subject itself), more for plumbing behind that."""
+        chain, seen = [], set()
+        while node not in local and node not in seen:
+            seen.add(node)
+            hop = parent.get(node)
+            if (
+                hop is None
+                or direct(hop[0])
+                or hop[1] in DATA_HOPS
+                or component_of(hop[0]) != component_of(node)
+            ):
+                local[node] = 0
+                break
+            chain.append(node)
+            node = hop[0]
+        base = local.get(node, 0)
+        for offset, member in enumerate(reversed(chain), start=1):
+            local[member] = base + offset
+        return local[chain[0]] if chain else local[node]
+
     def call(name):
         return f"getBlastRadius(subject={subject!r}, group={name!r})"
 
@@ -1585,16 +1613,24 @@ def _places(
         first = nearest(node)
         if first is not None and first not in (node, hop[0]):
             words += f" (through {_place_name(nodes[first])})"
+        # Each group shows first where the change crosses into its
+        # component and the entry points that serve users there; the
+        # plumbing between them is counted under "more". A caught call is
+        # first: it decides what happens next.
+        hops = inside(node)
         if caught:
-            rank = min(rank, 15)
-        elif guarded:
-            rank = min(rank, 45)
+            tier = 0
+        elif guarded or hops == 0:
+            tier = 1
         elif entry is not None and entry[0] in _STRONG_ENTRIES:
-            rank = min(rank, 30)
-        elif entry is not None:
+            tier = 2
+        elif entry is None:
+            tier = 3
+        else:
             # An uncalled method or a module: the end of the graph, not a
             # place where behaviour changes.
-            rank = max(rank, 70)
+            tier = 4
+        rank = tier * 1000 + min(hops, 99) * 10 + min(rank, 99) // 10
         file = info.get("file")
         place = fmt.Place(
             file=file,
@@ -1745,17 +1781,30 @@ def _places(
     listed = {line for g in shown["by_component"] for line in g["places"]}
     answer["list_a_group"] = call("<component, tests or logging>")
     hand = [p for p in changing if not p.generated]
+    # The rest, one call per group, each with how many it adds.
+    left = {}
+    for g in shown["by_component"]:
+        if g.get("more"):
+            left[g["component"]] = int(g["more"].split(" ", 1)[0].replace(",", ""))
+    rest = None
+    if left:
+        rest = (
+            f"getBlastRadius(subject={subject!r}, group=G) for each group G: "
+            + ", ".join(f"{name!r} ({n:,} more)" for name, n in left.items())
+        )
+    if rest:
+        answer["next"] = "To list the rest, call " + rest
     answer["paste"] = fmt.paste(
         [p for p in hand if p.line_text() in listed],
         total=len(hand),
-        rest=answer["list_a_group"] + " for each group with more",
+        rest=rest,
     )
     return json.loads(json.dumps(answer))
 
 
 # Entry points that run the change for someone: a route, a queue, a job, a
 # program.
-_STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main")
+_STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main", "ui")
 
 
 # Code that only records a value: logging, metrics and tracing, and mocks.

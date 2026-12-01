@@ -141,6 +141,42 @@ class PlacesTests(unittest.TestCase):
         self.assertTrue(all(", e.g. " in g["only_pass_it_on"] for g in groups))
         self.assertTrue(any("more" in g for g in answer["by_component"]))
 
+    def test_groups_show_where_the_change_crosses_in_and_entry_points_first(self):
+        # Reader.load (web) reads the table; 60 helpers call it, each called
+        # by a deeper helper; one API handler sits at the end of one chain.
+        extra = []
+        for i in range(60):
+            extra.append(
+                (
+                    f"h{i}",
+                    code(f"Helper{i}.get", f"web/h{i}.ts", 1),
+                    ("load", "CALLS", 2, None, None, None),
+                )
+            )
+            extra.append(
+                (
+                    f"d{i}",
+                    code(f"Deep{i}.get", f"web/d{i}.ts", 1),
+                    (f"h{i}", "CALLS", 3, None, None, None),
+                )
+            )
+        extra.append(
+            (
+                "e0",
+                code("Api.get", "web/api.ts", 1),
+                ("d59", "CALLS", 4, None, None, None),
+            )
+        )
+        answer = walk(True, extra)
+        (web,) = [g for g in answer["by_component"] if g["component"] == "web/"]
+        names = [line.split(" ", 1)[1].split(":", 1)[0] for line in web["places"]]
+        # The reader where the data crosses in, then the API handler, then
+        # the nearest plumbing; the deeper helpers are counted.
+        self.assertEqual(names[:2], ["Reader.load", "Api.get"])
+        self.assertTrue(all(n.startswith("Helper") for n in names[2:]), names)
+        self.assertIn("group=G) for each group G: 'web/' (", answer["paste"])
+        self.assertTrue(answer["next"].startswith("To list the rest, call "))
+
 
 if __name__ == "__main__":
     unittest.main()

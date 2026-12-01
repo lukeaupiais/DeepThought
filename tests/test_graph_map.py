@@ -19,6 +19,7 @@ FACTS = {
     "declarations": {"Function": 9, "File": 5, "HttpRoute": 2},
     "edges": {"CALLS": 7, "HANDLES": 2},
     "components": [{"kind": "go_module", "n": 1, "names": ["shop"]}],
+    "deployed_services": ["shop-api"],
     "contracts": [{"kind": "HttpRoute", "n": 2, "provided": 2, "used": 1}],
     "entry_points": {"api": 2, "consumers": 0, "main": 1},
     "coverage": [
@@ -78,6 +79,8 @@ class RenderTests(unittest.TestCase):
             "IMPORTS python not_linked (tree-sitter, parser_rules)",
             "4 into code outside the repository; scip_no_occurrence 1.",
             "Components: 1 go_module (shop). Each name is a getBlastRadius subject",
+            "Deployed services, each a getBlastRadius subject that takes the "
+            "service's package and every unit that deploys it: shop-api.",
             "HttpRoute 2 (2 with a provider, 1 with a client)",
             "None extracted: DbTable, GraphqlField, GrpcMethod, JsonRpcMethod, MessageDestination.",
             "API handlers 2, message consumers 0, main functions 1, tests 0.",

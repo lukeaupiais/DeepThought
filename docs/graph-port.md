@@ -954,13 +954,16 @@ the chat model. The port answers from stored edges only:
   name, or a value passed to `info`, `inc` and the like; `group="logging"`). A place's group line
   names its group (`group='server'`); `list_a_group` gives the whole call
   once. Each component's pass-on count names
-  three of them. Places rank by how the change reaches them: catches,
-  shared resources and contracts first, routes, consumers, jobs and
-  programs next, uncalled methods and modules last. In a failure nothing is
+  three of them. Each group lists first the catches a failure reaches,
+  then where the change crosses into the component (it reads the data,
+  consumes the message, or is called from another component), then its
+  routes, consumers, jobs, programs and pages, then the plumbing nearest
+  those, and uncalled methods and modules last. In a failure nothing is
   a pass-on: every caller sees the error or the stale data. An answer over
   about 250 lines lists fewer per group (at least 5) and says, per group, how
-  many more there are and the call that lists them; `paste` holds the
-  listed places. The walk is a failure (`failure=true`, the default for a
+  many more there are; `paste` holds the listed places, and its header and
+  `next` name the call for the rest with each group and its count. The
+  startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is
   stale data and is walked as a change): the outcome is what the catch
   does, or that the error passes to the callers, or what fails at an entry
