@@ -1018,6 +1018,8 @@ def _flow(site):
         found["forwards"] = list(site.forwards)
     if site.runs_in:
         found["runs_in"] = list(site.runs_in)
+    if site.caught:
+        found["caught"] = site.caught
     return found
 
 
@@ -1143,9 +1145,7 @@ class TreeSitterTool(AnalysisTool):
         result = ts_modules.with_compiler_modules(result, self.repo_path)
         # A syntax error in source the language's own parser accepts is the
         # grammar's gap, not broken source.
-        result, grammar_gaps_found = grammar_gaps.with_grammar_gaps(
-            result, self.repo_path
-        )
+        result, grammar_gaps_found = grammar_gaps.settled(result, self.repo_path)
         self.last_analysis = result
         self.last_scip_report = None
         if scip_indexes is None and result.status == "failed":
@@ -2058,11 +2058,11 @@ class TreeSitterTool(AnalysisTool):
             execution_time_seconds=time.monotonic() - started,
             languages_processed=sorted({c.language for c in result.coverage}),
             files_processed=len(result.coverage),
-            errors=[d["message"] for d in diagnostics]
+            errors=[grammar_gaps.diagnostic_text(d) for d in diagnostics]
             if result.status == "failed"
             else [],
             warnings=(
-                [d["message"] for d in diagnostics]
+                [grammar_gaps.diagnostic_text(d) for d in diagnostics]
                 + [
                     f"python_ast_unparsed: {file}: Python {interpreter}'s ast cannot "
                     f"parse it ({error}), so no pytest fixture or FastAPI dependency "
@@ -2081,7 +2081,7 @@ class TreeSitterTool(AnalysisTool):
                 for directory, error in sorted(go_dynamic["failures"].items())
             ]
             + ([f"jelly_failed: {points_to['error']}"] if points_to["error"] else [])
-            + [f"{gap.code}: {gap.message}" for gap in grammar_gaps_found],
+            + [grammar_gaps.diagnostic_text(gap) for gap in grammar_gaps_found],
             custom_metrics={
                 "analysis_status": result.status,
                 "model_tokens": 0,

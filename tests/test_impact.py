@@ -1350,6 +1350,63 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
 
     @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
+    async def test_blast_radius_says_where_a_failure_is_caught(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "lib/cache.ts": (
+                "export async function readCache(key: string) {\n  return key;\n}\n"
+            ),
+            "app/live.ts": (
+                'import { readCache } from "../lib/cache";\n'
+                "export async function liveView(key: string) {\n"
+                "  try {\n"
+                "    return await readCache(key);\n"
+                "  } catch (e) {\n"
+                "    return null;\n"
+                "  }\n"
+                "}\n"
+                "export async function render(key: string) {\n"
+                "  return liveView(key);\n"
+                "}\n"
+            ),
+            "app/job.ts": (
+                'import { readCache } from "../lib/cache";\n'
+                "export async function runJob(key: string) {\n"
+                "  return readCache(key);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "lib/cache.ts:1", repo, snapshot_id=snapshot
+        )
+        examples = {
+            e["chain"]: e.get("caught_at")
+            for g in radius["groups"]
+            for e in g["examples"]
+        }
+        self.assertEqual(
+            examples,
+            {
+                "render > liveView > readCache": "liveView",
+                "runJob > readCache": None,
+            },
+        )
+        self.assertEqual(radius["failure"], {"caught_on_chain": 1, "propagates": 1})
+
+    @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
     async def test_blast_radius_reaches_code_reacting_to_an_error_code(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 

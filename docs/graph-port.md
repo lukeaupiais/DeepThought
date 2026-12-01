@@ -70,6 +70,13 @@ and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
 run, since declarations and calls inside the unparsed part are missing. A file
 they reject, or one with no such parser here, keeps its `syntax_error`. On
 hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
+The service-contracts and data-contracts tools parse the source themselves and
+apply the same rule. They also leave out a file over `max_file_bytes` that the
+repository's `linguist-generated` attributes or linguist's rules mark
+generated, with a `generated_file_skipped` warning, instead of counting the run
+`partial`: Gitpod's protoc output `WorkspaceOuterClass.java` (2.7 MB) made
+every contract run there unpublishable. Every source diagnostic a tool reports
+as a warning names its file (`syntax_error: a/b.go: ...`).
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested
@@ -793,6 +800,18 @@ the chat model. The port answers from stored edges only:
   message destination, else a deployed service, else a key. On Gitpod, G5's agent
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
+
+  How a failure of the change reaches each entry point: a JavaScript,
+  TypeScript or Python call inside the body of a try with a catch (except)
+  clause, or with a promise `.catch(...)` chained on it, carries `caught`
+  (`"try"`, `"catch"`) on its CALLS edge (`CallSite.caught`; the handler, a
+  finally block and a function literal's body are not guarded by the try).
+  An example whose chain crosses such a call names the declaration that
+  handles the failure, nearest the change, as `caught_at`: that entry point
+  sees a fallback, not the error. `failure` counts the entry points whose
+  chain is caught (`caught_on_chain`) and those it reaches (`propagates`).
+  Only the shortest chain shown is judged; another path to the same entry
+  point may not be guarded.
 
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.

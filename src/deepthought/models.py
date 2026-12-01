@@ -495,6 +495,10 @@ class CallSite:
     # innermost first, within the caller. That call runs this one. None
     # when there is none.
     runs_in: tuple[str, ...] | None = None
+    # JavaScript, TypeScript and Python calls whose failure the caller
+    # handles: ``"try"`` (inside a try body with a catch or except clause) or
+    # ``"catch"`` (a promise ``.catch(...)`` chained on it). None elsewhere.
+    caught: str | None = None
 
     def __post_init__(self):
         if self.callee_at is not None and (
@@ -986,6 +990,8 @@ class AnalysisResult:
                 del item["forwards"]
             if item["runs_in"] is None:
                 del item["runs_in"]
+            if item["caught"] is None:
+                del item["caught"]
             if item["type_qualified"] is None:
                 del item["type_qualified"]
             if item["receiver_inherits"] is None:

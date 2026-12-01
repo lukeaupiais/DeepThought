@@ -2901,6 +2901,47 @@ def _runs_in(node, caller_line):
     return tuple(found) or None
 
 
+def _caught(node):
+    """``CallSite.caught`` of the call ``node``: ``"try"`` when it sits in
+    the body of a try statement with a catch (``except``) clause, inside the
+    same function; ``"catch"`` when a promise's ``.catch(...)`` is chained on
+    it. None otherwise: a failure there reaches the caller."""
+    parent = node.parent
+    if (
+        parent is not None
+        and parent.type == "member_expression"
+        and parent.child_by_field_name("object") == node
+    ):
+        name = parent.child_by_field_name("property")
+        if (
+            name is not None
+            and name.text == b"catch"
+            and parent.parent is not None
+            and parent.parent.type == "call_expression"
+        ):
+            return "catch"
+    inner, outer = node, node.parent
+    while outer is not None and outer.type not in _FUNCTION_NODES:
+        if outer.type == "try_statement":
+            body = outer.child_by_field_name("body")
+            handled = (
+                any(
+                    c.type in {"catch_clause", "except_clause", "except_group_clause"}
+                    for c in outer.children
+                )
+                or outer.child_by_field_name("handler") is not None
+            )
+            if (
+                handled
+                and body is not None
+                and body.start_byte <= inner.start_byte
+                and inner.end_byte <= body.end_byte
+            ):
+                return "try"
+        inner, outer = outer, outer.parent
+    return None
+
+
 def _forwards(node, content, caller_line):
     """``CallSite.forwards`` of the call ``node``: arguments that are the
     caller's own parameters as they are. Only when the innermost function
@@ -5944,6 +5985,7 @@ def extract_call_sites(
                         runs_in=_runs_in(node, lines.get(caller))
                         if (script or python or go) and caller is not None
                         else None,
+                        caught=_caught(node) if script or python else None,
                         **(
                             _js_receiver(node, content, callee, scopes, tree.root_node)
                             if script
