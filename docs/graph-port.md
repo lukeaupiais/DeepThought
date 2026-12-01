@@ -6304,6 +6304,16 @@ change to the entity reaches the hooks that run on its records; the
 `query_hooks` metric counts linked hooks and those whose object or class is
 not found.
 
+Code that names an object by its name where it could pass the entity class,
+as `getRepository(workspaceId, 'workflow')` beside
+`getRepository(workspaceId, WorkflowWorkspaceEntity)`, gets a `USES_TYPE`
+edge from its declaration to the object's entity class (rule
+`service-contracts.workspace-object-name`, pattern_matched; `object`,
+`callee`, `line`). A string counts only in an argument position where calls
+of the same name elsewhere pass an entity class, so a log line mentioning
+the name does not. `query_hooks` counts `object_name_linked` and
+`object_name_unknown`.
+
 ### JSON-RPC methods
 
 A JSON-RPC method is a `JsonRpcMethod` contract named by the method's name
