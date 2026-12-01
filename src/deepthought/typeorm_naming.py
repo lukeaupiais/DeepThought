@@ -12,11 +12,18 @@ nearer package.json.
 
 An entity whose release cannot be found or installed, or with no ``node``
 or ``npm``, gets no default name, and the reason is returned for a warning.
+
+A project that sets its own ``namingStrategy`` (``new X()`` in its
+DataSource options) gets X's names instead: X's file alone is compiled with
+the project's typescript and evaluated in a fresh context whose imports are
+the pinned typeorm's own modules (anything else is an empty module), under
+Node's permission model (no writes, processes or workers).
 """
 
 from importlib import resources
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -123,20 +130,80 @@ def install(npm, release, environ):
     return package
 
 
-def table_names(root, entities, environ=None):
+def table_names(root, entities, environ=None, strategy=None):
     """(names, unread): ``names`` maps (file, class name) to TypeORM's
     default table name for ``entities`` [(file, class name)], and
-    ``unread`` maps each file with no name to the reason."""
-    return _names(root, entities, environ)
+    ``unread`` maps each file with no name to the reason.
+
+    ``strategy``, from ``project_strategy``, names the project's own naming
+    strategy class, used instead of TypeORM's default."""
+    return _names(root, entities, environ, strategy)
 
 
-def column_names(root, requests, environ=None):
+# A DataSource's options naming the strategy class it constructs.
+_STRATEGY = re.compile(rb"namingStrategy\s*:\s*new\s+([A-Za-z_$][\w$]*)\s*\(")
+
+
+def project_strategy(root, scripts):
+    """The project's naming strategy, from ``scripts`` [(file, content)]:
+    (strategy, None) with strategy {file, name, typescript} for the class
+    the options construct, declared exported in exactly one file; else
+    (None, reason)."""
+    names = {m.group(1).decode() for _, c in scripts for m in _STRATEGY.finditer(c)}
+    if len(names) != 1:
+        return None, (
+            "several naming strategy classes: " + ", ".join(sorted(names))
+            if names
+            else "namingStrategy is not set to a new instance of a class"
+        )
+    (name,) = names
+    declared = re.compile(rb"\bexport\s+class\s+" + re.escape(name.encode()) + rb"\b")
+    files = sorted(file for file, content in scripts if declared.search(content))
+    if len(files) != 1:
+        return None, f"naming strategy {name} is declared in {len(files)} files"
+    (file,) = files
+    typescript = None
+    if not file.endswith((".js", ".cjs")):
+        for directory in _directories(root, file):
+            candidate = directory / "node_modules" / "typescript"
+            if (candidate / "package.json").is_file():
+                typescript = str(candidate)
+                break
+        else:
+            typescript = _indexer_typescript()
+            if typescript is None:
+                return None, f"no typescript package installed to compile {file}"
+    return {
+        "file": str(Path(root) / file),
+        "name": name,
+        "typescript": typescript,
+    }, None
+
+
+def _indexer_typescript():
+    """The typescript package scip-typescript runs with, for a project
+    whose own is not installed."""
+    from .indexers import INDEXERS, locate
+
+    found = locate(INDEXERS["scip-typescript"], install=False)
+    if found is None:
+        return None
+    for directory in Path(os.path.realpath(found)).parents:
+        candidate = directory / "node_modules" / "typescript"
+        if (candidate / "package.json").is_file():
+            return str(candidate)
+        if directory.name == "node_modules":
+            return None
+    return None
+
+
+def column_names(root, requests, environ=None, strategy=None):
     """(names, unread) for ``requests`` [(file, request)], a request being
     ("column", property, custom name or None, embedded prefixes) for
     ``DefaultNamingStrategy.columnName`` or ("join", relation property,
     referenced column) for ``joinColumnName``: ``names`` maps (file,
-    request) to the column name."""
-    return _names(root, requests, environ)
+    request) to the column name. ``strategy`` as for ``table_names``."""
+    return _names(root, requests, environ, strategy)
 
 
 def _key(request):
@@ -148,7 +215,7 @@ def _key(request):
     )
 
 
-def _names(root, entities, environ=None):
+def _names(root, entities, environ=None, strategy=None):
     environ = dict(os.environ if environ is None else environ)
     node, npm = (
         shutil.which("node", path=environ.get("PATH")),
@@ -192,8 +259,12 @@ def _names(root, entities, environ=None):
         try:
             package = install(npm, release, environ)
             with resources.as_file(script) as path:
+                command = [node, str(path), str(package)]
+                if strategy is not None:
+                    command[1:1] = ["--permission", "--allow-fs-read=*"]
+                    command.append(json.dumps(strategy))
                 completed = subprocess.run(
-                    [node, str(path), str(package)],
+                    command,
                     input=json.dumps(
                         [
                             e
