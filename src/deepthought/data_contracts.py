@@ -7075,7 +7075,11 @@ def _go_variables(function, content, imports):
         else:
             found.setdefault(name, kind)
 
-    for node in _descendants(function, "parameter_declaration"):
+    # Parameters, variadic ones too (records ...Usage: a []Usage).
+    for node in [
+        *_descendants(function, "parameter_declaration"),
+        *_descendants(function, "variadic_parameter_declaration"),
+    ]:
         kind = _go_type(node.child_by_field_name("type"), content, imports)
         for child in node.named_children:
             if child.type == "identifier":
@@ -7103,7 +7107,45 @@ def _go_variables(function, content, imports):
                         _text(name, content),
                         _go_value_type(value, content, imports, {}),
                     )
+    # The element of a range over a slice or array variable of these:
+    # for _, record := range records.
+    for node in _descendants(function, "range_clause"):
+        left = node.child_by_field_name("left")
+        right = node.child_by_field_name("right")
+        if left is None or right is None or right.type != "identifier":
+            continue
+        names = left.named_children
+        if len(names) != 2 or names[1].type != "identifier":
+            continue
+        over = _go_slice_variable(function, _text(right, content), content)
+        if over is not None:
+            add(_text(names[1], content), _go_type(over, content, imports))
     return {k: v for k, v in found.items() if v is not None}
+
+
+def _go_slice_variable(function, name, content):
+    """The element type node of the parameter or local ``name`` of a
+    function declared as a slice or array (``records []T``, ``records
+    ...T``, ``var records []T``); else None."""
+    for node in [
+        *_descendants(function, "parameter_declaration"),
+        *_descendants(function, "variadic_parameter_declaration"),
+        *_descendants(function, "var_spec"),
+    ]:
+        if not any(
+            child.type == "identifier" and _text(child, content) == name
+            for child in node.named_children
+        ):
+            continue
+        written = node.child_by_field_name("type")
+        if written is None:
+            return None
+        if node.type == "variadic_parameter_declaration":
+            return written
+        if written.type in ("slice_type", "array_type"):
+            return written.child_by_field_name("element")
+        return None
+    return None
 
 
 # NamingStrategy settings that change GORM's column names (ColumnName's
