@@ -5689,9 +5689,20 @@ project's dependencies installed) names as an `ioredis`, `redis` or
 injected constructor parameter, a factory's result). Its channel is a
 string literal, a `const` holding one (followed through the index into
 other files and workspace packages), an array of them, or the variable of a
-`for (const c of ...)` over such an array. A Go go-redis site is read from
-go/types facts. `psubscribe`/`PSubscribe` is `consume:channel_pattern`; any
-other channel not fixed this way is `destination_not_literal`. The rules are
+`for (const c of ...)` over such an array. Where the index does not define
+the name (a workspace package whose built `lib/` is absent), the `const`
+is found by syntax: the loop or declaration around the call, a top-level
+`const` of the file, or the exported `const` of the module its import names
+(relative, tsconfig `paths` or workspace package, as for Connect clients).
+A template string or `+` join of such parts is read too. A Go go-redis site
+is read from go/types facts, where a `+` join is read the same way.
+
+A channel built from a fixed prefix ending in `:`, `.`, `/`, `-`, `_` or `#`
+and a variable rest (`` `chan:workspace:${id}` ``, `"chan:" + topic`) is the
+channel family `chan:workspace:*`, and `psubscribe`/`PSubscribe` consumes
+the pattern as written, so a pattern subscriber and publishers of the
+family meet at one destination. Any other channel not fixed this way is
+`destination_not_literal`. The rules are
 `service-contracts.ioredis-publish`/`-subscribe`, `node-redis-...` and
 `go-redis-...`.
 
