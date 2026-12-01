@@ -1459,6 +1459,28 @@ DATASTORE_RULES = {
     )
 }
 DATASTORE_ADDRESS_RULES = {
+    "script-config": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-script-config",
+            "name_matched",
+            "SCIP resolves the call to a Redis client constructor (ioredis, "
+            "node-redis) or to a repository function that calls one; an "
+            "argument, or the declared value of a name it uses, reads an "
+            "address from a configuration chain (config.redis.address), "
+            "keyed by the chain after its root object; the key joins the "
+            "deployed configuration files' key of that name.",
+        )
+    ),
+    "script-env": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-script-env",
+            "name_matched",
+            "SCIP resolves the call to a Redis client constructor (ioredis, "
+            "node-redis) or to a repository function that calls one; an "
+            "argument, or the declared value of a name it uses, reads an "
+            "address from process.env.NAME.",
+        )
+    ),
     "config": register_rule(
         EvidenceRule(
             "service-contracts.datastore-address-config",
@@ -3796,6 +3818,7 @@ class ServiceContractTool(AnalysisTool):
         # Redis pub/sub calls the TypeScript checker resolves after the loop.
         redis_candidates, redis_packages = [], {}
         datastore_candidates, datastore_packages = [], {}
+        datastore_constructions = []
         graphql_resolvers = []
         graphql_declared = []
         resolver_map_packages = {}
@@ -4265,6 +4288,12 @@ class ServiceContractTool(AnalysisTool):
                     datastore_candidates.extend(
                         datastores.script_candidates(tree, content, coverage.file)
                     )
+                    if coverage.file not in tests and b"edis" in content:
+                        datastore_constructions.extend(
+                            datastores.script_constructions(
+                                tree, content, coverage.file
+                            )
+                        )
             if (
                 coverage.language in ("javascript", "typescript")
                 and coverage.file not in tests
@@ -4408,6 +4437,11 @@ class ServiceContractTool(AnalysisTool):
         if datastore_candidates:
             datastore_uses.extend(datastores.script_uses(datastore_candidates, indexed))
             datastore_candidates = []
+        if datastore_constructions:
+            datastore_addresses.extend(
+                datastores.script_addresses(datastore_constructions, indexed)
+            )
+            datastore_constructions = []
         if redis_candidates:
             found = redis_pubsub.endpoints(
                 root,
@@ -5475,7 +5509,7 @@ class ServiceContractTool(AnalysisTool):
                     },
                 ),
             )
-            if address.source == "env":
+            if address.source.endswith("env"):
                 label = "EnvironmentVariable"
                 key = environment_name(repo_url, address.key)
             else:
