@@ -1349,6 +1349,67 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             facts["named_services"], [{"name": cache, "keys": 1, "datastore": True}]
         )
 
+    @needs_go
+    async def test_blast_radius_reaches_json_rpc_clients_in_other_languages(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            **go_stub_files(),
+            "protocol/go/go.mod": go_mod(
+                "example.test/protocol", "github.com/sourcegraph/jsonrpc2", depth=2
+            ),
+            "protocol/go/service.go": (
+                "package protocol\n\n"
+                'import (\n\t"context"\n\n\t"github.com/sourcegraph/jsonrpc2"\n)\n\n'
+                "type API struct{ C jsonrpc2.JSONRPC2 }\n\n"
+                "func (a *API) GetWorkspace(ctx context.Context) error {\n"
+                '\treturn a.C.Call(ctx, "getWorkspace", nil, nil)\n'
+                "}\n\n"
+                "func Run(a *API) { _ = a.GetWorkspace(context.Background()) }\n"
+            ),
+            "protocol/src/service.ts": (
+                "export type JsonRpcProxy<T> = T & { close(): void };\n"
+                "export interface Server {\n"
+                "    getWorkspace(id: string): Promise<string>;\n"
+                "}\n"
+                "export type ServerProxy = JsonRpcProxy<Server>;\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"go", "typescript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (method,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "Server.getWorkspace"
+        ]
+        radius = await self.service.get_blast_radius(method, repo, snapshot_id=snapshot)
+        self.assertEqual(
+            sorted(
+                e["chain"]
+                for g in radius["groups"]
+                for e in g["examples"]
+                if "chain" in e
+            ),
+            [
+                "Run > API.GetWorkspace > [JsonRpcMethod getWorkspace] > "
+                "Server.getWorkspace",
+            ],
+        )
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
