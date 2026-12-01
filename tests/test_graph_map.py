@@ -118,6 +118,21 @@ class RenderTests(unittest.TestCase):
             text,
         )
 
+    def test_counts_deployed_configuration(self):
+        text = render(
+            {
+                **FACTS,
+                "configuration": {"keys": 9, "deployed": 7, "read": 3, "files": 2},
+            }
+        )
+        self.assertIn(
+            "Deployed configuration: 2 files (manifests, Helm values and "
+            "templates, Compose and .env files); 7 ConfigKey nodes set by the "
+            "workloads that mount them (SETS_CONFIG), 3 of them read by code "
+            "(READS_CONFIG); 9 ConfigKey nodes in all.",
+            text,
+        )
+
     def test_says_when_calls_are_unlinked_for_missing_dependencies(self):
         text = render(
             {
@@ -183,8 +198,9 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(outside, {".go": 2, "Dockerfile": 1, ".yaml": 1})
             text = render({**FACTS, "outside_graph": outside})
             self.assertIn(
-                "Tracked files not in the graph, so search them as text: 4 "
-                "(.go 2, .yaml 1, Dockerfile 1).",
+                "Tracked files not in the graph, none of them read as deployed "
+                "configuration (CI, build and lint files among them), so search "
+                "them as text: 4 (.go 2, .yaml 1, Dockerfile 1).",
                 text,
             )
         self.assertIsNone(outside_graph(Path(directory), set()))

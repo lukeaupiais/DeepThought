@@ -133,6 +133,19 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "RETURN properties(c) AS c ORDER BY c.family, c.language",
         **scope,
     )
+    (configuration,) = await _rows(
+        tx,
+        "CALL { MATCH (k:ConfigKey {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "RETURN count(k) AS keys, "
+        "sum(CASE WHEN EXISTS { ()-[:SETS_CONFIG]->(k) } THEN 1 ELSE 0 END) "
+        "AS deployed, "
+        "sum(CASE WHEN EXISTS { ()-[:SETS_CONFIG]->(k) } "
+        "AND EXISTS { ()-[:READS_CONFIG]->(k) } THEN 1 ELSE 0 END) AS read } "
+        "CALL { MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WHERE f.deployment_config RETURN count(f) AS files } "
+        "RETURN keys, deployed, read, files",
+        **scope,
+    )
     unresolved = await _rows(
         tx,
         "MATCH (u:UnresolvedCall {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -163,6 +176,7 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "entry_points": entries,
         "coverage": [decode_properties(row["c"]) for row in coverage],
         "unresolved_calls": {row["reason"]: row["n"] for row in unresolved},
+        "configuration": dict(configuration),
         "go_dynamic_calls": metrics.get("go_dynamic_calls"),
         "failed_tools": metrics.get("failed_tools", []),
     }
@@ -250,8 +264,20 @@ def render(facts):
     else:
         lines.append(text + ".")
         lines.append(
-            f"Tracked files not in the graph, so search them as text: "
-            f"{_n(sum(outside.values()))} ({_counts(outside, 10)})."
+            f"Tracked files not in the graph, none of them read as deployed "
+            f"configuration (CI, build and lint files among them), so search "
+            f"them as text: {_n(sum(outside.values()))} ({_counts(outside, 10)})."
+        )
+    configuration = facts.get("configuration")
+    if configuration and (configuration.get("keys") or configuration.get("files")):
+        lines.append(
+            f"Deployed configuration: {_n(configuration.get('files', 0))} files "
+            f"(manifests, Helm values and templates, Compose and .env files); "
+            f"{_n(configuration.get('deployed', 0))} ConfigKey nodes set by the "
+            f"workloads that mount them (SETS_CONFIG), "
+            f"{_n(configuration.get('read', 0))} of them read by code "
+            f"(READS_CONFIG); {_n(configuration.get('keys', 0))} ConfigKey "
+            f"nodes in all."
         )
     for failed in facts.get("failed_tools", []):
         lines.append(

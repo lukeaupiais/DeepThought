@@ -247,6 +247,18 @@ class GoSignature:
 
 
 @dataclass(frozen=True)
+class GoConfigRead:
+    """A chain of struct fields, one of them json- or yaml-tagged, that
+    reads a configuration key path (``cfg.Redis.Address``:
+    "redis.address"); ``column`` 0-based."""
+
+    file: str
+    line: int
+    column: int
+    path: str
+
+
+@dataclass(frozen=True)
 class GoTableName:
     file: str
     line: int
@@ -300,6 +312,7 @@ class GopathPackage:
 class GoFacts:
     calls: list[GoCall] = field(default_factory=list)
     table_names: list[GoTableName] = field(default_factory=list)
+    config_reads: list[GoConfigRead] = field(default_factory=list)
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
     # (assigned reference, assigned-from reference) of library-typed values
@@ -1154,6 +1167,15 @@ def _read(text, directory, members, facts):
                         for t in item.get("types") or ()
                     ),
                 )
+            )
+        elif kind == "config_read":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "config_read")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.config_reads.append(
+                GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
             )
         elif kind == "table_name":
             file = relative(item["file"])

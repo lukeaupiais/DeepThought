@@ -7,7 +7,9 @@ deepthought.components); each edge names the rule that made it.
 """
 
 from hashlib import sha256
+from pathlib import Path, PurePosixPath
 import json
+import re
 import time
 
 from .._version import __version__
@@ -272,6 +274,36 @@ CONNECTS_RULES = {
         )
     ),
 }
+
+
+SETS_CONFIG_RULE = register_rule(
+    EvidenceRule(
+        "components.config-" + environment.MOUNTED_CONFIG,
+        "resolved",
+        "A configuration file (JSON or YAML) that a ConfigMap carries, which "
+        "a container of the workload mounts as a volume (directly or "
+        "projected, with its items when they are listed), sets the key path "
+        "to a scalar value; the ConfigMap is one of the same rendering, "
+        "manifest or Go program, in the workload's namespace. List positions "
+        "are written [] in the key. A key of three or more segments also "
+        "sets the key after its first segment (property under), since a "
+        "program often reads one section of the file as its own "
+        "configuration. file_path and line are where the "
+        "ConfigMap is declared (its template, manifest document, or the Go "
+        "code that builds it).",
+    )
+)
+
+
+# Files read as deployment configuration, as opposed to source.
+_CONFIG_SUFFIXES = frozenset({".yaml", ".yml", ".json", ".env", ".tpl"})
+
+
+def config_key_path(path):
+    """A configuration file's key path with list positions as [] and
+    template text nothing sets (a key named by a variable) as *."""
+    path = re.sub(r"\x00[^.\[]*\x00|\x00|\ue000", "*", path)
+    return re.sub(r"\[\d+\]", "[]", path)
 
 
 def environment_name(repo_url, name):
@@ -574,6 +606,59 @@ def _environment(repo_url, scan):
                 properties,
             )
         )
+    # The keys of the configuration files the units mount: one node per key
+    # path, one SETS_CONFIG edge per unit and key.
+    set_config = {}
+    keyed = []
+    for setting in scan.configs:
+        if not setting.path:
+            continue
+        path = config_key_path(setting.path)
+        keyed.append((setting, path, None))
+        # A program often decodes the file into a wrapper and reads one
+        # section of it (ws-daemon's {"daemon": {...}} as daemon.Config):
+        # the key under the first segment names that section's key too.
+        head, _, rest = path.partition(".")
+        if "." in rest and not head.endswith("[]"):
+            keyed.append((setting, rest, head))
+    for setting, path, under in keyed:
+        qualified = config_key_name(repo_url, path)
+        nodes.setdefault(
+            qualified,
+            NodeData(
+                ["ConfigKey"],
+                {
+                    "qualified_name": qualified,
+                    "repo_url": repo_url,
+                    "name": path.lower(),
+                    "display_name": path.lower(),
+                },
+            ),
+        )
+        key = (_unit_name(repo_url, setting.unit), qualified)
+        if key in set_config:
+            continue
+        place = setting.value_at[0] if setting.value_at else None
+        set_config[key] = RelationshipData(
+            "SETS_CONFIG",
+            ["Component"],
+            {"qualified_name": key[0], "repo_url": repo_url},
+            ["ConfigKey"],
+            {"qualified_name": qualified, "repo_url": repo_url},
+            {
+                **_evidence(SETS_CONFIG_RULE),
+                "config": f"{setting.config_map}/{setting.key}",
+                "value": setting.value[:200],
+                **({"under": under} if under else {}),
+                **({"file_path": place.file} if place is not None else {}),
+                **(
+                    {"line": place.line}
+                    if place is not None and place.line is not None
+                    else {}
+                ),
+            },
+        )
+    edges.extend(set_config[k] for k in sorted(set_config))
     for reference in scan.references:
         setting = reference.setting
         properties = {
@@ -596,8 +681,10 @@ def _environment(repo_url, scan):
         if isinstance(setting, environment.ConfigSetting):
             key = (
                 ["ConfigKey"],
-                config_key_name(repo_url, setting.path) if setting.path else None,
-                setting.path,
+                config_key_name(repo_url, config_key_path(setting.path))
+                if setting.path
+                else None,
+                config_key_path(setting.path).lower(),
             )
         else:
             key = (
@@ -767,6 +854,56 @@ class ComponentsTool(AnalysisTool):
                         "file_path": path,
                         "name": path,
                         "file_sha256": digests[path],
+                        **(
+                            {"deployment_config": True}
+                            if PurePosixPath(path).suffix.lower() in (".yaml", ".yml")
+                            else {}
+                        ),
+                    },
+                )
+            )
+            relationships.append(
+                RelationshipData(
+                    "CONTAINS",
+                    ["Repository"],
+                    {"qualified_name": repository, "repo_url": repo_url},
+                    ["File"],
+                    {"qualified_name": file_name(repo_url, path), "repo_url": repo_url},
+                    _evidence(CONTAINS_RULE),
+                )
+            )
+        # The other configuration files the deployment was read from: Helm
+        # values and templates, Compose and .env files, ConfigMap manifests.
+        declared = {c.manifest for c in scan.components}
+        configured = {
+            place.file
+            for setting in (*scan.settings, *scan.configs)
+            for place in (*setting.name_at, *setting.value_at)
+        } | {
+            path
+            for path, _ in scan.manifests
+            if PurePosixPath(path).suffix.lower() in (".yaml", ".yml")
+        }
+        for path in sorted(configured - declared):
+            if PurePosixPath(path).suffix.lower() not in _CONFIG_SUFFIXES and not (
+                PurePosixPath(path).name.startswith(".env")
+            ):
+                continue
+            try:
+                content = (Path(self.repo_path) / path).read_bytes()
+            except OSError:
+                continue
+            nodes.append(
+                NodeData(
+                    ["File"],
+                    {
+                        "qualified_name": file_name(repo_url, path),
+                        "repo_url": repo_url,
+                        "path": path,
+                        "file_path": path,
+                        "name": path,
+                        "file_sha256": sha256(content).hexdigest(),
+                        "deployment_config": True,
                     },
                 )
             )
