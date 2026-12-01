@@ -27,6 +27,7 @@ nothing in the snapshot).
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 from .blast_radius import _CONTRACT_KINDS, _rows, _seeds, blast_radius
@@ -39,6 +40,8 @@ from .blast_radius import _CONTRACT_KINDS, _rows, _seeds, blast_radius
 BREAKING = ("change_signature", "remove", "rename", "move", "replace")
 OPS = BREAKING + ("change_behaviour", "deprecate", "add")
 _EVIDENCE = ("resolved", "pattern_matched", "name_matched")
+# Re-test walks run at once, at most this many.
+_WALKS = 8
 # From a dependent to what it depends on (as ``get_impact`` follows them).
 _USES = (
     "CALLS|INHERITS_FROM|IMPLEMENTS|DISPATCHES_TO|USES_FIXTURE|USES_DEPENDENCY"
@@ -333,6 +336,7 @@ async def check_plan(
 
     unseen = []
     report_edits = []
+    walks = []
     for edit in edits:
         out = {"id": edit["id"], "op": edit["op"], "target": edit["target"]}
         for key in ("replacement", "note"):
@@ -368,15 +372,26 @@ async def check_plan(
                 "places": len(later),
                 "items": [_site_out(s) for s in later[:10]],
             }
-        radius = await blast_radius(
-            service,
-            target,
-            repo_url,
-            snapshot_id=snapshot_id,
-            max_depth=max_depth,
-            max_entries=0,
-            max_groups=1,
-        )
+        walks.append((edit["id"], target, out))
+        report_edits.append(out)
+
+    # The re-test walks are independent reads: run a few at once.
+    limit = asyncio.Semaphore(_WALKS)
+
+    async def walk(target):
+        async with limit:
+            return await blast_radius(
+                service,
+                target,
+                repo_url,
+                snapshot_id=snapshot_id,
+                max_depth=max_depth,
+                max_entries=0,
+                max_groups=1,
+            )
+
+    radii = await asyncio.gather(*(walk(target) for _, target, _ in walks))
+    for (ident, _, out), radius in zip(walks, radii):
         out["retest"] = {
             key: radius[key]
             for key in ("dependents", "files", "entry_points")
@@ -386,8 +401,7 @@ async def check_plan(
             out["retest"]["crosses_contracts"] = radius["crosses_contracts"][:10]
         out["completeness"] = radius["completeness"]
         if _unseen(radius["completeness"]):
-            unseen.append(edit["id"])
-        report_edits.append(out)
+            unseen.append(ident)
 
     gap = sorted((s for s in sites.values() if not s["covered_by"]), key=_order)
     covered = sorted((s for s in sites.values() if s["covered_by"]), key=_order)

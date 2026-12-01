@@ -19,6 +19,7 @@ most ``MAX_SESSIONS`` at once; the oldest is dropped first.
 
 from __future__ import annotations
 
+import asyncio
 from collections import OrderedDict
 import json
 from uuid import uuid4
@@ -37,6 +38,8 @@ from .plan_check import (
 )
 
 MAX_SESSIONS = 32
+# Edits read at once when a plan opens with them.
+_READS = 8
 MAX_EDITS = 200
 _LISTED = 10
 
@@ -364,8 +367,30 @@ async def open_plan(
         "timeout": timeout,
     }
     answers = []
+    if edits:
+        _, edits = parse_plan({"edits": list(edits)})
+        if len(edits) > MAX_EDITS:
+            raise ValueError(f"a plan holds at most {MAX_EDITS} edits")
+        # Each edit's read is independent of the others: read a few at once,
+        # then add them in order.
+        limit = asyncio.Semaphore(_READS)
+
+        async def read(edit):
+            async with limit:
+                try:
+                    return await _read_edit(
+                        service, edit, repo_url, snapshot_id, timeout
+                    )
+                except ValueError:
+                    return None
+
+        read_ahead = await asyncio.gather(*(read(e) for e in edits))
+        store[ident]["read_ahead"] = {
+            e["id"]: state for e, state in zip(edits, read_ahead) if state
+        }
     for edit in edits or ():
         answers.append(await add_edit(service, ident, edit))
+    store[ident].pop("read_ahead", None)
     out = plan_status(service, ident)
     if answers:
         out["added"] = [a["added"] for a in answers if "added" in a]
@@ -391,7 +416,7 @@ async def add_edit(service, session_id, edit):
     if parsed["id"] in session["edits"]:
         raise ValueError(f"the plan already has an edit {parsed['id']}")
     try:
-        state = await _read_edit(
+        state = session.get("read_ahead", {}).get(parsed["id"]) or await _read_edit(
             service,
             parsed,
             session["repo_url"],
