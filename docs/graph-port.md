@@ -1333,6 +1333,12 @@ fixed is dropped. On Gitpod's installer (`install/installer`) this gives 22
 workloads with their containers' environment variables, where its YAML gave
 7.
 
+A module whose dependencies are all downloaded keeps gofacts' output in
+the cache directory (`gofacts-results/`, gzipped), named by a SHA-256 over
+the gofacts binary, the Go version, go.mod and go.sum, and every directory
+`go list -deps -test` loads (a repository directory by its files' bytes). A
+later run with the same inputs reads it instead of type-checking again.
+
 - `k8s_workload`: Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob
   and Pod, named `Kind/namespace/name` (or `Kind/name`), with the pod
   template's labels and the container images. Its root is the build context
@@ -2198,6 +2204,15 @@ top of what it held ran Gitpod's 322 programs one at a time, and two of its
 installer's programs at 5.6 GB each still met and one was killed. Gitpod's
 programs now take 36 minutes instead of 63, at most three at a time near
 4 GB each, and no program is lost.
+A program's edges are kept in the cache directory
+(`gocallgraph-results/`), named by a SHA-256 over what decides them: the
+tool binary, the Go version and build settings, and every package the
+program loads as `go list -deps -test` names it, a directory of the
+repository by the bytes of its files and one of the module cache or the
+toolchain by its path (which carries the version). A program whose inputs
+are all unchanged is not run again; one that failed, or that the go
+command cannot list, always is. Re-indexing unchanged Gitpod reads all of
+its programs from there.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
@@ -3388,7 +3403,11 @@ at the override path); it installs nothing. `deepthought index-scip WORKSPACE
 the index digest, the sha256 of every source and configuration input, the
 producer and version, the indexer executable's digest and the arguments
 without paths. `deepthought.indexers.validate_receipt` rejects an index whose
-bytes or inputs changed. Run settings keep symbols stable: scip-python gets
+bytes or inputs changed. scip-go and scip-typescript indexes are also kept in
+the cache directory (`scip-indexes/`), one slot per indexer, workspace,
+module and settings; a later run whose receipt inputs, indexer executable
+and Go version all match reads the kept index instead of indexing again.
+Run settings keep symbols stable: scip-python gets
 `--project-version 0` and the workspace and `src` on `PYTHONPATH` (so a
 src-layout package resolves without being installed), plus the `src` of each
 Python project below the root (a directory with a `pyproject.toml`,
