@@ -681,6 +681,20 @@ func main() {
 			ev.add(c.files, c.info)
 		}
 	}
+	var packages []*types.Package
+	generatedFiles := map[string]bool{}
+	for _, c := range checked {
+		if c != nil && c.pkg != nil {
+			packages = append(packages, c.pkg)
+			for _, file := range c.files {
+				if ast.IsGenerated(file) {
+					f, _, _ := where(file.Pos())
+					generatedFiles[f] = true
+				}
+			}
+		}
+	}
+	sort.Slice(packages, func(i, j int) bool { return packages[i].Path() < packages[j].Path() })
 	objects := &objectEmitter{ev, emit, where, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
@@ -691,6 +705,7 @@ func main() {
 			configReads(file, c.info, emit, where)
 		}
 	}
+	implementedServers(packages, func(file string) bool { return generatedFiles[file] }, emit, where)
 	for _, c := range units {
 		for _, file := range c.files {
 			objects.literals(file, c.info)
@@ -2963,23 +2978,94 @@ func serverRegistration(fn *types.Func, call *ast.CallExpr, info *types.Info, na
 	out := fact{Kind: "grpc_server", Method: service, Declared: protocol}
 	out.File, out.Line, out.Column = where(call.Pos())
 	t := info.TypeOf(call.Args[index])
-	if t == nil || types.IsInterface(t) {
+	if t == nil {
 		return out, true
 	}
+	if types.IsInterface(t) {
+		// The value's dynamic type is not known here: the module's types
+		// that implement its static interface serve it, once every
+		// package is checked (implementedServers).
+		pendingServers = append(pendingServers, pendingServer{out, t})
+		return fact{}, false
+	}
 	out.Type = named(t)
+	out.Elements = serverMethods(t, where)
+	return out, true
+}
+
+// serverMethods are the methods of t's method set (or of *t's) that the
+// module declares, as elements keyed by name.
+func serverMethods(t types.Type, where func(token.Pos) (string, int, int)) []element {
 	methods := types.NewMethodSet(t)
 	if _, ok := t.Underlying().(*types.Pointer); !ok {
 		methods = types.NewMethodSet(types.NewPointer(t))
 	}
+	var found []element
 	for i := 0; i < methods.Len(); i++ {
 		m := methods.At(i).Obj()
 		file, line, column := where(m.Pos())
 		if file == "" {
 			continue
 		}
-		out.Elements = append(out.Elements, element{Key: m.Name(), argument: argument{Ref: fmt.Sprintf("f:%s:%d:%d", file, line, column)}})
+		found = append(found, element{Key: m.Name(), argument: argument{Ref: fmt.Sprintf("f:%s:%d:%d", file, line, column)}})
 	}
-	return out, true
+	return found
+}
+
+// pendingServer is a registration whose value has an interface type
+// (opts.dispatcher, a field of type dispatcher.Dispatcher).
+type pendingServer struct {
+	out   fact
+	iface types.Type
+}
+
+var pendingServers []pendingServer
+
+// implementedServers emits the pending registrations: each with the
+// methods of every concrete type the module declares, outside tests and
+// generated files, whose value or pointer implements the registered
+// value's static interface (Via "implements"), as the type checker reads
+// them. Generated Unimplemented stubs are left out, as they serve no rpc.
+func implementedServers(packages []*types.Package, generated func(string) bool, emit func(fact), where func(token.Pos) (string, int, int)) {
+	var candidates []types.Type
+	seen := map[string]bool{}
+	for _, pkg := range packages {
+		scope := pkg.Scope()
+		for _, name := range scope.Names() {
+			obj, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || obj.IsAlias() || strings.HasPrefix(name, "Unimplemented") {
+				continue
+			}
+			n, ok := obj.Type().(*types.Named)
+			if !ok || types.IsInterface(n) || n.TypeParams().Len() > 0 {
+				continue
+			}
+			file, line, column := where(obj.Pos())
+			at := fmt.Sprintf("%s:%d:%d", file, line, column)
+			if file == "" || strings.HasSuffix(file, "_test.go") || generated(file) || seen[at] {
+				continue
+			}
+			seen[at] = true
+			candidates = append(candidates, n)
+		}
+	}
+	for _, p := range pendingServers {
+		iface, ok := p.iface.Underlying().(*types.Interface)
+		if !ok {
+			emit(p.out)
+			continue
+		}
+		out := p.out
+		for _, c := range candidates {
+			if !types.Implements(c, iface) && !types.Implements(types.NewPointer(c), iface) {
+				continue
+			}
+			out.Via = "implements"
+			out.Elements = append(out.Elements, serverMethods(c, where)...)
+		}
+		emit(out)
+	}
+	pendingServers = nil
 }
 
 // isBytes says whether t is a byte slice, which holds encoded text rather

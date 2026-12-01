@@ -1385,6 +1385,15 @@ GRPC_SERVER_RULES.update(
                 "set named as this rpc, which the module declares, serves it over "
                 "Connect, gRPC and gRPC-Web.",
             ),
+            (
+                grpc_contracts.GO_SERVER_IMPLEMENTER,
+                "pb.RegisterXServer(server, v) or xconnect.NewXHandler(v, ...) "
+                "registers v whose static type is an interface I (a struct "
+                "field, an option); the Go type checker finds each type T the "
+                "module declares outside tests and generated files whose value "
+                "or pointer implements I, and the method of T named as this rpc "
+                "serves it. Several implementers each serve it.",
+            ),
         )
     }
 )
