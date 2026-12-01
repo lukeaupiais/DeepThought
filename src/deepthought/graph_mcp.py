@@ -341,8 +341,14 @@ def create_server(instructions=None):
         """Everything a change can reach, transitively, up to the entry points that run it.
 
         ``subject`` is a qualified name, a place (``file:line``: the
-        declaration there), a file path (all its declarations) or a contract
-        (``GET /api/x``, a gRPC method, a table). Walks callers, interface
+        declaration there), a file path (all its declarations), a contract
+        (``GET /api/x``, a gRPC method, a table) or a shared resource: a
+        datastore (``redis``), a message destination (``chan:prebuilds``), a
+        configuration key (``redis.address``) or a deployed service's
+        qualified name. A shared resource reaches every place that uses it,
+        across files and services, in one call: prefer it to one call per
+        file. A code subject's answer lists the shared resources it uses
+        under ``shared_resources``, each with the subject to pass. Walks callers, interface
         dispatch, function values, pytest fixtures and FastAPI dependencies
         backwards, and across services through the routes, messages and
         tables that join them, breadth first, as deep as ``max_depth``.
@@ -352,8 +358,9 @@ def create_server(instructions=None):
         component holding them, each with its count, the class header
         (decorators, base types) and examples with the shortest chain to the
         change. ``max_entries`` examples in all, spread so every group listed
-        gets one first. ``by_component`` counts dependents and entry points
-        per component. ``completeness`` says whether a limit cut the walk and
+        gets one first; groups are picked one per role, then one per
+        component and role, then by size. ``by_component`` counts dependents
+        and entry points for every component reached. ``completeness`` says whether a limit cut the walk and
         which calls naming these declarations no rule linked. Pass
         ``group`` (an id from groups or by_component) to list that group's
         entry points, ``max_entries`` from ``offset``.

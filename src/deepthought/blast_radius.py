@@ -410,8 +410,61 @@ async def _walk(
         tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
     )
     view = _View(nodes, depth, parent, owners, components)
-    return view.answer(
+    answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
+    )
+    if group is None:
+        shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
+        if shared:
+            answer["shared_resources"] = [
+                {
+                    "kind": row["kind"],
+                    "subject": row["subject"],
+                    "users": row["users"],
+                    "used_by_change_as": sorted(row["how"]),
+                    **(
+                        {"services": sorted(row["services"])} if row["services"] else {}
+                    ),
+                }
+                for row in shared
+            ]
+    return answer
+
+
+# What code uses that many places share: one call on it reaches them all.
+_SHARED_USES = ("USES_DATASTORE", "PUBLISHES", "CONSUMES", "READS_CONFIG")
+_SHARED_KINDS = ["Datastore", "MessageDestination", "ConfigKey"]
+
+
+async def _shared_resources(tx, seeds, repo_url, snapshot_id):
+    """The datastores, message destinations and configuration keys the
+    changed code itself uses: each with how many places in the graph use it,
+    the deployed services its address names, and the subject that walks from
+    it (its name when no other contract or key has that name)."""
+    uses = "|".join(_SHARED_USES)
+    return await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+        "MATCH (s)-[r:" + uses + "]->(c) "
+        "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+        "AND any(l IN labels(c) WHERE l IN $kinds) "
+        "WITH c, collect(DISTINCT type(r)) AS how "
+        "CALL { WITH c MATCH (u)-[:" + uses + "]->(c) "
+        "RETURN count(DISTINCT u) AS users } "
+        "CALL { WITH c OPTIONAL MATCH (c)-[:ADDRESSED_BY]->()-[:NAMES_SERVICE]->(v) "
+        "RETURN [q IN collect(DISTINCT v.qualified_name) WHERE q IS NOT NULL] "
+        "AS services } "
+        "CALL { WITH c MATCH (o {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE (o:Contract OR o:ConfigKey OR o:EnvironmentVariable) "
+        "AND o.name = c.name RETURN count(o) AS same } "
+        "RETURN [l IN labels(c) WHERE l IN $kinds][0] AS kind, "
+        "CASE WHEN same = 1 THEN c.name ELSE c.qualified_name END AS subject, "
+        "users, how, services "
+        "ORDER BY users DESC, kind, subject LIMIT 10",
+        ids=list(seeds),
+        kinds=_SHARED_KINDS,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
     )
 
 
@@ -671,6 +724,13 @@ class _View:
             )
         return ordered
 
+    def group_component(self, group):
+        """The component holding most of a group's entry points."""
+        counts = defaultdict(int)
+        for _, _, node in group["members"]:
+            counts[self.component(node)] += 1
+        return max(sorted(counts), key=lambda c: counts[c])
+
     def by_component(self, entries):
         code = [
             n
@@ -737,10 +797,23 @@ class _View:
             )
         # The largest group of every role first, so no role is hidden, then
         # the rest in order.
+        # Then one group per component and role before a second of the same
+        # role from one component, so generic groups of one service do not
+        # crowd out the others.
         first = {}
         for g in groups:
             first.setdefault(g["role"], g["id"])
         picked = set(first.values())
+        covered = {
+            (g["role"], self.group_component(g)) for g in groups if g["id"] in picked
+        }
+        for g in groups:
+            if len(picked) >= max_groups:
+                break
+            where = (g["role"], self.group_component(g))
+            if where not in covered:
+                covered.add(where)
+                picked.add(g["id"])
         for g in groups:
             if len(picked) >= max_groups:
                 break
@@ -783,9 +856,8 @@ class _View:
                     sorted(by_role.items(), key=lambda kv: KINDS.index(kv[0]))
                 ),
             }
-        answer["by_component"] = components[:10]
-        if len(components) > 10:
-            answer["more_components"] = len(components) - 10
+        # Every component, so no service the change reaches goes unseen.
+        answer["by_component"] = components
         answer["completeness"] = completeness
         contracts = sorted(
             {
@@ -852,5 +924,8 @@ _READING = (
     "managed is an uncalled method of a class with decorators or base types "
     "(header shows them), run by a framework, container or interface caller; "
     "uncalled: nothing in the graph calls it. Pass group=<id> for all of a "
-    "group's entry points."
+    "group's entry points. shared_resources: datastores, message "
+    "destinations and configuration keys the change itself uses; "
+    "getBlastRadius with one's subject reaches every place that uses it, "
+    "across files and services, in one call."
 )
