@@ -4034,7 +4034,12 @@ which only client requests are read:
   `viewset_base_not_resolved`. Express `get`/`post`/.../`all` calls on an app or Router
   made from the `express` module and bound once; Go `HandleFunc`/`Handle` in a
   file importing `net/http` or `gorilla/mux`, with the methods of a chained
-  `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. Gin, Echo, chi
+  `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. A first argument
+  that is literal text not starting with `/` is not a path (grpc-gateway's
+  `mux.Handle("GET", pattern, h)` on its own ServeMux), and files
+  protoc-gen-connect-go generates are not read for routes: their
+  `mux.Handle("/pkg.Service/Method", ...)` serve the RPC, which the gRPC
+  contract already stands for. Gin, Echo, chi
   and Fiber routes (rules `gin-route`, `echo-route`, `chi-route`,
   `fiber-route`) come from the Go type checker (`service_contracts/go_routes.py`
   over gofacts): a route is a call whose receiver go/types types as one of
