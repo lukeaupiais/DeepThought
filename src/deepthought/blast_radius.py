@@ -1038,6 +1038,8 @@ DATA_HOPS = (
     "CONSUMES",
     DELIVERS,
     *VALUE_HOPS,
+    # A field a reader of the changed value stores it in.
+    "STORES_VALUE",
 )
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
