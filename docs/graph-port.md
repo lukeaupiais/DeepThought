@@ -6370,6 +6370,35 @@ unlinked: one calls an external host, one a path no service serves, and one
 call site posts to `.../order/{id}` in two services that accept only GET and
 DELETE there, which leaves the request ambiguous among POST routes.
 
+### Error codes
+
+A server raises a failure mode with a typed code and a client reacts to the
+same code, often in another package or service: `throw new
+ApplicationError(ErrorCodes.NOT_FOUND, "...")` on one side, `if (err.code
+=== ErrorCodes.NOT_FOUND)` on the other. In JavaScript and TypeScript
+(outside tests):
+
+| Role | Site |
+| --- | --- |
+| `RAISES` | `new X(...)` where `X` is named `*Error` or `*Exception` and its first argument is a member `Owner.CODE` of a capitalized object (an enum or a constant object), or a later argument is a member of an object named `Code` or `*Codes` (`new ConnectError(message, Code.NotFound)`) |
+| `CATCHES` | a comparison (`===`, `==`, `!==`, `!=`, either side) of a `.code` (`err.code`, `err?.code`) with such a member, or a `case Owner.CODE:` of a `switch` on a `.code` |
+
+Both link the innermost declaration around the site (else the file) to the
+`ErrorCode` contract node `{repo}::error-code::Owner.CODE`. The code is the
+descriptor of the SCIP symbol the index records at the member when one
+covers the file (rules `service-contracts.error-code-raise` and
+`-catch`, `resolved`), so an alias or a re-export still names the
+declaration; else the text written (`-raise-written`, `-catch-written`,
+`name_matched`). These are not contract sites: contract coverage does not
+count them.
+
+Blast radius follows `RAISES` forward from the changed declarations only (a
+caller's other codes do not change with it) and `CATCHES` backward, so a
+change to code that raises a code reaches the UI and clients that react to
+that failure mode. On Gitpod (beb925e, indexed without its dependencies)
+612 raises and 74 reactions name 38 codes; 30 codes are both raised and
+handled, and 18 dashboard declarations react to one.
+
 ## Database tables
 
 Neither the original engine nor the port linked code to the database tables

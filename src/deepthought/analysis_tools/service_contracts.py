@@ -46,7 +46,7 @@ from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
-from ..service_contracts import datastores, redis_pubsub
+from ..service_contracts import datastores, error_codes, redis_pubsub
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
@@ -1499,6 +1499,35 @@ DATASTORE_ADDRESS_RULES = {
         )
     ),
 }
+_ERROR_CODE_TEXT = {
+    "raise": (
+        "A new of a class named *Error or *Exception whose first argument is "
+        "a member Owner.CODE of a capitalized object, or whose later argument "
+        "is a member of an object named Code or *Codes, raises that code"
+    ),
+    "catch": (
+        "A comparison of an error's .code with a member Owner.CODE of a "
+        "capitalized object (===, ==, !==, !=), or a case Owner.CODE of a "
+        "switch on a .code, reacts to that code"
+    ),
+}
+ERROR_CODE_RULES = {
+    (role, resolved): register_rule(
+        EvidenceRule(
+            f"service-contracts.error-code-{role}" + ("" if resolved else "-written"),
+            "resolved" if resolved else "name_matched",
+            _ERROR_CODE_TEXT[role]
+            + (
+                "; the SCIP index names the member's declaration, which keys the code."
+                if resolved
+                else "; no index names the member, so the code is keyed by "
+                "the text written."
+            ),
+        )
+    )
+    for role in ("raise", "catch")
+    for resolved in (True, False)
+}
 ENV_READ_RULES = {
     **{
         function: register_rule(
@@ -1716,6 +1745,8 @@ NON_SITE_RULES = frozenset(
         # service's contract site; no coverage family counts them.
         *(rule.rule_id for rule in DATASTORE_RULES.values()),
         *(rule.rule_id for rule in DATASTORE_ADDRESS_RULES.values()),
+        # Error codes link code to the failure mode it raises or handles.
+        *(rule.rule_id for rule in ERROR_CODE_RULES.values()),
     }
     | {rule.rule_id for rule in PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in MESSAGE_PAYLOAD_RULES.values()}
@@ -3834,6 +3865,7 @@ class ServiceContractTool(AnalysisTool):
         endpoints, messaging_unread, stream_sites = [], [], []
         # Redis pub/sub calls the TypeScript checker resolves after the loop.
         redis_candidates, redis_packages = [], {}
+        error_code_sites = []
         datastore_candidates, datastore_packages = [], {}
         datastore_constructions = []
         graphql_resolvers = []
@@ -4327,6 +4359,12 @@ class ServiceContractTool(AnalysisTool):
                             tree, content, repo_url, coverage.file, result.definitions
                         )
                     )
+            if (
+                coverage.language in ("javascript", "typescript")
+                and coverage.file not in tests
+                and (b".code" in content or b"Error(" in content)
+            ):
+                error_code_sites.extend(error_codes.sites(tree, content, coverage.file))
             if coverage.language == "typescript" and b"@nestjs/graphql" in content:
                 found = extract_nest_resolvers(
                     tree,
@@ -5453,6 +5491,56 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
+        # Typed error codes: the code that raises one and the code that
+        # reacts to it meet at the code's node.
+        codes = {}
+        for site in sorted(
+            set(error_code_sites), key=lambda e: (e.file, e.line, e.column, e.role)
+        ):
+            if site.file not in languages_by_file:
+                continue
+            code, resolved = error_codes.resolved_code(site, indexed)
+            point = (site.line, site.column)
+            around = [
+                d
+                for d in enclosing[site.file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            else:
+                source = file_node(site.file)
+            name = f"{repo_url}::error-code::{code}"
+            codes.setdefault(
+                name,
+                NodeData(
+                    ["ErrorCode", "Contract"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "protocol": "error-code",
+                        "name": code,
+                        "display_name": code,
+                    },
+                ),
+            )
+            relationships.append(
+                RelationshipData(
+                    "RAISES" if site.role == "raise" else "CATCHES",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["ErrorCode", "Contract"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {
+                        "line": site.line,
+                        "column": site.column,
+                        "file_path": site.file,
+                        "written": site.code,
+                        **_evidence(ERROR_CODE_RULES[(site.role, resolved)]),
+                    },
+                )
+            )
+        nodes.extend(codes[k] for k in sorted(codes))
         # Calls on a datastore's client, from the innermost declaration
         # around the call (else the file), to the repository's datastore.
         stores = {}

@@ -27,15 +27,18 @@ _IMPACT_BACKWARD = (
     "CALLS|INHERITS_FROM|IMPLEMENTS|DISPATCHES_TO|USES_FIXTURE|USES_DEPENDENCY"
     "|REQUESTS|CONSUMES|READS|USES_DATASTORE"
     "|REFERENCES_TABLE|CARRIES|READS_COLUMN|USES_TYPE|REFERENCES_FUNCTION"
-    "|READS_FIELD|WRITES_FIELD"
+    "|READS_FIELD|WRITES_FIELD|CATCHES"
 )
+# RAISES is not followed here: a path query cannot tell the changed
+# declaration's own raises from a caller's (blast radius follows them from
+# the changed declarations only); an ErrorCode subject reaches its handlers.
 _IMPACT_FORWARD = "HANDLES|PUBLISHES|WRITES|WRITES_COLUMN"
 # From a type to a column it holds: its field (MAPS_COLUMN), or the field of
 # a class it extends.
 _HOLDS_COLUMN = "-[:INHERITS_FROM*0..5]->(:Symbol)-[:MAPS_COLUMN]->"
 # What provides a contract: handles a route, publishes to a destination,
 # writes, maps or declares a table or column.
-_PROVIDES = "HANDLES|PUBLISHES|WRITES|WRITES_COLUMN|MAPS_TO|DECLARES"
+_PROVIDES = "HANDLES|PUBLISHES|WRITES|WRITES_COLUMN|MAPS_TO|DECLARES|RAISES"
 # A contract's messages, for ``contract`` actions: the declarations named
 # like protoc's request and response types that the signature of each
 # client's stub method names (SIGNATURE_USES, from SCIP), found through the
@@ -83,6 +86,7 @@ CONTRACT_KINDS = (
     "GrpcMethod",
     "HttpRoute",
     "MessageDestination",
+    "ErrorCode",
 )
 
 
