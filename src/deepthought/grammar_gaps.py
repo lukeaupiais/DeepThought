@@ -108,6 +108,20 @@ def accepted_by_compiler(root, files_by_language, environ=None, timeout=600):
     return accepted
 
 
+def diagnostic_text(diagnostic):
+    """A diagnostic (a Diagnostic or its dict) as a warning line that names
+    its file and line: ``syntax_error: a/b.go:12: Source contains ...``."""
+    if not isinstance(diagnostic, dict):
+        diagnostic = dataclasses.asdict(diagnostic)
+    where = diagnostic.get("file")
+    if where and diagnostic.get("line"):
+        where = f"{where}:{diagnostic['line']}"
+    message = diagnostic["message"]
+    if where and not message.startswith(diagnostic["file"]):
+        message = f"{where}: {message}"
+    return f"{diagnostic['code']}: {message}"
+
+
 def with_grammar_gaps(result, root, environ=None, timeout=600):
     """(``result`` with each file whose syntax errors its language's own
     parser rejects nothing of counted as analyzed, its ``syntax_error``
@@ -157,3 +171,60 @@ def with_grammar_gaps(result, root, environ=None, timeout=600):
         ),
         gaps,
     )
+
+
+GENERATED_OVERSIZE = "generated_file_skipped"
+
+
+def without_generated_oversize(result, root):
+    """(``result`` without the files over the size limit that the repository
+    (``linguist-generated`` attributes) or linguist's rules mark generated,
+    the status recomputed; one ``generated_file_skipped`` Diagnostic per
+    file, for the run's warnings).
+
+    Protoc's Java output runs to megabytes (Gitpod's WorkspaceOuterClass.java
+    is 2.7 MB) and holds nothing a contract rule reads that its .proto does
+    not; skipped, it would make every run of the repository partial."""
+    from .generated_files import generated_files
+
+    if result.status != "partial":
+        return result, ()
+    oversize = {d.file for d in result.diagnostics if d.code == "file_limit"}
+    if not oversize:
+        return result, ()
+    generated = set(generated_files(root, sorted(oversize)))
+    if not generated:
+        return result, ()
+    skipped = tuple(
+        Diagnostic(
+            GENERATED_OVERSIZE,
+            "generated and over max_file_bytes, so it is not read",
+            d.file,
+        )
+        for d in result.diagnostics
+        if d.code == "file_limit" and d.file in generated
+    )
+    diagnostics = tuple(
+        d
+        for d in result.diagnostics
+        if not (d.code == "file_limit" and d.file in generated)
+    )
+    coverage = tuple(c for c in result.coverage if c.file not in generated)
+    status = result.status
+    if not diagnostics and all(c.status == "analyzed" for c in coverage):
+        status = "succeeded"
+    return (
+        dataclasses.replace(
+            result, status=status, diagnostics=diagnostics, coverage=coverage
+        ),
+        skipped,
+    )
+
+
+def settled(result, root):
+    """``result`` with grammar gaps and oversized generated files no longer
+    counted against it (``with_grammar_gaps``, ``without_generated_oversize``),
+    and the Diagnostics of both, for the run's warnings."""
+    result, gaps = with_grammar_gaps(result, root)
+    result, skipped = without_generated_oversize(result, root)
+    return result, gaps + skipped

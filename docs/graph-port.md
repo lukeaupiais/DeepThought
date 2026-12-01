@@ -70,6 +70,13 @@ and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
 run, since declarations and calls inside the unparsed part are missing. A file
 they reject, or one with no such parser here, keeps its `syntax_error`. On
 hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
+The service-contracts and data-contracts tools parse the source themselves and
+apply the same rule. They also leave out a file over `max_file_bytes` that the
+repository's `linguist-generated` attributes or linguist's rules mark
+generated, with a `generated_file_skipped` warning, instead of counting the run
+`partial`: Gitpod's protoc output `WorkspaceOuterClass.java` (2.7 MB) made
+every contract run there unpublishable. Every source diagnostic a tool reports
+as a warning names its file (`syntax_error: a/b.go: ...`).
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested
