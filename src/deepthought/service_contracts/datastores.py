@@ -63,6 +63,10 @@ class DatastoreUse:
     store: str  # redis
     client: str  # go-redis | go-redsync | ioredis | node-redis | redlock
     method: str
+    # Read from the type a class field or constructor parameter declares
+    # (``redis: Redis`` with Redis imported from ioredis), not from the
+    # index's symbol at the call.
+    declared: bool = False
 
 
 def go_uses(calls):
@@ -166,6 +170,128 @@ def script_candidates(tree, content, file):
         if name is not None:
             found.append((file, node, name))
     return found
+
+
+# Redis client classes, as the packages export them.
+_SCRIPT_CLIENT_PACKAGES = {
+    "ioredis": "ioredis",
+    "redis": "node-redis",
+    "@redis/client": "node-redis",
+}
+
+
+def script_declared_uses(tree, content, file):
+    """DatastoreUses of the Redis clients a class holds in a field or a
+    constructor parameter property whose declared type is a class imported
+    from ioredis or node-redis (``@inject(Redis) protected redis: Redis``):
+    each method call on ``this.<field>`` (``this.redis.get(k)``), and each
+    place the client is handed on (an argument, an array element, an object
+    property value: ``new Redlock([this.redis])``, ``{ storeClient:
+    this.redis }``, method ``passed``). Read from the declarations when the
+    index names no method there (the client's package was not installed,
+    or the client came through a dependency-injection token)."""
+    from .connect_clients import imports
+
+    imported = imports(tree.root_node, content)
+    clients = {
+        local: _SCRIPT_CLIENT_PACKAGES[module]
+        for local, (module, _) in imported.items()
+        if module in _SCRIPT_CLIENT_PACKAGES
+    }
+    if not clients:
+        return []
+
+    def text(node):
+        return content[node.start_byte : node.end_byte].decode("utf-8", "replace")
+
+    def declared_client(annotation):
+        if annotation is None:
+            return None
+        names = [
+            n for n in _walk(annotation) if n.type in ("type_identifier", "identifier")
+        ]
+        return clients.get(text(names[0])) if len(names) == 1 else None
+
+    uses = []
+    for body in _walk(tree.root_node):
+        if body.type != "class_body":
+            continue
+        fields = {}
+        for member in body.named_children:
+            if member.type in ("public_field_definition", "field_definition"):
+                name = member.child_by_field_name("name")
+                client = declared_client(member.child_by_field_name("type"))
+                if name is not None and client:
+                    fields[text(name)] = client
+            elif member.type == "method_definition":
+                name = member.child_by_field_name("name")
+                parameters = member.child_by_field_name("parameters")
+                if name is None or text(name) != "constructor" or parameters is None:
+                    continue
+                for parameter in parameters.named_children:
+                    if not any(
+                        c.type in ("accessibility_modifier", "readonly")
+                        or text(c) == "readonly"
+                        for c in parameter.children
+                    ):
+                        continue
+                    pattern = parameter.child_by_field_name("pattern")
+                    client = declared_client(parameter.child_by_field_name("type"))
+                    if pattern is not None and client:
+                        fields[text(pattern)] = client
+        if not fields:
+            continue
+        for node in _walk(body):
+            if node.type != "member_expression":
+                continue
+            target = node.child_by_field_name("object")
+            field = node.child_by_field_name("property")
+            if target is None or field is None or target.type != "this":
+                continue
+            client = fields.get(text(field))
+            if client is None:
+                continue
+            parent = node.parent
+            if (
+                parent is not None
+                and parent.type == "member_expression"
+                and parent.child_by_field_name("object") == node
+                and parent.parent is not None
+                and parent.parent.type == "call_expression"
+                and parent.parent.child_by_field_name("function") == parent
+            ):
+                method = parent.child_by_field_name("property")
+                call = parent.parent
+                uses.append(
+                    DatastoreUse(
+                        file,
+                        call.start_point[0] + 1,
+                        call.start_point[1],
+                        "redis",
+                        client,
+                        text(method),
+                        True,
+                    )
+                )
+            elif parent is not None and (
+                parent.type in ("arguments", "array")
+                or (
+                    parent.type == "pair"
+                    and parent.child_by_field_name("value") == node
+                )
+            ):
+                uses.append(
+                    DatastoreUse(
+                        file,
+                        node.start_point[0] + 1,
+                        node.start_point[1],
+                        "redis",
+                        client,
+                        "passed",
+                        True,
+                    )
+                )
+    return uses
 
 
 def script_uses(found, indexed):

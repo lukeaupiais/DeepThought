@@ -1500,6 +1500,23 @@ USES_DATASTORE back from the datastore to every entry point that reaches
 Redis. Which server a client talks to is decided where it is built, so the
 repository has one `redis` datastore however many servers it runs.
 
+Where the index names no method at a call (the client's package was not
+installed, or the client came through a dependency-injection token), the
+class's declarations say it: a field or constructor parameter property
+declared with one type imported by name from ioredis, redis or
+@redis/client (`@inject(Redis) protected redis: Redis`). Each method call
+on `this.<field>` is a use, and so is each place the client is handed on
+(an argument, an array element or an object property value: `new
+Redlock([this.redis])`, `{ storeClient: this.redis }`, method `passed`).
+Rule `service-contracts.datastore-script-declared-client`, evidence
+`name_matched`; the index's reading of a call wins over it. A `publish` or
+`subscribe` there is read as a channel site too (rules
+`service-contracts.ioredis-publish-declared-client` and the like, client
+`ioredis-declared`). On Gitpod, indexed without its dependencies, this
+gives 13 uses in `components/server` and `components/gitpod-db` (cache,
+mutex, rate limiter, liveness check, publisher, subscriber) and all three
+channels.
+
 Where a Go client is built, the address field of go-redis's options
 (`Options.Addr`, `ClusterOptions.Addrs`, `UniversalOptions.Addrs`,
 `RingOptions.Addrs`, `FailoverOptions.SentinelAddrs`) links the datastore
