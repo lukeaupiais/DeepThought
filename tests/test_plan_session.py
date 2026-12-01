@@ -37,8 +37,10 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("breaks 3 places in 3 files", answer["says"])
         self.assertIn("its edits cover 0, 3 still open", answer["plan_now"])
         self.assertTrue(answer["complete"].startswith("Complete:"))
+        self.assertEqual(names_in(answer["must_change"]), ["use", "Base.run"])
+        # Tests are listed apart, by file.
         self.assertEqual(
-            names_in(answer["must_change"]), ["use", "Base.run", "test_helper"]
+            answer["must_change"]["tests"]["files"], ["tests/test_base.py"]
         )
         self.assertIn("app.py:4 use: calls helper", lines(answer["must_change"]))
         self.assertTrue(
@@ -106,7 +108,10 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer["edits"][0].startswith("sig: change the signature"))
         self.assertIn("re-test 2 places", answer["edits"][1])
         self.assertEqual(answer["edits"][1].count("re-test"), 1)
-        self.assertEqual(names_in(answer["missed"]), ["Base.run", "test_helper"])
+        self.assertEqual(names_in(answer["missed"]), ["Base.run"])
+        self.assertIn(
+            "1 place in 1 file are in tests", answer["missed"]["tests"]["says"]
+        )
         self.assertTrue(answer["next"].startswith('Add {"op": "change_'))
         self.assertNotIn("addPlanEdit", answer["next"])
         self.assertNotIn("qualified_name", str(answer))

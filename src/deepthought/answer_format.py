@@ -121,6 +121,7 @@ class Place:
     outcome: str | None = None
     component: str | None = None
     generated: bool = False
+    test: bool = False
     passes_on: bool = False
     extra: dict = field(default_factory=dict)
 
@@ -156,14 +157,16 @@ def _plural(n, word):
 
 def grouped(places, *, ask, per_group=PER_GROUP, group=None):
     """Hand-written places by component, largest group first, one line each,
-    ordered by mechanism then file and line; generated code by file apart.
+    ordered by mechanism then file and line; tests and generated code by
+    file apart.
 
     ``ask(group_id)`` is the call that lists a whole group (``getPlan(...,
     group="server")``). ``group`` keeps only that group, every line of it.
     """
     places = list(places)
-    hand = [p for p in places if not p.generated]
+    hand = [p for p in places if not p.generated and not p.test]
     made = [p for p in places if p.generated]
+    tests = [p for p in places if p.test and not p.generated]
     by_group = {}
     for place in hand:
         by_group.setdefault(place.component or "./", []).append(place)
@@ -194,6 +197,11 @@ def grouped(places, *, ask, per_group=PER_GROUP, group=None):
                 )
         out.append(entry)
     answer = {"by_component": out}
+    if tests and group is None:
+        answer["tests"] = {
+            "says": f"{counted(tests)} are in tests: update them with the change",
+            "files": sorted({p.file for p in tests if p.file}),
+        }
     if made and group is None:
         files = sorted({p.file for p in made if p.file})
         answer["generated"] = {

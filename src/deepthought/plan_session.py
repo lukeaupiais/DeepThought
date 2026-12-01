@@ -26,7 +26,7 @@ import re
 from uuid import uuid4
 
 from . import answer_format as fmt
-from .blast_radius import _CONTRACT_KINDS, _NODE, _components, _rows, _seeds
+from .blast_radius import _CONTRACT_KINDS, _NODE, _components, _is_test, _rows, _seeds
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
@@ -417,6 +417,7 @@ def _place(site):
         rank=rank,
         component=site.get("component"),
         generated=bool(site.get("generated")),
+        test=_is_test(site["file"] or ""),
     )
 
 
@@ -525,7 +526,10 @@ def _transport_next(pending):
 def _hand_first(sites, key):
     """Sites in order, hand-written ones first: generated code is
     regenerated, not edited, so it is never the next edit."""
-    return sorted(sites, key=lambda s: (bool(s.get("generated")), key(s)))
+    return sorted(
+        sites,
+        key=lambda s: (bool(s.get("generated")), _is_test(s["file"] or ""), key(s)),
+    )
 
 
 def _next(gap, new_gaps, state, dropped=False, key=_order):

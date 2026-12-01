@@ -443,7 +443,12 @@ def _markdown(review, status):
         lines += [f"Generated: {made['says']}.", ""]
         lines += [f"- {path}" for path in made["files"]]
         lines.append("")
-    if not groups and not made:
+    tests = status["open"].get("tests")
+    if tests:
+        lines += [f"Tests: {tests['says']}.", ""]
+        lines += [f"- {path}" for path in tests["files"]]
+        lines.append("")
+    if not groups and not made and not tests:
         lines += ["- none found over the stored links", ""]
     lines += [f"{status['complete']}", ""]
     lines += ["## Risks", ""]
