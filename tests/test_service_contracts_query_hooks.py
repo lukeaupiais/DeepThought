@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = all(
     importlib.util.find_spec(name) for name in ("tree_sitter", "tree_sitter_typescript")
@@ -59,6 +60,7 @@ export class OrphanHook {
 """
 
 
+@needs_typescript
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class QueryHookTests(unittest.TestCase):
     def test_hooks_link_to_the_entity_of_their_object(self):
