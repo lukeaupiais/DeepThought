@@ -257,6 +257,10 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         symlinks=True,
         ignore=lambda _directory, names: [n for n in names if n in _COPY_SKIP],
     )
+    # Siblings a file: dependency installs from their unbuilt output.
+    outcome["materialized_outputs"] = materialize_file_dependencies(
+        root, copy, env, timeout
+    )
     for relative in directories:
         installed = root / relative / "node_modules"
         if installed.is_dir():
@@ -513,6 +517,122 @@ def acquire_types(directory, environ, timeout):
 _OUTPUTS_HELPER = Path(__file__).with_name("tsmodules") / "outputs.js"
 
 
+def _outputs(configs, environ, timeout):
+    """The outputs helper's rows for the tsconfig.json paths ``configs``,
+    or the helper's error text."""
+    from .ts_modules import locate_typescript
+
+    node, typescript = locate_typescript(environ)
+    completed = subprocess.run(
+        [node, str(_OUTPUTS_HELPER), typescript],
+        input=json.dumps({"configs": sorted(configs)}),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+    if completed.returncode:
+        return completed.stderr.strip()[-500:]
+    return [json.loads(line) for line in completed.stdout.splitlines()]
+
+
+_DEPENDENCY_SECTIONS = (
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+)
+
+
+def materialize_file_dependencies(root, copy, environ=None, timeout=600):
+    """Make, in ``copy``, the unbuilt output directory a ``file:``
+    dependency installs from; never in ``root``.
+
+    A monorepo package may depend on a sibling through what the sibling's
+    build emits (``"@scope/sdk": "file:../sdk/dist"``, where the build also
+    writes package.json into dist). Unbuilt, the directory is missing and
+    the install fails. For each such directory that is the ``outDir`` of a
+    package's tsconfig.json (as the compiler reads it), absent from the
+    workspace, the copy gets it as a directory holding the package's
+    package.json and a symbolic link to each entry of the project's
+    ``rootDir``: the install then links the sibling, and the compiler
+    resolves its exports (``./index.js``) to the source (``index.ts``).
+    Nothing is built or run.
+
+    Returns one ``{"package", "out_dir", "source"}`` (workspace-relative)
+    per directory made, and ``{"config", "error"}`` per config the compiler
+    could not read."""
+    root, copy = Path(root), Path(copy)
+    copy_root = copy.resolve()
+    wanted = set()
+    for directory, names, filenames in os.walk(copy):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        if "package.json" not in filenames:
+            continue
+        package = _package(Path(directory)) or {}
+        for section in _DEPENDENCY_SECTIONS:
+            declared = package.get(section)
+            for value in (
+                (declared or {}).values() if isinstance(declared, dict) else ()
+            ):
+                if not isinstance(value, str) or not value.startswith("file:"):
+                    continue
+                target = Path(os.path.normpath(Path(directory) / value[5:]))
+                if target.is_relative_to(copy) and not os.path.lexists(target):
+                    wanted.add(target)
+    configs = {}
+    for target in sorted(wanted):
+        for owner in target.parents:
+            if not owner.is_relative_to(copy):
+                break
+            if (owner / "package.json").is_file() and (
+                owner / "tsconfig.json"
+            ).is_file():
+                configs[str((owner / "tsconfig.json").resolve())] = owner
+                break
+    if not configs:
+        return []
+    rows = _outputs(configs, environ, timeout)
+    if isinstance(rows, str):
+        return [{"config": None, "error": rows}]
+    made = []
+    targets = {t.resolve(strict=False) for t in wanted}
+    for row in rows:
+        package = configs[row["config"]].resolve()
+        relative = package.relative_to(copy_root).as_posix()
+        if row["error"]:
+            made.append({"config": f"{relative}/tsconfig.json", "error": row["error"]})
+        if not row["outDir"] or not row["rootDir"]:
+            continue
+        out, source = Path(row["outDir"]), Path(row["rootDir"])
+        if (
+            out not in targets
+            or out == source
+            or not out.is_relative_to(package)
+            or not source.is_relative_to(package)
+            or source.is_relative_to(out)
+            or out.is_relative_to(source)
+            or not source.is_dir()
+            or os.path.lexists(out)
+            or os.path.lexists(root / out.relative_to(copy_root))
+        ):
+            continue
+        out.mkdir(parents=True)
+        shutil.copyfile(package / "package.json", out / "package.json")
+        for entry in sorted(source.iterdir()):
+            if entry.name != "package.json":
+                (out / entry.name).symlink_to(os.path.relpath(entry, out))
+        made.append(
+            {
+                "package": relative,
+                "out_dir": out.relative_to(copy_root).as_posix(),
+                "source": source.relative_to(copy_root).as_posix(),
+            }
+        )
+    return made
+
+
 def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
     """Point each workspace package's unbuilt TypeScript output at its source,
     in ``copy`` (a scratch copy of ``root``); never in ``root``.
@@ -531,8 +651,6 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
     Returns one ``{"package", "out_dir", "source"}`` (workspace-relative) per
     link made, and ``{"config", "error"}`` per config the compiler could not
     read."""
-    from .ts_modules import locate_typescript
-
     root, copy = Path(root), Path(copy)
     configs = {}
     for directory, names, filenames in os.walk(copy):
@@ -548,19 +666,12 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
             configs[str((here / "tsconfig.json").resolve())] = here
     if not configs:
         return []
-    node, typescript = locate_typescript(environ)
-    completed = subprocess.run(
-        [node, str(_OUTPUTS_HELPER), typescript],
-        input=json.dumps({"configs": sorted(configs)}),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-    )
-    if completed.returncode:
-        return [{"config": None, "error": completed.stderr.strip()[-500:]}]
+    rows = _outputs(configs, environ, timeout)
+    if isinstance(rows, str):
+        return [{"config": None, "error": rows}]
     copy_root = copy.resolve()
     links = []
-    for row in map(json.loads, completed.stdout.splitlines()):
+    for row in rows:
         package = configs[row["config"]].resolve()
         relative = package.relative_to(copy_root).as_posix()
         if row["error"]:
