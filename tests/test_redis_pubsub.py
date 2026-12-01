@@ -32,6 +32,7 @@ export { Redis };
 CHANNELS = """
 export const InstanceUpdates = "chan:instance-updates";
 export const PrebuildUpdates = "chan:prebuild-updates";
+export const HeadlessUpdates = "chan:headless";
 """
 
 PUBLISHER = """
@@ -65,6 +66,24 @@ export class Subscriber {
 }
 """
 
+# The index names the client's methods but not the constant (a workspace
+# package's built lib/ is not there): the import is followed by syntax. A
+# channel with a variable suffix is the family chan:*.
+OTHER = """
+import { Redis } from "ioredis";
+import { HeadlessUpdates } from "@shop/protocol/lib/channels";
+
+export class Other {
+  constructor(private readonly redis: Redis) {}
+  async headless(update: string) {
+    await this.redis.publish(HeadlessUpdates, update);
+  }
+  async workspace(id: string, update: string) {
+    await this.redis.publish(`chan:${id}`, update);
+  }
+}
+"""
+
 # Not a Redis client: the same call names nothing.
 LOOKALIKE = """
 class Bus { publish(channel: string, message: string) {} }
@@ -75,7 +94,9 @@ TSCONFIG = '{"compilerOptions": {"strict": true, "esModuleInterop": true}}'
 FILES = {
     "protocol/package.json": '{"name": "@shop/protocol"}',
     "protocol/lib/channels.ts": CHANNELS,
-    "server/package.json": '{"name": "server", "dependencies": {"ioredis": "5"}}',
+    "server/package.json": '{"name": "server", "dependencies": '
+    '{"ioredis": "5", "@shop/protocol": "workspace:*"}}',
+    "server/src/other.ts": OTHER,
     "server/tsconfig.json": TSCONFIG,
     "server/src/publisher.ts": PUBLISHER,
     "server/src/subscriber.ts": SUBSCRIBER,
@@ -111,6 +132,10 @@ OCCURRENCES = [
     ("server/src/subscriber.ts", "subscribe(topic)", "topic", "local 3", False, 0),
     ("server/src/subscriber.ts", "psubscribe(", "psubscribe",
      IOREDIS_SYMBOL + "psubscribe().", False, 0),
+    ("server/src/other.ts", "publish(HeadlessUpdates", "publish",
+     IOREDIS_SYMBOL + "publish().", False, 0),
+    ("server/src/other.ts", "publish(`chan", "publish",
+     IOREDIS_SYMBOL + "publish().", False, 0),
     ("server/src/lookalike.ts", ".publish(", "publish",
      "scip-typescript npm server 1 src/`lookalike.ts`/Bus#publish().", False, 0),
 ]  # fmt: skip
@@ -204,6 +229,15 @@ class RedisPubSubTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                ("redis chan:*", "CONSUMES", "ioredis", "server/src/subscriber.ts", 14),
+                ("redis chan:*", "PUBLISHES", "ioredis", "server/src/other.ts", 11),
+                (
+                    "redis chan:headless",
+                    "PUBLISHES",
+                    "ioredis",
+                    "server/src/other.ts",
+                    8,
+                ),
                 (
                     "redis chan:instance-updates",
                     "CONSUMES",
@@ -230,7 +264,7 @@ class RedisPubSubTests(unittest.TestCase):
 
     def test_unread(self):
         unread = self.output.metadata.custom_metrics["unread"]
-        self.assertEqual(unread.get("consume:channel_pattern"), 1)
+        self.assertIsNone(unread.get("consume:channel_pattern"))
         self.assertEqual(unread.get("consume:destination_not_literal"), 1)
 
     def test_rules(self):

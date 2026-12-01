@@ -2856,6 +2856,44 @@ def _redeclared(function, content, names):
     return found
 
 
+_LITERALS = {
+    "func_literal",
+    "lambda",
+    "function_expression",
+    "function",
+    "generator_function",
+    "arrow_function",
+}
+_CALL_NODES = {"call_expression", "call", "new_expression"}
+
+
+def _runs_in(node, caller_line):
+    """``CallSite.runs_in`` of the call ``node``: the calls ("line:column"
+    of where each starts) that a function literal holding it is passed to
+    as an argument, innermost first, up to the caller's declaration (which
+    starts on ``caller_line``). ``lock.using(k, async () => job.run())``
+    gives ``job.run()`` the place of ``lock.using(...)``."""
+    found = []
+    outer = node.parent
+    while outer is not None:
+        if outer.type in _FUNCTION_NODES:
+            if outer.type not in _LITERALS or outer.start_point.row + 1 == caller_line:
+                break
+            holder = outer.parent
+            if (
+                holder is not None
+                and holder.type in {"arguments", "argument_list"}
+                and holder.parent is not None
+                and holder.parent.type in _CALL_NODES
+            ):
+                call = holder.parent
+                found.append(f"{call.start_point.row + 1}:{call.start_point.column}")
+            else:
+                break  # a literal stored or returned: not run by a call here
+        outer = outer.parent
+    return tuple(found) or None
+
+
 def _forwards(node, content, caller_line):
     """``CallSite.forwards`` of the call ``node``: arguments that are the
     caller's own parameters as they are. Only when the innermost function
@@ -5895,6 +5933,9 @@ def extract_call_sites(
                         else None,
                         forwards=_forwards(node, content, lines.get(caller))
                         if script or python or go
+                        else None,
+                        runs_in=_runs_in(node, lines.get(caller))
+                        if (script or python or go) and caller is not None
                         else None,
                         **(
                             _js_receiver(node, content, callee, scopes, tree.root_node)
