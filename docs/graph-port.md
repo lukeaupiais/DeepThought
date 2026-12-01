@@ -819,7 +819,11 @@ the chat model. The port answers from stored edges only:
   What receives the value changes with it, so the walk goes on from it only
   by value hops and into what it writes, publishes or sets (whose readers
   then change); not to its other callers, nor to the contract's other
-  clients. Chains show these hops as `(receives value from)`, and an end of
+  clients. A handler that holds the value (it reads it, or takes it from
+  what it calls) answers its contract with it (RESPONDS_VALUE), and the
+  contract's clients get it back on the line of their request
+  (RECEIVES_RESPONSE) and pass it on from there: a CLI that lists what a
+  server's route returns. Chains show these hops as `(receives value from)`, and an end of
   them is the entry role `receives_value`.
 
   The answer counts the dependents by depth and their files. It also counts

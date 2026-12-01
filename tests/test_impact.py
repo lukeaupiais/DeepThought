@@ -1644,6 +1644,72 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_a_changed_value_comes_back_to_the_clients_of_a_route(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "agent"\n',
+            "agent/api.py": "import os\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "\n"
+            "def exposed():\n"
+            '    return os.environ.get("EXPOSED_PORTS")\n'
+            "\n"
+            '@app.get("/ports")\n'
+            "def ports():\n"
+            "    found = exposed()\n"
+            '    return {"ports": found}\n'
+            "\n"
+            '@app.get("/health")\n'
+            "def health():\n"
+            '    return {"ok": True}\n',
+            "cli/ports.py": "import requests\n"
+            "\n"
+            "def show(text):\n"
+            "    print(text)\n"
+            "\n"
+            "def list_ports():\n"
+            '    answer = requests.get("http://agent/ports")\n'
+            "    show(answer.text)\n"
+            "\n"
+            "def check():\n"
+            '    requests.get("http://agent/health")\n',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "EXPOSED_PORTS", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # ports answers its route with what exposed returns; the CLI that
+        # requests the route gets it back and shows it. The health route's
+        # client gets nothing.
+        self.assertTrue(
+            any(
+                c.startswith(
+                    "show (receives value from) list_ports (receives value from) [HttpRoute GET /ports]"
+                )
+                for c in chains
+            ),
+            chains,
+        )
+        self.assertFalse(any("check" in c for c in chains), chains)
+
     async def test_blast_radius_follows_a_changed_value_downstream(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
