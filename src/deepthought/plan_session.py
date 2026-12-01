@@ -22,9 +22,11 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict
 import json
+import re
 from uuid import uuid4
 
-from .blast_radius import _CONTRACT_KINDS, _rows, _seeds
+from . import answer_format as fmt
+from .blast_radius import _CONTRACT_KINDS, _components, _rows, _seeds
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
@@ -32,7 +34,6 @@ from .plan_check import (
     _is_place,
     _order,
     _short,
-    _site_out,
     _sites,
     parse_plan,
 )
@@ -41,7 +42,6 @@ MAX_SESSIONS = 32
 # Edits read at once when a plan opens with them.
 _READS = 8
 MAX_EDITS = 200
-_LISTED = 10
 
 _AMBIGUOUS = (
     "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
@@ -49,6 +49,28 @@ _AMBIGUOUS = (
     "AND any(c IN u.candidates WHERE c IN $qualified) "
     "RETURN count(u) AS n"
 )
+_GENERATED = (
+    "UNWIND $files AS path "
+    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path}) "
+    "WHERE f.generated_by IS NOT NULL RETURN collect(path) AS paths"
+)
+# Names an unknown target could have meant: declarations, contracts and
+# packages whose name holds its last word, shortest first.
+_CANDIDATES = (
+    "MATCH (n {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE (n:Symbol OR n:Contract OR n:ExternalPackage) AND n.name IS NOT NULL "
+    "AND all(w IN $words WHERE toLower(n.name) CONTAINS w) "
+    "RETURN n.name AS name, coalesce(n.file_path, '') AS file, n.start_line AS line, "
+    "[l IN labels(n) WHERE NOT l IN ['GraphNode', 'Symbol', 'Contract']][0] AS kind "
+    "ORDER BY n:Contract DESC, coalesce(n.file_path, '') CONTAINS 'test' , "
+    "size(n.name), n.name LIMIT 40"
+)
+
+
+def _scope(repo_url, snapshot_id):
+    return {"repo_url": repo_url, "snapshot_id": snapshot_id}
+
+
 _UNRESOLVED = (
     "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE u.candidates IS NULL AND u.name IS NOT NULL "
@@ -143,9 +165,20 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 names=names,
                 external=sorted(EXTERNAL_REASONS),
             )
+            files = sorted({r["node"]["file"] for r in rows if r["node"].get("file")})
+            component = await _components(tx, files, repo_url, snapshot_id)
+            generated = await _rows(
+                tx, _GENERATED, files=files, **_scope(repo_url, snapshot_id)
+            )
         finally:
             await tx.rollback()
     found = _sites(rows, edit["id"])
+    made = set(generated[0]["paths"]) if generated else set()
+    named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
+    for site in found.values():
+        site["changed"] = {named.get(q) or q for q in site["depends_on"]}
+        site["component"] = component.get(site["file"])
+        site["generated"] = site["file"] in made
     return {
         "edit": edit,
         "target": target,
@@ -180,6 +213,7 @@ def _state(session):
                     "relations": set(site["relations"]),
                     "depends_on": set(site["depends_on"]),
                     "via": set(site["via"]),
+                    "changed": set(site.get("changed", ())),
                     "edits": set(),
                 },
             )
@@ -187,6 +221,7 @@ def _state(session):
             merged["relations"] |= site["relations"]
             merged["depends_on"] |= site["depends_on"]
             merged["via"] |= site["via"]
+            merged["changed"] |= site.get("changed", set())
             merged["edits"] |= site["edits"]
     for node, site in places.items():
         site["covered_by"] = changed.get(node, set())
@@ -242,15 +277,6 @@ def _coverage(places, session):
     }
 
 
-def _items(sites):
-    ordered = sorted(sites, key=_order)
-    return {
-        "count": len(ordered),
-        "items": [_site_out(s) for s in ordered[:_LISTED]],
-        "truncated": len(ordered) > _LISTED,
-    }
-
-
 def _merged(session):
     """The blind spots of every edit, as one state for ``_next``."""
     names, ambiguous = {}, 0
@@ -266,78 +292,174 @@ def _merged(session):
     }
 
 
+_OPS = {
+    "change_signature": "change the signature of",
+    "change_behaviour": "change the behaviour of",
+    "remove": "remove",
+    "rename": "rename",
+    "move": "move",
+    "replace": "replace",
+    "deprecate": "deprecate",
+    "add": "add",
+}
+_LAYER_WORDS = {
+    "services_and_contracts": "services and contracts",
+    "components": "files and components",
+    "edits": "declarations",
+}
+# A place whose own declaration changes with what it uses: the agent edits
+# its signature, not just its body.
+_OWN_SIGNATURE = {"IMPLEMENTS", "INHERITS_FROM", "SIGNATURE_USES", "HANDLES"}
+
+
+def _place(site):
+    words, rank = fmt.mechanism(
+        site["relations"],
+        site.get("changed") or site["depends_on"],
+        ", ".join(sorted(site["via"])) or None,
+    )
+    line = min(site["lines"]) if site["lines"] else site.get("declared_at")
+    return fmt.Place(
+        file=site["file"],
+        line=line,
+        name=site["name"] or site["file"] or "?",
+        mechanism=words,
+        rank=rank,
+        component=site.get("component"),
+        generated=bool(site.get("generated")),
+    )
+
+
+def _places(sites):
+    return [_place(s) for s in sorted(sites, key=_order)]
+
+
+def _edit_line(ident, state):
+    """``e2: replace google.golang.org/grpc with connectrpc.com/connect (new)``."""
+    root = state["root"]
+    name = (
+        root.get("name")
+        or fmt.short_name(root.get("qualified_name"))
+        or state["target"]
+    )
+    text = f"{ident}: {_OPS.get(state['edit']['op'], state['edit']['op'])} {name}"
+    if root.get("file") and root.get("file") != name:
+        text += f" ({root['file']}{':' + str(root['start_line']) if root.get('start_line') else ''})"
+    replacement = state.get("replacement")
+    if replacement:
+        text += f" with {replacement['name']}"
+        if replacement.get("status") == "new":
+            text += " (new)"
+    if state["forced"]:
+        text += f": breaks {fmt.counted(_places(state['forced'].values()))}"
+    elif state["retest"]:
+        text += f": {fmt.counted(_places(state['retest'].values()))} to re-test"
+    return text
+
+
+def _call(site):
+    place = _place(site)
+    op = (
+        "change_signature"
+        if site["relations"] & _OWN_SIGNATURE
+        or (
+            (site.get("kind") or "").lower()
+            in ("field", "struct", "interface", "class")
+        )
+        else "change_behaviour"
+    )
+    return f'addPlanEdit(op="{op}", target="{place.where}")'
+
+
+def _ask(session_id):
+    return lambda group: f'getPlan(session_id="{session_id}", group="{group}")'
+
+
+def _complete(session):
+    merged = _merged(session)["unseen"]
+    return fmt.completeness(
+        unlinked=merged["unlinked_calls_by_name"],
+        ambiguous=merged["ambiguous_calls_naming_it"],
+    )
+
+
+def _step(session, places):
+    """Where the top-down walk stands, in words."""
+    layers = _layers(session, places)
+    open_ = [
+        f"{_LAYER_WORDS[name]} {layers[name]['open_places']}"
+        for name in LAYERS
+        if layers[name]["open_places"]
+    ]
+    if not open_:
+        return "Every layer is closed."
+    return (
+        f"Work top down: close the {_LAYER_WORDS[layers['now']]} first. "
+        f"Open places by layer: {', '.join(open_)}."
+    )
+
+
 def _next(gap, new_gaps, state, dropped=False, key=_order):
     if new_gaps:
         first = sorted(new_gaps, key=key)[0]
-        where = first["file"] or "?"
-        if first["lines"]:
-            where += f":{min(first['lines'])}"
         return (
-            f"Add an edit for {first['name']} ({where}): it must change with "
-            f"{', '.join(sorted(first['edits']))} and no edit covers it."
+            f"{_call(first)}: {first['name']} must change with "
+            f"{', '.join(sorted(first['edits']))} and nothing in the plan covers it."
         )
     if state is not None and _unseen(state):
         names = sorted(state["unseen"]["unlinked_calls_by_name"])
         if names:
             return (
-                "Search the code for calls named "
+                "Grep for calls named "
                 + ", ".join(names[:4])
-                + " that the graph could not link; add edits for real users "
-                "or accept them as blind spots."
+                + " that the graph could not link; add edits for the real users."
             )
         return (
-            "Some calls could be this declaration or another; review them "
-            "before relying on the coverage."
+            "Some calls could be this declaration or another of the same name; "
+            "check them before trusting the coverage."
         )
     if gap:
         first = sorted(gap, key=key)[0]
         return (
-            f"Close the remaining gap: {len(gap)} forced place(s) are not "
-            f"covered, first {first['name']} ({first['file']})."
+            f"{_call(first)}: {len(gap)} place(s) still must change and no edit "
+            f"covers them; {first['name']} is first."
         )
     return (
-        "No known gaps. Add the next change, or run checkPlan for the "
-        "transitive re-test scope before moving on."
+        "Nothing open. Add the next change, or run checkPlan for everything to "
+        "re-test before moving on."
         if not dropped
-        else "No known gaps after the drop."
+        else "Nothing open after the drop."
     )
 
 
 def _answer(session, before, places, extra):
+    """What changed in the plan since ``before``: covered now, reopened, and
+    where the plan stands."""
     gap_before = {n for n, s in before.items() if not s["covered_by"]}
     gap_now = [s for s in places.values() if not s["covered_by"]]
-    return {
+    covered = [s for n, s in places.items() if s["covered_by"] and n in gap_before]
+    reopened = [
+        s
+        for n, s in places.items()
+        if not s["covered_by"] and n in before and n not in gap_before
+    ]
+    total = len(places)
+    out = {
         "session_id": session["id"],
         **extra,
-        "coverage": _coverage(places, session),
-        "layers": _layers(session, places),
-        "gap": {"places": len(gap_now)},
-        "first_unplanned_break": (
-            _site_out(sorted(gap_now, key=_gap_key(session))[0]) if gap_now else None
+        "plan_now": (
+            f"The plan must change {fmt.counted(_places(places.values()))}; "
+            f"its edits cover {total - len(gap_now)}, {len(gap_now)} still open."
+            if total
+            else "The plan forces no place outside its own edits yet."
         ),
-        **{
-            key: value
-            for key, value in (
-                (
-                    "now_covered",
-                    _items(
-                        s
-                        for n, s in places.items()
-                        if s["covered_by"] and n in gap_before
-                    ),
-                ),
-                (
-                    "reopened",
-                    _items(
-                        s
-                        for n, s in places.items()
-                        if not s["covered_by"] and n in before and n not in gap_before
-                    ),
-                ),
-            )
-            if value["count"]
-        },
     }
+    if covered:
+        out["now_covered"] = [p.line_text() for p in _places(covered)]
+    if reopened:
+        out["reopened"] = fmt.grouped(_places(reopened), ask=_ask(session["id"]))
+    out["step"] = _step(session, places)
+    return out
 
 
 async def open_plan(
@@ -392,14 +514,85 @@ async def open_plan(
         answers.append(await add_edit(service, ident, edit))
     store[ident].pop("read_ahead", None)
     out = plan_status(service, ident)
-    if answers:
-        out["added"] = [a["added"] for a in answers if "added" in a]
-        refused = [a for a in answers if a.get("status") == "unknown_target"]
-        if refused:
-            out["unknown_targets"] = [
-                {"edit": a["edit"], "reason": a["reason"]} for a in refused
-            ]
+    refused = [
+        a for a in answers if "did_you_mean" in a or a.get("status") == "unknown_target"
+    ]
+    if refused:
+        out["not_added"] = [
+            {k: a[k] for k in ("edit", "says", "did_you_mean") if k in a}
+            for a in refused
+        ]
     return out
+
+
+async def _candidates(service, session, target):
+    """What an unknown target could have meant, as targets to copy."""
+    words = [w for w in re.split(r"[^A-Za-z0-9_]+", target) if len(w) > 2]
+    if not words:
+        return []
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as neo:
+        tx = await neo.begin_transaction(timeout=session["timeout"])
+        try:
+            rows = []
+            # Names holding every word of the target, else its last word.
+            for wanted in ([w.lower() for w in words], [words[-1].lower()]):
+                rows = await _rows(
+                    tx,
+                    _CANDIDATES,
+                    words=wanted,
+                    **_scope(session["repo_url"], session["snapshot_id"]),
+                )
+                if rows:
+                    break
+        finally:
+            await tx.rollback()
+    wanted = [w.lower() for w in words]
+
+    def score(row):
+        name = row["name"].lower()
+        return (
+            -sum(w in name for w in wanted),
+            row["kind"] not in _NAMED,
+            "test" in row["file"].lower(),
+            len(name),
+            name,
+        )
+
+    out = []
+    for row in sorted(rows, key=score):
+        if row["kind"] in _NAMED or not row["file"]:
+            out.append(f"{row['name']} ({_kind_words(row['kind'])})")
+        else:
+            where = f"{row['file']}:{row['line']}" if row["line"] else row["file"]
+            out.append(f"{where} ({row['name']}, {_kind_words(row['kind'])})")
+    return out
+
+
+# Targets named by their name rather than their place: contracts and packages.
+_NAMED = {
+    "GrpcMethod",
+    "HttpRoute",
+    "GraphqlField",
+    "DbTable",
+    "DbColumn",
+    "ExternalPackage",
+}
+
+
+def _kind_words(kind):
+    return {
+        "GrpcMethod": "gRPC method",
+        "HttpRoute": "HTTP route",
+        "GraphqlField": "GraphQL field",
+        "DbTable": "table",
+        "DbColumn": "column",
+        "ExternalPackage": "package",
+        "TypeAlias": "type",
+    }.get(kind, (kind or "declaration").lower())
 
 
 async def add_edit(service, session_id, edit):
@@ -423,13 +616,22 @@ async def add_edit(service, session_id, edit):
             session["snapshot_id"],
             session["timeout"],
         )
-    except ValueError as error:
+    except ValueError:
+        guess = fmt.did_you_mean(
+            parsed["target"], await _candidates(service, session, parsed["target"])
+        )
         return {
             "session_id": session["id"],
             "edit": parsed["id"],
             "status": "unknown_target",
-            "reason": str(error)[:300],
-            "next": "Fix the target: name a declaration, a file:line, a file or a contract.",
+            **guess,
+            "next": (
+                f'addPlanEdit(op="{parsed["op"]}", target="'
+                + guess["did_you_mean"][0].split(" (")[0]
+                + '")'
+                if guess.get("did_you_mean")
+                else guess["next"]
+            ),
         }
     before = _state(session)
     session["edits"][parsed["id"]] = state
@@ -439,37 +641,31 @@ async def add_edit(service, session_id, edit):
         for n, s in places.items()
         if not s["covered_by"] and n not in before and parsed["id"] in s["edits"]
     ]
-    added = {
-        "id": parsed["id"],
-        "op": parsed["op"],
-        "target": parsed["target"],
-        "resolved": _short(state["root"]),
-        "layer": _layer(state["root"]),
-        "changed_declarations": len(state["seeds"]),
-    }
-    if parsed["op"] in BREAKING:
-        added["forces"] = len(state["forced"])
-    if state["replacement"]:
-        added["replacement"] = state["replacement"]
-    answer = _answer(session, before, places, {"added": added})
-    answer["new_gaps"] = _items(new_gaps)
-    answer["to_migrate_later" if parsed["op"] == "deprecate" else "retest"] = (
-        {
-            "direct_dependents": len(state["retest"]),
-            "items": [
-                _site_out(s) for s in sorted(state["retest"].values(), key=_order)
-            ][:_LISTED],
-        }
-        if parsed["op"] not in BREAKING and parsed["op"] != "add"
-        else {"see": "checkPlan for the transitive re-test scope"}
-    )
-    answer["unknowns"] = state["unseen"]
+    already = [
+        s for n, s in places.items() if parsed["id"] in s["edits"] and n in before
+    ]
+    says = _edit_line(parsed["id"], state) + "."
+    if already:
+        says += (
+            f" {len(already)} of them were already in the plan; "
+            f"{len(new_gaps)} are new to it."
+        )
+    answer = _answer(session, before, places, {"edit": parsed["id"], "says": says})
+    ask = _ask(session["id"])
+    if new_gaps:
+        answer["must_change"] = fmt.grouped(_places(new_gaps), ask=ask)
+    if parsed["op"] not in BREAKING and parsed["op"] != "add" and state["retest"]:
+        key = "to_migrate_later" if parsed["op"] == "deprecate" else "retest"
+        answer[key] = fmt.grouped(_places(state["retest"].values()), ask=ask)
+    answer["complete"] = _complete(session)
     answer["next"] = _next(
         [s for s in places.values() if not s["covered_by"]],
         new_gaps,
         _merged(session),
         key=_gap_key(session),
     )
+    if new_gaps:
+        answer["copy"] = fmt.copy_list(_places(new_gaps))
     return json.loads(json.dumps(answer))
 
 
@@ -479,10 +675,15 @@ async def drop_edit(service, session_id, edit_id):
     if edit_id not in session["edits"]:
         raise ValueError(f"the plan has no edit {edit_id!r}")
     before = _state(session)
+    line = _edit_line(edit_id, session["edits"][edit_id])
     del session["edits"][edit_id]
     places = _state(session)
-    answer = _answer(session, before, places, {"dropped": edit_id})
-    answer["no_longer_forced"] = sum(1 for n in before if n not in places)
+    gone = sum(1 for n in before if n not in places)
+    says = f"Dropped {line}."
+    if gone:
+        says += f" {gone} place(s) no longer need to change."
+    answer = _answer(session, before, places, {"dropped": edit_id, "says": says})
+    answer["complete"] = _complete(session)
     gap = [s for s in places.values() if not s["covered_by"]]
     answer["next"] = _next(
         gap, [], _merged(session), dropped=True, key=_gap_key(session)
@@ -490,44 +691,74 @@ async def drop_edit(service, session_id, edit_id):
     return json.loads(json.dumps(answer))
 
 
-def plan_status(service, session_id, *, max_items=50):
-    """The whole plan as the session holds it: edits, coverage and gap."""
+def plan_status(service, session_id, *, max_items=50, group=None):
+    """The whole plan: its edits, what it must change, what is still open
+    (by component; ``group`` lists one component in full) and the next step."""
     session = _session(service, session_id)
     places = _state(session)
     gap = sorted(
         (s for s in places.values() if not s["covered_by"]), key=_gap_key(session)
     )
+    edits = session["edits"]
+    if not edits:
+        says = "The plan has no edits yet."
+    else:
+        says = (
+            f"{len(edits)} edit(s). The plan must change "
+            f"{fmt.counted(_places(places.values()))}; "
+            f"{len(places) - len(gap)} are covered by its edits, {len(gap)} still open."
+        )
     out = {
         "session_id": session["id"],
-        "snapshot_id": session["snapshot_id"],
         **({"title": session["title"]} if session["title"] else {}),
-        "edits": [
-            {
-                "id": ident,
-                "op": state["edit"]["op"],
-                "target": state["edit"]["target"],
-                "resolved": _short(state["root"]),
-                "layer": _layer(state["root"]),
-                **(
-                    {"replacement": state["replacement"]}
-                    if state.get("replacement")
-                    else {}
-                ),
-            }
-            for ident, state in session["edits"].items()
-        ],
-        "coverage": _coverage(places, session),
-        "layers": _layers(session, places),
-        "gap": {
-            "places": len(gap),
-            "items": [_site_out(s) for s in gap[:max_items]],
-            "truncated": len(gap) > max_items,
-        },
-        "repo_url": session["repo_url"],
-        "plan": {
-            "title": session["title"],
-            "edits": [state["edit"] for state in session["edits"].values()],
-        },
-        "next": _next(gap, [], _merged(session), key=_gap_key(session)),
+        "says": says,
+        "edits": [_edit_line(i, state) for i, state in edits.items()],
+    }
+    if gap:
+        out["open"] = fmt.grouped(
+            _places(gap), ask=_ask(session["id"]), per_group=max_items, group=group
+        )
+        out["step"] = _step(session, places)
+    out["complete"] = _complete(session)
+    out["next"] = _next(gap, [], _merged(session), key=_gap_key(session))
+    if gap:
+        out["copy"] = fmt.copy_list(_places(gap))
+    out["plan"] = {
+        "title": session["title"],
+        "edits": [state["edit"] for state in edits.values()],
     }
     return json.loads(json.dumps(out))
+
+
+def _status(service, session_id):
+    """The plan as data, for reviewPlan: edits as resolved, coverage, layers,
+    gap items and the next step."""
+    session = _session(service, session_id)
+    places = _state(session)
+    gap = sorted(
+        (s for s in places.values() if not s["covered_by"]), key=_gap_key(session)
+    )
+    return json.loads(
+        json.dumps(
+            {
+                "edits": [
+                    {
+                        "id": ident,
+                        "op": state["edit"]["op"],
+                        "target": state["edit"]["target"],
+                        "resolved": _short(state["root"]),
+                        "layer": _layer(state["root"]),
+                        "line": _edit_line(ident, state),
+                    }
+                    for ident, state in session["edits"].items()
+                ],
+                "coverage": _coverage(places, session),
+                "layers": _layers(session, places),
+                "plan": {
+                    "title": session["title"],
+                    "edits": [s["edit"] for s in session["edits"].values()],
+                },
+                "next": _next(gap, [], _merged(session), key=_gap_key(session)),
+            }
+        )
+    )

@@ -1044,6 +1044,10 @@ def _flow(site):
         found["runs_in"] = list(site.runs_in)
     if site.caught:
         found["caught"] = site.caught
+    if site.value_from:
+        found["value_from"] = list(site.value_from)
+    if site.catch_handling:
+        found["catch_handling"] = site.catch_handling
     return found
 
 
@@ -1625,7 +1629,15 @@ class TreeSitterTool(AnalysisTool):
                         {"qualified_name": source[1], "repo_url": repo_url},
                         ["UnresolvedCall"],
                         {"qualified_name": call_name, "repo_url": repo_url},
-                        {"line": at_line, **_evidence(UNLINKED_CALL_RULE)},
+                        {
+                            "line": at_line,
+                            **(
+                                {"value_from": list(site.value_from)}
+                                if site.value_from
+                                else {}
+                            ),
+                            **_evidence(UNLINKED_CALL_RULE),
+                        },
                     )
                 )
                 continue

@@ -60,12 +60,15 @@ from ._version import __version__
 # file means the file was not fully parsed, so its facts are not reused.
 _PARSE_DIAGNOSTICS = {"syntax_error"}
 _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
-# Fact kinds this engine records; part of snapshot identity, and an earlier
-# analysis is reused only if it recorded all of them.
 # A whole repository by default: a monorepo such as twenty has 27,000
 # source files.
 DEFAULT_MAX_FILES = 250_000
 DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
+# Bumped when the parser reads more from a file than earlier facts hold
+# (2: what a catch handler does, Go error checks included), so a warm re-index parses again.
+FACTS_REVISION = "2"
+# Fact kinds this engine records; part of snapshot identity, and an earlier
+# analysis is reused only if it recorded all of them.
 CAPABILITIES = (
     "call_sites",
     "definitions",
@@ -158,6 +161,8 @@ def reusable_files(previous, repository_id):
         return {}, "different_repository_id"
     if recorded.get("deepthought-analysis-engine") != __version__:
         return {}, "different_engine_version"
+    if recorded.get("deepthought-facts") != FACTS_REVISION:
+        return {}, "different_facts_revision"
     if previous.coordinate_encoding != "utf-8":
         return {}, "different_coordinate_encoding"
     if not set(CAPABILITIES) <= set(previous.capabilities):
@@ -295,7 +300,13 @@ def analyze_repository(
     supertypes = []
     packages = []
     impls = []
-    parsers, versions = {}, {"deepthought-analysis-engine": __version__}
+    parsers, versions = (
+        {},
+        {
+            "deepthought-analysis-engine": __version__,
+            "deepthought-facts": FACTS_REVISION,
+        },
+    )
     vue_read = False
     if "rust" in languages:
         try:

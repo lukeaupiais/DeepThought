@@ -800,10 +800,34 @@ the chat model. The port answers from stored edges only:
   DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
   the lock changes.
 
+  A changed value also flows forwards. When the walk reaches a value as
+  changed (the subject is an environment variable, a configuration key, a
+  field, a column or a table, or the change sets or writes one, or it is
+  read from such a value), its readers are not the end. Each Python,
+  JavaScript, TypeScript and Go call records `value_from` on its CALLS (and
+  HAS_UNRESOLVED_CALL) edge: for each argument (`i:` by position, `*:` for
+  a keyword or spread argument), the lines of its declaration whose values
+  reach it (its own lines, and the right sides of the assignments to the
+  names it reads, transitively, in any order) and `pN` when the
+  declaration's own parameter N does (a Go `context.Context` is no value).
+  A call of a reader with an argument from a line where it reads the value
+  passes the value on (PASSES_VALUE): the callee receives it in that
+  argument, and passes it on through the calls whose arguments come from
+  that parameter. A request a declaration sends from such a call (or from
+  the line it reads the value on) carries the value to its contract
+  (SENDS_VALUE), and the contract's handlers receive it (RECEIVES_VALUE).
+  What receives the value changes with it, so the walk goes on from it only
+  by value hops and into what it writes, publishes or sets (whose readers
+  then change); not to its other callers, nor to the contract's other
+  clients. Chains show these hops as `(receives value from)`, and an end of
+  them is the entry role `receives_value`.
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
   - `consumer`: consumes a message destination.
+  - `receives_value`: downstream of a changed value (the forward value flow
+    above); for a handler, the contract it receives the value through.
   - `run`: a job or callback that runs inside the change (the forward hop
     above), listed whoever else calls it.
   - `interface`: an interface method nothing calls; its implementations run
@@ -819,7 +843,7 @@ the chat model. The port answers from stored edges only:
   - `test`.
 
   `groups` gathers the entry points by role and by where they are: the class,
-  or the file of a function, for api, consumer, run, interface and managed; the
+  or the file of a function, for api, consumer, receives_value, run, interface and managed; the
   component for the rest. A component is the innermost one a manifest
   declares, else the directory two levels down. Each group has an id, its
   count, the class header (cut to 100 characters) and examples with their
@@ -881,6 +905,46 @@ the chat model. The port answers from stored edges only:
   chain is caught (`caught_on_chain`) and those it reaches (`propagates`).
   Only the shortest chain shown is judged; another path to the same entry
   point may not be guarded.
+
+  What the handler then does is stored too, as `catch_handling` on the
+  CALLS edge (`CallSite.catch_handling`, read from the handler's syntax):
+  `rethrows [as X]`, `returns nothing`, `returns false` (or another empty
+  value), `falls back to <value>`, `skips this iteration`, `logs and
+  continues`, `ignores it`, `handles with <call>`, `passes to <function>`;
+  one that leaves the caller with no error and nothing to show for it is
+  marked `(silent)`. A Go call is caught when its error result is checked:
+  it is the whole right side of `v, err := f()` (or `err = f()`) and an
+  `if err != nil` follows it or is the `if` it initializes (`caught` is
+  `"err"`); the block `returns the error` (itself, or wrapped with
+  `fmt.Errorf`, `errors.Wrap`), `returns the error as status.Error` (a new
+  error), `panics` (`panic`, `log.Fatal`, `os.Exit`), or falls back, skips,
+  logs and continues as above. The facts revision went to 2, so a warm
+  re-index parses every file again.
+
+  By default the answer is in the shared answer format
+  (`src/deepthought/answer_format.py`; `view="places"`): `says`, one
+  sentence; `by_component`, one line per place, `file:line Name: how the
+  change reaches it, what happens there` (`calls DataCache.get, falls back
+  to the database`), where the line is the call or use that reaches the
+  change; `completeness`, `next` and `copy` (every place as `file:line`). A
+  place is code that uses the subject itself or across a contract (a route's
+  client, a table's reader), code whose call toward the change is caught,
+  an entry point, or a value hop; code that only calls on (CALLS,
+  interface dispatch, function values, fixtures) is counted per component
+  as passing it on, and `group=<component>` lists all of it. Tests are
+  counted apart (`group="tests"`). The walk is a failure (`failure=true`,
+  the default for a datastore, a message destination or a deployed
+  service): the outcome is what the catch does, or that the error passes
+  to the callers, or what fails at an entry point (`GET /x fails`, `the
+  program fails`). A caught call whose handler carries on (anything but
+  rethrowing, returning the error, panicking or passing it to a named
+  handler) is held back: the walk first reaches everything the failure
+  reaches otherwise, then walks on from the handlers, and what it reaches
+  only through one is counted under `behind_handled_errors` (`12 places in
+  4 files behind DataCacheRedis.get (cache.go:40): they get its fallback
+  (falls back to the database), not the error`), not listed. A change
+  (`failure=false`) stops at nothing. `view="entry_points"` keeps the
+  answer below.
 
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.
@@ -954,26 +1018,40 @@ the chat model. The port answers from stored edges only:
   snapshot. `add_edit` resolves that edit, reads its direct dependents and
   the calls naming it that no rule linked, and caches them; coverage is then
   recomputed from the cache, so an edit costs one bounded read and no walk.
-  The answer, in order: `added` (the resolved target, its layer:
-  `services_and_contracts` for a contract, `components` for a file, `edits`
-  for a declaration, and how many places it forces), `coverage` (forced
-  places covered, and `graph_complete_here`, false while any edit has
-  unlinked or ambiguous calls naming it), `new_gaps` and
-  `first_unplanned_break`, `now_covered` (earlier gaps this edit closes),
+  Answers follow the shared answer format (below): `says` (the edit as
+  resolved and what it breaks, in places and files), `plan_now` (what the
+  whole plan must change and how much its edits cover), `must_change` (the
+  places this edit adds that no edit covers), `now_covered`, `reopened`,
   `retest` (direct users of a behaviour change; `check_plan` gives the
-  transitive scope), `unknowns` and `next`, the one step to take now.
-  `drop_edit` answers with the places that reopen. `plan_status` returns
-  the whole plan, including `plan`, the edits as `check_plan` and
-  `gate_plan` take them. Sessions live in the serving process, at most 32,
-  oldest dropped first.
-
-  Every session answer also carries `layers`: per layer (contracts and
-  services, components, declarations) its edits, the forced places its
-  edits leave open and its blind edits, and `now`, the highest layer with
-  open places. The gap, `first_unplanned_break` and `next` put places
-  forced from a higher layer first. The MCP instructions and the
+  transitive scope) or `to_migrate_later`, `step` (where the top-down walk
+  stands: contracts and services, then files and components, then
+  declarations), `complete` (whether every use was seen, and what to grep
+  if not), `next` (one call to copy, `addPlanEdit(op=..., target="file:line")`)
+  and `copy` (the places as file:line). An unknown target answers
+  `did_you_mean`: declarations, contracts and packages whose names hold the
+  target's words, contracts first, tests last. `drop_edit` answers with
+  what reopens. `plan_status` (getPlan) returns the whole plan: its edits
+  one line each, what is still `open`, `complete`, `next`, `copy` and
+  `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
+  lists one component in full. Sessions live in the serving process, at
+  most 32, oldest dropped first. The MCP instructions and the
   `plan-a-change` prompt give the workflow: contracts first, then
   components, then declarations, closing each layer before the next.
+
+- The shared answer format (`src/deepthought/answer_format.py`) is how
+  graph and planning answers read, so an agent reads them as it reads grep
+  or a file. A plain opening sentence; then every place, one line each,
+  `file:line Name: how it is touched, outcome` (`calls DurableTask`,
+  `implements V1DispatcherServer`, `uses package google.golang.org/grpc`,
+  `serves GET /api/x`), grouped by component (a component that spans many
+  directories splits by directory), largest first, ordered by mechanism
+  (shared resources, contracts served or called, implementations, calls,
+  types and fields, packages, settings). Generated code (`File.
+  generated_by`) is listed apart by file, to regenerate. Places that only
+  pass the subject on, and lines past a group's cap, become a count with
+  the call that lists them, never dropped. Then `complete`, one `next` and
+  `copy`. Counts are in places and files; names are short, never qualified
+  names, relation types or ids, except an id the agent passes back.
 
 - `review_plan` (`src/deepthought/plan_review.py`, MCP reviewPlan) reviews a
   session or a plan file: `check_plan`'s verdict, coverage per layer, the
