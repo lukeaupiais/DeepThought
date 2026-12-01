@@ -2262,8 +2262,9 @@ program loads as `go list -deps -test` names it, a directory of the
 repository by the bytes of its files and one of the module cache or the
 toolchain by its path (which carries the version). A program whose inputs
 are all unchanged is not run again; one that failed, or that the go
-command cannot list, always is. Re-indexing unchanged Gitpod reads all of
-its programs from there.
+command cannot list, always is. Each program's edges are kept as soon as
+it finishes, so an interrupted run keeps what it already analyzed.
+Re-indexing unchanged Gitpod reads all of its programs from there.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
