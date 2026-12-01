@@ -3592,7 +3592,12 @@ repository of separate packages with no lockfile (grpc-node's `packages/*`)
 gets each package's dependencies. Every install also runs with
 `npm_config_script_shell` set to `true`: npm 10.9 runs a `file:`
 dependency's `prepare` script even with `--ignore-scripts`, and a shell
-that does nothing keeps it from running. After a directory installs, each
+that does nothing keeps it from running. A `link:` dependency (pnpm's and
+Yarn's protocol) of a package npm installs is rewritten to `file:` in the
+scratch copy, recorded under `rewritten_links`: npm stops on `link:` with
+EUNSUPPORTEDPROTOCOL and installs nothing, and its `file:` on a directory
+makes the same symlink (hatchet's `examples/serverless/cloudflare-workers`,
+which has no lockfile). After a directory installs, each
 package its package.json declares that ships no declarations (no `types`
 or `typings`, no `types` export condition, no `index.d.ts`) and has no
 `@types` package installed gets its DefinitelyTyped package, as the
