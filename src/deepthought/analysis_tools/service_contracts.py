@@ -46,6 +46,8 @@ from ..service_contracts.deployed import (
 from ..service_contracts.folding import compiler_values
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
+from ..service_contracts import k8s_metadata
+
 from ..service_contracts import query_hooks
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
@@ -1672,6 +1674,17 @@ ENV_READ_RULES = {
         for function in environment_reads.GO_ENV_SETTERS.values()
     },
 }
+METADATA_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.k8s-metadata-key",
+        "pattern_matched",
+        "Go code writes (x[K] = v, or a map[string]string{K: v} given as "
+        "Annotations:/Labels: or assigned to such a name) or reads (x[K], "
+        "GetAnnotations()[K], GetLabels()[K]) the Kubernetes annotation or "
+        "label key K, where x ends in annotations or labels; K is a string "
+        "literal or a constant declared once in the repository's Go code.",
+    )
+)
 QUERY_HOOK_RULE = register_rule(
     EvidenceRule(
         "service-contracts.workspace-query-hook",
@@ -5723,6 +5736,72 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
+        # Kubernetes annotation and label keys one program writes on an
+        # object and another reads.
+        go_sources = [
+            (coverage, content, tree)
+            for coverage, content, tree in sources
+            if coverage.language == "go"
+        ]
+        go_constants = {}
+        for coverage, content, tree in go_sources:
+            if b"const" in content:
+                for name, value in k8s_metadata.constants(tree, content).items():
+                    go_constants.setdefault(name, set()).add(value)
+        metadata_nodes = {}
+        for coverage, content, tree in go_sources:
+            if b"nnotation" not in content and b"abel" not in content:
+                continue
+            for use in k8s_metadata.uses(
+                coverage.file,
+                tree,
+                content,
+                k8s_metadata.key_resolver(go_constants, content),
+            ):
+                point = (use.line, use.column)
+                around = [
+                    d
+                    for d in enclosing[use.file]
+                    if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+                ]
+                if around:
+                    source = symbol_node(
+                        max(around, key=lambda d: (d.line, d.column)).id
+                    )
+                else:
+                    source = file_node(use.file)
+                name = f"{repo_url}::k8s-{use.kind}::{use.key}"
+                metadata_nodes.setdefault(
+                    name,
+                    NodeData(
+                        ["MetadataKey"],
+                        {
+                            "qualified_name": name,
+                            "repo_url": repo_url,
+                            "name": use.key,
+                            "display_name": use.key,
+                            "kind": use.kind,
+                        },
+                    ),
+                )
+                relationships.append(
+                    RelationshipData(
+                        "SETS_METADATA" if use.writes else "READS_METADATA",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["MetadataKey"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        {
+                            "line": use.line,
+                            "column": use.column,
+                            "file_path": use.file,
+                            "kind": use.kind,
+                            **_evidence(METADATA_RULE),
+                        },
+                    )
+                )
+        nodes.extend(metadata_nodes[k] for k in sorted(metadata_nodes))
+
         # Records-API hooks: a hook's execute() runs for its object's
         # operation, so it depends on the object's entity class.
         found_hooks, entity_names = [], []

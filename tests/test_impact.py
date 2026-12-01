@@ -1536,6 +1536,69 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["TaskDestroyOnePreQueryHook.execute > TaskWorkspaceEntity"],
         )
 
+    async def test_blast_radius_crosses_kubernetes_annotations(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "go.mod": "module example.test/ws\n\ngo 1.22\n",
+            "keys/keys.go": (
+                'package keys\n\nconst LimitAnnotation = "example.io/limit"\n'
+            ),
+            "manager/manager.go": (
+                "package manager\n\n"
+                'import "example.test/ws/keys"\n\n'
+                "func Annotate(limit bool) map[string]string {\n"
+                "\tannotations := map[string]string{}\n"
+                "\tif limit {\n"
+                '\t\tannotations[keys.LimitAnnotation] = "true"\n'
+                "\t}\n"
+                "\treturn annotations\n"
+                "}\n"
+            ),
+            "daemon/daemon.go": (
+                "package daemon\n\n"
+                'import "example.test/ws/keys"\n\n'
+                "type Pod struct{ Annotations map[string]string }\n\n"
+                "func limited(pod Pod) bool {\n"
+                "\t_, ok := pod.Annotations[keys.LimitAnnotation]\n"
+                "\treturn ok\n"
+                "}\n\n"
+                "func Apply(pod Pod) bool { return limited(pod) }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(
+                repo, languages=["go"]
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (annotate,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "Annotate"
+        ]
+        radius = await self.service.get_blast_radius(
+            annotate, repo, snapshot_id=snapshot
+        )
+        self.assertEqual(
+            [
+                e["chain"]
+                for g in radius["groups"]
+                for e in g["examples"]
+                if "chain" in e
+            ],
+            ["Apply > limited > [MetadataKey example.io/limit] > Annotate"],
+        )
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

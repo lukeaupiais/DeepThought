@@ -6097,6 +6097,28 @@ servers and clients) give 11 new edges: 5 `HANDLES` and 6 `REQUESTS`, all
 correct. Destructured requires (`const {XClient} = require(...)`) are not
 read.
 
+### Kubernetes annotation and label keys
+
+A program often hands a value to another through an object's metadata:
+ws-manager sets `annotations[wsk8s.WorkspaceNetConnLimitAnnotation] =
+"true"` on a workspace pod and ws-daemon reads
+`ws.Pod.Annotations[kubernetes.WorkspaceNetConnLimitAnnotation]`. Each key
+is a `MetadataKey` node (`kind` `annotation` or `label`, qualified name
+`<repo>::k8s-<kind>::<key>`; `service_contracts.k8s_metadata`, rule
+`service-contracts.k8s-metadata-key`, pattern_matched, from the syntax):
+
+- `SETS_METADATA` from the innermost declaration around `x[K] = v` where
+  `x` ends in `annotations` or `labels` (any case), or around a key of a
+  `map[string]string{K: v}` given as `Annotations:` / `Labels:` or assigned
+  to such a name;
+- `READS_METADATA` from the one around any other `x[K]`, or
+  `GetAnnotations()[K]` / `GetLabels()[K]`.
+
+`K` is a string literal or a constant declared once in the repository's Go
+code with a literal value. `getBlastRadius` walks from a writer to the key
+and back to its readers, and takes a key's name as its subject. On Gitpod,
+14 keys have both a writer and a reader.
+
 ### Records-API hooks
 
 A class a records API runs for one object's operation, registered by
