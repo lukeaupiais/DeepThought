@@ -114,7 +114,7 @@ _STEP = (
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
-    "r.line AS line, r.evidence_type AS evidence, "
+    "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -350,7 +350,13 @@ async def _walk(
                 break
             depth[dependent] = level
             nodes[dependent] = row["node"]
-            parent[dependent] = (target, row["type"], row["line"], row["evidence"])
+            parent[dependent] = (
+                target,
+                row["type"],
+                row["line"],
+                row["evidence"],
+                row["caught"],
+            )
             found.append(dependent)
         if capped:
             break
@@ -616,6 +622,19 @@ class _View:
             return (name.rsplit(".", 1)[0], info.get("file")), None
         return (None, info.get("file") or "?"), None
 
+    def caught_at(self, node):
+        """The declaration on ``node``'s chain that handles a failure of the
+        change (a try with a catch or except clause around its call, or a
+        promise ``.catch``), nearest the change; None when the failure
+        reaches ``node``."""
+        found = None
+        while node in self.parent:
+            hop = self.parent[node]
+            if len(hop) > 4 and hop[4]:
+                found = node
+            node = hop[0]
+        return found
+
     def item(self, kind, label, node, in_file=False):
         """An entry point and its chain. In a group of one file, the line
         says where it is (the chain starts with its name)."""
@@ -628,6 +647,9 @@ class _View:
             item["serves"] = label
         if self.depth[node]:
             item["chain"] = _chain(node, self.nodes, self.parent, self.shown)
+        caught = self.caught_at(node)
+        if caught is not None:
+            item["caught_at"] = _hop_name(self.nodes[caught])
         return item
 
     def groups(self, entries):
@@ -725,6 +747,15 @@ class _View:
             "by_depth": {str(k): by_depth[k] for k in sorted(by_depth)},
             "entry_points": {kind: counts[kind] for kind in KINDS if counts[kind]},
         }
+        # How a failure of the change reaches each entry point, on its
+        # chain: handled on the way (a try/catch or .catch around a call),
+        # or not.
+        caught = sum(1 for _, _, node in entries if self.caught_at(node) is not None)
+        if caught:
+            answer["failure"] = {
+                "caught_on_chain": caught,
+                "propagates": len(entries) - caught,
+            }
         if group is not None:
             return json.loads(
                 json.dumps(
@@ -852,5 +883,8 @@ _READING = (
     "managed is an uncalled method of a class with decorators or base types "
     "(header shows them), run by a framework, container or interface caller; "
     "uncalled: nothing in the graph calls it. Pass group=<id> for all of a "
-    "group's entry points."
+    "group's entry points. caught_at: a declaration on the chain calls the "
+    "next one inside a try with a catch (or chains .catch), so a failure of "
+    "the change is handled there and the entry point sees a fallback, not "
+    "the error; failure counts the entry points each way."
 )
