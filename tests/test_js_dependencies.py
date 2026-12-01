@@ -294,6 +294,58 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertFalse((self.root / "node_modules").exists())
 
+    def test_a_file_dependency_on_a_siblings_unbuilt_output_installs(self):
+        # Hatchet's sdks depend on "file:../typescript/dist", which the
+        # SDK's build writes (package.json included): unbuilt, npm stops
+        # with ENOENT and the run is partial.
+        write(
+            self.root / "sdk",
+            {
+                "package.json": json.dumps(
+                    {
+                        "name": "@x/sdk",
+                        "version": "1.0.0",
+                        "exports": {
+                            ".": {"types": "./index.d.ts", "default": "./index.js"}
+                        },
+                    }
+                ),
+                "tsconfig.json": json.dumps(
+                    {
+                        "compilerOptions": {"outDir": "dist", "strict": True},
+                        "include": ["src/**/*.ts"],
+                    }
+                ),
+                "src/index.ts": "export class Sdk { run(): number { return 1; } }\n",
+            },
+        )
+        (self.root / "app.ts").write_text(
+            'import { Sdk } from "@x/sdk";\n'
+            "export function run() {\n  return new Sdk().run();\n}\n"
+        )
+        (self.root / "tsconfig.json").write_text(
+            json.dumps(
+                {
+                    "compilerOptions": {
+                        "strict": True,
+                        "moduleResolution": "bundler",
+                        "module": "esnext",
+                    },
+                    "include": ["*.ts"],
+                }
+            )
+        )
+        _, run, symbols = self.index({"@x/sdk": "file:./sdk/dist"})
+        self.assertEqual(
+            run["dependencies"]["status"], "installed", run["dependencies"]
+        )
+        self.assertEqual(
+            run["dependencies"]["materialized_outputs"],
+            [{"package": "sdk", "out_dir": "sdk/dist", "source": "sdk/src"}],
+        )
+        self.assertTrue(any(s.endswith("Sdk#run().") for s in symbols), symbols)
+        self.assertFalse((self.root / "sdk" / "dist").exists())
+
     def test_a_file_dependencys_prepare_script_does_not_run(self):
         marker = Path(self.scratch.name) / "prepare-ran"
         package = self.root / "vendor" / "tinylib" / "package.json"
