@@ -79,7 +79,7 @@ class RenderTests(unittest.TestCase):
             "4 into code outside the repository; scip_no_occurrence 1.",
             "Components: 1 go_module (shop).",
             "HttpRoute 2 (2 with a provider, 1 with a client)",
-            "None extracted: DbTable, GraphqlField, GrpcMethod, MessageDestination.",
+            "None extracted: DbTable, GraphqlField, GrpcMethod, JsonRpcMethod, MessageDestination.",
             "API handlers 2, message consumers 0, main functions 1, tests 0.",
             "search those as text",
             "Contract sites, read by parser rules: HANDLES http 3; seen but not "

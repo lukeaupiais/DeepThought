@@ -210,6 +210,7 @@ def parser():
                     "GraphqlField",
                     "GrpcMethod",
                     "HttpRoute",
+                    "JsonRpcMethod",
                     "MessageDestination",
                 ),
             )
