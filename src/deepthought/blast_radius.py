@@ -66,6 +66,8 @@ BACKWARD = (
     "NAMES_SERVICE",
     # Code that reads a configuration key the deployment sets.
     "READS_CONFIG",
+    # Code (or a field a decoder fills) reading an environment variable.
+    "READS_ENV",
     # Code that reacts to a typed error code (err.code === Codes.X).
     "CATCHES",
     # A type's users, implementations and subclasses change with it.
@@ -141,6 +143,8 @@ _STEP = (
     "MATCH (t)-[:CALLS]->(w)-[r:WRITES|WRITES_COLUMN]->(d) "
     "WHERE NOT (t)-[:WRITES|WRITES_COLUMN]->(d) "
     "RETURN d, r, '" + WRITES_VIA + "' AS kind "
+    "UNION WITH t "
+    "MATCH (t:Symbol)-[r:SETS_ENV]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t:Datastore)<-[:ON_DATASTORE]-(:MessageDestination)<-[r:PUBLISHES]-(d) "
     "RETURN d, r, '" + PUBLISHES_ON + "' AS kind "
@@ -406,7 +410,14 @@ async def _walk(
             ):
                 # A test's writes set up its own data.
                 continue
-            if row["type"] in FORWARD or row["type"] in (RUNS, WRITES_VIA):
+            if row["type"] == "READS_ENV" and depth.get(target) != 0:
+                if parent.get(target, (None, None))[1] != "SETS_ENV":
+                    # A variable reached from the service its value names
+                    # leads to its readers through the clients it addresses
+                    # (ADDRESSED_BY); its readers change with the variable
+                    # itself, or with the code that sets it.
+                    continue
+            if row["type"] in FORWARD or row["type"] in (RUNS, WRITES_VIA, "SETS_ENV"):
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])
             else:
