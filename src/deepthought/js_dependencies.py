@@ -265,6 +265,8 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         symlinks=True,
         ignore=lambda _directory, names: [n for n in names if n in _COPY_SKIP],
     )
+    # npm refuses pnpm's and Yarn's link:, the same symlink as its file:.
+    outcome["rewritten_links"] = npm_link_dependencies(copy, directories)
     # Siblings a file: dependency installs from their unbuilt output.
     outcome["materialized_outputs"] = materialize_file_dependencies(
         root, copy, env, timeout
@@ -656,6 +658,58 @@ def materialize_file_dependencies(root, copy, environ=None, timeout=600):
             }
         )
     return made
+
+
+def npm_link_dependencies(copy, directories):
+    """Rewrite, in ``copy``, each ``link:`` dependency of a package npm
+    installs to ``file:``. ``link:`` is pnpm's and Yarn's; npm stops on it
+    with EUNSUPPORTEDPROTOCOL and installs nothing, while its ``file:`` on a
+    directory makes the same symlink. ``directories`` are the
+    workspace-relative install directories; a package belongs to the
+    innermost one above it, and only those whose first install is npm (no
+    lockfile, or an npm lockfile) are rewritten.
+
+    Returns one ``{"package", "name", "spec"}`` (``package``
+    workspace-relative) per dependency rewritten."""
+    copy = Path(copy)
+    npm = {d for d in directories if _managers(copy / d)[0][0] == "npm"}
+    owners = sorted(directories, key=lambda d: (d == ".", -len(d)))
+    rewritten = []
+    for directory, names, filenames in os.walk(copy):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        if "package.json" not in filenames:
+            continue
+        relative = Path(directory).relative_to(copy).as_posix()
+        owner = next(
+            (
+                d
+                for d in owners
+                if d == "." or relative == d or relative.startswith(d + "/")
+            ),
+            None,
+        )
+        if owner not in npm:
+            continue
+        package = _package(Path(directory))
+        if package is None:
+            continue
+        changed = False
+        for section in _DEPENDENCY_SECTIONS:
+            declared = package.get(section)
+            if not isinstance(declared, dict):
+                continue
+            for name, value in sorted(declared.items()):
+                if isinstance(value, str) and value.startswith("link:"):
+                    declared[name] = "file:" + value[5:]
+                    changed = True
+                    rewritten.append({"package": relative, "name": name, "spec": value})
+        if changed:
+            (Path(directory) / "package.json").write_text(
+                json.dumps(package, indent=2) + "\n"
+            )
+    return rewritten
 
 
 def drop_missing_file_dependencies(copy):

@@ -425,22 +425,30 @@ def _declared(file, line, column, indexed, files, depth):
     return None
 
 
-def endpoints(root, found, indexed, parsed):
+def endpoints(root, found, indexed, parsed, declared=None):
     """(MessageEndpoints, MessageUnreads) of the candidates the index
     resolves to a Redis client's method. ``indexed`` is the run's
     ``ScipReferences``; ``parsed`` maps the analyzed scripts to (tree,
-    content)."""
+    content). ``declared`` maps (file, line, column) of a call on a client
+    the class declares with a Redis client type (``datastores.
+    script_declared_uses``) to its client, for calls the index does not
+    resolve."""
     files = _Files(root, parsed)
+    declared = declared or {}
     touched, out, unread = {}, [], []
     for node, name, method, sites in found:
         symbols = indexed.symbols(
             sites.file, name.start_point[0] + 1, name.start_point[1]
         )
         matched = [m for m in map(_REDIS_METHOD.match, symbols or ()) if m]
-        if not matched or not any(m.group(2) == method for m in matched):
+        at = (sites.file, node.start_point[0] + 1, node.start_point[1])
+        if matched and any(m.group(2) == method for m in matched):
+            client = "ioredis" if matched[0].group(1) == "ioredis" else "node-redis"
+        elif at in declared:
+            client = declared[at] + "-declared"
+        else:
             continue
         touched[id(sites)] = sites
-        client = "ioredis" if matched[0].group(1) == "ioredis" else "node-redis"
         role = _METHODS[method]
         line = node.start_point[0] + 1
         arguments = node.child_by_field_name("arguments")

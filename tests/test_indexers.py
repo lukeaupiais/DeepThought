@@ -52,8 +52,10 @@ FAKE = textwrap.dedent(
             return True
         with open(path) as handle:
             head = handle.readline()
-        return not head.startswith("//go:build ") or head.split()[1] in (
-            os.environ.get("GOFLAGS", "").partition("-tags=")[2].split(",")
+        tags = os.environ.get("GOFLAGS", "").partition("-tags=")[2].split(",")
+        return not head.startswith("//go:build ") or all(
+            (t[1:] not in tags) if t.startswith("!") else (t in tags)
+            for t in (x.strip() for x in head[11:].split("&&"))
         )
     documents = [path for path in documents if tagged(path)]
     for path in reversed(documents):
@@ -95,7 +97,10 @@ FAKE_GO = textwrap.dedent(
             with open(os.path.join(directory, name)) as handle:
                 head = handle.readline()
             if head.startswith("//go:build "):
-                return head.split()[1] in tags
+                return all(
+                    (t[1:] not in tags) if t.startswith("!") else (t in tags)
+                    for t in (x.strip() for x in head[11:].split("&&"))
+                )
             return name.endswith("_windows.go") == (platform == "windows/amd64")
         for directory, _, files in sorted(os.walk(".")):
             names = sorted(n for n in files if n.endswith(".go"))
@@ -410,6 +415,10 @@ class IndexersTest(unittest.TestCase):
         (self.root / "go.mod").write_text("module example.com/m\n")
         (self.root / "main.go").write_text("package main\n")
         (self.root / "main_e2e_test.go").write_text("//go:build e2e\n\npackage main\n")
+        # Built only without e2e: a pass of its own wanted tags.
+        (self.root / "off_test.go").write_text(
+            "//go:build authdisabled && !e2e\n\npackage main\n"
+        )
         # Every file of this package needs the tag: ./... does not list it.
         (self.root / "e2e").mkdir()
         (self.root / "e2e" / "run_test.go").write_text(
@@ -429,7 +438,7 @@ class IndexersTest(unittest.TestCase):
             environ=self.environ(
                 FAKE_NAME="scip-go",
                 FAKE_VERSION="0.2.7",
-                FAKE_DOCUMENTS="main.go,main_e2e_test.go,e2e/run_test.go",
+                FAKE_DOCUMENTS="main.go,main_e2e_test.go,e2e/run_test.go,off_test.go",
             ),
         )
         coverage = report["coverage"]
@@ -442,13 +451,20 @@ class IndexersTest(unittest.TestCase):
                     "status": "covered",
                     "indexer": "scip-go",
                     "pass": "build_tags",
-                    "tags": ["e2e", "integration"],
+                    "tags": ["authdisabled", "e2e", "integration"],
                 },
             )
+        self.assertEqual(coverage["off_test.go"]["tags"], ["authdisabled"])
         receipt = indexers.validate_receipt(
             self.root, self.out / "scip-go-build-tags.scip"
         )
-        self.assertEqual(receipt["producer"]["tags"], ["e2e", "integration"])
+        self.assertEqual(
+            receipt["producer"]["tags"], ["authdisabled", "e2e", "integration"]
+        )
+        receipt = indexers.validate_receipt(
+            self.root, self.out / "scip-go-build-tags2.scip"
+        )
+        self.assertEqual(receipt["documents"], ["off_test.go"])
 
     def test_own_indexes_are_read_whole_and_checked_against_their_receipts(self):
         from unittest import mock
