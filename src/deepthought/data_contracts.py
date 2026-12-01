@@ -6930,6 +6930,12 @@ class GormUse:
     writes: bool
     line: int
     column: int
+    # The chain's FROM clause from its Table and Joins calls
+    # (``t0 as wsi LEFT JOIN t1 AS ws ON ...``), the models whose
+    # ``TableName()`` it names in place of ``\x00<i>\x00``; None when a
+    # Table or Joins argument is not read.
+    tables: str | None = None
+    table_models: tuple = ()
 
 
 GORM_READS = {"First", "Last", "Take", "Find", "FindInBatches", "FirstOrInit"}
@@ -7215,7 +7221,13 @@ def extract_gorm(tree, content, file, definitions):
     def chain_model(node):
         """The model a call chain names before ``node`` (``Model(&T{})``,
         ``Table((&T{}).TableName())``), walking down its receivers."""
+        seen = set()
         while node is not None and node.type == "call_expression":
+            inner = helper_chain(node)
+            if inner is not None and inner.id not in seen:
+                seen.add(inner.id)
+                node = inner
+                continue
             function = node.child_by_field_name("function")
             if function is None or function.type != "selector_expression":
                 return None
@@ -7289,6 +7301,114 @@ def extract_gorm(tree, content, file, definitions):
             chained[function.id] = {k: v for k, v in found.items() if v is not None}
         return chained[function.id]
 
+    # Functions of this file that return one chain (func q(db) *gorm.DB {
+    # return db.Table(...).Joins(...) }): a chain continued on their result
+    # is that chain.
+    helpers = {}
+    for declared in _descendants(root, "function_declaration"):
+        returned = []
+        for statement in _descendants(declared, "return_statement"):
+            values = [
+                v
+                for c in statement.named_children
+                for v in (c.named_children if c.type == "expression_list" else [c])
+            ]
+            returned.append(values[0] if len(values) == 1 else None)
+        if len(returned) == 1 and returned[0] is not None:
+            helpers[_text(declared.child_by_field_name("name"), content)] = returned[0]
+
+    def helper_chain(node):
+        """The chain a call of a helper of this file returns, else None."""
+        if node is None or node.type != "call_expression":
+            return None
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "identifier":
+            return None
+        found = helpers.get(_text(function, content))
+        return found if found is not None and found.type == "call_expression" else None
+
+    def render(node, models):
+        """SQL text of a Table or Joins argument: string literals,
+        ``fmt.Sprintf`` with ``%s`` verbs, and ``(&T{}).TableName()`` (a
+        ``\x00<i>\x00`` mark for ``models[i]``); None otherwise."""
+        if node is None:
+            return None
+        if node.type in ("interpreted_string_literal", "raw_string_literal"):
+            text = _go_string(node, content)
+            return None if text is None or PLACEHOLDER in text else text
+        if node.type != "call_expression":
+            return None
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "selector_expression":
+            return None
+        method = _text(function.child_by_field_name("field"), content)
+        arguments = node.child_by_field_name("arguments")
+        values = arguments.named_children if arguments is not None else []
+        if method == "TableName" and not values:
+            kind = _go_value_type(
+                function.child_by_field_name("operand"),
+                content,
+                imports,
+                variables(node),
+            )
+            if kind is None:
+                return None
+            models.append(kind)
+            return f"\x00{len(models) - 1}\x00"
+        if method == "Sprintf" and values:
+            pattern = render(values[0], models)
+            if pattern is None or re.search(r"%[^s%]", pattern):
+                return None
+            parts = pattern.replace("%%", "\x01").split("%s")
+            if len(parts) != len(values):
+                return None
+            text = parts[0]
+            for value, part in zip(values[1:], parts[1:]):
+                shown = render(value, models)
+                if shown is None:
+                    return None
+                text += shown + part
+            return text.replace("\x01", "%")
+        return None
+
+    def chain_tables(call):
+        """(FROM clause, models) of the whole chain ``call`` is in, from
+        its Table and Joins calls, through a helper's chain; (None, ())
+        when it has no Table or one of them is not read."""
+        top = call
+        while (
+            top.parent is not None
+            and top.parent.type == "selector_expression"
+            and top.parent.parent is not None
+            and top.parent.parent.type == "call_expression"
+        ):
+            top = top.parent.parent
+        models, table, joins, node, seen = [], None, [], top, set()
+        while node is not None and node.type == "call_expression":
+            inner = helper_chain(node)
+            if inner is not None and inner.id not in seen:
+                seen.add(inner.id)
+                node = inner
+                continue
+            function = node.child_by_field_name("function")
+            if function is None or function.type != "selector_expression":
+                break
+            method = _text(function.child_by_field_name("field"), content)
+            arguments = node.child_by_field_name("arguments")
+            values = arguments.named_children if arguments is not None else []
+            if method in ("Table", "Joins"):
+                shown = render(values[0], models) if values else None
+                if shown is None:
+                    return None, ()
+                if method == "Table":
+                    table = shown
+                else:
+                    joins.insert(0, shown)
+            node = function.child_by_field_name("operand")
+        if table is None:
+            return None, ()
+        return " ".join([table, *joins]), tuple(models)
+
     for call in _descendants(root, "call_expression"):
         function = call.child_by_field_name("function")
         if function is None or function.type != "selector_expression":
@@ -7302,6 +7422,10 @@ def extract_gorm(tree, content, file, definitions):
             if operand is not None and operand.type == "identifier"
             else None
         )
+        helped = helper_chain(operand)
+        if helped is not None and held is None:
+            # The first call on a helper's chain: the helper's model.
+            held = chain_model(helped)
         if held is not None and method not in ("Model", "Table"):
             # The first call of a chain continued on a variable holding a
             # model's chain, and the calls after it.
@@ -7371,6 +7495,7 @@ def extract_gorm(tree, content, file, definitions):
             continue
         # A chain that neither reads nor writes (q := db.Table(...).Where(...))
         # still names its model, for the columns its strings name.
+        tables, table_models = chain_tables(call)
         uses.append(
             GormUse(
                 file,
@@ -7380,6 +7505,8 @@ def extract_gorm(tree, content, file, definitions):
                 writes,
                 call.start_point.row + 1,
                 call.start_point.column,
+                tables,
+                table_models,
             )
         )
     return models, uses, naming
