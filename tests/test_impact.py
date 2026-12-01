@@ -1349,6 +1349,86 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             facts["named_services"], [{"name": cache, "keys": 1, "datastore": True}]
         )
 
+    async def test_datastores_at_different_addresses_are_told_apart(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # app talks to the shared cache; side to its own sidecar; lib is
+        # handed a client of unknown address.
+        side = REDIS_APP.replace("REDIS_ADDR", "SIDE_ADDR").replace(
+            "Lookup", "SideLookup"
+        )
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("app", "github.com/redis/go-redis/v9"),
+            "app/main.go": REDIS_APP,
+            "side/go.mod": go_mod("side", "github.com/redis/go-redis/v9"),
+            "side/main.go": side,
+            "lib/go.mod": go_mod("lib", "github.com/redis/go-redis/v9"),
+            "lib/lib.go": (
+                "package lib\n\n"
+                'import (\n\t"context"\n\n\t"github.com/redis/go-redis/v9"\n)\n\n'
+                "func Count(ctx context.Context, rdb *redis.Client) {\n"
+                '\trdb.Get(ctx, "n")\n}\n'
+            ),
+            "compose.yaml": (
+                "services:\n"
+                "  app:\n"
+                "    build: ./app\n"
+                "    environment:\n"
+                "      REDIS_ADDR: cache:6379\n"
+                "  side:\n"
+                "    build: ./side\n"
+                "    environment:\n"
+                "      SIDE_ADDR: localhost:6379\n"
+                "  cache:\n"
+                "    image: redis:7\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        stores = sorted(
+            n.properties["name"] for n in contracts.nodes if "Datastore" in n.labels
+        )
+        self.assertEqual(
+            stores,
+            ["redis", "redis (address unknown)", "redis REDIS_ADDR", "redis SIDE_ADDR"],
+        )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (cache,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels and n.properties.get("name") == "cache"
+        ]
+
+        async def reached(subject):
+            radius = await self.service.get_blast_radius(
+                subject, repo, snapshot_id=snapshot
+            )
+            return sorted(
+                e["chain"].split(" > ")[0]
+                for g in radius["groups"]
+                for e in g["examples"]
+            )
+
+        # The shared cache going down reaches its clients and the library
+        # whose client may be one of them, not the sidecar's.
+        self.assertEqual(await reached(cache), ["Count", "main"])
+        # The store reaches every client.
+        self.assertEqual(await reached("redis"), ["Count", "main", "main"])
+
     @unittest.skipUnless(TS_READY and SCIP_READY, "Provision typescript and protobuf")
     async def test_blast_radius_reaches_channels_on_a_datastore(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

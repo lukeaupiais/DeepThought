@@ -87,6 +87,7 @@ RELATIONSHIP_SENTENCES = {
     "CONNECTS_TO": "connects to",
     "USES_DATASTORE": "uses the datastore",
     "ON_DATASTORE": "is a channel on the datastore",
+    "INSTANCE_OF": "is an instance of",
     "RAISES": "raises the error code",
     "CATCHES": "reacts to the error code",
     "ADDRESSED_BY": "is addressed by",

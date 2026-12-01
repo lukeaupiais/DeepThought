@@ -154,8 +154,11 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "WHERE c:Datastore OR c:MessageDestination OR c:ConfigKey "
         "WITH c, [l IN labels(c) WHERE l IN ['Datastore','MessageDestination',"
         "'ConfigKey']][0] AS kind "
-        "CALL { WITH c MATCH (u)-[:USES_DATASTORE|PUBLISHES|CONSUMES|READS_CONFIG]"
-        "->(c) RETURN count(DISTINCT u) AS users } "
+        # A store's users are those of its Datastores at each address.
+        "CALL { WITH c OPTIONAL MATCH (x)-[:INSTANCE_OF]->(c) "
+        "WITH c, [c] + collect(x) AS at UNWIND at AS x "
+        "MATCH (u)-[:USES_DATASTORE|PUBLISHES|CONSUMES|READS_CONFIG]"
+        "->(x) RETURN count(DISTINCT u) AS users } "
         # A configuration key counts when the deployment sets it and code
         # reads it; a key only code reads (id, hosturl) is a code name.
         "WITH kind, c, users WHERE users > 0 "

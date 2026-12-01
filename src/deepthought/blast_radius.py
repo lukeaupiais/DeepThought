@@ -54,6 +54,9 @@ BACKWARD = (
     # A pub/sub channel on a datastore: its subscribers (CONSUMES) and,
     # from the datastore, its publishers (PUBLISHES_ON) depend on it.
     "ON_DATASTORE",
+    # The store's Datastore at one address, or of unknown address: from the
+    # store, every one of them.
+    "INSTANCE_OF",
     # A datastore client built from a configuration key or an environment
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
