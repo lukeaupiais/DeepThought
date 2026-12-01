@@ -106,9 +106,9 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "MATCH (c:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
         "WITH c, [label IN labels(c) WHERE label IN $kinds][0] AS kind "
         "RETURN kind, count(*) AS n, "
-        "sum(CASE WHEN EXISTS { ()-[:HANDLES|PUBLISHES|WRITES|MAPS_TO|DECLARES]->(c) } "
+        "sum(CASE WHEN EXISTS { ()-[:HANDLES|PUBLISHES|WRITES|MAPS_TO|DECLARES|RAISES]->(c) } "
         "THEN 1 ELSE 0 END) AS provided, "
-        "sum(CASE WHEN EXISTS { ()-[:REQUESTS|CONSUMES|READS|USES_DATASTORE]->(c) } "
+        "sum(CASE WHEN EXISTS { ()-[:REQUESTS|CONSUMES|READS|USES_DATASTORE|CATCHES]->(c) } "
         "THEN 1 ELSE 0 END) AS used ORDER BY n DESC, kind",
         kinds=list(CONTRACT_KINDS),
         **scope,
@@ -426,7 +426,7 @@ def _system_lines(facts):
     absent = [
         k
         for k in CONTRACT_KINDS
-        if k not in present and k not in ("DbColumn", "Datastore")
+        if k not in present and k not in ("DbColumn", "Datastore", "ErrorCode")
     ]
     if absent:
         lines.append(

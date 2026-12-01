@@ -1289,6 +1289,115 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["main > Lookup > [Datastore redis]"],
         )
 
+    @unittest.skipUnless(TS_READY, "Provision the typescript grammar")
+    async def test_blast_radius_reaches_code_reacting_to_an_error_code(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "protocol/errors.ts": (
+                "export const ErrorCodes = {\n"
+                "  NOT_FOUND: 404,\n"
+                "  CONFLICT: 409,\n"
+                "} as const;\n"
+                "export class ApplicationError extends Error {\n"
+                "  constructor(readonly code: number, message: string) {\n"
+                "    super(message);\n"
+                "  }\n"
+                "}\n"
+            ),
+            "server/service.ts": (
+                'import { ApplicationError, ErrorCodes } from "../protocol/errors";\n'
+                "export function findProject(id: string) {\n"
+                "  if (!id) {\n"
+                '    throw new ApplicationError(ErrorCodes.NOT_FOUND, "no project");\n'
+                "  }\n"
+                "  return id;\n"
+                "}\n"
+                "export function rename(id: string) {\n"
+                "  findProject(id);\n"
+                '  throw new ApplicationError(ErrorCodes.CONFLICT, "taken");\n'
+                "}\n"
+            ),
+            "web/page.tsx": (
+                'import { ErrorCodes } from "../protocol/errors";\n'
+                "export function showError(err: any) {\n"
+                "  if (err.code === ErrorCodes.NOT_FOUND) {\n"
+                '    return "missing";\n'
+                "  }\n"
+                "  switch (err?.code) {\n"
+                "    case ErrorCodes.CONFLICT:\n"
+                '      return "taken";\n'
+                "  }\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        self.assertEqual(
+            sorted(
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].rpartition("::")[2],
+                    r.properties["rule_id"],
+                )
+                for r in contracts.relationships
+                if r.type in ("RAISES", "CATCHES")
+            ),
+            [
+                (
+                    "CATCHES",
+                    "showError",
+                    "ErrorCodes.CONFLICT",
+                    "service-contracts.error-code-catch-written",
+                ),
+                (
+                    "CATCHES",
+                    "showError",
+                    "ErrorCodes.NOT_FOUND",
+                    "service-contracts.error-code-catch-written",
+                ),
+                (
+                    "RAISES",
+                    "findProject",
+                    "ErrorCodes.NOT_FOUND",
+                    "service-contracts.error-code-raise-written",
+                ),
+                (
+                    "RAISES",
+                    "rename",
+                    "ErrorCodes.CONFLICT",
+                    "service-contracts.error-code-raise-written",
+                ),
+            ],
+        )
+        (find,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if "Symbol" in n.labels and n.properties["name"] == "findProject"
+        ]
+        radius = await self.service.get_blast_radius(find, repo, snapshot_id=snapshot)
+        chains = sorted(e["chain"] for g in radius["groups"] for e in g["examples"])
+        # Its caller is reached, but not through the caller's own CONFLICT.
+        self.assertIn(
+            "showError > [ErrorCode ErrorCodes.NOT_FOUND] > findProject", chains
+        )
+        self.assertFalse(any("CONFLICT" in chain for chain in chains), chains)
+        self.assertIn("ErrorCode ErrorCodes.NOT_FOUND", radius["crosses_contracts"])
+
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
     async def test_contract_impact_separates_message_carriers_from_wrappers(self):
