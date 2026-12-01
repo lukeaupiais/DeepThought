@@ -244,14 +244,17 @@ def _risks(report, status, by_component):
                 "places": [s["name"] for s in weak[:10]],
             }
         )
-    for ident in report.get("not_fully_checked", ()):
+    blind = report.get("not_fully_checked", ())
+    if blind:
         risks.append(
             {
                 "rule": "blind_spot",
-                "edit": ident,
+                "edits": list(blind[:20]),
+                "count": len(blind),
                 "risk": (
-                    "calls naming this edit's declarations were not linked or "
-                    "a walk was cut: the gap may be larger than listed."
+                    f"{len(blind)} edit(s) have calls naming their declarations "
+                    "that were not linked, or a walk was cut: the gap may be "
+                    "larger than listed (see blind_spots)."
                 ),
             }
         )
@@ -294,15 +297,13 @@ async def review_plan(
             raise ValueError(
                 "review a plan session, or a plan with its repository and snapshot"
             )
-        opened = await open_plan(service, repo_url, snapshot_id=snapshot_id)
-        temporary = session_id = opened["session_id"]
         from .plan_check import parse_plan
-        from .plan_session import add_edit
 
         title, edits = parse_plan(plan)
-        _sessions(service)[session_id]["title"] = title
-        for edit in edits:
-            await add_edit(service, session_id, edit)
+        opened = await open_plan(
+            service, repo_url, snapshot_id=snapshot_id, title=title, edits=edits
+        )
+        temporary = session_id = opened["session_id"]
     try:
         status = plan_status(service, session_id, max_items=max_items)
         session = _sessions(service)[session_id]
