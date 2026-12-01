@@ -388,11 +388,20 @@ class IndexersTest(unittest.TestCase):
             FAKE_NAME="scip-go", FAKE_VERSION="0.2.7", FAKE_DOCUMENTS="main.go"
         )
 
+        # Its module's dependencies were all downloaded.
+        prepared = {
+            "modcache": str(self.out / "modcache"),
+            "modules": {".": {"status": "downloaded"}},
+        }
+
         def index(out):
             self.args_log.unlink(missing_ok=True)
-            report = indexers.index_workspace(
-                self.root, out, languages=("go",), environ=environ
-            )
+            with mock.patch.object(
+                indexers, "_prepared_go_modules", return_value=prepared
+            ):
+                report = indexers.index_workspace(
+                    self.root, out, languages=("go",), environ=environ
+                )
             run = report["runs"][0]
             return run, Path(run["index"]).read_bytes(), self.args_log.exists()
 
@@ -413,6 +422,47 @@ class IndexersTest(unittest.TestCase):
             stream.write("# another build\n")
         _, _, ran = index(self.out / "4")
         self.assertTrue(ran)
+
+    def test_an_index_built_while_dependencies_failed_is_never_reused(self):
+        (self.root / "tsconfig.json").write_text("{}")
+        (self.root / "web.ts").write_text("export const a = 1;\n")
+        self.fake("scip-typescript")
+        environ = self.environ(
+            FAKE_NAME="scip-typescript", FAKE_VERSION="0.6.2", FAKE_DOCUMENTS="web.ts"
+        )
+        keep = indexers._keep
+
+        def index(out, status, kept=keep):
+            self.args_log.unlink(missing_ok=True)
+            prepared = {"root": str(self.root), "status": status}
+            with (
+                mock.patch.object(
+                    indexers, "_prepared_packages", return_value=prepared
+                ),
+                mock.patch.object(indexers, "_keep", kept),
+            ):
+                report = indexers.index_workspace(
+                    self.root, out, languages=("typescript",), environ=environ
+                )
+            run = report["runs"][0]
+            self.assertEqual(run["status"], "indexed")
+            return self.args_log.exists()
+
+        # An install that failed leaves nothing for the next run to reuse,
+        # so that run installs and indexes again.
+        self.assertTrue(index(self.out / "1", "failed"))
+        self.assertTrue(index(self.out / "2", "installed"))
+        self.assertFalse(index(self.out / "3", "installed"))
+        # Nor is one kept before this rule (by an older engine) reused.
+        (self.root / "web.ts").write_text("export const b = 2;\n")
+        self.assertTrue(
+            index(
+                self.out / "4",
+                "partial",
+                kept=lambda slot, output, receipt, *_: keep(slot, output, receipt),
+            )
+        )
+        self.assertTrue(index(self.out / "5", "installed"))
 
     def test_go_files_for_another_platform_get_a_pass_for_it(self):
         (self.root / "go.mod").write_text("module example.com/m\n")
