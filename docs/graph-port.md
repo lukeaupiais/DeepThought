@@ -6118,6 +6118,25 @@ servers and clients) give 11 new edges: 5 `HANDLES` and 6 `REQUESTS`, all
 correct. Destructured requires (`const {XClient} = require(...)`) are not
 read.
 
+### JSON-RPC methods
+
+A JSON-RPC method is a `JsonRpcMethod` contract named by the method's name
+(`qualified_name` `<repo>::jsonrpc::<name>`; `service_contracts.jsonrpc`),
+one namespace per repository:
+
+| Edge | Rule | Evidence | What it reads |
+|---|---|---|---|
+| code -[:REQUESTS]-> JsonRpcMethod | `service-contracts.jsonrpc-go-call` | resolved | a Go call go/types resolves to `Call`, `Notify` or `DispatchCall` of `github.com/sourcegraph/jsonrpc2` (a `*Conn` or the package's interfaces), the method argument folded by gofacts (`gp.C.Call(ctx, "getWorkspace", params, &res)`); `request`, `function`, `line`, `column` |
+| interface method -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-proxy-interface` | pattern_matched | each method of a TypeScript interface named as the type argument of `JsonRpcProxy`, `JsonRpcProxyFactory`, `RpcProxy` or `RpcProxyFactory` (or the bound of a type parameter given there: `type P<S extends GitpodServer> = JsonRpcProxy<S>`), and of the interfaces it extends: the vscode-jsonrpc proxies Theia and Gitpod use call the target's methods by name. Interfaces are found by name and read when declared once |
+
+A Go request to a method no interface serves is not linked
+(`jsonrpc_requests_unserved`). An implementation reaches its interface
+method backwards over DISPATCHES_TO, so `getBlastRadius` from a server
+method walks to the JSON-RPC method and on to every client that requests it
+in any language. On Gitpod, the Go client of `GitpodServer`
+(`components/gitpod-protocol/go`), which supervisor, gitpod-cli and
+local-app call, requests the methods `GitpodServerImpl` implements.
+
 ### Message destinations
 
 The same tool reads where code publishes messages and where it consumes them
