@@ -499,6 +499,10 @@ class CallSite:
     # handles: ``"try"`` (inside a try body with a catch or except clause) or
     # ``"catch"`` (a promise ``.catch(...)`` chained on it). None elsewhere.
     caught: str | None = None
+    # What the handler does with the failure (``_catch_handling``):
+    # ``rethrows as X``, ``returns nothing (silent)``, ``falls back to v``,
+    # ``logs and continues (silent)`` and the like. None where not caught.
+    catch_handling: str | None = None
 
     def __post_init__(self):
         if self.callee_at is not None and (
@@ -992,6 +996,8 @@ class AnalysisResult:
                 del item["runs_in"]
             if item["caught"] is None:
                 del item["caught"]
+            if item["catch_handling"] is None:
+                del item["catch_handling"]
             if item["type_qualified"] is None:
                 del item["type_qualified"]
             if item["receiver_inherits"] is None:

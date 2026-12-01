@@ -2901,11 +2901,11 @@ def _runs_in(node, caller_line):
     return tuple(found) or None
 
 
-def _caught(node):
-    """``CallSite.caught`` of the call ``node``: ``"try"`` when it sits in
-    the body of a try statement with a catch (``except``) clause, inside the
-    same function; ``"catch"`` when a promise's ``.catch(...)`` is chained on
-    it. None otherwise: a failure there reaches the caller."""
+def _catch_site(node):
+    """(kind, handler) of the call ``node``: ``("try", catch clause)`` when
+    it sits in the body of a try statement with a catch (``except``) clause,
+    inside the same function; ``("catch", the .catch call's argument)``
+    when a promise's ``.catch(...)`` is chained on it; None otherwise."""
     parent = node.parent
     if (
         parent is not None
@@ -2919,27 +2919,168 @@ def _caught(node):
             and parent.parent is not None
             and parent.parent.type == "call_expression"
         ):
-            return "catch"
+            arguments = parent.parent.child_by_field_name("arguments")
+            handler = (
+                next(iter(arguments.named_children), None)
+                if arguments is not None
+                else None
+            )
+            return "catch", handler
     inner, outer = node, node.parent
     while outer is not None and outer.type not in _FUNCTION_NODES:
         if outer.type == "try_statement":
             body = outer.child_by_field_name("body")
-            handled = (
-                any(
-                    c.type in {"catch_clause", "except_clause", "except_group_clause"}
-                    for c in outer.children
-                )
-                or outer.child_by_field_name("handler") is not None
-            )
+            clauses = [
+                c
+                for c in outer.children
+                if c.type in {"catch_clause", "except_clause", "except_group_clause"}
+            ]
+            handler = outer.child_by_field_name("handler")
+            if handler is not None and handler not in clauses:
+                clauses.insert(0, handler)
             if (
-                handled
+                clauses
                 and body is not None
                 and body.start_byte <= inner.start_byte
                 and inner.end_byte <= body.end_byte
             ):
-                return "try"
+                return "try", clauses[0]
         inner, outer = outer, outer.parent
     return None
+
+
+def _caught(node):
+    """``CallSite.caught`` of the call ``node``: ``"try"`` when it sits in
+    the body of a try statement with a catch (``except``) clause, inside the
+    same function; ``"catch"`` when a promise's ``.catch(...)`` is chained on
+    it. None otherwise: a failure there reaches the caller."""
+    site = _catch_site(node)
+    return site[0] if site else None
+
+
+# Calls that only report a failure.
+_LOGGING = re.compile(
+    r"(?i)^(log|logs|logger|warn|warning|error|errorf|info|infof|debug|"
+    r"debugf|trace|exception|fatal|print|println|printf|console|report|"
+    r"reporterror|captureexception|capturemessage|notify|log[a-z]*)$"
+)
+_EMPTY_VALUES = {
+    b"null",
+    b"undefined",
+    b"None",
+    b"void 0",
+}
+_FALSE_VALUES = {b"false", b"False", b"0", b'""', b"''", b"[]", b"{}", b"()"}
+
+
+def _handler_parts(node, found):
+    """The throw, return, continue and call nodes in ``node``, not inside
+    a function literal it holds."""
+    for child in node.named_children:
+        if child.type in _FUNCTION_NODES:
+            continue
+        if child.type in {"throw_statement", "raise_statement"}:
+            found["throw"].append(child)
+        elif child.type == "return_statement":
+            found["return"].append(child)
+        elif child.type in {"continue_statement", "break_statement"}:
+            found[child.type.split("_")[0]].append(child)
+        elif child.type in {"call_expression", "call", "await_expression"}:
+            if child.type != "await_expression":
+                found["call"].append(child)
+        _handler_parts(child, found)
+
+
+def _call_name(call):
+    callee = call.child_by_field_name("function")
+    if callee is None:
+        return ""
+    while callee.type in {"member_expression", "attribute"}:
+        last = callee.child_by_field_name("property") or callee.child_by_field_name(
+            "attribute"
+        )
+        if last is None:
+            break
+        callee = last
+    return callee.text.decode("utf-8", "replace")
+
+
+def _value_class(value):
+    """What returning ``value`` from a handler means."""
+    text = b" ".join((value.text or b"").split()) if value is not None else b""
+    if not text or text in _EMPTY_VALUES:
+        return "returns nothing (silent)"
+    if text in _FALSE_VALUES or text in {b"[ ]", b"{ }"}:
+        return f"returns {text.decode()} (silent)"
+    if value.type in {"call_expression", "call"} and _LOGGING.match(_call_name(value)):
+        return "logs and continues (silent)"
+    shown = text.decode("utf-8", "replace")
+    return "falls back to " + (shown if len(shown) <= 40 else shown[:37] + "...")
+
+
+def _thrown(statement):
+    """``rethrows`` or ``rethrows as X`` for a throw or raise statement."""
+    value = next(iter(statement.named_children), None)
+    while value is not None and value.type in {
+        "new_expression",
+        "call",
+        "await_expression",
+    }:
+        target = value.child_by_field_name("constructor") or value.child_by_field_name(
+            "function"
+        )
+        if target is None:
+            break
+        name = target.text.decode("utf-8", "replace").split(".")[-1]
+        return f"rethrows as {name}"
+    return "rethrows"
+
+
+def _catch_handling(node):
+    """What the handler around the call ``node`` does with its failure:
+    ``rethrows [as X]``, ``returns nothing``, ``returns false`` (or another
+    empty value), ``falls back to <value>``, ``skips this iteration``,
+    ``logs and continues``, ``ignores it``, ``handles with <call>``, or
+    ``passes to <function>`` for a named ``.catch`` handler; a silent
+    failure (the caller sees no error and gets nothing) is marked
+    ``(silent)``. None where the call is not caught."""
+    site = _catch_site(node)
+    if site is None:
+        return None
+    kind, handler = site
+    if handler is None:
+        return "ignores it (silent)"
+    if kind == "catch":
+        if handler.type not in _FUNCTION_NODES:
+            name = handler.text.decode("utf-8", "replace").split(".")[-1]
+            return f"passes to {name}"
+        body = handler.child_by_field_name("body")
+        if body is None:
+            return "ignores it (silent)"
+        if body.type != "statement_block":
+            if body.type in {"call_expression", "call"} and not _LOGGING.match(
+                _call_name(body)
+            ):
+                return f"handles with {_call_name(body)}"
+            return _value_class(body)
+        handler = body
+    found = {"throw": [], "return": [], "continue": [], "break": [], "call": []}
+    _handler_parts(handler, found)
+    if found["throw"]:
+        return _thrown(found["throw"][0])
+    if found["return"]:
+        return _value_class(next(iter(found["return"][0].named_children), None))
+    if found["continue"]:
+        return "skips this iteration (silent)"
+    if found["break"]:
+        return "stops the loop (silent)"
+    calls = [_call_name(c) for c in found["call"]]
+    handling = [c for c in calls if c and not _LOGGING.match(c)]
+    if handling:
+        return f"handles with {handling[0]}"
+    if calls:
+        return "logs and continues (silent)"
+    return "ignores it (silent)"
 
 
 def _forwards(node, content, caller_line):
@@ -5986,6 +6127,9 @@ def extract_call_sites(
                         if (script or python or go) and caller is not None
                         else None,
                         caught=_caught(node) if script or python else None,
+                        catch_handling=_catch_handling(node)
+                        if script or python
+                        else None,
                         **(
                             _js_receiver(node, content, callee, scopes, tree.root_node)
                             if script

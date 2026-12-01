@@ -135,6 +135,7 @@ _STEP = (
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
+    "r.catch_handling AS handling, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -396,6 +397,7 @@ async def _walk(
                 row["line"],
                 row["evidence"],
                 row["caught"],
+                row["handling"],
             )
             found.append(dependent)
         if capped:
@@ -759,10 +761,9 @@ class _View:
         reaches ``node``."""
         found = None
         while node in self.parent:
-            hop = self.parent[node]
-            if len(hop) > 4 and hop[4]:
+            if self.catches(node):
                 found = node
-            node = hop[0]
+            node = self.parent[node][0]
         return found
 
     def code_hops(self, node):
@@ -784,7 +785,36 @@ class _View:
         """Whether ``node`` calls the next declaration toward the change
         inside a try with a catch (or chains .catch)."""
         hop = self.parent.get(node)
-        return bool(hop and len(hop) > 4 and hop[4])
+        return bool(hop and len(hop) > 4 and hop[4]) and not (
+            self.handling(node) or ""
+        ).startswith("rethrows")
+
+    def handling(self, node):
+        """What ``node``'s handler does with the failure of the call toward
+        the change (``returns nothing (silent)``, ``rethrows as X``...), or
+        None when it is not caught there or the index predates it."""
+        hop = self.parent.get(node)
+        return hop[5] if hop and len(hop) > 5 and hop[4] else None
+
+    def silent(self, node):
+        return "(silent)" in (self.handling(node) or "")
+
+    def effect_text(self, n):
+        """The effect with what the handler does: ``catches: logs and
+        continues (silent)``, ``fallback from f: returns nothing (silent)``,
+        ``propagates (rethrows as X)``."""
+        effect = self.effect(n)
+        if effect == "catches":
+            how = self.handling(n)
+            return f"catches: {how}" if how else effect
+        if effect == "fallback":
+            at = self.caught_at(n)
+            how = self.handling(at)
+            return f"fallback from {_hop_name(self.nodes[at])}" + (
+                f": {how}" if how else ""
+            )
+        how = self.handling(n)
+        return f"propagates ({how})" if how else effect
 
     def tier(self, n, roles):
         """Where behaviour changes, most first."""
@@ -890,8 +920,9 @@ class _View:
         def strength(unit, component):
             """0: a handler, consumer or job, or code that propagates or
             catches the failure; 1: frontend code that propagates it over an
-            API; 2: code that only sees a fallback; 3: frontend code that
-            only catches it or sees a fallback, rolled up per component."""
+            API or swallows it silently; 2: code that only sees a fallback;
+            3: other frontend code that only catches it or sees a fallback,
+            rolled up per component."""
             if any(
                 roles.get(n, ("",))[0] in ("api", "consumer", "run", "main")
                 for n in unit["members"]
@@ -899,7 +930,9 @@ class _View:
                 return 0
             if component in frontend:
                 if unit["effect"] != "propagates":
-                    return 3
+                    # A failure a page swallows is still what users see.
+                    silent = any(self.silent(n) for n in unit["members"])
+                    return 1 if silent else 3
                 remote = any(
                     nodes[c].get("contract_kind") in _API for c in unit["contracts"]
                 )
@@ -958,13 +991,29 @@ class _View:
                 ),
             )
             found, effect = unit["effects"], unit["effect"]
-            if effect == "propagates" and "catches" in found:
-                catching = [
+            catching = list(
+                dict.fromkeys(
                     (nodes[n].get("name") or "?").split(".")[-1]
+                    + (f" {self.handling(n)}" if self.handling(n) else "")
                     for n in members
                     if self.catches(n)
-                ]
-                effect += f" (catches in {', '.join(dict.fromkeys(catching))})"
+                )
+            )
+            if len(members) == 1:
+                effect = self.effect_text(members[0])
+            elif effect == "propagates":
+                rethrown = [self.handling(n) for n in members if self.handling(n)]
+                rethrown = [h for h in rethrown if h.startswith("rethrows")]
+                if rethrown:
+                    effect += f" ({rethrown[0]})"
+                if catching:
+                    effect += f" (catches in {'; '.join(catching[:3])})"
+            elif effect == "catches":
+                effect += ": " + "; ".join(catching[:3])
+                if len(catching) > 3:
+                    effect += f" +{len(catching) - 3}"
+            else:
+                effect = self.effect_text(unit["best"])
             line = (
                 f"{self.name(unit)} ({unit['file']}:{self.line(unit)}) "
                 f"{unit['kind']} h{self.code_hops(unit['best'])} {effect}"
@@ -1024,7 +1073,7 @@ class _View:
                     "rolled_up": [
                         f"{name}: {len(group)} more unit"
                         f"{'' if len(group) == 1 else 's'} in UI code that only "
-                        f"catch the failure or see a fallback ({_span(group, self)}); "
+                        f"handle the failure, none silently, or see a fallback ({_span(group, self)}); "
                         f"offset={rolled_from} lists them"
                         for name, group in sorted(
                             rolled.items(), key=lambda kv: (-len(kv[1]), kv[0])
@@ -1105,7 +1154,7 @@ class _View:
         page = ranked[offset : offset + limit]
         listed = {}
         for n in page:
-            line = f"{_short(nodes[n])} h{self.code_hops(n)} {effect(n)}"
+            line = f"{_short(nodes[n])} h{self.code_hops(n)} {self.effect_text(n)}"
             if n in roles:
                 kind, label = roles[n]
                 line += f" {kind}" + (f" {label}" if label else "")
@@ -1502,8 +1551,16 @@ _UNITS_READING = (
     "3 hops out, then the rest, entry points last. Each line: name "
     "(file:line), kind, h<fewest code hops from the change>, effect "
     "(propagates: the failure reaches at least one of its declarations; "
-    "catches: a try/catch or .catch in it handles the failure; fallback: "
-    "code between it and the change catches, so it sees a fallback value), "
+    "catches: <what the handler does>: a try/catch or .catch in it handles "
+    "the failure; fallback from <f>: <what f's handler does>: code between "
+    "it and the change catches, so it sees that instead). A catch is still "
+    "an impact: the behaviour changes there. What the handler does: "
+    "rethrows [as X] (counted as propagates), falls back to <value>, "
+    "handles with <call>, passes to <handler>, or, marked (silent), returns "
+    "nothing, returns an empty or false value, logs and continues, ignores "
+    "it, skips this iteration: the failure is swallowed, so the work is "
+    "skipped or the data is missing with no error shown: report those as "
+    "silent failures, not as safe. "
     "what it serves (routes, destinations, roles) and the contracts its "
     "chain crosses. totals counts every unit; when a page does not show "
     "them all, call again with offset=next_offset. Every unit listed is "
@@ -1522,7 +1579,9 @@ _DIGEST_READING = (
     "or resource itself (h1), then the code that catches its failure, then "
     "the wrappers 2 to 3 hops out, then the rest, entry points last. Each "
     "line: name (file:line), h<code hops from the change>, effect (catches: "
-    "a try/catch or .catch around its call handles the failure here; "
+    "<what the handler does; (silent) when it swallows the failure, a "
+    "silent failure, not safe>: a try/catch or .catch around its call "
+    "handles the failure here; "
     "fallback: a declaration between it and the change catches, so it sees "
     "a fallback value; propagates: the failure reaches it), and for an "
     "entry point its role (api, consumer, run, interface, managed, main, "

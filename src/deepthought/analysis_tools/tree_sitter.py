@@ -1020,6 +1020,8 @@ def _flow(site):
         found["runs_in"] = list(site.runs_in)
     if site.caught:
         found["caught"] = site.caught
+    if site.catch_handling:
+        found["catch_handling"] = site.catch_handling
     return found
 
 

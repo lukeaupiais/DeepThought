@@ -225,3 +225,95 @@ class CaughtTests(unittest.TestCase):
         self.assertIsNone(found[(5, "log")])
         self.assertIsNone(found[(7, "first")])
         self.assertIsNone(found[(10, "plain")])
+
+
+class CatchHandlingTests(unittest.TestCase):
+    """``CallSite.catch_handling``: what the handler does with the failure."""
+
+    @staticmethod
+    def handling(language, suffix, source):
+        content = source.encode()
+        tree = make_parser(language, suffix).parse(content)
+        definitions = extract(tree, content, "r", "x" + suffix)
+        return {
+            s.line: s.catch_handling
+            for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+            if s.catch_handling
+        }
+
+    def test_typescript_handlers(self):
+        found = self.handling(
+            "typescript",
+            ".ts",
+            """async function f() {
+  try { await a(); } catch (e) { throw new LockError("x"); }
+  try { await b(); } catch (e) { throw e; }
+  try { await c(); } catch (e) { log.warn("c", e); }
+  try { await d(); } catch (e) { return undefined; }
+  try { await g(); } catch (e) { return false; }
+  try { await h(); } catch (e) { return []; }
+  try { await i(); } catch (e) { return defaultProvider; }
+  try { await j(); } catch {}
+  try { await k(); } catch (e) { metrics.inc(); notifyUser(e); }
+  for (const x of xs) {
+    try { await l(x); } catch (e) { console.error(e); continue; }
+  }
+  m().catch(() => null);
+  n().catch((e) => console.error(e));
+  o().catch(handleError);
+  p().catch(() => fallback());
+}
+""",
+        )
+        self.assertEqual(
+            found,
+            {
+                2: "rethrows as LockError",
+                3: "rethrows",
+                4: "logs and continues (silent)",
+                5: "returns nothing (silent)",
+                6: "returns false (silent)",
+                7: "returns [] (silent)",
+                8: "falls back to defaultProvider",
+                9: "ignores it (silent)",
+                10: "handles with inc",
+                12: "skips this iteration (silent)",
+                14: "returns nothing (silent)",
+                15: "logs and continues (silent)",
+                16: "passes to handleError",
+                17: "handles with fallback",
+            },
+        )
+
+    def test_python_handlers(self):
+        found = self.handling(
+            "python",
+            ".py",
+            """def f():
+    try:
+        a()
+    except KeyError as e:
+        raise LookupFailed(str(e)) from e
+    try:
+        b()
+    except Exception:
+        logger.exception("b")
+    try:
+        c()
+    except Exception:
+        return None
+    try:
+        d()
+    except Exception:
+        pass
+""",
+        )
+        self.assertEqual(
+            found,
+            {
+                3: "rethrows as LookupFailed",
+                7: "logs and continues (silent)",
+                11: "returns nothing (silent)",
+                15: "ignores it (silent)",
+            },
+        )

@@ -1625,9 +1625,11 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [line for c in digest["affected"] for line in c["listed"]],
             [
-                "liveView (app/live.ts:2) h1 catches",
+                # A handler that returns null swallows the failure.
+                "liveView (app/live.ts:2) h1 catches: returns nothing (silent)",
                 "runJob (app/job.ts:2) h1 propagates uncalled",
-                "render (app/live.ts:9) h2 fallback uncalled",
+                "render (app/live.ts:9) h2 fallback from liveView: returns nothing "
+                "(silent) uncalled",
             ],
         )
         self.assertEqual(digest["failure"], {"catch_or_fall_back": 2, "propagates": 1})
@@ -1651,7 +1653,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 'import { load } from "./api";\n'
                 "export async function Page(key: string) {\n"
                 "  try {\n    return await load(key);\n"
-                "  } catch (e) {\n    return null;\n  }\n}\n"
+                '  } catch (e) {\n    return "offline";\n  }\n}\n'
                 "export async function Header(key: string) {\n"
                 "  return Page(key);\n}\n"
                 "export async function Banner(key: string) {\n"
@@ -1690,8 +1692,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             units["rolled_up"],
             [
-                "web/: 2 more units in UI code that only catch the failure or "
-                "see a fallback (h2-h3); offset=3 lists them"
+                "web/: 2 more units in UI code that only handle the failure, none "
+                "silently, or see a fallback (h2-h3); offset=3 lists them"
             ],
         )
         page = await self.service.get_blast_radius(
@@ -1700,8 +1702,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [line for c in page["affected"] for line in c["listed"]],
             [
-                "Page (web/Page.tsx:2) ui h2 catches",
-                "Header (web/Page.tsx:9) ui h3 fallback",
+                'Page (web/Page.tsx:2) ui h2 catches: falls back to "offline"',
+                'Header (web/Page.tsx:9) ui h3 fallback from Page: falls back to "offline"',
             ],
         )
         self.assertNotIn("next_offset", page)
@@ -1759,8 +1761,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             [
                 "verifyToken (lib/token.ts:4) function h1 propagates",
                 "refreshToken (lib/token.ts:7) function h1 propagates",
-                "Sessions (app/session.ts:2) class h2 propagates (catches in renew) "
-                "entry uncalled: open, renew",
+                "Sessions (app/session.ts:2) class h2 propagates (catches in renew "
+                "returns nothing (silent)) entry uncalled: open, renew",
             ],
         )
         self.assertEqual(units["components"], {"lib/": 2, "app/": 1})

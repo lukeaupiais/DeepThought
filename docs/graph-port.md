@@ -771,16 +771,32 @@ the chat model. The port answers from stored edges only:
   top level, or a top-level function; handlers, consumers and jobs stay
   units of their own even inside one class, and functions in one file are
   never merged. A class whose methods both propagate and catch reads
-  `propagates (catches in m)`. Units rank by path strength, then like the
-  digest by their member nearest the change: handlers, consumers, jobs,
-  mains and code that propagates or catches the failure first; then code
-  in a frontend component (one with `.tsx`, `.jsx`, `.vue` or `.svelte`
-  files) that propagates it across an API contract, through a client
-  wrapper; then code that only sees a fallback. Frontend code that only
-  catches it or sees a fallback is not listed on the first pages: one
-  `rolled_up` line per component counts it ("dashboard: 140 more units in
-  UI code that only catch the failure or see a fallback (h4-h9);
-  offset=N lists them"). Test code is counted under `tests`, not listed.
+  `propagates (catches in m <what m's handler does>)`.
+
+  A catch says what its handler does, from the parser's reading of the
+  catch clause (or the `.catch` callback) around the call toward the
+  change, stored as `catch_handling` on the CALLS edge: `rethrows [as X]`
+  (a throw or raise there: counted as propagates), `falls back to
+  <value>`, `handles with <call>`, `passes to <handler>`, or, marked
+  `(silent)`, `returns nothing`, `returns <empty or false value>`, `logs
+  and continues` (only logging calls), `ignores it`, `skips this
+  iteration` (a continue) or `stops the loop`. A silent handler swallows
+  the failure: the work is skipped or the data missing with no error
+  shown, so the reading tells the agent to report it as a silent failure,
+  not as safe. A declaration that sees a fallback names the catcher and
+  what it does: `fallback from f: returns nothing (silent)`. On G5 the
+  agent read the bare `catches` as safe and dropped most of them.
+
+  Units rank by path strength, then like the digest by their member
+  nearest the change: handlers, consumers, jobs, mains and code that
+  propagates or catches the failure first; then code in a frontend
+  component (one with `.tsx`, `.jsx`, `.vue` or `.svelte` files) that
+  propagates it across an API contract, through a client wrapper, or
+  swallows it silently; then code that only sees a fallback. Other
+  frontend code that only catches it or sees a fallback is not listed on
+  the first pages: one `rolled_up` line per component counts it
+  ("dashboard: 140 more units in UI code that only handle the failure,
+  none silently, or see a fallback (h4-h9); offset=N lists them"). Test code is counted under `tests`, not listed.
   `totals` reads "N units (D declarations) in M components outside tests;
   this page shows K", with `max_declarations` units per page (100 by
   default). On G5 the
