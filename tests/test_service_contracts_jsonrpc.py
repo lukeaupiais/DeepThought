@@ -10,6 +10,7 @@ import unittest
 from go_stubs import go_mod, go_stub_files, needs_go
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = all(
     importlib.util.find_spec(name)
@@ -66,6 +67,7 @@ PROXY = """export type JsonRpcProxy<T> = T & { onDidOpenConnection(): void };
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_go
+@needs_typescript
 class JsonRpcTests(unittest.TestCase):
     def test_go_calls_request_the_methods_a_proxied_interface_serves(self):
         with tempfile.TemporaryDirectory() as directory:
