@@ -3959,11 +3959,14 @@ run ingested, never another tool's facts, so each runs in a process of its
 own, forked once those indexes are in memory, beside the first: one per CPU
 (`DEEPTHOUGHT_TOOL_PROCESSES` overrides this; 1 runs them one after another
 in the run's own process), each started only while the memory available
-holds a copy of the run's (a child may come to copy the pages it shares).
-A child hands its output back pickled; one stopped by a signal (the kernel,
-for memory) runs again in the run's process. On an unchanged Gitpod
-re-index the tools take 467 s instead of 781 s, with identical facts; the
-memory in use peaks at 11.1 GB instead of 6.8 GB.
+holds the run's resident size once for the run's own growth and once more
+per child (a child may come to copy the pages it shares); none starts when
+memory cannot be read. Children carry `oom_score_adj` 1000, so the kernel,
+short of memory, stops a child rather than the run, and a child stopped by
+a signal runs again in the run's process. A child hands its output back
+pickled. On an unchanged Gitpod re-index the tools take 467 s instead of
+781 s with all three beside tree-sitter, with identical facts; twenty beside
+Neo4j on a 15.7 GB machine runs them in the run's own process.
 
 A tool after the first that raises does not stop the run: the snapshot
 holds the other tools' facts, its metadata lists the tool and its error
