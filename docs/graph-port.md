@@ -3526,6 +3526,9 @@ bytes or inputs changed. scip-go and scip-typescript indexes are also kept in
 the cache directory (`scip-indexes/`), one slot per indexer, workspace,
 module and settings; a later run whose receipt inputs, indexer executable
 and Go version all match reads the kept index instead of indexing again.
+An index built while its dependencies failed or only partly installed
+(`dependencies.status` `failed` or `partial`) is never kept or reused, so
+the next run installs them again.
 Run settings keep symbols stable: scip-python gets
 `--project-version 0` and the workspace and `src` on `PYTHONPATH` (so a
 src-layout package resolves without being installed), plus the `src` of each
