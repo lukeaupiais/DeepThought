@@ -723,10 +723,21 @@ the chat model. The port answers from stored edges only:
   across services forwards over HANDLES, PUBLISHES and WRITES and then
   backwards over REQUESTS, CONSUMES and READS.
 
+  One more hop runs forwards, into work the change runs. A caller that
+  passes a function literal to a reached declaration (`lock.using(k, async
+  () => job.run())`, a Go `func() {...}` or a Python `lambda`) runs what the
+  literal calls inside it: each call there records `runs_in`, the places of
+  the calls its literals are passed to (nested literals too), on its CALLS
+  edge. An interface method called there reaches each implementation it
+  DISPATCHES_TO, so the jobs a runner runs inside a lock are reached when
+  the lock changes.
+
   The answer counts the dependents by depth and their files. It also counts
   the entry points by role:
   - `api`: handles an HTTP route, gRPC method or GraphQL field.
   - `consumer`: consumes a message destination.
+  - `run`: a job or callback that runs inside the change (the forward hop
+    above), listed whoever else calls it.
   - `interface`: an interface method nothing calls; its implementations run
     through it.
   - `managed`: an uncalled method of a class that carries decorators or
@@ -740,7 +751,7 @@ the chat model. The port answers from stored edges only:
   - `test`.
 
   `groups` gathers the entry points by role and by where they are: the class,
-  or the file of a function, for api, consumer, interface and managed; the
+  or the file of a function, for api, consumer, run, interface and managed; the
   component for the rest. A component is the innermost one a manifest
   declares, else the directory two levels down. Each group has an id, its
   count, the class header (cut to 100 characters) and examples with their
@@ -5582,6 +5593,17 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   (before: 4 rpcs had a client). protobuf-es v2 descriptors
   (`serviceDesc(file, 0)`) carry no name and are not read.
 
+- **TypeScript servers.** `service-contracts.grpc-ts-service-impl`: a class
+  declared `implements ServiceImpl<typeof X>` (the value a Connect router's
+  `router.service(X, impl)` or `connectNodeAdapter` takes; `Partial<...>` too)
+  or ts-proto's `XServiceImplementation` (what nice-grpc's `server.add`
+  takes) serves X, with X's descriptor followed through imports as for the
+  clients above; its method named as an rpc (lowerCamel) handles it. Test
+  files (`.spec`, `.test`, `__tests__`) are not read, and where the class is
+  registered is not checked. Gitpod `main` (server, dashboard, public API):
+  107 rpcs gain a server handler, and 81 of them now link a dashboard or
+  server client to the server method that answers it.
+
 A simple service name must belong to one proto package and the written
 method must be one of its rpcs (exactly, or as the only lowerCamel match);
 otherwise there is no edge, and File nodes list the call in
@@ -5715,9 +5737,20 @@ project's dependencies installed) names as an `ioredis`, `redis` or
 injected constructor parameter, a factory's result). Its channel is a
 string literal, a `const` holding one (followed through the index into
 other files and workspace packages), an array of them, or the variable of a
-`for (const c of ...)` over such an array. A Go go-redis site is read from
-go/types facts. `psubscribe`/`PSubscribe` is `consume:channel_pattern`; any
-other channel not fixed this way is `destination_not_literal`. The rules are
+`for (const c of ...)` over such an array. Where the index does not define
+the name (a workspace package whose built `lib/` is absent), the `const`
+is found by syntax: the loop or declaration around the call, a top-level
+`const` of the file, or the exported `const` of the module its import names
+(relative, tsconfig `paths` or workspace package, as for Connect clients).
+A template string or `+` join of such parts is read too. A Go go-redis site
+is read from go/types facts, where a `+` join is read the same way.
+
+A channel built from a fixed prefix ending in `:`, `.`, `/`, `-`, `_` or `#`
+and a variable rest (`` `chan:workspace:${id}` ``, `"chan:" + topic`) is the
+channel family `chan:workspace:*`, and `psubscribe`/`PSubscribe` consumes
+the pattern as written, so a pattern subscriber and publishers of the
+family meet at one destination. Any other channel not fixed this way is
+`destination_not_literal`. The rules are
 `service-contracts.ioredis-publish`/`-subscribe`, `node-redis-...` and
 `go-redis-...`.
 

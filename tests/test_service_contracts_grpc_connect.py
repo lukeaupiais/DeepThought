@@ -10,7 +10,7 @@ import unittest
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
 from deepthought.data_contracts import satisfies, workspace_links
-from deepthought.service_contracts.connect_clients import CONNECT_CALL
+from deepthought.service_contracts.connect_clients import CONNECT_CALL, CONNECT_IMPL
 from typescript_ready import needs_typescript
 
 READY = all(
@@ -46,13 +46,16 @@ export const Users = {
 CONNECT_B = CONNECT_A.replace("a.v1.Users", "b.v1.Users")
 
 TS_PROTO = """\
-export type UsageDefinition = typeof UsageDefinition;
-export const UsageDefinition = {
+export type UsageServiceDefinition = typeof UsageServiceDefinition;
+export const UsageServiceDefinition = {
   name: "Usage",
   fullName: "a.v1.Usage",
   methods: { getBalance: { name: "GetBalance" } },
 } as const;
-export interface UsageClient<CallOptionsExt = {}> {
+export interface UsageServiceClient<CallOptionsExt = {}> {
+  getBalance(request: {}): Promise<{}>;
+}
+export interface UsageServiceImplementation<CallContextExt = {}> {
   getBalance(request: {}): Promise<{}>;
 }
 """
@@ -83,20 +86,42 @@ export async function load() {
 
 SERVER = """\
 import { createClient } from "nice-grpc";
-import { UsageClient, UsageDefinition } from "@acme/api/lib/usage.pb";
+import { UsageServiceClient, UsageServiceDefinition } from "@acme/api/lib/usage.pb";
 import { Users } from "@acme/api/lib/a/v1/users_connect";
 import { PromiseClient } from "@connectrpc/connect";
 
 export class Billing {
-  constructor(private readonly usage: UsageClient, private users: PromiseClient<typeof Users>) {}
+  constructor(private readonly usage: UsageServiceClient, private users: PromiseClient<typeof Users>) {}
 
   async run() {
     await this.usage.getBalance({});
     await this.users.find({});
-    await createClient(UsageDefinition, channel).getBalance({});
+    await createClient(UsageServiceDefinition, channel).getBalance({});
   }
 }
 """
+
+CONNECT_SERVER = """\
+import { ServiceImpl } from "@connectrpc/connect";
+import { Users } from "@acme/api/lib/b/v1/users_connect";
+
+export class UsersAPI implements ServiceImpl<typeof Users> {
+  async find(req: {}) { return {}; }
+  async remove(req: {}) { return {}; }
+  async helper() {}
+}
+"""
+
+NICE_SERVER = """\
+import { UsageServiceImplementation } from "@acme/api/lib/usage.pb";
+
+export class UsageImpl implements Partial<UsageServiceImplementation> {
+  async getBalance(req: {}) { return {}; }
+}
+"""
+
+# A test double serves nothing.
+FAKE = CONNECT_SERVER.replace("UsersAPI", "FakeUsers")
 
 FILES = {
     "package.json": json.dumps({"private": True, "workspaces": ["packages/*"]}),
@@ -125,6 +150,9 @@ FILES = {
         {"name": "server", "dependencies": {"@acme/api": "1.2.0"}}
     ),
     "packages/server/src/billing.ts": SERVER,
+    "packages/server/src/users-api.ts": CONNECT_SERVER,
+    "packages/server/src/usage-impl.ts": NICE_SERVER,
+    "packages/server/src/users-api.spec.ts": FAKE,
 }
 
 
@@ -195,6 +223,25 @@ class ConnectClientTests(unittest.TestCase):
             ],
         )
         self.assertEqual(get_rule(CONNECT_CALL).evidence_type, "pattern_matched")
+
+    def test_handlers(self):
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == "HANDLES" and r.target_labels == ["GrpcMethod", "Contract"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("UsageImpl.getBalance", "a.v1.Usage/GetBalance", CONNECT_IMPL),
+                ("UsersAPI.find", "b.v1.Users/Find", CONNECT_IMPL),
+                ("UsersAPI.remove", "b.v1.Users/Remove", CONNECT_IMPL),
+            ],
+        )
 
 
 if __name__ == "__main__":

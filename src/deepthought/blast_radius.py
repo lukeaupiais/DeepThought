@@ -9,7 +9,11 @@ services, a handler's route and its clients (HANDLES, then REQUESTS), a
 publisher's destination and its consumers (PUBLISHES, then CONSUMES) and a
 writer's table and its readers (WRITES, then READS) are hops too, so a change
 behind an HTTP or gRPC handler reaches the code in other services that calls
-it. Breadth first, each declaration is reached once, by a shortest chain, so
+it. Forwards, a caller that passes a function literal to a reached
+declaration runs what the literal calls inside it (``lock.using(k, () =>
+job.run())``): an interface method called there reaches the
+implementations it dispatches to (RUNS), the jobs run inside a lock.
+Breadth first, each declaration is reached once, by a shortest chain, so
 the walk is linear in what it reaches and can go far deeper than a
 path-enumerating query.
 
@@ -58,6 +62,7 @@ _PLACE = re.compile(r"(?P<file>[^:]+):(?P<line>[1-9][0-9]*)")
 KINDS = (
     "api",
     "consumer",
+    "run",
     "interface",
     "managed",
     "main",
@@ -68,21 +73,32 @@ KINDS = (
 )
 # Roles grouped by the class (or file) holding the entry point; the others
 # by component.
-_BY_OWNER = ("api", "consumer", "interface", "managed")
+_BY_OWNER = ("api", "consumer", "run", "interface", "managed")
 # A declaration header's decorators or annotations (``@injectable()``), and
 # its named base types: the text the parser stored for the declaration.
 _DECORATOR = re.compile(r"^\s*@([A-Za-z_][\w.]*)", re.MULTILINE)
 _HERITAGE = re.compile(r"\b(?:extends|implements)\b")
 
+# A caller of a reached declaration that passes it a function literal runs
+# what the literal calls under it (``lock.using(k, async () => job.run())``):
+# an interface method called there reaches each implementation it
+# dispatches to, the jobs that run inside the lock.
+RUNS = "RUNS"
 _STEP = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
     "CALL { WITH t "
-    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) RETURN d, r "
+    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
-    "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r } "
-    "WITH t, d, r WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
-    "RETURN elementId(t) AS target, elementId(d) AS dependent, type(r) AS type, "
+    "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    "MATCH (c)-[k:CALLS]->(t) "
+    "MATCH (c)-[r:CALLS]->(i)-[:DISPATCHES_TO]->(d) "
+    "WHERE toString(k.line) + ':' + toString(k.column) IN coalesce(r.runs_in, []) "
+    "RETURN d, r, '" + RUNS + "' AS kind } "
+    "WITH t, d, r, kind "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: d:Contract, "
@@ -289,7 +305,7 @@ async def _walk(
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
-            if row["type"] in FORWARD:
+            if row["type"] in FORWARD or row["type"] == RUNS:
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])
             else:
@@ -335,13 +351,17 @@ async def _walk(
     for node, info in nodes.items():
         if info.get("contract"):
             continue
-        kind, label = _entry(node, info, handles, consumers, called)
+        kind, label = _entry(node, info, handles, consumers, called, parent.get(node))
         if kind is None:
             continue
         entries.append((kind, label, node))
     owners = await _owners(
         tx,
-        [node for kind, _, node in entries if kind in ("api", "consumer", "uncalled")],
+        [
+            node
+            for kind, _, node in entries
+            if kind in ("api", "consumer", "run", "uncalled")
+        ],
         repo_url,
         snapshot_id,
     )
@@ -420,8 +440,11 @@ async def _components(tx, files, repo_url, snapshot_id):
     return found
 
 
-def _entry(node, info, handles, consumers, called):
+def _entry(node, info, handles, consumers, called, parent=None):
     """The kind of entry point ``node`` is, and its label, or (None, None)."""
+    if parent is not None and parent[1] == RUNS:
+        # A job or callback the change runs: listed whoever calls it.
+        return "run", None
     routes = [c for c in handles.get(node, ()) if c.get("contract_kind") in _API]
     if routes:
         return "api", ", ".join(sorted({c["name"] for c in routes}))
@@ -792,7 +815,9 @@ _READING = (
     "chain: entry > ... > change, shortest; 'X ...' continues as an earlier "
     "chain; [brackets] are routes, messages or tables between services. "
     "Roles: api handles a route, RPC or GraphQL field; consumer reads a "
-    "queue; interface is an interface method nothing calls, run through it; "
+    "queue; run is a job or callback that runs inside the change (an "
+    "implementation of an interface method a caller calls in a function it "
+    "passes to the change, such as a job inside a lock); interface is an interface method nothing calls, run through it; "
     "managed is an uncalled method of a class with decorators or base types "
     "(header shows them), run by a framework, container or interface caller; "
     "uncalled: nothing in the graph calls it. Pass group=<id> for all of a "
