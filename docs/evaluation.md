@@ -170,6 +170,9 @@ same selected source, combines the outputs into one revision with the normal
 WriteCoordinator rules (including SCIP-to-declaration binding) and verifies the
 combined graph against Neo4j. Every contributing tool must see the same source
 inputs and may contribute once. The receipt lists the contributing tools.
+The pinned SCIP indexers run once; every tool that resolves names through
+them (tree-sitter, data-contracts, service-contracts) gets the same indexes,
+as `deepthought-graph index` passes them.
 
 The [SCIP reference pilot](../evals/scenarios/scip/references/README.md) uses
 this to compare three conditions on two frozen GraphQL.js rename inventories:
