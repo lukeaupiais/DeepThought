@@ -205,6 +205,8 @@ class RedisPubSubTests(unittest.TestCase):
         self.assertEqual(
             uses,
             [
+                ("server/src/other.ts", "publish", 8, "ioredis"),
+                ("server/src/other.ts", "publish", 11, "ioredis"),
                 ("server/src/publisher.ts", "publish", 9, "ioredis"),
                 ("server/src/subscriber.ts", "psubscribe", 14, "ioredis"),
                 ("server/src/subscriber.ts", "subscribe", 11, "ioredis"),

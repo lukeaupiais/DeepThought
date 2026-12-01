@@ -117,6 +117,7 @@ class GoRedisTests(unittest.TestCase):
                 ("Lookup", "Get", 6),
                 ("Run", "PSubscribe", 15),
                 ("Run", "Publish", 12),
+                ("Run", "Publish", 16),
                 ("Run", "Subscribe", 13),
                 ("Run", "Subscribe", 14),
             ],
