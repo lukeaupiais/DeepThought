@@ -68,9 +68,18 @@ BACKWARD = (
     "READS_CONFIG",
     # Code that reacts to a typed error code (err.code === Codes.X).
     "CATCHES",
+    # A type's users, implementations and subclasses change with it.
+    "USES_TYPE",
+    "IMPLEMENTS",
+    "INHERITS_FROM",
+    # Code using an external package's symbols (a library replaced).
+    "USES_PACKAGE",
 )
 # Nodes that are not code: never entry points, listed as crossed.
-_NOT_CODE = "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable)"
+_NOT_CODE = (
+    "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable "
+    "OR n:ExternalPackage)"
+)
 # From the changed side to what then depends on it: a handler's route, a
 # publisher's destination, a writer's table or column.
 FORWARD = ("HANDLES", "PUBLISHES", "WRITES", "WRITES_COLUMN", "RAISES")
@@ -160,6 +169,7 @@ _CONTRACT_KINDS = [
     "Component",
     "ConfigKey",
     "EnvironmentVariable",
+    "ExternalPackage",
 ]
 
 
@@ -284,6 +294,8 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "OR ((s:ConfigKey OR s:EnvironmentVariable) "
         "AND (s.qualified_name = $subject OR s.name = $subject)) "
         "OR (s:File AND s.path = $subject) "
+        "OR (s:ExternalPackage AND (s.qualified_name = $subject "
+        "OR s.name = $subject)) "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 20",
         **scope,
