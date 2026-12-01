@@ -68,7 +68,6 @@ BACKWARD = (
     "READS_CONFIG",
     # A records-API hook runs for its object's operations.
     "HOOKS",
-
     # Code (or a field a decoder fills) reading an environment variable.
     "READS_ENV",
     # Code that reacts to a typed error code (err.code === Codes.X).
