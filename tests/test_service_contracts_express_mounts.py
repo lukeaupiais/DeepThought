@@ -132,5 +132,108 @@ class ExpressMountTests(unittest.TestCase):
         )
 
 
+# Controllers that build a router in each getter, mounted by a server class
+# through its injected fields (``app.use(prefix, this.controller.router)``).
+CONTROLLERS = {
+    "package.json": "{}",
+    "src/controller.ts": """import * as express from 'express';
+export class Analytics {
+    get router(): express.Router {
+        const router = express.Router();
+        router.post('/track', (req, res) => res.end());
+        return router;
+    }
+    get admin(): express.Router {
+        const router = express.Router();
+        router.get('/stats', (req, res) => res.end());
+        return router;
+    }
+}
+""",
+    "src/paths.ts": """export const ADMIN_PREFIX = "/admin";
+""",
+    "src/server.ts": """import express from 'express';
+import { Analytics } from './controller';
+import { ADMIN_PREFIX } from './paths';
+export class Server {
+    constructor(private readonly analytics: Analytics) {}
+    start() {
+        const app = express();
+        app.use('/_analytics', this.analytics.router);
+        app.use(ADMIN_PREFIX, this.analytics.admin);
+    }
+}
+""",
+}
+GETTER = "scip-typescript npm r 1.0.0 src/`controller.ts`/Analytics#"
+# (0-based line, name, symbol, whether the occurrence defines it)
+CONTROLLER_OCCURRENCES = {
+    "src/controller.ts": [
+        (2, "router", GETTER + "router.", True),
+        (7, "admin", GETTER + "admin.", True),
+    ],
+    "src/server.ts": [
+        (7, "router", GETTER + "router.", False),
+        (8, "admin", GETTER + "admin.", False),
+    ],
+}
+
+
+def controller_index(directory):
+    import deepthought
+    from deepthought._scip import scip_pb2 as wire
+
+    index = wire.Index()
+    index.metadata.tool_info.name = "scip-typescript"
+    index.metadata.tool_info.version = "0.6.2"
+    for path in ("src/controller.ts", "src/paths.ts", "src/server.ts"):
+        document = index.documents.add(relative_path=path)
+        lines = CONTROLLERS[path].split("\n")
+        for line, name, symbol, defines in CONTROLLER_OCCURRENCES.get(path, ()):
+            column = lines[line].index(name)
+            document.occurrences.add(
+                symbol=symbol,
+                range=[line, column, column + len(name)],
+                symbol_roles=1 if defines else 0,
+            )
+    path = Path(directory) / "index.scip"
+    path.write_bytes(index.SerializeToString())
+    return deepthought.ingest_scip(
+        path, repository_id="r", default_position_encoding="utf-16"
+    ), "sha256:test"
+
+
+@unittest.skipUnless(READY, "tree-sitter JavaScript/TypeScript is not installed")
+@needs_typescript
+class GetterMountTests(unittest.TestCase):
+    def routes(self, indexed):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            root = Path(directory)
+            for name, text in CONTROLLERS.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            indexes = [controller_index(scratch)] if indexed else []
+            asyncio.run(
+                tool.analyze("r", languages={"typescript"}, scip_indexes=indexes)
+            )
+            _, routes, _, _, _ = tool.last_facts
+            return sorted((" ".join(r.methods), r.path) for r in routes)
+
+    def test_a_getter_router_takes_the_path_its_field_is_mounted_at(self):
+        self.assertEqual(
+            self.routes(indexed=True),
+            [("GET", "/admin/stats"), ("POST", "/_analytics/track")],
+        )
+
+    def test_without_an_index_each_getter_router_stays_unmounted(self):
+        self.assertEqual(
+            self.routes(indexed=False), [("GET", "/stats"), ("POST", "/track")]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

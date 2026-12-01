@@ -7,7 +7,9 @@ webflux.routes``) with ``Path=`` predicates ending in ``/**``, ``uri`` of
 filters or a ``RewritePath`` that replaces a literal path prefix; and nginx
 ``location /prefix/ { proxy_pass ...; }`` blocks in ``*.conf`` and
 ``*.conf.template`` files; YARP ``ReverseProxy`` routes in .NET JSON
-configuration (``yarp_routes``); and Ocelot routes (``ocelot_routes``). A route with any other filter that changes
+configuration (``yarp_routes``); Ocelot routes (``ocelot_routes``); and
+Caddyfile ``handle``/``handle_path`` blocks that ``reverse_proxy`` a path
+matcher's requests (``caddy_routes``). A route with any other filter that changes
 the path (another ``RewritePath``, ``SetPath``, a regex location) is
 recorded as unread rather than guessed.
 """
@@ -26,7 +28,7 @@ class GatewayRoute:
 
     file: str
     line: int
-    kind: str  # spring-cloud-gateway | nginx | yarp | ocelot
+    kind: str  # spring-cloud-gateway | nginx | yarp | ocelot | caddy
     prefix: tuple[str, ...]
     replacement: tuple[str, ...]
     target: str | None
@@ -238,6 +240,139 @@ def nginx_routes(text, file):
             unread.append(GatewayUnread(file, line, "location_not_segment"))
             continue
         routes.append(GatewayRoute(file, line, "nginx", prefix, replacement, target))
+    return routes, unread
+
+
+def _caddy_blocks(text, start):
+    """The body of the block whose ``{`` is at ``start`` and the index after
+    its ``}``; a ``{$VAR}`` or ``{placeholder}`` on one line is not a
+    block."""
+    depth, index = 0, start
+    while index < len(text):
+        char = text[index]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1 : index], index + 1
+        index += 1
+    return text[start + 1 :], len(text)
+
+
+_CADDY_BLOCK = re.compile(r"(?m)^[ \t]*(\S[^\n{]*?)[ \t]*\{[ \t]*$")
+_CADDY_MATCHER = re.compile(r"(?m)^[ \t]*(@[\w.-]+)[ \t]+path[ \t]+([^\n{]+)$")
+_CADDY_SNIPPET = re.compile(r"(?m)^\(([\w.-]+)\)[ \t]*\{[ \t]*$")
+# Directives in a handle block that change the path other than
+# ``uri strip_prefix``.
+_CADDY_REWRITES = re.compile(r"(?m)^[ \t]*(rewrite|uri[ \t]+(?!strip_prefix)\w+)\b")
+
+
+def _caddy_path(pattern):
+    """(prefix segments, max_rest) of a Caddy path matcher pattern: ``/a/*``
+    and ``/a*`` take paths under ``/a``, ``/a`` only itself; None for a
+    pattern matching part of a segment (``/a.*``) or with inner wildcards."""
+    if not pattern.startswith("/"):
+        return None
+    if pattern.endswith("*"):
+        body = pattern[:-1]
+        if "*" in body or (body[-1:] not in ("/", "") and not body[-1].isalnum()):
+            return None
+        return _segments(body), None
+    if "*" in pattern:
+        return None
+    return _segments(pattern), 0
+
+
+def _caddy_target(upstream):
+    """The service a ``reverse_proxy`` upstream names: the first label of a
+    host whose other labels are placeholders (Kubernetes'
+    ``server.{$NAMESPACE}.svc``), else the literal host; None when not
+    literal."""
+    host = re.sub(r"(?i)^(https?|h2c)://", "", upstream).split("/")[0]
+    host = re.sub(r":(\d+|\{[^{}]*\})$", "", host)
+    first, _, rest = host.partition(".")
+    if not first or "{" in first:
+        return None
+    if rest and "{" not in rest:
+        return host.lower()
+    return first.lower()
+
+
+def caddy_routes(text, file):
+    """Gateway routes of one Caddyfile: each ``handle @matcher``, ``handle
+    /path*`` or ``handle_path /path*`` block that sends its requests on with
+    ``reverse_proxy`` (directly or through an imported snippet), after
+    ``uri strip_prefix`` removed a literal prefix (``handle_path`` removes
+    its own). A block that rewrites the path any other way is unread."""
+    stripped = re.sub(r"(?m)(^|[ \t])#[^\n]*", lambda m: " " * len(m.group(0)), text)
+    snippets = {}
+    for match in _CADDY_SNIPPET.finditer(stripped):
+        snippets[match.group(1)] = _caddy_blocks(stripped, match.end() - 1)[0]
+    matchers = {}
+    for match in _CADDY_MATCHER.finditer(stripped):
+        matchers.setdefault(match.group(1), []).extend(match.group(2).split())
+    for match in re.finditer(r"(?m)^[ \t]*(@[\w.-]+)[ \t]*\{[ \t]*$", stripped):
+        body = _caddy_blocks(stripped, match.end() - 1)[0]
+        for line in body.splitlines():
+            words = line.split()
+            if words[:1] == ["path"]:
+                matchers.setdefault(match.group(1), []).extend(words[1:])
+
+    def expanded(body, depth=0):
+        if depth > 4:
+            return body
+        return re.sub(
+            r"(?m)^[ \t]*import[ \t]+([\w.-]+)[ \t]*$",
+            lambda m: expanded(snippets.get(m.group(1), ""), depth + 1),
+            body,
+        )
+
+    routes, unread = [], []
+    for match in _CADDY_BLOCK.finditer(stripped):
+        words = match.group(1).split()
+        if words[0] not in ("handle", "handle_path") or len(words) < 2:
+            continue
+        line = stripped.count("\n", 0, match.start()) + 1
+        body = expanded(_caddy_blocks(stripped, match.end() - 1)[0])
+        proxy = re.search(r"(?m)^[ \t]*reverse_proxy[ \t]+(\S+)", body)
+        if proxy is None:
+            continue
+        if words[1].startswith("@"):
+            patterns = matchers.get(words[1], [])
+        else:
+            patterns = words[1:]
+        if not patterns or _CADDY_REWRITES.search(body):
+            unread.append(GatewayUnread(file, line, "caddy_path_not_read"))
+            continue
+        strip = re.search(r"(?m)^[ \t]*uri[ \t]+strip_prefix[ \t]+(\S+)", body)
+        removed = _segments(strip.group(1)) if strip else ()
+        target = _caddy_target(proxy.group(1))
+        for pattern in patterns:
+            read = _caddy_path(pattern)
+            if read is None:
+                unread.append(GatewayUnread(file, line, "caddy_path_not_prefix"))
+                continue
+            prefix, max_rest = read
+            if not prefix:
+                continue
+            if words[0] == "handle_path":
+                replacement = ()
+            elif removed and prefix[: len(removed)] == removed:
+                replacement = prefix[len(removed) :]
+            else:
+                replacement = prefix
+            routes.append(
+                GatewayRoute(
+                    file,
+                    line,
+                    "caddy",
+                    prefix,
+                    replacement,
+                    target,
+                    max_rest=max_rest,
+                )
+            )
     return routes, unread
 
 
