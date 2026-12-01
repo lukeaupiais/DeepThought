@@ -3414,7 +3414,7 @@ with a reason:
 | `indexer_version_mismatch` | The index names another indexer version than the pin |
 | `inputs_changed_during_indexing` | Inputs differed before and after the run |
 | `no_go_module` | No `go.mod` in the file's directory or any directory above it |
-| `build_constraints` | The go command builds the file on none of its platforms (`//go:build ignore`, a custom tag) |
+| `build_constraints` | The go command builds the file on none of its platforms, and with none of the custom tags its constraint names (`//go:build ignore`) |
 | `not_in_index` | The indexer ran but has no document for the file |
 
 A known scip-python 0.6.8 fault makes one repository time out: its bundled
@@ -3444,6 +3444,16 @@ platform in `go tool dist list` (first-class ports first) whose `go list`
 compiles it, written to `scip-go[-<dir>]-<goos>-<goarch>.scip` with only those
 files' documents; coverage says `pass: platform` and the platform. On cobra
 this covers `command_win.go`.
+
+A file still left out whose `//go:build` line names a custom tag (`e2e`,
+`integration`; not a platform, toolchain, Go version, `cgo` or `ignore`) gets
+one more scip-go pass per module with every tag those files name set
+(`GOFLAGS=-tags=...`), written to `scip-go[-<dir>]-build-tags.scip`; coverage
+says `pass: build_tags` and the tags, and the receipt records them. The files'
+own constraint lines pick them, because `./...` does not even list a package
+whose every file needs the tag (hatchet's `sdks/go/e2e`). Packages that do
+not load with those tags are left out of the pass, as above. A file that
+needs a tag set off (`!e2e`) is already in the module's own run.
 
 The go command's `./...` skips directories whose name starts with `_`
 (`_examples/hello`) and directories named `testdata`, but their packages
