@@ -138,6 +138,10 @@ func (r *R) Report(ctx context.Context, other int) error {
         self.assertEqual(found[(8, "send")], ("0:8", "1:3,4,5,6,8"))
         self.assertEqual(found[(9, "r.client.Update")], ("0:9", "1:3,4,5,6,9"))
 
+    def test_go_unnamed_parameters(self):
+        found = value_from("go", ".go", "package p\nfunc f(int, string) { g(1) }\n")
+        self.assertEqual(found[(2, "g")], ("0:2",))
+
     def test_typescript(self):
         found = value_from(
             "typescript",

@@ -2803,7 +2803,8 @@ def _parameter_list(function, content):
             kind = item.child_by_field_name("type")
             context = kind is not None and _text(kind, content) == "context.Context"
             names.extend(
-                None if context else _text(n, content) for n in declared or [None]
+                None if context or n is None else _text(n, content)
+                for n in declared or [None]
             )
             continue
         name = None
