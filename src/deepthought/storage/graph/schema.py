@@ -103,6 +103,7 @@ RELATIONSHIP_SENTENCES = {
     "READS_FIELD": "reads the field",
     "WRITES_FIELD": "writes the field",
     "IMPORTS_PACKAGE": "imports the package",
+    "USES_PACKAGE": "uses the external package",
     "CARRIES_MESSAGE": "is a message type of",
     "CARRIES": "carries the payload type",
     "HAS_COLUMN": "has the column",

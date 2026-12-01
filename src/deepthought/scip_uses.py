@@ -364,3 +364,169 @@ def bind_uses(result: AnalysisResult, indexes, root):
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))
     return uses, sorted(fields.values(), key=lambda f: (f.file, f.line, f.column))
+
+
+USES_PACKAGE = "USES_PACKAGE"
+PACKAGE_USE_RULE = "scip.use-external-symbol"
+# The standard libraries and the language's own declarations: every file
+# uses them, and replacing one is not a change a plan makes.
+_STANDARD = {
+    ("gomod", "github.com/golang/go/src"),
+    ("python", "python-stdlib"),
+    ("npm", "typescript"),
+    ("npm", "@types/node"),
+}
+_ECOSYSTEMS = {"gomod": "go", "python": "python", "npm": "npm"}
+_SCRIPT_FILE = re.compile(r"\.(d\.)?[mc]?[jt]sx?$")
+_NAMESPACE = re.compile(r"(`(?:[^`]|``)+`|[^`/#.:()\[\]!\s]+)/")
+
+
+@dataclass(frozen=True)
+class PackageUse:
+    """Code using an external package's symbols, from one declaration (or
+    its file) to one package."""
+
+    file: str
+    source_id: str | None  # None: the file itself
+    ecosystem: str
+    package: str
+    version: str
+    symbols: tuple  # short names, first seen first
+    line: int
+    column: int
+    sites: int
+    producer: tuple
+
+
+def _short_symbol(manager, descriptor):
+    """``status.Error`` for `` `google.golang.org/grpc/status`/Error(). ``,
+    ``createChannel`` for an npm file namespace's ``createChannel().``."""
+    module, rest = None, descriptor
+    while True:
+        match = _NAMESPACE.match(rest)
+        if match is None:
+            break
+        module = match.group(1).strip("`")
+        rest = rest[match.end() :]
+    rest = rest.replace("#", ".")
+    rest = re.sub(r"\([^)]*\)", "", rest)
+    rest = re.sub(r"[.:!\[\]]+$", "", rest)
+    rest = re.sub(r"[.:]+", ".", rest).strip(".")
+    # scip-typescript names an anonymous object type typeLiteral<n>.
+    rest = re.sub(r"(^|\.)typeLiteral\d+(?=\.|$)", "", rest).strip(".")
+    if module is not None:
+        module = module.rsplit("/", 1)[-1]
+        if manager == "npm" and _SCRIPT_FILE.search(module):
+            module = None
+        elif manager == "python" and module.endswith("__init__"):
+            module = None
+    if not rest:
+        return module or ""
+    return f"{module}.{rest}" if module and manager != "npm" else rest
+
+
+def bind_package_uses(result: AnalysisResult, indexes, root):
+    """The external packages each declaration uses (``PackageUse``), from the
+    references ``indexes`` record in covered files to symbols no index
+    defines: calls, types, fields and values of a library alike, so a plan
+    replacing a library reaches the code that uses it, not only the files
+    that import it. Imports themselves are left to IMPORTS_PACKAGE; the
+    standard libraries are left out."""
+    from pathlib import Path
+
+    root = Path(root)
+    lines = _Lines(root)
+    in_file = defaultdict(list)
+    for d in result.definitions:
+        in_file[d.file].append(d)
+    covering, shared_by_indexer, views = {}, {}, []
+    for index, receipt in indexes:
+        tool = next(
+            (f"{n}@{v}" for n, v in index.analyzer_versions if n.startswith("scip-")),
+            "scip",
+        )
+        view = _IndexView(index, tool, receipt)
+        shared = shared_by_indexer.setdefault(tool.split("@", 1)[0], defaultdict(list))
+        for key, found in view.definitions.items():
+            shared[key].extend(found)
+        view.definitions = shared
+        views.append((index, view))
+        for coverage in index.coverage:
+            covering.setdefault(coverage.file, view)
+    imports = defaultdict(list)
+    for item in result.imports:
+        imports[item.file].append((item.line, item.end_line))
+    analysed = {c.file for c in result.coverage if c.status in {"analyzed", "partial"}}
+
+    def innermost(file, line, column):
+        point = (line, column)
+        holding = [
+            d
+            for d in in_file.get(file, ())
+            if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+        ]
+        return min(
+            holding,
+            key=lambda d: (d.end_line - d.line, d.end_column - d.column, d.id),
+            default=None,
+        )
+
+    grouped = {}
+    for index, view in views:
+        for reference in index.references:
+            native = reference.native_id or ""
+            if native.startswith("local ") or covering.get(reference.file) is not view:
+                continue
+            if reference.file not in analysed:
+                continue
+            parts = native.split(" ", 4)
+            if len(parts) != 5 or parts[1] not in _ECOSYSTEMS:
+                continue
+            if (parts[1], parts[2]) in _STANDARD or parts[2] in (".", ""):
+                continue
+            if view.definitions.get(_key(reference.file, native)):
+                continue  # the workspace's own
+            if any(
+                start <= reference.line <= end
+                for start, end in imports.get(reference.file, ())
+            ):
+                continue
+            symbol = _short_symbol(parts[1], parts[4])
+            if not symbol:
+                continue  # a bare module or package reference
+            text = lines.get(reference.file, reference.line)
+            column = _to_utf8(text, reference.column, view.encoding(reference))
+            source = innermost(reference.file, reference.line, column)
+            key = (reference.file, source.id if source else None, parts[1], parts[2])
+            site = (reference.line, column)
+            earlier = grouped.get(key)
+            if earlier is None:
+                grouped[key] = [parts[3], [symbol], site, 1, (view.tool, view.receipt)]
+            else:
+                if symbol not in earlier[1]:
+                    earlier[1].append(symbol)
+                earlier[2] = min(earlier[2], site)
+                earlier[3] += 1
+    uses = [
+        PackageUse(
+            file,
+            source,
+            _ECOSYSTEMS[manager],
+            package,
+            version,
+            tuple(symbols),
+            site[0],
+            site[1],
+            count,
+            producer,
+        )
+        for (file, source, manager, package), (
+            version,
+            symbols,
+            site,
+            count,
+            producer,
+        ) in grouped.items()
+    ]
+    uses.sort(key=lambda u: (u.file, u.line, u.column, u.package))
+    return uses

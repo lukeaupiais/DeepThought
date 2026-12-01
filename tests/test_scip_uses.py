@@ -203,3 +203,77 @@ class SkippedFileUsesTest(unittest.TestCase):
         }
         self.assertIn("r::src/main.ts::file", sources)
         self.assertFalse(any(page in source for source in sources), sources)
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-typescript and the scip extra",
+)
+class PackageUsesTest(unittest.TestCase):
+    def test_declarations_using_a_librarys_symbols_link_to_its_package(self):
+        files = {
+            "package.json": '{"name": "app", "dependencies": {"extlib": "1.0.0"}}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "node_modules/extlib/package.json": (
+                '{"name": "extlib", "version": "1.0.0", "types": "index.d.ts"}'
+            ),
+            "node_modules/extlib/index.d.ts": (
+                "export declare class Status { code: number }\n"
+                "export declare function connect(url: string): Status;\n"
+                "export declare const Codes: { NotFound: number };\n"
+            ),
+            "app.ts": (
+                'import { connect, Status, Codes } from "extlib";\n'
+                "export function open(url: string): Status {\n"
+                "  return connect(url);\n"
+                "}\n"
+                "export function missing(s: Status): boolean {\n"
+                "  return s.code === Codes.NotFound;\n"
+                "}\n"
+                "export function local(n: number): number {\n"
+                "  return Math.max(n, 1);\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("typescript",)
+            )
+            indexes = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                TreeSitterTool(root).analyze(
+                    "r", languages=["typescript"], scip_indexes=indexes
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        uses = {
+            names[r.source_match["qualified_name"]]: (
+                names[r.target_match["qualified_name"]],
+                r.properties["symbols"],
+                r.properties["sites"],
+            )
+            for r in output.relationships
+            if r.type == "USES_PACKAGE"
+        }
+        # Each declaration once per package, with the symbols it names; the
+        # import is the file's IMPORTS_PACKAGE; the language's own Math is
+        # not a package use.
+        self.assertEqual(
+            uses,
+            {
+                "open": ("extlib", ["Status", "connect"], 2),
+                "missing": (
+                    "extlib",
+                    ["Status", "Status.code", "Codes", "Codes.NotFound"],
+                    4,
+                ),
+            },
+        )

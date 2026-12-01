@@ -489,6 +489,19 @@ a reference) becomes a use edge
 | `scip.use-field-read` | READS_FIELD to a Field |
 | `scip.use-field-write` | WRITES_FIELD to a Field: the reference is the target of an assignment, augmented assignment, `++`/`--`, `del`, or the key of a Go composite literal element (`T{Field: v}`) |
 | `scip.field-definition` | type CONTAINS Field |
+| `scip.use-external-symbol` | USES_PACKAGE to an ExternalPackage: a reference, calls included, to a symbol no index of the workspace defines, in a package that is not a standard library (Go's, Python's, TypeScript's own `lib` and `@types/node` are left out) |
+
+USES_PACKAGE is one edge per declaration (or file) and package, with the
+first site, the number of sites and `symbols`, the short names it uses
+(`status.Error`, `grpc.ServerOption`, `createChannel`; at most 20, with
+`symbols_total` past that). It joins the ExternalPackage node the file's
+IMPORTS_PACKAGE edge names, or makes one. IMPORTS_PACKAGE says which files
+import a library; USES_PACKAGE says which declarations use it, so a plan
+that replaces the library (`checkPlan` with the package's name as target)
+and a blast radius from it (`getBlastRadius` with the package name) reach
+the interceptors, status codes, metadata and stream fields that use it.
+On hatchet, 22 of the 29 places a gRPC library replacement must change
+that the graph did not reach were such uses.
 
 Fields are not parsed declarations: each term the index defines on a type
 (`T#name.`) inside a parsed class, struct, interface or enum is a
@@ -751,7 +764,13 @@ the chat model. The port answers from stored edges only:
   across services forwards over HANDLES, PUBLISHES, WRITES and WRITES_COLUMN
   and then backwards over REQUESTS, CONSUMES, READS and READS_COLUMN: code
   that writes a table or a column reaches the code that reads it, in any
-  service, and that code's callers.
+  service, and that code's callers. Type users and implementers are hops
+  too (USES_TYPE, IMPLEMENTS, INHERITS_FROM): changing a type reaches the
+  declarations that use it as a parameter, field or return type, and the
+  types that implement or extend it. The subject may also name an external
+  package (`google.golang.org/grpc`): its USES_PACKAGE edges seed the walk,
+  so a library replacement reaches exactly the declarations using its
+  symbols.
 
   One more hop runs forwards, into work the change runs. A caller that
   passes a function literal to a reached declaration (`lock.using(k, async

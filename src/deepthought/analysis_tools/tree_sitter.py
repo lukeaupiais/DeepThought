@@ -79,6 +79,19 @@ NESTS_RULE = register_rule(
     )
 )
 
+PACKAGE_USE_RULE = register_rule(
+    EvidenceRule(
+        scip_uses.PACKAGE_USE_RULE,
+        "resolved",
+        "A SCIP index covering the file records a reference, outside an "
+        "import, to a symbol no index of the workspace defines, whose "
+        "package (the symbol's manager, name and version) is not a standard "
+        "library: the innermost parsed declaration around it (or its file) "
+        "uses that ExternalPackage. Calls, types, fields and values alike; "
+        "one edge per declaration and package, with the first site, the "
+        "number of sites and the symbols' short names.",
+    )
+)
 USE_RULES = {
     kind: register_rule(EvidenceRule(scip_uses.RULES[kind], "resolved", text))
     for kind, text in {
@@ -1682,6 +1695,63 @@ class TreeSitterTool(AnalysisTool):
                     },
                 )
             )
+        # Declarations using an external package's symbols: a plan that
+        # replaces the library reaches the code using it, not only the file
+        # importing it.
+        package_names = {(p.ecosystem, p.name): n for n, p in packages.items()}
+        package_uses = (
+            scip_uses.bind_package_uses(result, scip_indexes, self.repo_path)
+            if scip_indexes
+            else ()
+        )
+        for use in package_uses:
+            name = package_names.get((use.ecosystem, use.package))
+            if name is None:
+                name = (
+                    f"{repo_url}::{use.ecosystem}-package::{use.package}::{use.version}"
+                )
+                package_names[(use.ecosystem, use.package)] = name
+                nodes.append(
+                    NodeData(
+                        ["ExternalPackage"],
+                        {
+                            "qualified_name": name,
+                            "repo_url": repo_url,
+                            "name": use.package,
+                            "version": use.version,
+                            "ecosystem": use.ecosystem,
+                        },
+                    )
+                )
+            if use.source_id is None:
+                source = (["File"], files[use.file])
+            else:
+                source = ([kinds[use.source_id], "Symbol"], qualified[use.source_id])
+            relationships.append(
+                RelationshipData(
+                    scip_uses.USES_PACKAGE,
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["ExternalPackage"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {
+                        "file_path": use.file,
+                        "line": use.line,
+                        "column": use.column,
+                        "sites": use.sites,
+                        "symbols": list(use.symbols[:20]),
+                        **(
+                            {"symbols_total": len(use.symbols)}
+                            if len(use.symbols) > 20
+                            else {}
+                        ),
+                        **_produced(use.producer),
+                        **_evidence(PACKAGE_USE_RULE),
+                    },
+                )
+            )
+        if package_uses:
+            use_counts[scip_uses.USES_PACKAGE] = len(package_uses)
         named_types = signature_types(result, scip_indexes, self.repo_path)
         for fact in named_types:
             relationships.append(
