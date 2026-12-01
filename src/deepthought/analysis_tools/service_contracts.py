@@ -1674,7 +1674,7 @@ ENV_READ_RULES = {
 JSONRPC_GO_CALL_RULE = register_rule(
     EvidenceRule(
         "service-contracts.jsonrpc-go-call",
-        "resolved",
+        "pattern_matched",
         "The type checker (go/types) resolves the call to Call, Notify or "
         "DispatchCall of github.com/sourcegraph/jsonrpc2 and folds its method "
         "argument (constants, locals assigned once) to this JSON-RPC method.",
