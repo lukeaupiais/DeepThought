@@ -288,6 +288,18 @@ def bind_uses(result: AnalysisResult, indexes, root):
     # An index covers its whole project, which can hold files the analysis
     # left out (a skip pattern); a reference there has no File to start from.
     analysed = {c.file for c in result.coverage if c.status in {"analyzed", "partial"}}
+    # Every field a parsed type declares. What the rest of the field's line
+    # names (its declared type: `stream pb.Worker_ListenServer`,
+    # `credentials: ChannelCredentials`, `x: Foo`) is the field's use, not
+    # its type's.
+    field_lines = defaultdict(list)
+    for index, view in views:
+        for scip in index.definitions:
+            if scip.file not in analysed or covering.get(scip.file) is not view:
+                continue
+            found = field_of(scip, view)
+            if found is not None and found not in field_lines[(found.file, found.line)]:
+                field_lines[(found.file, found.line)].append(found)
     writes = _Writes(root)
     grouped = {}
     for index, view in views:
@@ -340,6 +352,9 @@ def bind_uses(result: AnalysisResult, indexes, root):
             if target_kind is None:
                 continue
             source = innermost(reference.file, reference.line, column)
+            held = _field_at(field_lines, reference.file, reference.line, column)
+            if held is not None and source is not None and held.owner_id == source.id:
+                source = held
             if source is not None and source.id == target:
                 # A declaration naming itself (a recursive reference, a
                 # class in its own annotations) adds no coupling.
@@ -364,6 +379,13 @@ def bind_uses(result: AnalysisResult, indexes, root):
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))
     return uses, sorted(fields.values(), key=lambda f: (f.file, f.line, f.column))
+
+
+def _field_at(field_lines, file, line, column):
+    """The field whose declaration line ``line`` is, named at or before
+    ``column`` (the nearest), else None."""
+    before = [f for f in field_lines.get((file, line), ()) if f.column <= column]
+    return max(before, key=lambda f: f.column, default=None)
 
 
 USES_PACKAGE = "USES_PACKAGE"
@@ -425,7 +447,7 @@ def _short_symbol(manager, descriptor):
     return f"{module}.{rest}" if module and manager != "npm" else rest
 
 
-def bind_package_uses(result: AnalysisResult, indexes, root):
+def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
     """The external packages each declaration uses (``PackageUse``), from the
     references ``indexes`` record in covered files to symbols no index
     defines: calls, types, fields and values of a library alike, so a plan
@@ -457,6 +479,11 @@ def bind_package_uses(result: AnalysisResult, indexes, root):
     for item in result.imports:
         imports[item.file].append((item.line, item.end_line))
     analysed = {c.file for c in result.coverage if c.status in {"analyzed", "partial"}}
+
+    # ``fields`` (bind_uses'): a field's declared type is its own use.
+    field_lines = defaultdict(list)
+    for field in fields:
+        field_lines[(field.file, field.line)].append(field)
 
     def innermost(file, line, column):
         point = (line, column)
@@ -497,6 +524,9 @@ def bind_package_uses(result: AnalysisResult, indexes, root):
             text = lines.get(reference.file, reference.line)
             column = _to_utf8(text, reference.column, view.encoding(reference))
             source = innermost(reference.file, reference.line, column)
+            held = _field_at(field_lines, reference.file, reference.line, column)
+            if held is not None and source is not None and held.owner_id == source.id:
+                source = held
             key = (reference.file, source.id if source else None, parts[1], parts[2])
             site = (reference.line, column)
             earlier = grouped.get(key)

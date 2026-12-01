@@ -72,6 +72,9 @@ BACKWARD = (
     "USES_TYPE",
     "IMPLEMENTS",
     "INHERITS_FROM",
+    # A field's readers and writers change with its declared type.
+    "READS_FIELD",
+    "WRITES_FIELD",
     # Code using an external package's symbols (a library replaced).
     "USES_PACKAGE",
 )

@@ -147,10 +147,6 @@ class GoUsesTest(unittest.TestCase):
             self.assertIn(("CONTAINS", "Item", "Item.Price"), edges)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 @unittest.skipUnless(
     indexers.locate(indexers.INDEXERS["scip-typescript"])
     and importlib.util.find_spec("google.protobuf"),
@@ -277,3 +273,116 @@ class PackageUsesTest(unittest.TestCase):
                 ),
             },
         )
+
+
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-typescript"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-typescript and the scip extra",
+)
+class FieldTypeUsesTest(unittest.TestCase):
+    """A field's declared type is the field's own use, so a type or library
+    change reaches the field (and its readers), not just the class."""
+
+    def test_typescript_fields_use_their_declared_types(self):
+        files = {
+            "package.json": '{"name": "app", "dependencies": {"extlib": "1.0.0"}}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "node_modules/extlib/package.json": (
+                '{"name": "extlib", "version": "1.0.0", "types": "index.d.ts"}'
+            ),
+            "node_modules/extlib/index.d.ts": (
+                "export declare class ChannelCredentials { secure: boolean }\n"
+            ),
+            "app.ts": (
+                'import { ChannelCredentials } from "extlib";\n'
+                "export class Stream { id: number = 0 }\n"
+                "export interface ClientOptions {\n"
+                "  credentials: ChannelCredentials;\n"
+                "}\n"
+                "export class Worker {\n"
+                "  stream: Stream = new Stream();\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("typescript",)
+            )
+            indexes = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                TreeSitterTool(root).analyze(
+                    "r", languages=["typescript"], scip_indexes=indexes
+                )
+            )
+        labels = {
+            n.properties["qualified_name"]: (
+                n.labels[0],
+                n.properties.get("name"),
+            )
+            for n in output.nodes
+        }
+        edges = {
+            (
+                r.type,
+                labels[r.source_match["qualified_name"]],
+                labels[r.target_match["qualified_name"]][1],
+            )
+            for r in output.relationships
+            if r.type in {"USES_TYPE", "USES_PACKAGE"}
+        }
+        self.assertIn(
+            ("USES_PACKAGE", ("Field", "ClientOptions.credentials"), "extlib"),
+            edges,
+            edges,
+        )
+        self.assertIn(("USES_TYPE", ("Field", "Worker.stream"), "Stream"), edges, edges)
+        # The class no longer stands in for its field's type.
+        self.assertNotIn(("USES_TYPE", ("Class", "Worker"), "Stream"), edges)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"]) and shutil.which("go"),
+        "Install scip-go and Go",
+    )
+    def test_go_struct_fields_use_their_declared_types(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/srv\n\ngo 1.21\n")
+            (root / "srv.go").write_text(
+                "package srv\n\n"
+                "type Stream struct{ ID int }\n\n"
+                "type Interceptor func(int) int\n\n"
+                "type Worker struct {\n"
+                "\tstream Stream\n"
+                "\tInterceptors []Interceptor\n"
+                "}\n"
+            )
+            _, edges = _edges(root, ("go",))
+        self.assertIn(("USES_TYPE", "Worker.stream", "Stream"), edges)
+        self.assertIn(("USES_TYPE", "Worker.Interceptors", "Interceptor"), edges)
+        self.assertNotIn(("USES_TYPE", "Worker", "Stream"), edges)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-python"]), "Install scip-python"
+    )
+    def test_python_annotated_class_fields_use_their_types(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "opts.py").write_text(
+                "class Credentials:\n"
+                "    secure = True\n\n\n"
+                "class Options:\n"
+                "    credentials: Credentials\n"
+            )
+            _, edges = _edges(root, ("python",))
+        self.assertIn(("USES_TYPE", "Options.credentials", "Credentials"), edges)
+
+
+if __name__ == "__main__":
+    unittest.main()

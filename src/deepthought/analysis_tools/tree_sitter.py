@@ -1672,6 +1672,8 @@ class TreeSitterTool(AnalysisTool):
             use_counts[use.kind] = use_counts.get(use.kind, 0) + 1
             if use.source_id is None:
                 source = (["File"], files[use.file])
+            elif use.source_id in field_names:
+                source = (["Field", "Symbol"], field_names[use.source_id])
             else:
                 source = ([kinds[use.source_id], "Symbol"], qualified[use.source_id])
             if use.target_id in field_names:
@@ -1700,7 +1702,7 @@ class TreeSitterTool(AnalysisTool):
         # importing it.
         package_names = {(p.ecosystem, p.name): n for n, p in packages.items()}
         package_uses = (
-            scip_uses.bind_package_uses(result, scip_indexes, self.repo_path)
+            scip_uses.bind_package_uses(result, scip_indexes, self.repo_path, fields)
             if scip_indexes
             else ()
         )
@@ -1725,6 +1727,8 @@ class TreeSitterTool(AnalysisTool):
                 )
             if use.source_id is None:
                 source = (["File"], files[use.file])
+            elif use.source_id in field_names:
+                source = (["Field", "Symbol"], field_names[use.source_id])
             else:
                 source = ([kinds[use.source_id], "Symbol"], qualified[use.source_id])
             relationships.append(
