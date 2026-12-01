@@ -1678,6 +1678,7 @@ TYPEORM_COLUMNS = {
     "  add() { return this.repo.save({ email: 'a', role: { id: 1 } }); }\n"
     "  change(id: number) { return this.repo.update({ id }, { firstName: 'b' }); }\n"
     "  dynamic(where: any) { return this.repo.find({ where }); }\n"
+    "  keep(u: User) { return this.repo.save(u); }\n"
     "}\n",
     "src/more.ts": "import { Repository, EntityManager, FindOptionsWhere } from 'typeorm';\n"
     "import { User } from './user.entity';\n"
@@ -3205,6 +3206,72 @@ class ScriptOrmTests(unittest.TestCase):
             # Installed before locked, in the same directory.
             self.assertEqual(
                 project_release(directory, "cli/src/c.ts"), ("release", "0.3.20")
+            )
+
+    @unittest.skipUnless(
+        NODE, "TypeORM's naming strategy is installed with npm from its registry"
+    )
+    def test_typeorm_project_naming_strategy(self):
+        from deepthought.typeorm_naming import (
+            _indexer_typescript,
+            column_names,
+            project_strategy,
+            table_names,
+        )
+
+        if _indexer_typescript() is None:
+            self.skipTest("scip-typescript's typescript compiles the strategy")
+        files = {
+            "package.json": '{"dependencies": {"typeorm": "0.3.28"}}',
+            "src/naming.ts": (
+                "import { DefaultNamingStrategy } from "
+                '"typeorm/naming-strategy/DefaultNamingStrategy";\n'
+                'import { Table } from "typeorm";\n'
+                'import { log } from "./log";\n'
+                "export class SnakeNaming extends DefaultNamingStrategy {\n"
+                "  tableName(target: string, given: string | undefined): string {\n"
+                '    return given || "t_" + target.toLowerCase();\n'
+                "  }\n"
+                "  columnName(p: string, custom: string, prefixes: string[]): string {\n"
+                '    return custom || p.replace(/[A-Z]/g, (m) => "_" + m.toLowerCase());\n'
+                "  }\n"
+                "}\n"
+            ),
+            "src/ds.ts": (
+                'import { SnakeNaming } from "./naming";\n'
+                "export const options = { namingStrategy: new SnakeNaming() };\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            scripts = [(f, c.encode()) for f, c in files.items() if f.endswith(".ts")]
+            strategy, reason = project_strategy(directory, scripts)
+            self.assertIsNone(reason)
+            self.assertEqual(strategy["name"], "SnakeNaming")
+            entity = "src/user.ts"
+            names, unread = column_names(
+                directory,
+                [
+                    (entity, ("column", "firstName", None, ())),
+                    (entity, ("column", "lastName", "surname", ())),
+                    # Inherited from TypeORM's own strategy.
+                    (entity, ("join", "role", "id")),
+                ],
+                strategy=strategy,
+            )
+            self.assertEqual(unread, {})
+            self.assertEqual(
+                sorted(names.values()), ["first_name", "roleId", "surname"]
+            )
+            tables, unread = table_names(
+                directory, [(entity, "User")], strategy=strategy
+            )
+            self.assertEqual((tables, unread), ({(entity, "User"): "t_user"}, {}))
+            # Two strategy classes: none is run.
+            scripts.append(("src/other.ts", b"x = { namingStrategy: new Other() }"))
+            self.assertEqual(
+                project_strategy(directory, scripts),
+                (None, "several naming strategy classes: Other, SnakeNaming"),
             )
 
     @unittest.skipUnless(
@@ -6650,6 +6717,9 @@ class TypeormColumnTests(unittest.TestCase):
                 (7, "update", repository + "update().", False, 0),
                 (8, "repo", service + "repo.", False, 0),
                 (8, "find", repository + "find().", False, 0),
+                (9, "User", user, False, 0),
+                (9, "repo", service + "repo.", False, 0),
+                (9, "save", repository + "save().", False, 0),
             ],
             "src/more.ts": [
                 (1, "User", user, False, 0),
@@ -6776,6 +6846,18 @@ class TypeormColumnTests(unittest.TestCase):
                 ),
                 ("WRITES_COLUMN", "UserService.add", users + "roleId", 7, key),
                 ("WRITES_COLUMN", "UserService.change", users + "firstName", 8, key),
+                # A saved entity object writes every column it maps.
+                ("WRITES_COLUMN", "UserService.keep", users + "createdAt", 10, key),
+                (
+                    "WRITES_COLUMN",
+                    "UserService.keep",
+                    users + "email_address",
+                    10,
+                    key,
+                ),
+                ("WRITES_COLUMN", "UserService.keep", users + "firstName", 10, key),
+                ("WRITES_COLUMN", "UserService.keep", users + "id", 10, key),
+                ("WRITES_COLUMN", "UserService.keep", users + "roleId", 10, key),
                 ("WRITES_COLUMN", "UserService.rename", users + "firstName", 6, access),
             ],
         )
@@ -6802,6 +6884,7 @@ class TypeormColumnTests(unittest.TestCase):
                 "UserService.add": True,
                 "UserService.change": True,
                 "UserService.dynamic": False,
+                "UserService.keep": True,
             },
         )
         metrics = output.metadata.custom_metrics["typeorm_columns"]

@@ -3417,6 +3417,10 @@ class DjangoColumns:
     uses: list = _field(default_factory=list)
     complete: bool = True
     rows: bool = False
+    # (line, column) of the arguments written whole: an entity object (a
+    # variable, a call's result) saved or given to update, whose every
+    # column the call may write.
+    whole: set = _field(default_factory=set)
 
 
 # QuerySet methods by what their arguments name.
@@ -4980,6 +4984,10 @@ class PrismaColumns:
     uses: list = _field(default_factory=list)
     complete: bool = True
     rows: bool = False
+    # (line, column) of the arguments written whole: an entity object (a
+    # variable, a call's result) saved or given to update, whose every
+    # column the call may write.
+    whole: set = _field(default_factory=set)
 
 
 def prisma_columns(call, content, method, model, models):
@@ -5146,6 +5154,10 @@ class TypeormColumns:
     uses: list = _field(default_factory=list)
     complete: bool = True
     rows: bool = False
+    # (line, column) of the arguments written whole: an entity object (a
+    # variable, a call's result) saved or given to update, whose every
+    # column the call may write.
+    whole: set = _field(default_factory=set)
 
 
 # Find options that name no column.
@@ -5165,6 +5177,11 @@ _TYPEORM_ROW_METHODS = frozenset(
     "findAndCountBy".split()
 )
 _TYPEORM_FIELD_METHODS = frozenset("sum average minimum maximum".split())
+
+
+# Values that stand for a whole entity object: a variable, a property, an
+# element.
+_WHOLE_VALUES = frozenset({"identifier", "member_expression", "subscript_expression"})
 
 
 def typeorm_columns(call, content, method, entity, entities, manager=False, chain=()):
@@ -5251,9 +5268,45 @@ def typeorm_columns(call, content, method, entity, entities, manager=False, chai
             if related is not None and value is not None and value.type == "object":
                 order(value, related)
 
+    def whole(node, ent):
+        # An entity object the code built elsewhere: TypeORM writes every
+        # column it maps (an insert writes them all; an update, the ones
+        # that changed, which the code here does not show).
+        line, column = node.start_point.row + 1, node.start_point.column + 1
+        found.whole.add((line, column))
+        for name, (column_of, _) in sorted(entities.get(ent, {}).items()):
+            if column_of is not None:
+                found.uses.append((ent, name, True, line, column))
+
     def values(node, ent):
         for item in _prisma_items(node, found):
             item = _prisma_object(item)
+            if item is not None and item.type == "await_expression":
+                item = _prisma_object(item.named_children[0])
+            if item is not None and item.type == "object":
+                for part in item.named_children:
+                    if part.type != "spread_element" or not part.named_children:
+                        continue
+                    spread = _prisma_object(part.named_children[0])
+                    if spread is not None and spread.type in _WHOLE_VALUES:
+                        # ``{...instance, phase}``: all the instance's.
+                        whole(spread, ent)
+            if item is not None and (
+                item.type in _WHOLE_VALUES
+                or (
+                    item.type == "call_expression"
+                    and not (
+                        (item.child_by_field_name("function") or item).type
+                        == "member_expression"
+                        and item.child_by_field_name("function")
+                        .child_by_field_name("property")
+                        .text
+                        == b"create"
+                    )
+                )
+            ):
+                whole(item, ent)
+                continue
             if (
                 item is not None
                 and item.type == "call_expression"
