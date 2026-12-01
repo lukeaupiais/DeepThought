@@ -462,11 +462,14 @@ class CallgraphWorkersTest(unittest.TestCase):
         limits = root / "memory" / "box" / "shell"
         limits.mkdir(parents=True)
         (limits / "memory.limit_in_bytes").write_text("14000\n")
-        (limits / "memory.usage_in_bytes").write_text("9000\n")
-        # 1000 bytes of reclaimable page cache count as room.
-        (limits / "memory.stat").write_text("cache 3000\ntotal_inactive_file 1000\n")
+        (limits / "memory.usage_in_bytes").write_text("12000\n")
+        # Page cache, active or not, is room: the kernel reclaims it.
+        (limits / "memory.stat").write_text(
+            "total_cache 7000\ntotal_active_file 3000\ntotal_inactive_file 4000\n"
+            "total_rss 4500\ntotal_shmem 0\ntotal_mapped_file 500\n"
+        )
         room = go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")
-        self.assertEqual(room, 6000)
+        self.assertEqual(room, 9000)
         (limits / "memory.limit_in_bytes").write_text("9223372036854771712\n")
         self.assertIsNone(
             go_callgraph._cgroup_v1_room(root / "cgroup", root / "memory")

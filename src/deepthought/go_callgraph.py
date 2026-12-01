@@ -127,8 +127,9 @@ WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
 
 def available_memory():
     """Bytes this process may still use: the smaller of the kernel's
-    MemAvailable and the room left under a cgroup v2 memory limit; None when
-    neither can be read."""
+    MemAvailable and the room left under a cgroup v2 or v1 memory limit
+    (page cache counted as free, as MemAvailable counts it); None when none
+    can be read."""
     limits = []
     try:
         with open("/proc/meminfo") as meminfo:
@@ -141,9 +142,10 @@ def available_memory():
     try:
         maximum = Path("/sys/fs/cgroup/memory.max").read_text().strip()
         if maximum != "max":
-            current = int(Path("/sys/fs/cgroup/memory.current").read_text())
-            limits.append(max(0, int(maximum) - current))
-    except (OSError, ValueError):
+            stat = _memory_stat(Path("/sys/fs/cgroup/memory.stat"))
+            used = stat["anon"] + stat.get("shmem", 0) + stat.get("file_mapped", 0)
+            limits.append(max(0, int(maximum) - used))
+    except (OSError, ValueError, KeyError):
         pass
     room = _cgroup_v1_room()
     if room is not None:
@@ -153,8 +155,10 @@ def available_memory():
 
 def _cgroup_v1_room(cgroups="/proc/self/cgroup", base="/sys/fs/cgroup/memory"):
     """The room left under this process's cgroup v1 memory limit (a
-    container's, below the machine's memory), page cache it may reclaim
-    counted as free; None without one."""
+    container's, below the machine's memory): the limit less the memory its
+    processes hold (anonymous, shared and mapped pages); the page cache the
+    kernel reclaims under the limit is free, as MemAvailable counts it.
+    None without one."""
     try:
         path = next(
             line.split(":", 2)[2].strip()
@@ -165,18 +169,24 @@ def _cgroup_v1_room(cgroups="/proc/self/cgroup", base="/sys/fs/cgroup/memory"):
         if not directory.is_dir():
             directory = Path(base)  # the cgroup is mounted as the root
         limit = int((directory / "memory.limit_in_bytes").read_text())
-        usage = int((directory / "memory.usage_in_bytes").read_text())
-        stat = dict(
-            line.split()
-            for line in (directory / "memory.stat").read_text().splitlines()
-            if len(line.split()) == 2
+        stat = _memory_stat(directory / "memory.stat")
+        used = sum(
+            stat.get(f"total_{name}", stat.get(name, 0))
+            for name in ("rss", "shmem", "mapped_file")
         )
-        cache = int(stat.get("total_inactive_file", stat.get("inactive_file", 0)))
     except (OSError, ValueError, StopIteration):
         return None
     if limit >= 1 << 60:  # unlimited
         return None
-    return max(0, limit - max(0, usage - cache))
+    return max(0, limit - used)
+
+
+def _memory_stat(path):
+    return {
+        fields[0]: int(fields[1])
+        for fields in (line.split() for line in path.read_text().splitlines())
+        if len(fields) == 2
+    }
 
 
 def callgraph_workers(environ=None, cpus=None):
