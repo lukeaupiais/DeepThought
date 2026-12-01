@@ -3453,7 +3453,11 @@ says `pass: build_tags` and the tags, and the receipt records them. The files'
 own constraint lines pick them, because `./...` does not even list a package
 whose every file needs the tag (hatchet's `sdks/go/e2e`). Packages that do
 not load with those tags are left out of the pass, as above. A file that
-needs a tag set off (`!e2e`) is already in the module's own run.
+needs one of those tags off as well (`//go:build authdisabled && !e2e`) then
+gets a pass with only the tags its own line wants, one per such set (at most
+six passes a module), written to `scip-go[-<dir>]-build-tags<n>.scip`. A
+`//go:build ignore` file stays `build_constraints`: by convention it never
+builds (hatchet's `ocr_tesseract.go` needs the Tesseract C library).
 
 The go command's `./...` skips directories whose name starts with `_`
 (`_examples/hello`) and directories named `testdata`, but their packages

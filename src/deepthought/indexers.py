@@ -566,9 +566,15 @@ _GO_BUILTIN_TERMS = {
 _GO_BUILD_LINE = re.compile(r"^//go:build\s+(.+)$", re.MULTILINE)
 
 
-def go_build_tags(path):
+# Build-tag passes per module at most: the union of the tags, then each set
+# a file's own line wants.
+_GO_TAG_PASSES = 6
+
+
+def go_build_tags(path, wanted_only=False):
     """The custom build tags (e2e, integration) a Go file's //go:build line
-    names, wanted or negated: those a build-tags pass may set."""
+    names, wanted or negated: those a build-tags pass may set. With
+    ``wanted_only``, those it names without a ``!``."""
     try:
         with open(path, encoding="utf-8", errors="replace") as handle:
             head = handle.read(8192)
@@ -581,9 +587,10 @@ def go_build_tags(path):
         return set()
     return {
         term
-        for term in re.findall(r"[A-Za-z0-9_.]+", match.group(1))
+        for negated, term in re.findall(r"(!?)\s*([A-Za-z0-9_.]+)", match.group(1))
         if term not in _GO_BUILTIN_TERMS
         and not term.startswith(("go1.", "goexperiment."))
+        and not (wanted_only and negated)
     }
 
 
@@ -1753,7 +1760,9 @@ def _index_workspace(
     # Go files that build only with a custom tag (//go:build e2e) get a scip-go
     # pass with every tag those files name. A package whose every file needs
     # the tag is not even listed without it, so the files' own constraint
-    # lines say which ones these are.
+    # lines say which ones these are. A file that also excludes one of those
+    # tags (authdisabled && !e2e) then gets a pass with the tags its own line
+    # wants, one per such set.
     for module, run in sorted(go_runs.items()):
         if run.status != "indexed":
             continue
@@ -1771,41 +1780,57 @@ def _index_workspace(
         if not tagged:
             continue
         constrained |= set(tagged)
-        tags = tuple(sorted(set().union(*tagged.values())))
-        built, _ = go_package_files(root, module, GO_PLATFORM, environ, tags)
         prefix = "" if module == "." else module + "/"
-        # scip-go fails a whole run on one package that does not load.
-        broken = go_broken_packages(
-            root,
-            module,
-            sorted({Path(p[len(prefix) :]).parent.as_posix() for p in tagged}),
-            environ,
-            tags,
-        )
-        chosen = sorted(
-            p
-            for p in set(tagged) & built
-            if broken is not None
-            and Path(p[len(prefix) :]).parent.as_posix() not in broken
-        )
-        if not chosen:
-            continue
         name = "scip-go" + ("" if module == "." else "-" + module.replace("/", "__"))
-        extra = run_indexer(
-            INDEXERS["scip-go"],
-            root,
-            directory / f"{name}-build-tags.scip",
-            project_name=project_name,
-            timeout=timeout,
-            environ=environ,
-            files=chosen,
-            module=module,
-            dependencies_dir=packages,
-            tags=tags,
-        )
-        runs.append(extra)
-        for path in extra.documents:
-            passes[path] = (extra, {"pass": "build_tags", "tags": list(tags)})
+        tried = []
+        tag_sets = [tuple(sorted(set().union(*tagged.values())))]
+        while tag_sets and len(tried) < _GO_TAG_PASSES:
+            tags = tag_sets.pop(0)
+            if tags in tried or not tags:
+                continue
+            tried.append(tags)
+            left = {p for p in tagged if p not in passes}
+            built, _ = go_package_files(root, module, GO_PLATFORM, environ, tags)
+            # scip-go fails a whole run on one package that does not load.
+            broken = go_broken_packages(
+                root,
+                module,
+                sorted({Path(p[len(prefix) :]).parent.as_posix() for p in left}),
+                environ,
+                tags,
+            )
+            chosen = sorted(
+                p
+                for p in left & built
+                if broken is not None
+                and Path(p[len(prefix) :]).parent.as_posix() not in broken
+            )
+            if chosen:
+                extra = run_indexer(
+                    INDEXERS["scip-go"],
+                    root,
+                    directory
+                    / f"{name}-build-tags{'' if len(tried) == 1 else len(tried)}.scip",
+                    project_name=project_name,
+                    timeout=timeout,
+                    environ=environ,
+                    files=chosen,
+                    module=module,
+                    dependencies_dir=packages,
+                    tags=tags,
+                )
+                runs.append(extra)
+                for path in extra.documents:
+                    passes[path] = (extra, {"pass": "build_tags", "tags": list(tags)})
+            if not tag_sets:
+                tag_sets = sorted(
+                    {
+                        tuple(sorted(go_build_tags(root / p, wanted_only=True)))
+                        for p in tagged
+                        if p not in passes
+                    }
+                    - set(tried)
+                )
     coverage = {}
     for path, language in sorted(sources.items()):
         run = by_language.get(language)
