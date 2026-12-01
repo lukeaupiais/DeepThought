@@ -7,7 +7,10 @@ it as a value (REFERENCES_FUNCTION), a pytest test or fixture requesting it
 (USES_FIXTURE) or a FastAPI endpoint depending on it (USES_DEPENDENCY). Across
 services, a handler's route and its clients (HANDLES, then REQUESTS), a
 publisher's destination and its consumers (PUBLISHES, then CONSUMES) and a
-writer's table and its readers (WRITES, then READS) are hops too, so a change
+writer's table and its readers (WRITES, then READS) are hops too, and a
+datastore's users (USES_DATASTORE) and the client address that points it at
+a deployed service (ADDRESSED_BY a configuration key or environment
+variable, which NAMES_SERVICE), so a change
 behind an HTTP or gRPC handler reaches the code in other services that calls
 it. Forwards, a caller that passes a function literal to a reached
 declaration runs what the literal calls inside it (``lock.using(k, () =>
@@ -47,7 +50,13 @@ BACKWARD = (
     "CONSUMES",
     "READS",
     "USES_DATASTORE",
+    # A datastore client built from a configuration key or an environment
+    # variable, whose deployed value names a service.
+    "ADDRESSED_BY",
+    "NAMES_SERVICE",
 )
+# Nodes that are not code: never entry points, listed as crossed.
+_NOT_CODE = "(n:Contract OR n:Component OR n:ConfigKey OR n:EnvironmentVariable)"
 # From the changed side to what then depends on it: a handler's route, a
 # publisher's destination, a writer's table.
 FORWARD = ("HANDLES", "PUBLISHES", "WRITES")
@@ -102,13 +111,13 @@ _STEP = (
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
-    ".start_line, file_node: d:File, contract: d:Contract, "
+    ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
     "ORDER BY target, node.qualified_name, type, line"
 )
 _NODE = (
     "{.qualified_name, .name, .kind, file: coalesce(s.file_path, s.path), "
-    ".start_line, file_node: s:File, contract: s:Contract, "
+    ".start_line, file_node: s:File, contract: " + _NOT_CODE.replace("n:", "s:") + ", "
     "contract_kind: [l IN labels(s) WHERE l IN $contract_kinds][0]}"
 )
 _CONTRACT_KINDS = [
@@ -119,6 +128,9 @@ _CONTRACT_KINDS = [
     "GrpcMethod",
     "HttpRoute",
     "MessageDestination",
+    "Component",
+    "ConfigKey",
+    "EnvironmentVariable",
 ]
 
 
@@ -165,8 +177,12 @@ async def blast_radius(
     """What depends on ``subject``, transitively, grouped by entry point.
 
     ``subject`` is a qualified name, a place (``file:line``: the declaration
-    there), a file path (every declaration in it) or a contract's qualified
-    name or name (``GET /api/x``, a gRPC method, a table). Returns counts by
+    there), a file path (every declaration in it), a contract's qualified
+    name or name (``GET /api/x``, a gRPC method, a table, the ``redis``
+    datastore) or a deployment unit's qualified name (a Kubernetes Service:
+    the code whose datastore client the deployment points at it, through
+    the configuration key or environment variable it is built from).
+    Returns counts by
     depth, by entry point role and by component; the groups of entry points
     (role and the class, file or component holding them), each with its
     count and examples with their chains to the change (``max_entries`` in
@@ -235,6 +251,7 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
         "WHERE (s:Symbol AND s.qualified_name = $subject) "
         "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
+        "OR (s:Component AND s.qualified_name = $subject) "
         "OR (s:File AND s.path = $subject) "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 20",

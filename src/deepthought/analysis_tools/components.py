@@ -278,6 +278,12 @@ def environment_name(repo_url, name):
     return f"{repo_url}::environment-variable::{name}"
 
 
+def config_key_name(repo_url, path):
+    """A configuration key path ("redis.address"), lowercased: the same
+    key in every service's configuration file is one node."""
+    return f"{repo_url}::config-key::{path.lower()}"
+
+
 def _evidence(rule):
     return {"evidence_type": rule.evidence_type, "rule_id": rule.rule_id}
 
@@ -584,6 +590,50 @@ def _environment(repo_url, scan):
         }
         if setting.name_at[0].line is not None:
             properties["line"] = setting.name_at[0].line
+        # The variable or configuration key names the service, so the
+        # code that builds a client from it (a Datastore ADDRESSED_BY it)
+        # reaches the service.
+        if isinstance(setting, environment.ConfigSetting):
+            key = (
+                ["ConfigKey"],
+                config_key_name(repo_url, setting.path) if setting.path else None,
+                setting.path,
+            )
+        else:
+            key = (
+                ["EnvironmentVariable"],
+                environment_name(repo_url, setting.name),
+                setting.name,
+            )
+        if key[1] is not None:
+            nodes.setdefault(
+                key[1],
+                NodeData(
+                    key[0],
+                    {
+                        "qualified_name": key[1],
+                        "repo_url": repo_url,
+                        "name": key[2],
+                        "display_name": key[2],
+                    },
+                ),
+            )
+            edges.append(
+                RelationshipData(
+                    "NAMES_SERVICE",
+                    key[0],
+                    {"qualified_name": key[1], "repo_url": repo_url},
+                    ["Component"],
+                    {
+                        "qualified_name": _unit_name(repo_url, reference.target),
+                        "repo_url": repo_url,
+                    },
+                    {
+                        **properties,
+                        "unit": _unit_name(repo_url, setting.unit),
+                    },
+                )
+            )
         edges.append(
             RelationshipData(
                 "CONNECTS_TO",

@@ -86,6 +86,8 @@ RELATIONSHIP_SENTENCES = {
     "READS_ENV": "reads the environment variable",
     "CONNECTS_TO": "connects to",
     "USES_DATASTORE": "uses the datastore",
+    "ADDRESSED_BY": "is addressed by",
+    "NAMES_SERVICE": "names the service",
     "MAPS_TO": "maps to",
     "REFERENCES_TABLE": "references the table",
     "USES_TYPE": "uses the type",

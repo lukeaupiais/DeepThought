@@ -44,7 +44,7 @@ from ..service_contracts.deployed import (
 from ..service_contracts.folding import compiler_values
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
-from .components import environment_name
+from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import datastores, redis_pubsub
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
@@ -1457,6 +1457,25 @@ DATASTORE_RULES = {
         ),
     )
 }
+DATASTORE_ADDRESS_RULES = {
+    "config": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-config",
+            "name_matched",
+            "go/types: the address field of the client's options is a chain "
+            "of struct fields, keyed by their json (else yaml) tags or names; "
+            "the key joins the deployed configuration files' key of that name.",
+        )
+    ),
+    "env": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-env",
+            "resolved",
+            "go/types: the address field of the client's options is an "
+            "environment lookup with a constant name.",
+        )
+    ),
+}
 ENV_READ_RULES = {
     **{
         function: register_rule(
@@ -1673,6 +1692,7 @@ NON_SITE_RULES = frozenset(
         # Datastore uses link code to its datastore, not to another
         # service's contract site; no coverage family counts them.
         *(rule.rule_id for rule in DATASTORE_RULES.values()),
+        *(rule.rule_id for rule in DATASTORE_ADDRESS_RULES.values()),
     }
     | {rule.rule_id for rule in PAYLOAD_RULES.values()}
     | {rule.rule_id for rule in MESSAGE_PAYLOAD_RULES.values()}
@@ -2763,7 +2783,7 @@ def _go_messaging_facts(root, sources):
         and not environment
         and not datastore_files
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], []
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], [])
     facts = go_facts.collect(
         root,
         sorted(
@@ -2821,7 +2841,14 @@ def _go_messaging_facts(root, sources):
         environment_reads.go_reads(
             c for c in facts.calls if c.file in set(environment)
         ),
-        datastores.go_uses(c for c in facts.calls if c.file in set(datastore_files)),
+        (
+            datastores.go_uses(
+                c for c in facts.calls if c.file in set(datastore_files)
+            ),
+            datastores.go_addresses(
+                item for item in facts.literals if item.file in set(datastore_files)
+            ),
+        ),
     )
 
 
@@ -3905,7 +3932,7 @@ class ServiceContractTool(AnalysisTool):
             go_structs,
             go_proto_files,
             go_environment_reads,
-            datastore_uses,
+            (datastore_uses, datastore_addresses),
         ) = _go_messaging_facts(root, sources)
         # Environment variables the code reads.
         environment_found = list(go_environment_reads)
@@ -5395,7 +5422,63 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
+        # Where a client is built from a configuration key or an
+        # environment variable: the deployment's value names the server.
+        keys = {}
+        for address in sorted(set(datastore_addresses), key=repr):
+            if address.file not in languages_by_file:
+                continue
+            store = f"{repo_url}::datastore::{address.store}"
+            stores.setdefault(
+                store,
+                NodeData(
+                    ["Datastore", "Contract"],
+                    {
+                        "qualified_name": store,
+                        "repo_url": repo_url,
+                        "protocol": address.store,
+                        "name": address.store,
+                        "display_name": address.store,
+                    },
+                ),
+            )
+            if address.source == "env":
+                label = "EnvironmentVariable"
+                key = environment_name(repo_url, address.key)
+            else:
+                label = "ConfigKey"
+                key = config_key_name(repo_url, address.key)
+            # A variable the code reads has its node written above.
+            if key not in environment_nodes:
+                keys.setdefault(
+                    key,
+                    NodeData(
+                        [label],
+                        {
+                            "qualified_name": key,
+                            "repo_url": repo_url,
+                            "name": address.key,
+                            "display_name": address.key,
+                        },
+                    ),
+                )
+            relationships.append(
+                RelationshipData(
+                    "ADDRESSED_BY",
+                    ["Datastore", "Contract"],
+                    {"qualified_name": store, "repo_url": repo_url},
+                    [label],
+                    {"qualified_name": key, "repo_url": repo_url},
+                    {
+                        "file_path": address.file,
+                        "line": address.line,
+                        "client": address.client,
+                        **_evidence(DATASTORE_ADDRESS_RULES[address.source]),
+                    },
+                )
+            )
         nodes.extend(stores[k] for k in sorted(stores))
+        nodes.extend(keys[k] for k in sorted(keys))
         topics = {}
         for endpoint in endpoints:
             name = (

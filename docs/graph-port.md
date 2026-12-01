@@ -1500,6 +1500,30 @@ USES_DATASTORE back from the datastore to every entry point that reaches
 Redis. Which server a client talks to is decided where it is built, so the
 repository has one `redis` datastore however many servers it runs.
 
+Where a Go client is built, the address field of go-redis's options
+(`Options.Addr`, `ClusterOptions.Addrs`, `UniversalOptions.Addrs`,
+`RingOptions.Addrs`, `FailoverOptions.SentinelAddrs`) links the datastore
+with an ADDRESSED_BY edge (`file_path`, `line`) to what the deployment sets
+it from:
+
+| Address | Node | Rule | Evidence |
+|---------|------|------|----------|
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
+
+The components tool links each setting whose value names a service (the
+CONNECTS_TO links above) to that service with a NAMES_SERVICE edge, from
+the `EnvironmentVariable`, or from the `ConfigKey` of a mounted JSON or
+YAML file's key path (`usage/config.json redis.address` gives `ConfigKey
+redis.address`), with the CONNECTS_TO properties and the `unit` that sets
+it. `getBlastRadius` takes a deployment unit's qualified name too, and
+walks NAMES_SERVICE, ADDRESSED_BY and USES_DATASTORE back from it, so
+`Service/redis` reaches the code of every service whose client the
+deployment points at it. A key the code and the files both name joins
+them however many services use it; a client whose address is a local
+variable or a parameter, and JavaScript/TypeScript clients, give no
+ADDRESSED_BY yet.
+
 `tools/kubernetes_selector_oracle` is a Go program that decodes every YAML
 file with the Kubernetes API types (client-go scheme) and matches selectors
 with apimachinery's `labels.SelectorFromSet`, under the same namespace and
