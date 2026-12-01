@@ -830,6 +830,7 @@ async def _walk(
             failure,
             group,
             crossed,
+            passed_on,
         )
         if group is None:
             shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
@@ -1235,6 +1236,7 @@ def _places(
     failure,
     group,
     crossed=frozenset(),
+    passed_on=frozenset(),
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
@@ -1257,7 +1259,7 @@ def _places(
     def ask(name):
         return f"getBlastRadius(subject={subject!r}, group={name!r})"
 
-    places, tests, held = [], [], defaultdict(list)
+    places, tests, noise, held = [], [], [], defaultdict(list)
     for node, info in nodes.items():
         if not depth.get(node) or info.get("contract"):
             continue
@@ -1302,20 +1304,32 @@ def _places(
             outcome=_outcome(failure, hop, entry, stale),
             component=components.get(file, "./"),
             generated=file in generated,
-            passes_on=hop[1] in _PASS_ON
-            and not direct(hop[0])
-            and not caught
-            and entry is None,
+            passes_on=(
+                hop[1] in _PASS_ON
+                and not direct(hop[0])
+                and not caught
+                and entry is None
+            )
+            # A receiver of the changed value that only hands it on.
+            or (hop[1] in VALUE_HOPS and node in passed_on and entry is None),
             extra={"handled": caught and absorbs(hop[5] if len(hop) > 5 else None)},
         )
-        (tests if entry and entry[0] == "test" or _is_test(file) else places).append(
-            place
-        )
+        if (entry and entry[0] == "test") or _is_test(file):
+            tests.append(place)
+        elif not direct(hop[0]) and _is_noise(info, hop):
+            noise.append(place)
+        else:
+            places.append(place)
     subject_words = _subject_words(root)
     if group == "tests":
         return {
             "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
             "tests": [p.line_text() for p in sorted(tests, key=_order)],
+        }
+    if group == "logging":
+        return {
+            "says": f"{fmt.counted(noise)} only log, measure or mock {subject_words}.",
+            "logging": [p.line_text() for p in sorted(noise, key=_order)],
         }
     shown = _fit(places, ask, group)
     if group is not None and not shown["by_component"]:
@@ -1323,7 +1337,7 @@ def _places(
         raise ValueError(
             f"no group {group}; pass a component from by_component"
             + (f" ({', '.join(names[:8])})" if names else "")
-            + " or tests"
+            + ", tests or logging"
         )
     changing = [p for p in places if not p.passes_on]
     passing = len(places) - len(changing)
@@ -1355,6 +1369,10 @@ def _places(
         parts = [f"{passing:,} more only pass it on"] if passing else []
     if tests:
         parts.append(f"{fmt.counted(tests, unit='test')}: {ask('tests')}")
+    if noise:
+        parts.append(
+            f"{fmt.counted(noise)} only log, measure or mock it: {ask('logging')}"
+        )
     answer = {"says": says + (": " + "; ".join(parts) if parts else "") + "."}
     answer.update(shown)
     if group is not None:
@@ -1432,17 +1450,39 @@ def _places(
 _STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main")
 
 
+# Code that only records a value: logging, metrics and tracing, and mocks.
+_NOISE_NAME = re.compile(
+    r"(?i)^(log|logs|logger|logf|logln|debug|debugf|info|infof|warn|warnf|"
+    r"warning|error|errorf|trace|tracef|print|printf|println|inc|dec|observe|"
+    r"set_?attributes?|add_?event|record_?metric|capture_?(exception|message))$"
+)
+_NOISE_PATH = re.compile(
+    r"(?i)(^|/)(log|logs|logging|logger|metrics|telemetry|tracing|tracer|"
+    r"instrumentation|__mocks__|mocks?|fakes?|stubs?)(/|\.|_|$)"
+)
+_MOCK_NAME = re.compile(r"(?:^|\.)(Mock|Fake|Stub)[A-Z_]|(?i:^mock_)")
+
+
+def _is_noise(info, hop):
+    """Whether a place only records what reaches it (a logger, a metric, a
+    span) or stands in for real code (a mock): counted, not listed."""
+    name = info.get("name") or ""
+    if _NOISE_PATH.search(info.get("file") or "") or _MOCK_NAME.search(name):
+        return True
+    return hop[1] in VALUE_HOPS and bool(_NOISE_NAME.match(name.split(".")[-1]))
+
+
 def _fit(places, ask, group):
     """The places grouped, as many lines per group as keep the answer near
-    ``_LINES`` lines (at least 8 per group), each group's pass-on count with
+    ``_LINES`` lines (at least 5 per group), each group's pass-on count with
     a few examples."""
     per_group = fmt.PER_GROUP
     while True:
         shown = fmt.grouped(places, ask=ask, per_group=per_group, group=group)
         lines = sum(len(g["places"]) for g in shown["by_component"])
-        if group is not None or lines <= _LINES or per_group <= 8:
+        if group is not None or lines <= _LINES or per_group <= 5:
             break
-        per_group = max(8, min(per_group - 1, per_group * _LINES // lines))
+        per_group = max(5, min(per_group - 1, per_group * _LINES // lines))
     if group is None:
         hand = defaultdict(list)
         for place in places:

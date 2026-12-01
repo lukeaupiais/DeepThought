@@ -141,3 +141,38 @@ class PlacesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoiseTests(unittest.TestCase):
+    def test_loggers_metrics_and_mocks_are_counted_not_listed(self):
+        extra = [
+            (
+                "log",
+                code("Logger.info", "web/util/logger.ts", 1),
+                ("load", "PASSES_VALUE", 10, None, None, None),
+            ),
+            (
+                "metric",
+                code("inc", "web/stats.ts", 1),
+                ("load", "PASSES_VALUE", 11, None, None, None),
+            ),
+            (
+                "mock",
+                code("MockReader.load", "web/__mocks__/reader.ts", 1),
+                ("load", "CALLS", 2, None, None, None),
+            ),
+            (
+                "use",
+                code("Render.view", "web/render.ts", 1),
+                ("load", "PASSES_VALUE", 12, None, None, None),
+            ),
+        ]
+        answer = walk(False, extra)
+        lines = [line for g in answer["by_component"] for line in g["places"]]
+        self.assertFalse(
+            any("Logger" in x or "Mock" in x or " inc:" in x for x in lines), lines
+        )
+        self.assertTrue(any("Render.view" in x for x in lines), lines)
+        self.assertIn(
+            "3 places in 3 files only log, measure or mock it", answer["says"]
+        )

@@ -932,11 +932,14 @@ the chat model. The port answers from stored edges only:
   an entry point, or a value hop; code that only calls on (CALLS,
   interface dispatch, function values, fixtures) is counted per component
   as passing it on, and `group=<component>` lists all of it. Tests are
-  counted apart (`group="tests"`), and each component's pass-on count names
+  counted apart (`group="tests"`), and so are loggers, metrics,
+  tracing and mocks (a file under `log`, `metrics`, `mocks` ... , a `Mock`
+  name, or a value passed to `info`, `inc` and the like; `group="logging"`).
+  A receiver of a changed value that only hands it on is a pass-on. Each component's pass-on count names
   three of them. Places rank by how the change reaches them: catches,
   shared resources and contracts first, routes, consumers, jobs and
   programs next, uncalled methods and modules last. An answer over about
-  150 lines lists fewer per group (at least 8) and says, per group, how
+  150 lines lists fewer per group (at least 5) and says, per group, how
   many more there are and the call that lists them; `copy` holds the
   listed places. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is
