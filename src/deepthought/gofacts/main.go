@@ -117,7 +117,110 @@ type argument struct {
 // fieldPath is the configuration key path of a chain of at least two
 // struct fields (cfg.Redis.Address: "redis.address"), from the outermost
 // field read; "" when the expression is not one.
+// configReads emits a "config_read" fact for each longest chain of struct
+// fields (cfg.Redis.Address) that fieldPath keys, when a json or yaml tag
+// names at least one of its fields: a value decoded from a configuration
+// file.
+func configReads(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int)) {
+	inner := map[ast.Expr]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		sel, ok := node.(*ast.SelectorExpr)
+		if !ok || inner[sel] {
+			return true
+		}
+		for e := ast.Unparen(sel.X); ; {
+			s, ok := e.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			inner[s] = true
+			e = ast.Unparen(s.X)
+		}
+		path := strings.Join(fieldKeys(sel, info), ".")
+		if path == "" || !taggedChain(sel, info) || !configChain(sel, info) {
+			// A shorter chain may still be keyed (cfg.Redis.Address.String).
+			if x, ok := ast.Unparen(sel.X).(*ast.SelectorExpr); ok {
+				inner[x] = false
+			}
+			return true
+		}
+		out := fact{Kind: "config_read", Path: path}
+		out.File, out.Line, out.Column = where(sel.Pos())
+		emit(out)
+		return true
+	})
+}
+
+var configTypeName = regexp.MustCompile(`(?i)(config|configuration|settings|options)$`)
+
+// configChain reports whether a struct type the chain of fields expr reads
+// through is named as configuration (ServiceConfig, Settings, Options).
+func configChain(expr ast.Expr, info *types.Info) bool {
+	e := ast.Unparen(expr)
+	for {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		s := info.Selections[sel]
+		if s == nil || s.Kind() != types.FieldVal {
+			return false
+		}
+		t := s.Recv()
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if n, ok := t.(*types.Named); ok && configTypeName.MatchString(n.Obj().Name()) {
+			return true
+		}
+		e = ast.Unparen(sel.X)
+	}
+}
+
+// taggedChain reports whether a json or yaml tag names a field of the
+// chain of struct fields expr reads.
+func taggedChain(expr ast.Expr, info *types.Info) bool {
+	e := ast.Unparen(expr)
+	for {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		s := info.Selections[sel]
+		if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 {
+			return false
+		}
+		t := s.Recv()
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return false
+		}
+		tag := reflect.StructTag(st.Tag(s.Index()[0]))
+		if _, found := tag.Lookup("json"); found {
+			return true
+		}
+		if _, found := tag.Lookup("yaml"); found {
+			return true
+		}
+		e = ast.Unparen(sel.X)
+	}
+}
+
 func fieldPath(expr ast.Expr, info *types.Info) string {
+	keys := fieldKeys(expr, info)
+	if len(keys) < 2 {
+		return ""
+	}
+	return strings.Join(keys, ".")
+}
+
+// fieldKeys is the configuration key of each field of the chain of struct
+// fields expr reads, outermost first: its json (else yaml) tag, else its
+// name, lowercased.
+func fieldKeys(expr ast.Expr, info *types.Info) []string {
 	var keys []string
 	e := ast.Unparen(expr)
 	for {
@@ -153,10 +256,7 @@ func fieldPath(expr ast.Expr, info *types.Info) string {
 		keys = append([]string{strings.ToLower(key)}, keys...)
 		e = ast.Unparen(sel.X)
 	}
-	if len(keys) < 2 {
-		return ""
-	}
-	return strings.Join(keys, ".")
+	return keys
 }
 
 // guard is a type assertion a "pass" fact's call sits behind: the call
@@ -307,6 +407,9 @@ type fact struct {
 	MessageCount int    `json:"message_count,omitempty"`
 	// k8s_object: the object as it serializes (see objects).
 	Object map[string]any `json:"object,omitempty"`
+	// config_read: the configuration key path a chain of struct fields
+	// reads (see configReads).
+	Path string `json:"path,omitempty"`
 }
 
 func ignored(name string) bool {
@@ -585,6 +688,7 @@ func main() {
 			f, _, _ := where(file.Pos())
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
 			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers)
+			configReads(file, c.info, emit, where)
 		}
 	}
 	for _, c := range units {

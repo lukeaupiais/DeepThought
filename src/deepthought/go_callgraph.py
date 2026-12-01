@@ -17,12 +17,19 @@ from the module cache, as ``go_facts`` runs the go command.
 
 from collections import defaultdict
 from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 
-from .go_facts import _environment
+from .go_facts import (
+    _cache_directory,
+    _environment,
+    directory_digest as _directory_digest,
+    file_digest as _file_digest,
+)
 
 GO_CALLGRAPH_MODULE = "golang.org/x/tools"
 GO_CALLGRAPH_VERSION = "v0.53.0"
@@ -353,14 +360,23 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
         finally:
             finished()
 
+    keys = program_keys(root, packages, binary, go, environment)
+    results = [_cached(keys.get(program)) for program in programs]
+    pending = [n for n, result in enumerate(results) if result is None]
     with ThreadPoolExecutor(max_workers=callgraph_workers()) as pool:
-        results = list(pool.map(analyze, programs))
+        for number, result in zip(
+            pending, pool.map(analyze, [programs[n] for n in pending])
+        ):
+            results[number] = result
     # A program killed by a signal it did not ask for, while others ran, was
     # most likely stopped by the kernel for memory they held too: it runs
     # again alone, so a crowded moment costs time, not its edges.
     for number, (status, _, _, timed_out) in enumerate(results):
         if status < 0 and not timed_out:
             results[number] = run(programs[number])
+    for number in pending:
+        if results[number][0] == 0:
+            _store(keys.get(programs[number]), results[number][1])
     found, failures = set(), {}
     for (module, package), (status, edges_, errors, _) in zip(programs, results):
         if status != 0:
@@ -369,6 +385,147 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
             continue
         found |= edges_
     return sorted(found, key=lambda c: tuple(vars(c).values())), failures
+
+
+# Bumped when what a cached program's edges mean changes.
+RESULTS_VERSION = 1
+
+
+def program_keys(root, packages, binary, go="go", environment=None):
+    """{(module, package): key} naming each program's edges by what decides
+    them: the tool binary, the toolchain and build settings, and every
+    package the program loads (``go list -deps -test``), a directory under
+    ``root`` (or outside the module cache and the toolchain) by the bytes of
+    its files, one in the module cache or the toolchain by its path, which
+    names a version. A program the go command cannot list has no key and is
+    always analyzed."""
+    root = Path(root).resolve()
+    environment = environment if environment is not None else _environment(go)
+    try:
+        settings = subprocess.run(
+            [
+                go,
+                "env",
+                "GOVERSION",
+                "GOROOT",
+                "GOMODCACHE",
+                "GOOS",
+                "GOARCH",
+                "CGO_ENABLED",
+            ],
+            capture_output=True,
+            text=True,
+            env=environment,
+            timeout=60,
+            check=True,
+        ).stdout.split("\n")
+        tool = _file_digest(binary)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    goroot, modcache = Path(settings[1]), Path(settings[2])
+    common = [str(RESULTS_VERSION), tool, settings[0], *settings[3:6], "-tags="]
+    directories = {}
+
+    def identity(directory):
+        if directory not in directories:
+            path = Path(directory)
+            for base, kind in ((modcache, "mod"), (goroot, "std")):
+                if path.is_relative_to(base):
+                    directories[directory] = (
+                        f"{kind}:{path.relative_to(base).as_posix()}"
+                    )
+                    break
+            else:
+                where = _relative(root, path) or str(path)
+                directories[directory] = f"src:{where}:{_directory_digest(path)}"
+        return directories[directory]
+
+    keys = {}
+    for module in sorted(packages):
+        names = ["./" + p if p != "." else "." for p in packages[module]]
+        try:
+            listed = subprocess.run(
+                [
+                    go,
+                    "list",
+                    "-e",
+                    "-deps",
+                    "-test",
+                    "-tags=",
+                    "-f",
+                    '{{.ImportPath}}\t{{.ForTest}}\t{{.Dir}}\t{{join .Deps ","}}'
+                    "\t{{if .Error}}error{{end}}{{if .DepsErrors}}error{{end}}",
+                    "--",
+                    *names,
+                ],
+                cwd=root / module,
+                capture_output=True,
+                text=True,
+                env=environment,
+                timeout=600,
+                check=True,
+            ).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        entries, by_directory = {}, {}
+        for line in listed.splitlines():
+            fields = line.split("\t")
+            if len(fields) != 5:
+                continue
+            path, for_test, directory, deps, error = fields
+            entries[path] = (for_test, directory, deps.split(","), bool(error))
+            if not for_test and not path.endswith(".test") and directory:
+                by_directory[os.path.normpath(directory)] = path
+        for package in packages[module]:
+            path = by_directory.get(os.path.normpath(root / module / package))
+            if path is None:
+                continue
+            roots = [
+                name
+                for name, (for_test, _, _, _) in entries.items()
+                if name in (path, path + ".test") or for_test == path
+            ]
+            closure = set(roots)
+            for name in roots:
+                closure.update(d for d in entries[name][2] if d)
+            if any(n not in entries or entries[n][3] for n in closure):
+                continue
+            listing = sorted(
+                f"{name}\t{identity(entries[name][1])}" for name in closure
+            )
+            digest = hashlib.sha256()
+            for part in [*common, module, package, *listing]:
+                digest.update(part.encode() + b"\0")
+            keys[(module, package)] = digest.hexdigest()
+    return keys
+
+
+def _results_path(key):
+    return _cache_directory() / "gocallgraph-results" / key[:2] / f"{key}.json"
+
+
+def _cached(key):
+    """The run of a program analyzed before with these inputs, or None."""
+    if key is None:
+        return None
+    try:
+        rows = json.loads(_results_path(key).read_text())
+        return 0, {DynamicCall(*row) for row in rows}, "", False
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _store(key, edges):
+    if key is None:
+        return
+    path = _results_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(sorted(tuple(vars(e).values()) for e in edges)))
+        os.replace(temporary, path)
+    except OSError:
+        pass
 
 
 def _first_to_go():

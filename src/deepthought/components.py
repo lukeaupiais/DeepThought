@@ -236,6 +236,9 @@ class ManifestScan:
     # (environment.ServiceReference).
     settings: tuple = ()
     references: tuple = ()
+    # Values of the configuration files the deployment units mount
+    # (environment.ConfigSetting).
+    configs: tuple = ()
 
 
 def scan_components(
@@ -423,7 +426,7 @@ def scan_components(
             components.extend(found[0])
             artifacts.extend(found[1])
     components = deployments.place_workloads(components, artifacts)
-    settings, references = (), ()
+    settings, references, configs = (), (), ()
     if kubernetes:
         from . import environment
 
@@ -476,6 +479,7 @@ def scan_components(
         kubernetes,
         settings,
         references,
+        configs,
     )
 
 

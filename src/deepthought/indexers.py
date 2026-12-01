@@ -871,6 +871,11 @@ def run_indexer(
         return run
     receipt_path = Path(str(output) + ".sources.json")
     before = capture_inputs(root, spec, excluded=(output, receipt_path))
+    slot = _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name)
+    toolchain = _toolchain(spec, base, environ, platform)
+    if _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run):
+        run.wall_seconds = time.monotonic() - started
+        return run
     with scratch_directories.temporary_directory("deepthought-scip-") as scratch:
         temporary = Path(scratch) / "index.scip"
         # A fixed default keeps symbols, and so receipts, independent of the
@@ -1143,6 +1148,7 @@ def run_indexer(
             "dropped_outside_workspace": len(outside),
         }
         _write_pair(output, data, receipt_path, receipt)
+        _keep(slot, output, receipt_path)
     run.status, run.index = "indexed", str(output)
     run.receipt_sha256 = _digest(receipt)
     run.position_encoding = spec.position_encoding
@@ -1234,6 +1240,92 @@ def _probe_fixtures(
         "status": "indexed",
         "occurrences": merge(parsed, rewritten, rewrite, directory),
     }
+
+
+# Indexers whose last index of a run is kept in the engine's cache, one per
+# workspace directory and run (module, platform, chosen files): a run whose
+# inputs, indexer and toolchain are all unchanged reads it instead of running
+# again. scip-python is not: the interpreter and packages it resolves against
+# are not in its receipt.
+_KEPT_INDEXERS = {"scip-go", "scip-typescript"}
+
+
+def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name):
+    if spec.name not in _KEPT_INDEXERS:
+        return None
+    from .go_facts import _cache_directory
+
+    name = _digest(
+        {
+            "workspace": str(root),
+            "indexer": spec.name,
+            "module": module,
+            "platform": platform,
+            "files": sorted(files) if files is not None else None,
+            "exclude_dirs": sorted(exclude_dirs),
+            "project_name": project_name,
+        }
+    )
+    return _cache_directory() / "scip-indexes" / name
+
+
+def _toolchain(spec, base, environ, platform):
+    """What besides the indexer decides its index: the Go version for
+    scip-go (scip-typescript carries its own TypeScript)."""
+    if spec.name != "scip-go":
+        return None
+    return (
+        _go_command(["env", "GOVERSION"], base, environ, platform or GO_PLATFORM) or ""
+    ).strip()
+
+
+def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run):
+    """Copy the kept index of this run to ``output`` and fill ``run`` from its
+    receipt when it was built from these inputs by this indexer and
+    toolchain; False otherwise."""
+    if slot is None:
+        return False
+    try:
+        data = (slot / "index.scip").read_bytes()
+        receipt = json.loads((slot / "index.scip.sources.json").read_text())
+        producer = receipt["producer"]
+        if (
+            receipt.get("schema_version") != PROFILE_VERSION
+            or receipt.get("files") != before
+            or receipt.get("index_sha256") != sha256(data).hexdigest()
+            or (producer.get("name"), producer.get("version"))
+            != (spec.name, spec.version)
+            or producer.get("executable_sha256") != _hash(executable.resolve())
+            or (spec.name == "scip-go" and producer.get("go_version") != toolchain)
+        ):
+            return False
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    _write_pair(output, data, receipt_path, receipt)
+    run.status, run.index = "indexed", str(output)
+    run.receipt_sha256 = _digest(receipt)
+    run.position_encoding = spec.position_encoding
+    run.documents = tuple(receipt.get("documents", ()))
+    if "dependencies" in producer:
+        run.dependencies = producer["dependencies"]
+    return True
+
+
+def _keep(slot, output, receipt_path):
+    """Keep a fresh index as its run's slot, replacing the one before."""
+    if slot is None:
+        return
+    try:
+        slot.mkdir(parents=True, exist_ok=True)
+        for source, name in (
+            (output, "index.scip"),
+            (receipt_path, "index.scip.sources.json"),
+        ):
+            staged = slot / f".{name}.{os.getpid()}"
+            shutil.copyfile(source, staged)
+            os.replace(staged, slot / name)
+    except OSError:
+        pass
 
 
 def _without_logs(value):

@@ -1472,6 +1472,32 @@ DATASTORE_RULES = {
         ),
     )
 }
+CONFIG_READ_RULES = {
+    "go": register_rule(
+        EvidenceRule(
+            "service-contracts.config-read-go",
+            "resolved",
+            "go/types: a chain of struct fields through a struct type named "
+            "as configuration (ending Config, Configuration, Settings or "
+            "Options), one of them json- or yaml-tagged (a value decoded "
+            "from a configuration file), keyed by the fields' json (else "
+            "yaml) tags or names, lowercased (cfg.Redis.Address: "
+            "redis.address). The key is the deployed configuration files' "
+            "key of that path.",
+        )
+    ),
+    "script": register_rule(
+        EvidenceRule(
+            "service-contracts.config-read-script",
+            "name_matched",
+            "A JavaScript or TypeScript property chain read from a name "
+            "called config (cfg, conf, settings, options) or a field of this "
+            "named so (this.config.redis.address), keyed by the chain after "
+            "it, lowercased; the key joins the deployed configuration "
+            "files' key of that path by name.",
+        )
+    ),
+}
 DATASTORE_DECLARED_RULE = register_rule(
     EvidenceRule(
         "service-contracts.datastore-script-declared-client",
@@ -1769,6 +1795,7 @@ NON_SITE_RULES = frozenset(
         # service's contract site; no coverage family counts them.
         *(rule.rule_id for rule in DATASTORE_RULES.values()),
         *(rule.rule_id for rule in DATASTORE_ADDRESS_RULES.values()),
+        *(rule.rule_id for rule in CONFIG_READ_RULES.values()),
         DATASTORE_DECLARED_RULE.rule_id,
         # Error codes link code to the failure mode it raises or handles.
         *(rule.rule_id for rule in ERROR_CODE_RULES.values()),
@@ -2907,7 +2934,7 @@ def _go_messaging_facts(root, sources):
         and not environment
         and not datastore_files
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], [])
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), []
     facts = go_facts.collect(
         root,
         sorted(
@@ -2973,6 +3000,7 @@ def _go_messaging_facts(root, sources):
                 item for item in facts.literals if item.file in set(datastore_files)
             ),
         ),
+        facts.config_reads,
     )
 
 
@@ -4067,7 +4095,11 @@ class ServiceContractTool(AnalysisTool):
             go_proto_files,
             go_environment_reads,
             (datastore_uses, datastore_addresses),
+            go_config_reads,
         ) = _go_messaging_facts(root, sources)
+        config_reads = [
+            (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
+        ]
         # Environment variables the code reads.
         environment_found = list(go_environment_reads)
         environment_tests = {c.file for c, _, _ in test_sources}
@@ -4172,6 +4204,12 @@ class ServiceContractTool(AnalysisTool):
         calls = ScriptCalls(scripts) if scripts is not None else None
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
+                config_reads += [
+                    (*read, "script")
+                    for read in environment_reads.javascript_config_reads(
+                        coverage.file, tree, content
+                    )
+                ]
                 known_script = scripts is not None and coverage.file in scripts.sources
                 environment_found += environment_reads.javascript_reads(
                     coverage.file,
@@ -5523,6 +5561,50 @@ class ServiceContractTool(AnalysisTool):
                             else {}
                         ),
                         **_evidence(ENV_READ_RULES[read.function]),
+                    },
+                )
+            )
+        # Configuration keys the code reads, from the innermost declaration
+        # around the read (else the file).
+        for file, line, column, path, reader in sorted(set(config_reads)):
+            if file not in languages_by_file:
+                continue
+            point = (line, column)
+            around = [
+                d
+                for d in enclosing[file]
+                if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+            ]
+            if around:
+                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
+            else:
+                source = file_node(file)
+            name = config_key_name(repo_url, path)
+            environment_nodes.setdefault(
+                name,
+                NodeData(
+                    ["ConfigKey"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "name": path.lower(),
+                        "display_name": path.lower(),
+                    },
+                ),
+            )
+            relationships.append(
+                RelationshipData(
+                    "READS_CONFIG",
+                    source[0],
+                    {"qualified_name": source[1], "repo_url": repo_url},
+                    ["ConfigKey"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {
+                        "line": line,
+                        "column": column,
+                        "file_path": file,
+                        **({"test_source": True} if file in environment_tests else {}),
+                        **_evidence(CONFIG_READ_RULES[reader]),
                     },
                 )
             )
