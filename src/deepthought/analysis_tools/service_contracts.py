@@ -28,6 +28,7 @@ from ..data_contracts import (
     resolve_script_module,
 )
 from .. import ts_modules
+from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
 from .. import go_facts, ts_facts
 from ..service_contracts import grpc as grpc_contracts
@@ -3861,6 +3862,9 @@ class ServiceContractTool(AnalysisTool):
         root = self.repo_path.resolve()
         # JavaScript and TypeScript imports resolve through the compiler.
         result = ts_modules.with_compiler_modules(result, root)
+        # A syntax error in source the language's own parser accepts is the
+        # grammar's gap, not broken source.
+        result, gaps = grammar_gaps.settled(result, root)
         routes, requests, unread = [], [], []
         endpoints, messaging_unread, stream_sites = [], [], []
         # Redis pub/sub calls the TypeScript checker resolves after the loop.
@@ -5869,11 +5873,16 @@ class ServiceContractTool(AnalysisTool):
             languages_processed=sorted({c.language for c in result.coverage}),
             files_processed=len(result.coverage),
             errors=(
-                [d["message"] for d in diagnostics] if result.status == "failed" else []
+                [grammar_gaps.diagnostic_text(d) for d in diagnostics]
+                if result.status == "failed"
+                else []
             ),
             warnings=(
-                [d["message"] for d in diagnostics] if result.status != "failed" else []
-            ),
+                [grammar_gaps.diagnostic_text(d) for d in diagnostics]
+                if result.status != "failed"
+                else []
+            )
+            + [grammar_gaps.diagnostic_text(gap) for gap in gaps],
             custom_metrics={
                 "analysis_status": result.status,
                 "model_tokens": 0,
