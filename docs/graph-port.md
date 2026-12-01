@@ -3810,6 +3810,25 @@ The MCP tools are findImplementations and getSupertypes. Both queries need
 `file_path` for `local` symbols and refuse a snapshot with no SCIP
 contribution.
 
+**Implementations through aliases and mapped types.** scip-typescript
+records an implementation only when a class's `implements` clause names the
+interface or class itself. A clause naming a type alias, a mapped type or a
+utility type over it (Gitpod's `class GitpodServerImpl implements
+InterfaceWithTraceContext<GitpodServer>`, `Partial<Server>`) records
+nothing, though the checker gives the class the interface's members: a
+mapped type over `keyof T` keeps the declarations of `T`'s members. The
+tree-sitter tool asks the pinned TypeScript checker (`ts_implements`,
+`tsmodules/implements.js`) for the members each `implements` type gives a
+class, and the member of a class method's name DISPATCHES_TO the method
+(`typescript.checker-implementation`, resolved, `producer` the compiler)
+when both are declarations of the analyzed files and the index records no
+such pair. A workspace package that is not installed or not built resolves
+to its source (`@scope/pkg/lib/x` to `src/x.ts` by its tsconfig's `outDir`
+and `rootDir`, `src` when it names no `rootDir`). So a JSON-RPC client
+calling the shared interface (`server.getWorkspace(...)` on a proxy typed
+`GitpodServer`) reaches the server method that implements it: on Gitpod's
+server, 150 pairs, 116 of them `GitpodServer` methods.
+
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:
 

@@ -808,6 +808,62 @@ SCIP_TYPESCRIPT_IMPLEMENTATION_RULE = register_rule(
         "bound to the base or interface method can run.",
     )
 )
+TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE = register_rule(
+    EvidenceRule(
+        "typescript.checker-implementation",
+        "resolved",
+        "The TypeScript checker gives a class of the analyzed files, through "
+        "a type of its implements clause (an interface, or an alias, mapped "
+        "or utility type over one: WithContext<Server>, Partial<Server>), a "
+        "member declared in the analyzed files that has the name of one of "
+        "the class's methods: the member DISPATCHES_TO the method, which a "
+        "call bound to the member can run.",
+    )
+)
+
+
+def _checker_dispatches(root, result):
+    """(member id, class method id) pairs of ``ts_implements``, for the
+    JavaScript and TypeScript files whose classes have implements clauses;
+    none without the pinned compiler."""
+    from .. import ts_implements
+
+    methods = {}
+    for d in result.definitions:
+        if d.kind == "Method":
+            name = (d.symbol or "").rpartition(".")[2]
+            methods.setdefault((d.file, d.line, name), []).append(d.id)
+    files = sorted(
+        {
+            d.file
+            for d in result.definitions
+            if d.kind == "Class"
+            and d.file.endswith((".ts", ".tsx", ".mts", ".cts"))
+            and _has_implements(root, d.file)
+        }
+    )
+    try:
+        found = ts_implements.implemented_members(root, files)
+    except ts_modules.TypeScriptUnavailable:
+        return []
+    pairs = set()
+    for item in found:
+        if item.base.file is None:
+            continue
+        sources = methods.get((item.file, item.line, item.name), ())
+        targets = methods.get((item.base.file, item.base.line, item.name), ())
+        if len(sources) == 1 and len(targets) == 1 and sources != targets:
+            pairs.add((targets[0], sources[0]))
+    return sorted(pairs)
+
+
+def _has_implements(root, file):
+    try:
+        return b"implements" in (Path(root) / file).read_bytes()
+    except OSError:
+        return False
+
+
 BASE_RULES[base_rules.RUST_IMPL_TRAIT] = register_rule(
     EvidenceRule(
         base_rules.RUST_IMPL_TRAIT,
@@ -969,6 +1025,9 @@ def _produced(producer):
     index decided; nothing for the parser's."""
     if producer is None:
         return {}
+    if isinstance(producer, str):
+        # The pinned TypeScript compiler: no receipt.
+        return {"producer": producer}
     return {"producer": producer[0], "receipt": producer[1]}
 
 
@@ -1759,6 +1818,17 @@ class TreeSitterTool(AnalysisTool):
                 for pair in recorded.typescript_dispatches
             ]
         )
+        # What the TypeScript checker gives a class through an implements
+        # clause that names an alias or a mapped type over an interface,
+        # which the index does not record.
+        checked = sorted(
+            set(_checker_dispatches(self.repo_path, result))
+            - set(recorded.typescript_dispatches)
+        )
+        dispatched += [
+            (pair, TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE, ts_modules.TYPESCRIPT_TOOL)
+            for pair in checked
+        ]
         for (interface_method, method), rule, producer in dispatched:
             relationships.append(
                 RelationshipData(
