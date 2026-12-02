@@ -455,6 +455,7 @@ async def blast_radius(
                 offset,
                 view,
                 failure,
+                service=service,
             )
         finally:
             await tx.rollback()
@@ -1229,6 +1230,7 @@ async def _walk(
     offset,
     view="entry_points",
     failure=None,
+    service=None,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     if failure is None:
@@ -1578,6 +1580,11 @@ async def _walk(
         if left_out:
             answer["left_out"] = left_out
         if group is None:
+            searched = await _text_search(
+                service, tx, seeds, nodes, depth, repo_url, snapshot_id
+            )
+            if searched:
+                answer["text_search"] = searched
             shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
             if shared:
                 answer["shared_resources"] = [
@@ -2428,6 +2435,160 @@ def _places(
         **{k: v for k, v in answer.items() if k != "says"},
     }
     return json.loads(json.dumps(answer))
+
+
+# A name a text search is run for: an identifier or a configuration key,
+# long enough not to be a common word.
+_SEARCHABLE = re.compile(r"[A-Za-z_$][\w$]{3,}")
+# At most this many names are searched, and this many files that hold no
+# place are named.
+_SEARCH_NAMES = 2000
+_SEARCH_LISTED = 15
+# A name more lines than this mention outside the answer's files is too
+# common a word to account for.
+_SEARCH_COMMON = 150
+
+
+def _searched_names(seeds, nodes, depth):
+    """The names an agent would search for to check an answer: the
+    change's own and every place's, the last part of each, as words."""
+    names = {}
+    for node in list(seeds) + sorted(depth, key=lambda n: depth[n]):
+        info = nodes.get(node) or {}
+        if info.get("file_node"):
+            continue
+        name = str(info.get("name") or "").rsplit(".", 1)[-1]
+        if _SEARCHABLE.fullmatch(name):
+            names.setdefault(name, None)
+    return list(names)[:_SEARCH_NAMES]
+
+
+async def _text_search(service, tx, seeds, nodes, depth, repo_url, snapshot_id):
+    """What a whole-word text search for the answer's names finds outside
+    the answer's files: an agent that would search for them to check the
+    answer is complete reads this instead. Every analyzed file of the
+    workspace is searched once for all the names; a hit outside the files
+    the walk reached is a test, generated code, a comment, or code the
+    graph links to nothing of the answer, named with its lines. Names too
+    common to account for are counted. Without a workspace there is no
+    search."""
+    workspace = getattr(service, "workspace", None)
+    if workspace is None:
+        return []
+    from .graph_queries import _OUTSIDE
+    from .text_check import COMMENT, mentions
+
+    names = _searched_names(seeds, nodes, depth)
+    if not names:
+        return []
+    walked = {nodes[n].get("file") for n in depth if nodes[n].get("file")}
+    rows = await _rows(
+        tx,
+        "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WHERE f.file_sha256 IS NOT NULL "
+        "RETURN f.path AS path, f.file_sha256 AS digest, "
+        "f.generated_by IS NOT NULL AS generated ORDER BY path",
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    pattern = re.compile(
+        rb"(?<![\w$])("
+        + b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
+        + rb")(?![\w$])"
+    )
+    inside, changed = set(), 0
+    # name -> {file: [lines]} outside the walked files.
+    outside = defaultdict(dict)
+    kinds = {}
+    for row in rows:
+        path = row["path"]
+        try:
+            content = (workspace / path).read_bytes()
+        except OSError:
+            continue
+        hits = defaultdict(set)
+        for match in pattern.finditer(content):
+            hits[match.group(1).decode()].add(match.start())
+        if not hits:
+            continue
+        if path in walked:
+            inside.add(path)
+            continue
+        if service._workspace_digest(path) in (_OUTSIDE, None):
+            continue
+        if service._workspace_digest(path) != row["digest"]:
+            changed += 1
+            continue
+        kinds[path] = (
+            "test" if _is_test(path) else "generated" if row["generated"] else None
+        )
+        for name, starts in hits.items():
+            outside[name][path] = (content, len(starts))
+    common = sorted(
+        name
+        for name, files in outside.items()
+        if sum(n for _, n in files.values()) > _SEARCH_COMMON
+    )
+    tests, generated, comments, unlinked = set(), set(), 0, defaultdict(dict)
+    for name, files in outside.items():
+        if name in common:
+            continue
+        for path, (content, _) in files.items():
+            if kinds[path] == "test":
+                tests.add(path)
+                continue
+            if kinds[path] == "generated":
+                generated.add(path)
+                continue
+            lines = mentions(path, content, name)
+            code = sorted(x for x, kind in lines.items() if kind != COMMENT)
+            comments += len(lines) - len(code)
+            if code:
+                unlinked[path][name] = code
+
+    def counted(n, word):
+        return f"{n:,} {word}" + ("" if n == 1 else "s")
+
+    said = [
+        f"Text search: the {counted(len(names), 'name')} in this answer (the "
+        "change's and every place's), searched as whole words in every "
+        f"analyzed file, appear in {counted(len(inside), 'file')} above"
+        + (f", {counted(len(tests), 'test file')}" if tests else "")
+        + (f", {counted(len(generated), 'generated file')}" if generated else "")
+        + (f", {counted(comments, 'comment line')}" if comments else "")
+        + (
+            f" and in code in {counted(len(unlinked), 'more file')} that the "
+            "graph does not link to this change (another declaration of the "
+            "same name, or a link to check):"
+            if unlinked
+            else " and nowhere else: searching for them adds nothing"
+        )
+    ]
+    # Files that name more of the answer first: the likelier links.
+    for path, found in sorted(unlinked.items(), key=lambda kv: (-len(kv[1]), kv[0]))[
+        :_SEARCH_LISTED
+    ]:
+        said.append(
+            f"{path}: "
+            + ", ".join(
+                f"{name} ({','.join(str(x) for x in lines[:3])}"
+                + (f" and {len(lines) - 3} more" if len(lines) > 3 else "")
+                + ")"
+                for name, lines in sorted(found.items())[:4]
+            )
+            + (f" and {len(found) - 4} more names" if len(found) > 4 else "")
+        )
+    if len(unlinked) > _SEARCH_LISTED:
+        said.append(f"and {len(unlinked) - _SEARCH_LISTED:,} more files")
+    if common:
+        said.append(
+            f"{len(common):,} names are too common to account for: "
+            + ", ".join(common[:15])
+            + (" and more" if len(common) > 15 else "")
+        )
+    if changed:
+        said.append(f"{changed:,} files edited since analysis were not searched")
+    return said
 
 
 def _cap_lines(lines, limit=None):

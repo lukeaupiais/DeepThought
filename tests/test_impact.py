@@ -565,6 +565,39 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("freshness", plain)
 
+    async def test_blast_radius_accounts_for_a_text_search_of_its_names(self):
+        sources = {
+            **SOURCES,
+            # Another helper the change does not reach, and a comment.
+            "other.py": "def helper_like():\n"
+            "    # helper is mentioned here\n"
+            "    return 'x'\n\n"
+            "def helper():\n"
+            "    return 4\n",
+            "notes.py": "# helper only in a comment\nX = 1\n",
+            "tests/test_other.py": "def test_x():\n    helper = 2\n    assert helper\n",
+        }
+        repo, snapshot, names = await self.write(TreeSitterTool, sources, "tree-sitter")
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in sources.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            service = GraphQueryService(
+                self.manager.driver, database=self.manager.database, workspace=directory
+            )
+            radius = await service.get_blast_radius(
+                "base.py:5", repo, snapshot_id=snapshot, failure=False
+            )
+        said = radius["text_search"]
+        self.assertIn("appear in 2 files above, 1 test file, 2 comment lines", said[0])
+        self.assertIn("in code in 1 more file that", said[0])
+        self.assertEqual(said[1], "other.py: helper (5)")
+        # Without a workspace there is no search.
+        plain = await self.service.get_blast_radius(
+            "base.py:5", repo, snapshot_id=snapshot, failure=False
+        )
+        self.assertNotIn("text_search", plain)
+
     async def test_bounds_and_budget(self):
         repo, snapshot, names = await self.write(TreeSitterTool, SOURCES, "tree-sitter")
         for depth in (0, 6, "3"):
