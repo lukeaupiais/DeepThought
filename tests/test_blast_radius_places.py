@@ -414,6 +414,13 @@ class ConsequenceTests(unittest.TestCase):
             "far": code("Status.update", "sup/status.go", 7),
             "farther": code("Git.status", "sup/git.go", 3),
             "user": code("launch", "ide/launcher.go", 8),
+            "rpc": {
+                "name": "Info/Get",
+                "qualified_name": "r::rpc::Info/Get",
+                "contract": True,
+                "contract_kind": "RpcMethod",
+            },
+            "client": code("GetInfo", "cli/client.go", 7),
             "mod": {
                 "name": "cli/cmd/info.go",
                 "qualified_name": "r::cli/cmd/info.go",
@@ -427,16 +434,30 @@ class ConsequenceTests(unittest.TestCase):
             "farther": ("far", "PASSES_VALUE", 5, None, None, None),
             # Deeper, but reads a field the value went into.
             "user": ("farther", "READS_FIELD", 8, None, None, None),
+            # A client of an RPC whose response carries the value: it gets
+            # the whole response and reads no field of it.
+            "rpc": ("read", "RESPONDS_VALUE", 4, None, None, None),
+            "client": ("rpc", "REQUESTS", 7, None, None, None),
             # A call in another component checked with ``if err != nil``.
             "mod": ("read", "CALLS", 12, None, "if err", None),
         }
-        depth = {"env": 0, "read": 1, "far": 2, "mod": 2, "farther": 3, "user": 4}
+        depth = {
+            "env": 0,
+            "read": 1,
+            "far": 2,
+            "mod": 2,
+            "farther": 3,
+            "user": 4,
+            "rpc": 2,
+            "client": 3,
+        }
         components = {
             "sup/config.go": "sup/",
             "sup/status.go": "sup/",
             "sup/git.go": "sup/",
             "cli/cmd/info.go": "cli/",
             "ide/launcher.go": "ide/",
+            "cli/client.go": "cli/",
         }
         answer = _places(
             "ROOT",
@@ -468,6 +489,7 @@ class ConsequenceTests(unittest.TestCase):
                 "sup/config.go",
                 "ide/launcher.go",
                 "sup/status.go",
+                "cli/client.go",
                 "sup/git.go",
                 "cli/cmd/info.go",
             ],
