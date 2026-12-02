@@ -337,7 +337,7 @@ def create_server(instructions=None):
         repository_id: str,
         snapshot_id: str,
         ctx: Context,
-        max_depth: Annotated[int, Field(ge=1, le=30)] = 12,
+        max_depth: Annotated[int, Field(ge=1, le=30)] = 30,
         exclude_tests: bool = False,
         group: str | None = None,
         failure: bool | None = None,

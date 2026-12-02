@@ -293,7 +293,7 @@ def paste(places, *, total=None, rest=None):
     return "\n".join([head, *lines])
 
 
-def paste_by_file(places, *, limit=60000, order=None, effects=None):
+def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None):
     """Every place as one block to paste, one line per file: ``file: Name
     (line), Other (line)``. Nothing is folded into a count, so an agent
     that pastes it reports every place; one line per file keeps a long
@@ -347,6 +347,16 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None):
         while size(lines) > limit and full > 0:
             full = max(0, full - max(1, full // 4))
             lines = render(cap, full)
+    left = 0
+    while size(lines) > limit and len(lines) > 1:
+        # Paths alone are too long: the farthest files become a count.
+        cut = max(1, len(lines) // 8)
+        lines, left = lines[:-cut], left + cut
+    if left:
+        lines.append(
+            f"and {_plural(left, 'more file')} farther from the change"
+            + (f": {rest}" if rest else "")
+        )
     head = (
         f"{_plural(total, 'place')} in {_plural(len(by_file), 'file')}"
         + (", most consequential first" if order else "")

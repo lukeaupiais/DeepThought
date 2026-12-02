@@ -158,3 +158,19 @@ class PasteSizeTests(unittest.TestCase):
         self.assertIn("each is its path and its count", lines[0])
         self.assertTrue(lines[1].endswith("; stale data from table t"), lines[1])
         self.assertEqual(lines[-1], "dir/file399.ts")
+
+
+class PasteCutTests(unittest.TestCase):
+    def test_files_past_what_fits_become_a_count_with_the_call(self):
+        from deepthought.answer_format import Place, paste_by_file
+
+        places = [
+            Place(f"a/very/deep/path/number/{i:04}/file.ts", 1, "N", "x")
+            for i in range(300)
+        ]
+        text = paste_by_file(places, limit=3000, rest="group=G")
+        lines = text.split("\n")
+        self.assertLessEqual(len(text), 3400)
+        self.assertRegex(
+            lines[-1], r"^and \d+ more files farther from the change: group=G$"
+        )

@@ -345,7 +345,7 @@ def parser():
         required=True,
         help="Qualified name, file:line, file path or contract (GET /api/x)",
     )
-    radius.add_argument("--max-depth", type=int, default=12, help="1 to 30 hops")
+    radius.add_argument("--max-depth", type=int, default=30, help="1 to 30 hops")
     radius.add_argument("--max-entries", type=int, default=25)
     radius.add_argument("--exclude-tests", action="store_true")
     radius.add_argument("--max-groups", type=int, default=12)

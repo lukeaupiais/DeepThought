@@ -262,3 +262,28 @@ class PassOnTests(unittest.TestCase):
             self.assertIn(name, lines)
         self.assertNotIn("Top.run", lines)
         self.assertIn("getBlastRadius(subject='redis', group=", answer["list_a_group"])
+
+
+class SizeTests(unittest.TestCase):
+    def test_a_huge_walk_keeps_its_answer_near_its_size(self):
+        import json
+
+        extra = []
+        for i in range(1500):
+            extra.append(
+                (
+                    f"c{i}",
+                    code(
+                        f"VeryLongClassName{i}.someLongMethodName",
+                        f"web/d{i % 40}/f{i}.ts",
+                        1,
+                    ),
+                    ("load", "CALLS", 2, None, None, None),
+                )
+            )
+        answer = walk(True, extra)
+        self.assertLess(len(json.dumps(answer)), 45000)
+        # The nearest files keep their names; the rest are paths, and past
+        # what fits, a count with the call that lists them.
+        head = answer["paste"].split("\n")[0]
+        self.assertIn("each is its path and its count", head)
