@@ -227,6 +227,20 @@ class CodegenTests(unittest.TestCase):
         said = _next(many, many, None)
         self.assertTrue(said.startswith(f"{_LIST_PAST + 1} places must change"))
         self.assertIn("put every line in the plan", said)
+        self.assertIn("targets=[...]", said)
+
+    def test_unlinked_calls_are_added_in_one_call(self):
+        from deepthought.plan_session import _next
+
+        state = {
+            "unseen": {
+                "ambiguous_calls_naming_it": [],
+                "unlinked_calls_by_name": {"helper": 3},
+            }
+        }
+        said = _next([], [], state)
+        self.assertIn("Grep for calls named helper", said)
+        self.assertIn("one addPlanEdit call with targets=[...]", said)
 
     def test_a_store_no_class_maps_to_says_so(self):
         from deepthought.plan_session import _edit_line

@@ -728,7 +728,8 @@ _LIST_PAST = 20
 _LIST_THEM = (
     "{n} places must change with the plan's edits, each listed in paste: put "
     "every line in the plan. Add an edit only where a place's own change "
-    "reaches further (a signature it changes, a value it stops sending)."
+    "reaches further (a signature it changes, a value it stops sending); "
+    "add those together in one addPlanEdit call with targets=[...]."
 )
 
 
@@ -757,7 +758,8 @@ def _next(gap, new_gaps, state, dropped=False, key=_order):
             return (
                 "Grep for calls named "
                 + ", ".join(names[:4])
-                + " that the graph could not link; add edits for the real users."
+                + " that the graph could not link; add edits for all the real "
+                "users together in one addPlanEdit call with targets=[...]."
             )
         return (
             "Some calls could be this declaration or another of the same name; "
