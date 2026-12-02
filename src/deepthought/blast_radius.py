@@ -163,6 +163,8 @@ VALUE_READS = ("READS_ENV", "READS_CONFIG", "READS_COLUMN", "READS_FIELD", "READ
 # A reader of a changed value that stores it in a field, on a line where it
 # reads it: the field holds the changed value, and its readers read it.
 STORES_VALUE = "STORES_VALUE"
+# A generated protobuf accessor's message field in other generated code.
+SAME_FIELD = "SAME_FIELD"
 VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG", STORES_VALUE)
 PASSES_VALUE = "PASSES_VALUE"
 SENDS_VALUE = "SENDS_VALUE"
@@ -239,7 +241,18 @@ _VALUE_OUT = (
     "UNION WITH t "
     "MATCH (t)-[r:HANDLES]->(d) RETURN d, r, 'SERVES' AS kind "
     "UNION WITH t "
-    "MATCH (d)-[r:REQUESTS]->(t) RETURN d, r, 'REQUESTED_BY' AS kind } "
+    "MATCH (d)-[r:REQUESTS]->(t) RETURN d, r, 'REQUESTED_BY' AS kind "
+    # The same protobuf message field in other generated code: the Go
+    # field (named go_name in the Go type generated from the message) and
+    # the other accessors generated from it.
+    "UNION WITH t "
+    "MATCH (t)-[:GENERATED_FROM]->(p:ProtoField)<-[r:GENERATED_FROM]-(d) "
+    "WHERE d <> t RETURN d, r, '" + SAME_FIELD + "' AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[:GENERATED_FROM]->(p:ProtoField)<-[:HAS_FIELD]-(:ProtoMessage)"
+    "<-[r:GENERATED_FROM]-(s:Symbol)-[:CONTAINS]->(d:Field) "
+    "WHERE d.name = s.name + '.' + p.go_name "
+    "RETURN d, r, '" + SAME_FIELD + "' AS kind } "
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind, "
@@ -793,6 +806,11 @@ async def _value_rows(
             for row in rows:
                 if row["kind"] == "DISPATCHES_TO":
                     found.append((row, PASSES_VALUE, tuple(sorted(got))))
+                elif row["kind"] == SAME_FIELD and target in receivers:
+                    # A generated message setter stores the value in the
+                    # message's field, in every language's generated code.
+                    found.append((row, STORES_VALUE, ()))
+                    fielded.add(target)
         carrying = set(read)
         for row in rows:
             if row["kind"] not in ("CALLS", "HAS_UNRESOLVED_CALL"):
@@ -885,7 +903,7 @@ async def _process_bounds(
     it requires, transitively) for the components holding the value, and
     ``messages`` (field: whether its type is a contract's message: a
     declaration handling, requesting or carrying a contract's messages has
-    it in its signature)."""
+    it in its signature, or it is generated from a protobuf message)."""
     fields = set()
     for row in rows:
         if row["type"] == "READS_FIELD":
@@ -900,8 +918,11 @@ async def _process_bounds(
                 tx,
                 "UNWIND $ids AS id "
                 "MATCH (f) WHERE elementId(f) = id "
-                "MATCH (f)<-[:CONTAINS]-(:Symbol)<-[:SIGNATURE_USES]-(:Symbol)"
-                "-[:HANDLES|REQUESTS|CARRIES_MESSAGE]->(:Contract) "
+                "AND (EXISTS { (f)<-[:CONTAINS]-(:Symbol)<-[:SIGNATURE_USES]-"
+                "(:Symbol)-[:HANDLES|REQUESTS|CARRIES_MESSAGE]->(:Contract) } "
+                "OR EXISTS { (f)<-[:CONTAINS]-(:Symbol)-[:GENERATED_FROM]->"
+                "(:ProtoMessage) } "
+                "OR EXISTS { (f)-[:GENERATED_FROM]->(:ProtoField) }) "
                 "RETURN DISTINCT id",
                 ids=sorted(fields),
             )

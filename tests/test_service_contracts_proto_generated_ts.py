@@ -70,14 +70,14 @@ class IndexedTypeTests(unittest.TestCase):
 @unittest.skipUnless(available(), "grpcio-tools is not installed")
 @needs_typescript
 class GeneratedScriptTests(unittest.TestCase):
-    def links(self, generated, proto="order.proto"):
+    def links(self, generated, proto="order.proto", fields=False, also=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "proto").mkdir()
             shutil.copy(FIXTURES / proto, root / "proto" / proto)
             (root / "web" / "src").mkdir(parents=True)
-            target = root / "web" / "src" / generated
-            shutil.copy(FIXTURES / generated, target)
+            for name in (generated, *also):
+                shutil.copy(FIXTURES / name, root / "web" / "src" / name)
             output = asyncio.run(ServiceContractTool(root).analyze("r"))
         return sorted(
             (
@@ -88,6 +88,7 @@ class GeneratedScriptTests(unittest.TestCase):
             )
             for r in output.relationships
             if r.type == "GENERATED_FROM"
+            and ("::field::" in r.target_match["qualified_name"]) == fields
         )
 
     def test_protoc_gen_js_module(self):
@@ -98,6 +99,36 @@ class GeneratedScriptTests(unittest.TestCase):
                 ("file", f"{kind}::shop.v1.{name}", "resolved", rule)
                 for kind, name in TYPES
             ),
+        )
+
+    def test_protoc_gen_js_accessors(self):
+        # The module's .d.ts declares each field's getX/setX accessors.
+        rule = "service-contracts.generated-proto-field"
+        self.assertEqual(
+            [
+                (name, target)
+                for name, target, evidence, found_rule in self.links(
+                    "order_pb.js", fields=True, also=("order_pb.d.ts",)
+                )
+                if evidence == "resolved" and found_rule == rule
+            ],
+            [
+                ("Item.Tag.getName", "message::shop.v1.Item.Tag::field::name"),
+                ("Item.Tag.setName", "message::shop.v1.Item.Tag::field::name"),
+                ("Item.getTagsList", "message::shop.v1.Item::field::tags"),
+                ("Item.setTagsList", "message::shop.v1.Item::field::tags"),
+                ("Order.Line.getKind", "message::shop.v1.Order.Line::field::kind"),
+                ("Order.Line.getSku", "message::shop.v1.Order.Line::field::sku"),
+                ("Order.Line.setKind", "message::shop.v1.Order.Line::field::kind"),
+                ("Order.Line.setSku", "message::shop.v1.Order.Line::field::sku"),
+                ("Order.getChannel", "message::shop.v1.Order::field::channel"),
+                ("Order.getLinesList", "message::shop.v1.Order::field::lines"),
+                ("Order.getStatus", "message::shop.v1.Order::field::status"),
+                ("Order.getTotalsMap", "message::shop.v1.Order::field::totals"),
+                ("Order.setChannel", "message::shop.v1.Order::field::channel"),
+                ("Order.setLinesList", "message::shop.v1.Order::field::lines"),
+                ("Order.setStatus", "message::shop.v1.Order::field::status"),
+            ],
         )
 
     def test_protobuf_es_2(self):
