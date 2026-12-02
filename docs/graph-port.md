@@ -1096,6 +1096,13 @@ the chat model. The port answers from stored edges only:
   users, until an edit replaces them: moving a transport replaces its
   library. `next` never points at generated code, which is regenerated. Places in
   tests are listed apart by file (`tests`), like generated code.
+  `openPlan` with a title and no edits answers `start`: the contracts the
+  title names (by protocol, service, or a word that only a few contract
+  names hold) and the libraries whose names hold one of its words (a word
+  shared by many packages, like "core", names none), with `next` replacing
+  the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
+  began at the gRPC services listed 85 of the 97 places to change; a run
+  that began at one server file walked file by file and listed 5.
   The places an edit forces are part of the plan, not a fault in it: the
   answers say how many the edits name and how many more must change with
   them, each listed, and the review's section is "Places the edits force

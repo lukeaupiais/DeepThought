@@ -213,6 +213,39 @@ class CodegenTests(unittest.TestCase):
         self.assertTrue(said.startswith(f"{_LIST_PAST + 1} places must change"))
         self.assertIn("put every line in the plan", said)
 
+    def test_a_title_names_where_a_top_down_plan_starts(self):
+        from deepthought.plan_session import _start_answer, _title_words
+
+        self.assertEqual(
+            _title_words("Migrate the engine from gRPC to ConnectRPC"),
+            ["connectrpc", "engine", "grpc"],
+        )
+        self.assertIsNone(_start_answer([], []))
+        start = _start_answer(
+            [
+                {
+                    "kind": "GrpcMethod",
+                    "owner": "Dispatcher",
+                    "file": "api/dispatcher.proto",
+                    "n": 16,
+                    "first": "Dispatcher/GetVersion",
+                }
+            ],
+            [{"name": "google.golang.org/grpc", "users": 458}],
+        )
+        self.assertEqual(
+            start["contracts"],
+            [
+                "api/dispatcher.proto Dispatcher: 16 gRPC methods, e.g. Dispatcher/GetVersion"
+            ],
+        )
+        self.assertEqual(start["libraries"], ["google.golang.org/grpc: used by 458"])
+        self.assertTrue(
+            start["next"].startswith(
+                'addPlanEdit(op="replace", target="Dispatcher/GetVersion"'
+            )
+        )
+
 
 def lines(grouped):
     """Every place line of a grouped answer."""

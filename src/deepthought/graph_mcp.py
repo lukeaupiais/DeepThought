@@ -451,8 +451,10 @@ def create_server(instructions=None):
         Work top down when you can: first the contracts and services that
         change (a route, RPC, topic or table as target), then the files or
         components, then the declarations, closing each layer's gaps before
-        the next. ``edits`` optionally starts the plan with edits (as for
-        checkPlan).
+        the next. Give the change as ``title`` ("Move X from A to B"): with
+        no edits, ``start`` lists the contracts and libraries it names,
+        where the plan starts. ``edits`` optionally starts the plan with
+        edits (as for checkPlan).
         """
         try:
             return await ctx.request_context.lifespan_context.open_plan(
