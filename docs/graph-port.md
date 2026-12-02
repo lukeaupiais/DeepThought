@@ -1157,6 +1157,15 @@ the chat model. The port answers from stored edges only:
   `constructor`. Why: on twenty a change to a service's constructor and
   an entity's `id` field set `next` to "Grep for calls named constructor,
   id" for the rest of the plan, over calls that could not be theirs.
+  Removing, moving or replacing a data store (a table, a records object,
+  or the entity class that maps to or defines one) also forces the
+  constructor (`constructor`, `__init__`) of each class whose methods use
+  it, as "wires in the store client for" the store, `pattern_matched`:
+  the class gets its client for the store injected there. Why: on twenty's
+  workflowVersion move every hook and service reading the workspace object
+  was reached but their constructors were not, though the fix rewired each
+  one; a full plan reached 57 of the 98 places, and about 20 of the
+  misses were such constructors.
   The places an edit forces are part of the plan, not a fault in it: the
   answers say how many the edits name and how many more must change with
   them, each listed, and the review's section is "Places the edits force
