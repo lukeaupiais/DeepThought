@@ -704,7 +704,10 @@ async def _outputs(tx, own, scope):
 
 # The types of stored records: entities mapped to a table (or to columns),
 # what they implement or extend, and the types of their fields, a few
-# levels down (a JSON column's value type and the types inside it).
+# levels down (a JSON column's value type and the types inside it). Only a
+# field's type (a use on the field's own line) or an alias's is part of the
+# record: a type the class uses elsewhere (a decorator argument such as
+# TypeORM.UUID_COLUMN_TYPE, a method's parameter) is not data it stores.
 _STORED_TYPES = (
     "MATCH (e:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE EXISTS { (e)-[:MAPS_TO]->(:DbTable) } "
@@ -712,6 +715,9 @@ _STORED_TYPES = (
     "MATCH p = (e)-[:CONTAINS|USES_TYPE|IMPLEMENTS|INHERITS_FROM*0..6]->(t) "
     "WHERE NOT t:Field AND all(n IN nodes(p) WHERE n:Field OR n:Class "
     "OR n:Interface OR n:Struct OR n:TypeAlias) "
+    "AND all(r IN relationships(p) WHERE type(r) <> 'USES_TYPE' "
+    "OR startNode(r):TypeAlias OR (startNode(r):Field AND (r.line IS NULL "
+    "OR startNode(r).start_line IS NULL OR r.line = startNode(r).start_line))) "
     "RETURN DISTINCT elementId(t) AS id"
 )
 
