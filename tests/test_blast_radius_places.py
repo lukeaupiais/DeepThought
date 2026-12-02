@@ -14,7 +14,7 @@ def code(name, file, line):
     }
 
 
-def walk(failure, extra=()):
+def walk(failure, extra=(), group=None):
     """redis <- Writer.save (uses it) <- Job.run (calls save); a table
     Writer.save writes <- Reader.load (reads it) <- Page.show (calls load,
     catches, falls back)."""
@@ -72,7 +72,7 @@ def walk(failure, extra=()):
         },
         {},
         failure,
-        None,
+        group,
         crossed,
     )
 
@@ -265,6 +265,22 @@ class PassOnTests(unittest.TestCase):
 
 
 class SizeTests(unittest.TestCase):
+    def test_a_group_listing_keeps_the_answer_size(self):
+        import json
+
+        extra = [
+            (
+                f"c{i}",
+                code(f"VeryLongClassName{i}.someLongMethodName", f"web/f{i}.ts", 1),
+                ("load", "CALLS", 2, None, None, None),
+            )
+            for i in range(1500)
+        ]
+        answer = walk(True, extra, group="web/")
+        self.assertLess(len(json.dumps(answer)), 42000)
+        (web,) = answer["by_component"]
+        self.assertRegex(web["places"][-1], r"^and [\d,]+ more places in [\d,]+ files")
+
     def test_a_huge_walk_keeps_its_answer_near_its_size(self):
         import json
 
