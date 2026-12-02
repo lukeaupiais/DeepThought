@@ -525,6 +525,7 @@ _SOURCE_DETAIL = (
     "name_range_utf16",
     "name_range_utf32",
     "parameter_lines",
+    "parameter_part_lines",
     "return_sources",
 )
 

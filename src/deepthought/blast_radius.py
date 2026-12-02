@@ -223,8 +223,8 @@ async def _returning(tx, callees, carriers, received):
 
 _PARAMETER_LINES = (
     "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
-    "AND n.parameter_lines IS NOT NULL "
-    "RETURN id, n.parameter_lines AS used"
+    "AND (n.parameter_lines IS NOT NULL OR n.parameter_part_lines IS NOT NULL) "
+    "RETURN id, n.parameter_lines AS used, n.parameter_part_lines AS parts"
 )
 _VALUE_OUT = (
     "UNWIND $ids AS id "
@@ -735,6 +735,11 @@ _SERVICE_OUTPUTS = (
 _MUTATOR = re.compile(r"(set|clear|has|add)[A-Z]")
 
 
+# Hops that hand a message held whole on whole: a getter's callers, and
+# what they pass it to.
+_WHOLE_HOPS = ("CALLS", PASSES_VALUE, RECEIVES_VALUE, "DISPATCHES_TO")
+
+
 def _carries(entry, lines, received):
     """Whether a call argument's sources (``"i:tokens"``) carry the value:
     one of the value's read ``lines``, or a parameter in ``received``
@@ -769,7 +774,17 @@ def _value_changes(value, parent, depth):
 
 
 async def _value_rows(
-    tx, frontier, parent, depth, received, carriers, sinks, responding, fielded, scope
+    tx,
+    frontier,
+    parent,
+    depth,
+    received,
+    carriers,
+    sinks,
+    responding,
+    fielded,
+    scope,
+    whole=frozenset(),
 ):
     """The value hops from ``frontier``: rows as the walk step gives them,
     with ``received``, the parameter positions each callee gets the value
@@ -853,7 +868,10 @@ async def _value_rows(
     if receivers:
         for row in await _rows(tx, _PARAMETER_LINES, ids=sorted(receivers)):
             got = received.get(row["id"], set())
-            for entry in row["used"] or ():
+            # A message it receives whole: a field it reads of it is part
+            # of the value.
+            parts = row["parts"] if row["id"] in whole else None
+            for entry in (row["used"] or []) + (parts or []):
                 line, _, positions = entry.partition(":")
                 if "*" in got or got & set(positions.split(",")):
                     stored[row["id"]].add(int(line))
@@ -1277,6 +1295,9 @@ async def _walk(
     handles = defaultdict(list)
     # Declarations a value hop reached again after a plain one.
     upgraded = set()
+    # What holds a protobuf message as the value, whole: a generated
+    # message's getter, its callers, and what they pass the message to.
+    whole = set()
     frontier = sorted(seeds)
     level = 0
     cut = 0
@@ -1320,6 +1341,7 @@ async def _walk(
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
             ),
+            whole,
         )
         # By name, not by database id: a dependent reached from two nodes at
         # once (a table and its column) is reached the same way every time.
@@ -1398,6 +1420,8 @@ async def _walk(
                     # caller): it receives the changed value too, so its
                     # value hops are walked from here.
                     upgraded.add(dependent)
+                    if target in whole:
+                        whole.add(dependent)
                     received[dependent] = set(row.get("received") or ())
                     parent[dependent] = (
                         target,
@@ -1417,6 +1441,10 @@ async def _walk(
                 break
             depth[dependent] = depth[target] + 1
             nodes[dependent] = row["node"]
+            if row["type"] == SAME_FIELD or (
+                target in whole and row["type"] in _WHOLE_HOPS
+            ):
+                whole.add(dependent)
             if within is not None:
                 home[dependent] = within
             if row.get("received"):

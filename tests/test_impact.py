@@ -2865,6 +2865,70 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             chains,
         )
 
+    async def test_a_message_received_whole_carries_the_value_in_its_fields(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+        from test_service_contracts_proto_generated import _descriptor, _generated
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        fixtures = Path(__file__).parent / "fixtures" / "proto_generated"
+        # The Go service puts the value in an order's lines; the TypeScript
+        # client hands the lines on, and keep stores a field read of them.
+        files = {
+            **go_stub_files(),
+            "proto/order.proto": (fixtures / "order.proto").read_text(),
+            "web/order_pb.js": (fixtures / "order_pb.js").read_text(),
+            "web/order_pb.d.ts": (fixtures / "order_pb.d.ts").read_text(),
+            "web/read.ts": 'import { Order } from "./order_pb";\n'
+            "\n"
+            "export class Holder {\n"
+            "  count = 0;\n"
+            "}\n"
+            "\n"
+            "function keep(lines: Order.Line[], holder: Holder): void {\n"
+            "  holder.count = lines.length;\n"
+            "}\n"
+            "\n"
+            "export function show(order: Order, holder: Holder): void {\n"
+            "  const lines = order.getLinesList();\n"
+            "  keep(lines, holder);\n"
+            "}\n"
+            "\n"
+            "export function count(holder: Holder): number {\n"
+            "  return holder.count;\n"
+            "}\n",
+            "svc/go.mod": go_mod("example.com/shop", "google.golang.org/protobuf"),
+            "svc/pb/order.pb.go": _generated(_descriptor(), "string"),
+            "svc/main.go": "package main\n\n"
+            'import (\n\t"fmt"\n\t"os"\n\n\t"example.com/shop/pb"\n)\n\n'
+            "func fill(o *pb.Order) {\n"
+            '\to.Lines = []*pb.Order_Line{{Sku: os.Getenv("SKU_CODE")}}\n}\n\n'
+            "func main() {\n\to := &pb.Order{}\n\tfill(o)\n\tfmt.Println(o)\n}\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"go", "typescript", "javascript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "SKU_CODE", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        self.assertTrue(any(c.startswith("count ") for c in chains), chains)
+
     async def test_a_config_key_resolves_as_a_config_file_writes_it(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
