@@ -593,29 +593,17 @@ PASTE = 300
 
 
 def _paste(places, session_id, *, group=None, per_group=fmt.PER_GROUP):
-    """The places as one block to paste into an answer (``fmt.paste``).
-    With ``group``, every place of that group; otherwise at most ``PASTE``
-    places, then the call for each group with places left out."""
+    """The places as one block to paste into an answer. With ``group``,
+    every place of that group, one per line; otherwise every place, one per
+    line up to ``PASTE`` places and one line per file past that."""
     places = list(places)
-    by_group = fmt.groups(places, per_group)
     if group is not None:
-        listed = [p for p in by_group.get(group, ()) if p.file]
+        listed = [p for p in fmt.groups(places, per_group).get(group, ()) if p.file]
         return fmt.paste(listed, total=len(listed))
     listed = [p for p in places if not p.generated and not p.test and p.file]
-    shown = {id(p) for p in listed[:PASTE]}
-    left = sorted(
-        name
-        for name, members in by_group.items()
-        if any(id(p) not in shown for p in members if p.file)
-    )
-
-    def call(name):
-        if session_id:
-            return f'getPlan(session_id="{session_id}", group="{name}")'
-        return f'checkPlan(the same edits, group="{name}")'
-
-    rest = ", ".join(call(name) for name in left) or None
-    return fmt.paste(listed[:PASTE], total=len(listed), rest=rest)
+    if len(listed) > PASTE:
+        return fmt.paste_by_file(listed)
+    return fmt.paste(listed, total=len(listed))
 
 
 def _ask(session_id):
@@ -1084,6 +1072,7 @@ def _status(service, session_id):
                     _places(gap), ask=_ask(session["id"]), per_group=10**6
                 ),
                 "complete": _complete(session),
+                "paste": fmt.paste_by_file(_places(gap)) if gap else None,
             }
         )
     )
