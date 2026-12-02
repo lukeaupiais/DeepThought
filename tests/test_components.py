@@ -209,6 +209,89 @@ class ToolTests(unittest.TestCase):
             metrics["snapshot_id"], changed.metadata.custom_metrics["snapshot_id"]
         )
 
+    def test_container_images_link_what_they_ship_and_what_names_them(self):
+        files = {
+            "components/cli/go.mod": "module example.com/cli\n",
+            "components/agent/go.mod": "module example.com/agent\n",
+            "components/agent/BUILD.yaml": (
+                "packages:\n"
+                "  - name: app\n"
+                "    type: go\n"
+                "  - name: docker\n"
+                "    type: docker\n"
+                "    deps:\n"
+                "      - :app\n"
+                "      - components/cli:app\n"
+                "    config:\n"
+                "      image:\n"
+                "        - ${imageRepoBase}/agent:${version}\n"
+            ),
+            "tools/dev/go.mod": "module example.com/dev\n",
+            "tools/dev/BUILD.yaml": (
+                "packages:\n"
+                "  - name: docker\n"
+                "    type: docker\n"
+                "    deps: [':app']\n"
+                "    config:\n"
+                "      image: eu.gcr.io/x/dev-tools:latest\n"
+            ),
+            "installer/go.mod": "module example.com/installer\n",
+            "installer/pkg/constants.go": (
+                "package pkg\n\nconst (\n"
+                '\tAgentImage = "agent"\n'
+                '\tOtherName = "dev-tools"\n'
+                ")\n"
+            ),
+        }
+        output = self.analyze(files)
+        images = {
+            n.properties["name"]: n.properties
+            for n in output.nodes
+            if n.properties.get("kind") == "container_image"
+        }
+        self.assertEqual(sorted(images), ["agent", "x/dev-tools"])
+        agent = images["agent"]["qualified_name"]
+        self.assertEqual(
+            agent,
+            "repo::components/agent/BUILD.yaml::container_image::agent::component",
+        )
+        deploys = sorted(
+            (
+                r.source_match["qualified_name"],
+                r.target_match["qualified_name"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DEPLOYS"
+        )
+        self.assertEqual(
+            deploys,
+            sorted(
+                [
+                    (
+                        "repo::installer/go.mod::go_module::component",
+                        agent,
+                        "components.image-named-in-code",
+                    ),
+                    (
+                        agent,
+                        "repo::components/agent/go.mod::go_module::component",
+                        "components.image-ships",
+                    ),
+                    (
+                        agent,
+                        "repo::components/cli/go.mod::go_module::component",
+                        "components.image-ships",
+                    ),
+                    (
+                        "repo::tools/dev/BUILD.yaml::container_image::x/dev-tools::component",
+                        "repo::tools/dev/go.mod::go_module::component",
+                        "components.image-ships",
+                    ),
+                ]
+            ),
+        )
+
     def test_invalid_manifest_makes_analysis_partial(self):
         output = self.analyze({**WORKSPACE, "bad/package.json": "{"})
         self.assertEqual(output.metadata.custom_metrics["analysis_status"], "partial")

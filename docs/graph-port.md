@@ -1726,6 +1726,26 @@ Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
 application; mixing them would link every Service to every copy.
 
+Code that ships inside a container image no manifest runs (Gitpod's
+supervisor, IDEs and `gp` CLI, which the workspace and IDE images carry and
+ws-manager starts from references the installer builds) is deployed through
+the image (`deepthought.container_images`). A Leeway `BUILD.yaml` package of
+`type: docker` is a `container_image` component, named by the repository
+path of its `config.image` references without registry, `${...}` parts or
+tag (`${imageRepoBase}/ide/code:${version}` is `ide/code`); it is
+`repo::BUILD.yaml path::container_image::name::component`.
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| container image -> DEPLOYS -> package component | `components.image-ships`: the docker package's deps name a package of the component's root (`dir:pkg`, or `:pkg` for the same file), whose build output the Dockerfile copies in | resolved |
+| package component -> DEPLOYS -> container image | `components.image-named-in-code`: code under the component's nearest root (tests excluded) holds a constant whose name contains `Image` and whose string value is the image's name, or the last segment of exactly one image's name (`SupervisorImage = "supervisor"`) | name_matched |
+
+A package is deployed when a workload or an image DEPLOYS it; an image that
+nothing names (a developer tool image) still ships its packages, so a reader
+that needs "runs in production" follows the edge back to a workload or to the
+code that names the image. Packages a Dockerfile builds itself, without a
+Leeway dep, are not linked yet.
+
 ### Environment variables deployments set
 
 Each environment variable a Compose service or a Kubernetes container sets
