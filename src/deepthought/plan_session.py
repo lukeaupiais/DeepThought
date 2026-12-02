@@ -26,7 +26,15 @@ import re
 from uuid import uuid4
 
 from . import answer_format as fmt
-from .blast_radius import _CONTRACT_KINDS, _NODE, _components, _is_test, _rows, _seeds
+from .blast_radius import (
+    _CONTRACT_KINDS,
+    _NODE,
+    _components,
+    _is_test,
+    _rows,
+    _seeds,
+    common_names,
+)
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
@@ -390,6 +398,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 snapshot_id=snapshot_id,
                 qualified=sorted({n["qualified_name"] for n in declared}),
             )
+            names = sorted(
+                set(names) - await common_names(tx, names, repo_url, snapshot_id)
+            )
             unresolved = await _rows(
                 tx,
                 _UNRESOLVED,
@@ -505,7 +516,12 @@ def _coverage(places, session):
         "forced_places": len(places),
         "covered": covered,
         "not_covered": len(places) - covered,
-        "text": f"{covered} of {len(places)} forced place(s) covered",
+        # Every forced place is part of the plan: an edit names some, the
+        # rest are listed to change with them.
+        "text": (
+            f"{len(places)} place(s) change with the plan: edits name "
+            f"{covered}, the other {len(places) - covered} are listed"
+        ),
         "graph_complete_here": not blind,
         **({"blind_edits": blind} if blind else {}),
     }

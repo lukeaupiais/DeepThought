@@ -941,15 +941,20 @@ def _home(row, nodes, home, component_of, messages):
     return None
 
 
+# ``messages``' entry for the stored record types, found once a walk.
+_STORED = ("stored record types",)
+
+
 async def _process_bounds(
     tx, rows, nodes, home, component_of, allowed, messages, repo_url, snapshot_id
 ):
     """Fill ``component_of`` (file: component) for the files of ``rows``'
     in-process hops, ``allowed`` (component: itself and the components
     it requires, transitively) for the components holding the value, and
-    ``messages`` (field: whether its type is a contract's message: a
-    declaration handling, requesting or carrying a contract's messages has
-    it in its signature, or it is generated from a protobuf message)."""
+    ``messages`` (field: whether it carries no process: its type is a
+    contract's message (a declaration handling, requesting or carrying a
+    contract's messages has it in its signature, or it is generated from a
+    protobuf message), or a stored record's, read back from its table)."""
     fields = set()
     for row in rows:
         if row["type"] == "READS_FIELD":
@@ -973,6 +978,26 @@ async def _process_bounds(
                 ids=sorted(fields),
             )
         }
+        # A field of a stored record (``_STORED_TYPES``) is read back from
+        # its table by code in any process.
+        owners = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id "
+            "MATCH (t:Symbol)-[:CONTAINS]->(f) RETURN id, elementId(t) AS owner",
+            ids=sorted(fields - found),
+        )
+        if owners:
+            if _STORED not in messages:
+                messages[_STORED] = {
+                    row["id"]
+                    for row in await _rows(
+                        tx,
+                        _STORED_TYPES,
+                        repo_url=repo_url,
+                        snapshot_id=snapshot_id,
+                    )
+                }
+            found |= {row["id"] for row in owners if row["owner"] in messages[_STORED]}
         messages.update((field, field in found) for field in fields)
     files = set()
     for row in rows:
@@ -1610,6 +1635,33 @@ def _entry(node, info, handles, consumers, called, parent=None):
     return "uncalled", None
 
 
+# A name this many functions or methods declare (get, run, execute) is
+# common: a call by it that no resolver linked is almost never one of the
+# few the answer is about, so it does not leave the answer incomplete.
+COMMON_NAME = 8
+_DECLARED = (
+    "MATCH (d:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE d:Method OR d:Function "
+    "WITH last(split(d.name, '.')) AS name WHERE name IN $names "
+    "WITH name, count(*) AS n WHERE n >= $common RETURN name"
+)
+
+
+async def common_names(tx, names, repo_url, snapshot_id):
+    """Those of ``names`` that many functions or methods declare."""
+    if not names:
+        return set()
+    rows = await _rows(
+        tx,
+        _DECLARED,
+        names=sorted(names),
+        common=COMMON_NAME,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    return {row["name"] for row in rows}
+
+
 async def _completeness(
     tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
 ):
@@ -1637,6 +1689,8 @@ async def _completeness(
         snapshot_id=snapshot_id,
         qualified=qualified,
     )
+    common = await common_names(tx, names, repo_url, snapshot_id)
+    names = sorted(set(names) - common)
     named = await _rows(
         tx,
         "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
@@ -1673,6 +1727,7 @@ async def _completeness(
         "ambiguous_calls_naming_these": ambiguous[0]["n"] if ambiguous else 0,
         "unresolved_calls_with_these_names": unresolved,
         "unresolved_by_name": {row["name"]: row["n"] for row in named[:8]},
+        **({"common_names_not_counted": sorted(common)} if common else {}),
         **(
             {
                 "calls_not_compiler_linked": {
@@ -2081,8 +2136,6 @@ def _places(
                 "hops": hops,
                 "depth": depth.get(node, 99),
                 "code": (code or {}).get(node),
-                # Only the end of the graph (a module that loads, a method
-                # nothing calls), wherever it sits.
                 # In a change, whether the place acts on it or only passes
                 # it on; in a failure every caller sees the error.
                 # (Every value hop counts as crossing data, so ``stale``
@@ -2093,13 +2146,12 @@ def _places(
                 # carries the value gets the whole response: it acts only
                 # where it reads the field (READS_FIELD), not by calling.
                 "acts": failure or depth.get(hop[0]) == 0 or hop[1] in _ACTING_HOPS,
-                # In a change, a module that loads or a method nothing calls,
-                # wherever the change enters it: a Go call checked with
-                # ``if err != nil`` is guarded, but decides nothing. In a
-                # failure, by its rank, as before.
-                "weak": tier >= 4
-                if failure
-                else entry is not None and entry[0] in _WEAK_ENTRIES,
+                # A module that loads or a method nothing calls, wherever
+                # the change enters it: a Go call checked with
+                # ``if err != nil`` is guarded, but only a caught failure
+                # decides what happens there. Code a framework runs is not
+                # weak: it is how a service serves.
+                "weak": entry is not None and entry[0] in _WEAK_ENTRIES and not caught,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):

@@ -2149,10 +2149,17 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "    id: Mapped[int] = mapped_column(primary_key=True)\n"
             "    status: Status = mapped_column(JSON)\n",
             "bridge/pyproject.toml": '[project]\nname = "bridge"\n',
-            "bridge/sync.py": "from store.models import Instance, Status\n\n"
+            "bridge/sync.py": "import os\n"
+            "from store.models import Instance, Status\n\n"
             "def update(instance: Instance, ports):\n"
             "    status: Status = instance.status\n"
-            "    status.ports = ports\n",
+            "    status.ports = ports\n\n"
+            "def configure(instance: Instance):\n"
+            "    status: Status = instance.status\n"
+            '    status.phase = os.environ.get("PHASE")\n',
+            "bridge/main.py": "from bridge.sync import configure\n\n"
+            "def main(instance):\n"
+            "    configure(instance)\n",
             "dashboard/pyproject.toml": '[project]\nname = "dashboard"\n',
             "dashboard/show.py": "from store.models import Status\n\n"
             "def ports(status: Status):\n"
@@ -2168,10 +2175,20 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             tables = await DataContractTool(Path(directory)).analyze(
                 repo, languages=["python"]
             )
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            from deepthought.analysis_tools.components import ComponentsTool
+
+            components = await ComponentsTool(Path(directory)).analyze(repo)
         snapshot = trees.metadata.custom_metrics["snapshot_id"]
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
-        ).write_outputs([trees, tables], repo, snapshot_id=snapshot)
+        ).write_outputs(
+            [trees, tables, contracts, components], repo, snapshot_id=snapshot
+        )
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
             "update", repo, snapshot_id=snapshot, view="entry_points", failure=False
@@ -2182,6 +2199,15 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(c.startswith("ports > ") for c in chains), chains)
         # A field it does not write is not reached.
         self.assertFalse(any(c.startswith("phase") for c in chains), chains)
+        # A changed value stored in such a field reaches its readers in
+        # other programs too.
+        radius = await self.service.get_blast_radius(
+            "PHASE", repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        chains = [
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        ]
+        self.assertTrue(any(c.startswith("phase ") for c in chains), chains)
 
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
