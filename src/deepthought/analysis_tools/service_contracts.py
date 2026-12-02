@@ -1697,6 +1697,17 @@ QUERY_HOOK_RULE = register_rule(
         "with, else the one class named <Object>WorkspaceEntity.",
     )
 )
+OBJECT_NAME_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.workspace-object-name",
+        "pattern_matched",
+        "A call passes a string naming a workspace object (the nameSingular "
+        "an @WorkspaceEntity declares, else <Object> of the one class named "
+        "<Object>WorkspaceEntity) in an argument position where calls of the "
+        "same name elsewhere pass an entity class: the calling declaration "
+        "uses that object's entity class.",
+    )
+)
 JSONRPC_GO_CALL_RULE = register_rule(
     EvidenceRule(
         "service-contracts.jsonrpc-go-call",
@@ -5881,6 +5892,81 @@ class ServiceContractTool(AnalysisTool):
                             "line": hook.line,
                             "file_path": hook.file,
                             **_evidence(QUERY_HOOK_RULE),
+                        },
+                    )
+                )
+
+        # Code that names a workspace object by its name where it could pass
+        # the entity class (``getRepository(workspaceId, 'workflow')``)
+        # uses the object as code passing the class does.
+        suffixed = {
+            d.symbol
+            for d in result.definitions
+            if d.kind == "Class"
+            and "." not in d.symbol
+            and d.symbol.endswith(query_hooks.ENTITY_SUFFIX)
+            and d.symbol != query_hooks.ENTITY_SUFFIX
+        }
+        if entity_names or suffixed:
+            class_counts = defaultdict(int)
+            entity_classes = {}
+            for d in result.definitions:
+                if d.kind == "Class" and "." not in d.symbol:
+                    class_counts[d.symbol] += 1
+                    entity_classes.setdefault(d.symbol, d)
+            objects = {e.object for e in entity_names} | {
+                name[:1].lower() + name[1 : -len(query_hooks.ENTITY_SUFFIX)]
+                for name in suffixed
+            }
+            arguments = []
+            for coverage, content, tree in sources:
+                if coverage.language == "typescript" and not _is_test_source(
+                    coverage.file
+                ):
+                    arguments += query_hooks.object_arguments(
+                        coverage.file,
+                        tree,
+                        content,
+                        suffixed | {e.class_name for e in entity_names},
+                        objects,
+                    )
+            linked = set()
+            for use in query_hooks.object_uses(arguments):
+                entity = query_hooks.entity_class(use.value, entity_names, class_counts)
+                point = (use.line, use.column)
+                around = [
+                    d
+                    for d in enclosing[use.file]
+                    if (d.line, d.column) <= point <= (d.end_line, d.end_column)
+                ]
+                if entity is None or not around:
+                    hook_counts["object_name_unknown"] = (
+                        hook_counts.get("object_name_unknown", 0) + 1
+                    )
+                    continue
+                labels, source = symbol_node(
+                    max(around, key=lambda d: (d.line, d.column)).id
+                )
+                if (source, entity) in linked:
+                    continue
+                linked.add((source, entity))
+                hook_counts["object_name_linked"] = (
+                    hook_counts.get("object_name_linked", 0) + 1
+                )
+                target_labels, target = symbol_node(entity_classes[entity].id)
+                relationships.append(
+                    RelationshipData(
+                        "USES_TYPE",
+                        labels,
+                        {"qualified_name": source, "repo_url": repo_url},
+                        target_labels,
+                        {"qualified_name": target, "repo_url": repo_url},
+                        {
+                            "object": use.value,
+                            "callee": use.callee,
+                            "line": use.line,
+                            "file_path": use.file,
+                            **_evidence(OBJECT_NAME_RULE),
                         },
                     )
                 )
