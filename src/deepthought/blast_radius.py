@@ -1574,6 +1574,33 @@ def _entry(node, info, handles, consumers, called, parent=None):
     return "uncalled", None
 
 
+# A name this many functions or methods declare (get, run, execute) is
+# common: a call by it that no resolver linked is almost never one of the
+# few the answer is about, so it does not leave the answer incomplete.
+COMMON_NAME = 8
+_DECLARED = (
+    "MATCH (d:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE d:Method OR d:Function "
+    "WITH last(split(d.name, '.')) AS name WHERE name IN $names "
+    "WITH name, count(*) AS n WHERE n >= $common RETURN name"
+)
+
+
+async def common_names(tx, names, repo_url, snapshot_id):
+    """Those of ``names`` that many functions or methods declare."""
+    if not names:
+        return set()
+    rows = await _rows(
+        tx,
+        _DECLARED,
+        names=sorted(names),
+        common=COMMON_NAME,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    return {row["name"] for row in rows}
+
+
 async def _completeness(
     tx, nodes, depth, seeds, repo_url, snapshot_id, capped, cut, max_depth
 ):
@@ -1601,6 +1628,8 @@ async def _completeness(
         snapshot_id=snapshot_id,
         qualified=qualified,
     )
+    common = await common_names(tx, names, repo_url, snapshot_id)
+    names = sorted(set(names) - common)
     named = await _rows(
         tx,
         "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
@@ -1637,6 +1666,7 @@ async def _completeness(
         "ambiguous_calls_naming_these": ambiguous[0]["n"] if ambiguous else 0,
         "unresolved_calls_with_these_names": unresolved,
         "unresolved_by_name": {row["name"]: row["n"] for row in named[:8]},
+        **({"common_names_not_counted": sorted(common)} if common else {}),
         **(
             {
                 "calls_not_compiler_linked": {
