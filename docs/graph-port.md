@@ -1003,13 +1003,16 @@ the chat model. The port answers from stored edges only:
   those, and uncalled methods and modules last. In a failure nothing is
   a pass-on: every caller sees the error or the stale data. An answer over
   about 60 lines describes fewer per group (at least 3) and says, per
-  group, how many more there are. `paste`, right after `says`, names every place, those counted
-  under "more" included, one line per file (`file: Name (line), ...`);
-  files come most consequential first: those with an entry point or a
-  catch, then where the change crosses into a component, then plumbing,
-  components taking turns, each line ending with what happens there; past
-  about 60,000 characters each file keeps its first names and says
-  how many more it has. The startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
+  group, how many more there are; past the 20 largest groups a group is
+  its count and its call. `paste`, right after `says`, names every place,
+  those counted under "more" included, one line per file (`file: Name
+  (line), ...`); files come nearest the change first (links walked from
+  the subject to the file's nearest place), and at one distance those
+  with an entry point or a catch, then where the change crosses into a
+  component, then plumbing, each line ending with what happens there.
+  Past about 60,000 characters each file keeps its first names and says
+  how many more it has, and if that is still too long the later files are
+  their paths and counts. The startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is
   stale data and is walked as a change): the outcome is what the catch
   does, or that the error passes to the callers, or what fails at an entry

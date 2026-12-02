@@ -2211,7 +2211,22 @@ def _fit(places, ask, group):
                 entry["only_pass_it_on"] += ", e.g. " + ", ".join(
                     f"{p.name} ({p.where})" for p in passing[:_PASS_EXAMPLES]
                 )
+        # Past the largest groups, a group is its count and its call: paste
+        # names every place already.
+        for entry in shown["by_component"][_GROUPS_DESCRIBED:]:
+            if entry["places"]:
+                entry["more"] = (
+                    f"{len(entry['places'])} described when listed: "
+                    f"{ask(entry['component'])}"
+                    if not entry.get("more")
+                    else entry["more"]
+                )
+                entry["places"] = []
     return shown
+
+
+# Groups whose first places an answer describes.
+_GROUPS_DESCRIBED = 20
 
 
 def _consequence(places):

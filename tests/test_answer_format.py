@@ -139,3 +139,22 @@ class PasteByFileTests(unittest.TestCase):
         self.assertEqual(len(short), 4)
         self.assertIn(" more", short[1])
         self.assertIn("how many more a file has", short[0])
+
+
+class PasteSizeTests(unittest.TestCase):
+    def test_a_huge_reach_keeps_the_first_files_whole_and_the_rest_as_paths(self):
+        from deepthought.answer_format import Place, paste_by_file
+
+        places = [
+            Place(f"dir/file{i:03}.ts", 1, f"LongName{i}.method", "calls x")
+            for i in range(400)
+        ]
+        order = [f"dir/file{i:03}.ts" for i in range(400)]
+        effects = {f: "stale data from table t" for f in order}
+        text = paste_by_file(places, limit=12000, order=order, effects=effects)
+        lines = text.split("\n")
+        self.assertLessEqual(len(text), 12500)
+        self.assertEqual(len(lines), 401)
+        self.assertIn("each is its path and its count", lines[0])
+        self.assertTrue(lines[1].endswith("; stale data from table t"), lines[1])
+        self.assertEqual(lines[-1], "dir/file399.ts")
