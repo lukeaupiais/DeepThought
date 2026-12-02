@@ -160,6 +160,25 @@ class PasteSizeTests(unittest.TestCase):
         self.assertEqual(lines[-1], "dir/file399.ts")
 
 
+class PasteKeepTests(unittest.TestCase):
+    def test_the_first_files_keep_their_names_before_the_farthest_go(self):
+        from deepthought.answer_format import Place, paste_by_file
+
+        files = [f"src/area/file{i:03}.go" for i in range(200)]
+        places = [
+            Place(file, line, f"Func{line}", "x")
+            for file in files
+            for line in range(1, 6)
+        ]
+        text = paste_by_file(places, limit=6000, order=files, rest="group=G")
+        lines = text.split("\n")[1:]
+        for line in lines[:40]:
+            self.assertRegex(line, r"^src/area/file\d+\.go: Func1 \(1\), ")
+            self.assertIn("and 2 more", line)
+        self.assertRegex(lines[-1], r"^and \d+ more files farther from the change")
+        self.assertLessEqual(len(text), 6400)
+
+
 class PasteCutTests(unittest.TestCase):
     def test_files_past_what_fits_become_a_count_with_the_call(self):
         from deepthought.answer_format import Place, paste_by_file

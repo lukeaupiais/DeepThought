@@ -1010,11 +1010,14 @@ the chat model. The port answers from stored edges only:
   the subject to the file's nearest place), and at one distance those
   with an entry point or a catch, then where the change crosses into a
   component, then plumbing, each line ending with what happens there.
-  The whole answer keeps near 40,000 characters: the paste block gets
-  what the rest leaves (at least 12,000). Over that, each file keeps its
-  first names and says how many more it has; then the later files are
-  their paths and counts; then the farthest files are one count with the
-  call that lists them. The startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
+  The whole answer keeps near 40,000 characters. The paste block comes
+  first: it gets what the rest leaves besides the component groups (at
+  least 24,000), and the groups get what is left after it, the smallest
+  described last becoming a count and a call. Over its room, each file
+  keeps its first three names and says how many more it has; then files
+  past the first 40 are their paths and counts; then the farthest files
+  are one count with the call that lists them. The MCP tool has no depth
+  argument: an agent always gets the full walk (30 hops). The startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is
   stale data and is walked as a change): the outcome is what the catch
   does, or that the error passes to the callers, or what fails at an entry
