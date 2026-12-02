@@ -254,6 +254,13 @@ _VALUE_OUT = (
     "MATCH (t)-[:GENERATED_FROM]->(p:ProtoField)<-[:HAS_FIELD]-(:ProtoMessage)"
     "<-[r:GENERATED_FROM]-(s:Symbol)-[:CONTAINS]->(d:Field) "
     "WHERE d.name = s.name + '.' + p.go_name "
+    "RETURN d, r, '" + SAME_FIELD + "' AS kind "
+    # From a Go field of a generated message, the accessors other
+    # languages' code generated from the same protobuf field.
+    "UNION WITH t "
+    "MATCH (t:Field)<-[:CONTAINS]-(s:Symbol)-[:GENERATED_FROM]->(:ProtoMessage)"
+    "-[:HAS_FIELD]->(p:ProtoField)<-[r:GENERATED_FROM]-(d) "
+    "WHERE t.name = s.name + '.' + p.go_name AND d <> t "
     "RETURN d, r, '" + SAME_FIELD + "' AS kind } "
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
@@ -713,6 +720,10 @@ _SERVICE_OUTPUTS = (
 )
 
 
+# Generated accessors that change a message field rather than read it.
+_MUTATOR = re.compile(r"(set|clear|has|add)[A-Z]")
+
+
 def _carries(entry, lines, received):
     """Whether a call argument's sources (``"i:tokens"``) carry the value:
     one of the value's read ``lines``, or a parameter in ``received``
@@ -758,7 +769,7 @@ async def _value_rows(
     ``responding``: the contracts whose handlers answer with the value; the
     frontier's are added. ``fielded``: the declarations that store the
     value in a field; the frontier's are added."""
-    reads, receivers, contracts, answering = [], set(), set(), set()
+    reads, receivers, contracts, answering, fields = [], set(), set(), set(), set()
     lines = defaultdict(set)
     returning = await _returning(
         tx,
@@ -798,6 +809,10 @@ async def _value_rows(
             lines[node].add(hop[2])
         elif hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
             receivers.add(node)
+        elif hop[1] == STORES_VALUE:
+            # A message field holding the value: its twins in other
+            # languages' generated code hold it too.
+            fields.add(node)
         elif hop[1] == SENDS_VALUE:
             contracts.add(node)
         elif hop[1] == RESPONDS_VALUE or (
@@ -806,7 +821,7 @@ async def _value_rows(
             # A contract whose handler holds the value answers with it.
             responding.add(node)
             answering.add(node)
-    if not (reads or receivers or contracts or answering or lines):
+    if not (reads or receivers or contracts or answering or lines or fields):
         return []
     if reads:
         for row in await _rows(
@@ -814,7 +829,12 @@ async def _value_rows(
         ):
             lines[row["id"]].update(row["lines"])
     ids = sorted(
-        {x["id"] for x in reads} | set(lines) | receivers | contracts | answering
+        {x["id"] for x in reads}
+        | set(lines)
+        | receivers
+        | contracts
+        | answering
+        | fields
     )
     # The lines a receiver reads the parameters it gets the value in on
     # (``parameter_lines``): a field it stores one of them in holds it.
@@ -844,6 +864,15 @@ async def _value_rows(
             for row in rows:
                 if row["kind"] == "REQUESTED_BY" and not row["node"].get("contract"):
                     found.append((row, RECEIVES_RESPONSE, ()))
+            continue
+        if target in fields:
+            for row in rows:
+                if row["kind"] == SAME_FIELD and not _MUTATOR.match(
+                    (row["node"].get("name") or "").rsplit(".", 1)[-1]
+                ):
+                    # A getter returns the value to its callers.
+                    found.append((row, SAME_FIELD, ()))
+                    carriers.setdefault(row["dependent"], set())
             continue
         read, got = lines.get(target, set()), received.get(target, set())
         if got:
@@ -1294,10 +1323,9 @@ async def _walk(
                 # What receives the value changes with it; its callers, a
                 # contract's other clients, do not.
                 continue
-            if (
-                parent.get(target, (None, None))[1] == STORES_VALUE
-                and row["type"] != "READS_FIELD"
-            ):
+            if parent.get(target, (None, None))[1] == STORES_VALUE and row[
+                "type"
+            ] not in ("READS_FIELD", SAME_FIELD):
                 # A field that holds the changed value: its readers read it.
                 continue
             if row["type"] == "RAISES" and depth.get(target) != 0:
@@ -1317,7 +1345,7 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in VALUE_HOPS + (STORES_VALUE,):
+            if row["type"] in VALUE_HOPS + (STORES_VALUE, SAME_FIELD):
                 passed_on.add(target)
             elif row["type"] in FORWARD or row["type"] in (
                 RUNS,
