@@ -126,13 +126,14 @@ Run one bounded, read-only Cypher query on the DeepThought graph of this \
 repository at its analyzed commit. Pass values as $parameters; at most \
 max_elements (up to 100) results come back.
 
+What a change or outage affects: call getBlastRadius(subject) first.
+
 What the graph is for. It answers relationship questions that text search \
-answers badly or not at all: who uses this declaration, in every way (calls, \
+answers badly: who uses this declaration, in every way (calls, \
 function values, type names, field reads and writes, calls through \
 interfaces); what lies on the call chains between two places; everything up \
-the callers to an entry point or a test. Read code with the shell (rg, sed). \
-Do not fetch source text through the graph (s.source_code): it is the file \
-you can read anyway, and it fills the reply.
+the callers to an entry point. Read code with the shell (rg, sed). \
+Do not fetch source text through the graph (s.source_code): it fills the reply.
 
 Working out what a change touches:
 1. Find where the change starts with the shell.
@@ -207,8 +208,8 @@ says how completely each family of links was found.
 paths (coalesce(n.file_path, n.path) =~ $test_path_pattern).
 
 How replies read (format "text"): a declaration is "Name (file:line)"; a link \
-"A calls B at line N"; a chain "A calls B at line 4, which calls C at line 9". \
-Values repeated in every row are said once at the top, and results in test \
+"A calls B at line N"; a chain "A calls B at line 4, which calls C at ...". \
+Values in every row are said once at the top, and results in test \
 files come last. The first line says whether the limit cut the result. \
 "Coverage:" says whether the link families in the result are complete and \
 compiler-checked (then do not search for more) or may be incomplete (then \

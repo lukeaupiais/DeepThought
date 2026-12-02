@@ -1,5 +1,6 @@
 """Deterministic impact queries over stored edges."""
 
+import re
 import importlib.util
 import json
 import os
@@ -2110,6 +2111,34 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         self.assertIn("page > running > [DbTable instances]", chains)
+        # The entry points come with the block of every place.
+        self.assertIn("dashboard/list.py: running (4), page (7)", radius["paste"])
+        # The name the startup map shows resolves, and so does the bare
+        # service name, which takes the deployment and its package together.
+        for name in ("Deployment/bridge", "bridge"):
+            by_name = await self.service.get_blast_radius(
+                name, repo, snapshot_id=snapshot, view="entry_points"
+            )
+            self.assertIn(
+                "page > running > [DbTable instances]",
+                [
+                    e["chain"]
+                    for g in by_name["groups"]
+                    for e in g["examples"]
+                    if "chain" in e
+                ],
+            )
+        # A declaration's short name resolves when it is the only one.
+        await self.service.get_blast_radius(
+            "save_phase", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        # A miss names the subjects to pass instead.
+        with self.assertRaisesRegex(
+            ValueError, r"nothing named @acme/bridge.*" + re.escape(deployment)
+        ):
+            await self.service.get_blast_radius(
+                "@acme/bridge", repo, snapshot_id=snapshot, view="entry_points"
+            )
 
     async def test_a_stopped_service_reaches_the_readers_of_what_it_writes(self):
         from deepthought.analysis_tools.components import ComponentsTool
@@ -2642,12 +2671,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         lines = [line for g in failing["by_component"] for line in g["places"]]
         # liveView handles the failure and carries on: render, behind it, gets
-        # its fallback and is counted, not listed. step only passes the error
-        # on to runJob.
+        # its fallback and is counted, not listed. In a failure, step, which
+        # only calls on, is listed too: the error reaches it.
         self.assertEqual(
             sorted(lines),
             [
                 "app/job.ts:3 load: calls readCache, the error passes to its callers",
+                "app/job.ts:6 step: calls load, the error passes to its callers",
                 "app/job.ts:9 runJob: calls step (through load), the error "
                 "reaches whatever calls it from outside the graph",
                 "app/live.ts:4 liveView: calls readCache, returns nothing (silent)",
@@ -2660,30 +2690,26 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "its fallback (returns nothing (silent)), not the error"
             ],
         )
-        self.assertIn("1 more only pass the error on", failing["says"])
+        self.assertNotIn("only pass", failing["says"])
         self.assertIn("1 handle the error and carry on", failing["says"])
         self.assertEqual(
             failing["paste"].split("\n"),
             [
-                "3 places. Paste every line into your answer, one place per "
-                "line: each is a separate place to check or change.",
-                "app/job.ts:3 load",
-                "app/job.ts:9 runJob",
-                "app/live.ts:4 liveView",
+                "4 places in 2 files. Paste every line into your answer: each "
+                "is one file and the places in it to check or change.",
+                "app/job.ts: load (3), step (6), runJob (9)",
+                "app/live.ts: liveView (4)",
             ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))
+        # In a change, step only passes it on: listed with its group.
         (component,) = [g["component"] for g in failing["by_component"]]
         listed = await self.service.get_blast_radius(
-            "lib/cache.ts:1",
-            repo,
-            snapshot_id=snapshot,
-            failure=True,
-            group=component,
+            "lib/cache.ts:1", repo, snapshot_id=snapshot, group=component
         )
         self.assertEqual(
             listed["by_component"][0]["only_pass_it_on"],
-            ["app/job.ts:6 step: calls load, the error passes to its callers"],
+            ["app/job.ts:6 step: calls load"],
         )
         # A change, not a failure: catches stop nothing, render is listed.
         changing = await self.service.get_blast_radius(

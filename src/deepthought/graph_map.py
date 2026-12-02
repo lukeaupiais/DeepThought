@@ -37,6 +37,8 @@ _BOOKKEEPING_EDGES = ["HAS_UNRESOLVED_CALL"]
 _API = ["HttpRoute", "GrpcMethod", "GraphqlField", "JsonRpcMethod"]
 # How many entries a list in the text names before "and N more".
 _TOP = 12
+# Deployed services listed by name in the startup map.
+_SERVICES_LISTED = 80
 
 
 async def _rows(tx, query, **parameters):
@@ -97,8 +99,15 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
         "WITH c ORDER BY c.name "
         "RETURN coalesce(c.kind, 'component') AS kind, count(*) AS n, "
-        "collect(c.name)[..$top] AS names ORDER BY n DESC, kind",
+        "collect(DISTINCT c.name)[..$top] AS names ORDER BY n DESC, kind",
         top=_TOP,
+        **scope,
+    )
+    deployed = await _rows(
+        tx,
+        "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+        "WHERE c.kind IN ['k8s_workload', 'compose_service'] AND c.name IS NOT NULL "
+        "RETURN DISTINCT c.name AS name",
         **scope,
     )
     contracts = await _rows(
@@ -204,6 +213,11 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
         "declarations": {row["label"]: row["n"] for row in declared},
         "edges": {row["type"]: row["n"] for row in edges},
         "components": components,
+        # Every deployed service by its bare name (``bridge`` for
+        # ``Deployment/bridge``), which getBlastRadius takes as a subject.
+        "deployed_services": sorted(
+            {row["name"].rsplit("/", 1)[-1] for row in deployed}
+        ),
         "contracts": contracts,
         "entry_points": entries,
         "coverage": [decode_properties(row["c"]) for row in coverage],
@@ -488,10 +502,19 @@ def _system_lines(facts):
                 f"{_n(c['n'])} {c['kind']} ({_names(c['names'], c['n'])})"
                 for c in components
             )
-            + "."
+            + ". Each name is a getBlastRadius subject as written; a bare "
+            "service name (the part after a slash) takes all its units."
         )
     else:
         lines.append("Components: none declared by manifests or deploy files.")
+    services = facts.get("deployed_services") or []
+    if services:
+        lines.append(
+            "Deployed services, each a getBlastRadius subject that takes the "
+            "service's package and every unit that deploys it: "
+            + _names(services[:_SERVICES_LISTED], len(services))
+            + "."
+        )
     contracts = facts["contracts"]
     if contracts:
         lines.append(

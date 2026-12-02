@@ -123,3 +123,19 @@ class PasteTests(unittest.TestCase):
             "Listed 1 of 40 places. Paste every line into your answer, one "
             "place per line, then list the rest: getPlan(group='x').",
         )
+
+
+class PasteByFileTests(unittest.TestCase):
+    def test_every_place_by_file_and_capped_names_past_the_limit(self):
+        from deepthought.answer_format import Place, paste_by_file
+
+        places = [Place(f"a/f{i % 3}.ts", i + 1, f"N{i}", "calls x") for i in range(30)]
+        places.append(Place("gen/x.ts", 1, "G", "calls x", generated=True))
+        whole = paste_by_file(places).split("\n")
+        self.assertEqual(whole[0].split(".")[0], "30 places in 3 files")
+        self.assertEqual(len(whole), 4)
+        self.assertTrue(whole[1].startswith("a/f0.ts: N0 (1), N3 (4)"), whole[1])
+        short = paste_by_file(places, limit=150).split("\n")
+        self.assertEqual(len(short), 4)
+        self.assertIn(" more", short[1])
+        self.assertIn("how many more a file has", short[0])

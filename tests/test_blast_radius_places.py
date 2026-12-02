@@ -90,7 +90,7 @@ class PlacesTests(unittest.TestCase):
                 "svc/writer.ts:4 Writer.save: uses redis, "
                 "the error passes to its callers",
                 "web/page.ts:3 Page.show: calls Reader.load, "
-                "works on stale or missing data",
+                "works on stale or missing data from table items",
                 "web/reader.ts:9 Reader.load: reads items, works on stale or missing data",
             ],
         )
@@ -131,15 +131,55 @@ class PlacesTests(unittest.TestCase):
             )
         answer = walk(False, extra)
         listed = sum(len(g["places"]) for g in answer["by_component"])
-        self.assertLessEqual(listed, 160)
+        self.assertLessEqual(listed, 260)
+        # paste is complete: one line per file, every listed place's file.
         pasted = answer["paste"].split("\n")
-        self.assertEqual(len(pasted) - 1, listed)
-        self.assertTrue(pasted[0].startswith(f"Listed {listed} of "), pasted[0])
-        self.assertIn("then list the rest: getBlastRadius(", pasted[0])
+        files = {line.split(":", 1)[0] for line in pasted[1:]}
+        for g in answer["by_component"]:
+            for line in g["places"]:
+                self.assertIn(line.split(":", 1)[0], files)
         groups = [g for g in answer["by_component"] if g.get("only_pass_it_on")]
         self.assertTrue(groups)
         self.assertTrue(all(", e.g. " in g["only_pass_it_on"] for g in groups))
         self.assertTrue(any("more" in g for g in answer["by_component"]))
+
+    def test_groups_show_where_the_change_crosses_in_and_entry_points_first(self):
+        # Reader.load (web) reads the table; 60 helpers call it, each called
+        # by a deeper helper; one API handler sits at the end of one chain.
+        extra = []
+        for i in range(60):
+            extra.append(
+                (
+                    f"h{i}",
+                    code(f"Helper{i}.get", f"web/h{i}.ts", 1),
+                    ("load", "CALLS", 2, None, None, None),
+                )
+            )
+            extra.append(
+                (
+                    f"d{i}",
+                    code(f"Deep{i}.get", f"web/d{i}.ts", 1),
+                    (f"h{i}", "CALLS", 3, None, None, None),
+                )
+            )
+        extra.append(
+            (
+                "e0",
+                code("Api.get", "web/api.ts", 1),
+                ("d59", "CALLS", 4, None, None, None),
+            )
+        )
+        answer = walk(True, extra)
+        (web,) = [g for g in answer["by_component"] if g["component"] == "web/"]
+        names = [line.split(" ", 1)[1].split(":", 1)[0] for line in web["places"]]
+        # The reader where the data crosses in, then the API handler, then
+        # the nearest plumbing; the deeper helpers are counted.
+        self.assertEqual(names[:2], ["Reader.load", "Api.get"])
+        self.assertTrue(all(n.startswith("Helper") for n in names[2:]), names)
+        # paste names every place, those counted under "more" included.
+        pasted = answer["paste"].split("\n")
+        self.assertTrue(pasted[0].startswith("125 places in 125 files."), pasted[0])
+        self.assertIn("web/d7.ts: Deep7.get (3)", pasted)
 
 
 if __name__ == "__main__":

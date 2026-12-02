@@ -407,6 +407,65 @@ async def _rows(tx, query, **parameters):
     return [record.data() async for record in result]
 
 
+async def _by_name(tx, scope):
+    """The subject's nodes when it is not a qualified name: a service or
+    package by its name, its directory or its bare name (``bridge`` for
+    ``Deployment/bridge``), all of them together, since a service is its
+    package and the units that deploy it; else the one declaration with
+    that name. Several declarations, or none, raise with the qualified
+    names to pass instead."""
+    subject = scope["subject"]
+    named = await _rows(
+        tx,
+        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE (s:Component AND ($subject IN [s.name, s.display_name, s.root] "
+        "OR s.name ENDS WITH '/' + $subject)) "
+        "OR (s:Symbol AND s.name = $subject AND s.source_definition_id IS NULL) "
+        "RETURN elementId(s) AS id, s " + _NODE + " AS node "
+        "ORDER BY s.qualified_name LIMIT 50",
+        **scope,
+    )
+    components = [r for r in named if r["node"].get("contract_kind") == "Component"]
+    if components:
+        return components
+    if len(named) == 1:
+        return named
+    if not named:
+        tail = re.split(r"[/:.@]", subject.rstrip("/:."))[-1] or subject
+        named = await _rows(
+            tx,
+            "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+            "WHERE (s:Component OR s:Contract OR s:Symbol) "
+            "AND toLower(s.name) CONTAINS toLower($tail) "
+            "AND s.source_definition_id IS NULL "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node "
+            "ORDER BY s:Component DESC, s:Contract DESC, "
+            "size(s.name), s.qualified_name LIMIT 10",
+            tail=tail,
+            **scope,
+        )
+        if not named:
+            raise ValueError(f"nothing named {subject} in this snapshot")
+        raise ValueError(
+            f"nothing named {subject} in this snapshot. Similar names, "
+            "each a subject to pass as written: "
+            + "; ".join(_candidate(r["node"]) for r in named)
+        )
+    raise ValueError(
+        f"{len(named)} declarations are named {subject}; pass one's qualified "
+        "name as the subject: " + "; ".join(_candidate(r["node"]) for r in named[:10])
+    )
+
+
+def _candidate(node):
+    """A subject to retry with: its qualified name, and where it is."""
+    kind = node.get("contract_kind") or node.get("kind") or "symbol"
+    where = node.get("file")
+    if where and node.get("start_line"):
+        where += f":{node['start_line']}"
+    return f"{node['qualified_name']} ({kind}" + (f", {where})" if where else ")")
+
+
 async def _seeds(tx, subject, repo_url, snapshot_id):
     scope = dict(
         repo_url=repo_url,
@@ -430,8 +489,13 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         **scope,
     )
     if not found:
-        raise ValueError(f"nothing named {subject} in this snapshot")
-    contracts = [row for row in found if row["node"]["contract"]]
+        found = await _by_name(tx, scope)
+    # A service's units (its package and what deploys it) are one subject.
+    contracts = [
+        row
+        for row in found
+        if row["node"]["contract"] and row["node"]["contract_kind"] != "Component"
+    ]
     if len(contracts) > 1 and len(contracts) == len(found):
         raise ValueError(
             f"several contracts are named {subject}: "
@@ -1092,6 +1156,27 @@ async def _walk(
     answer = view.answer(
         root, seeds, entries, completeness, max_entries, max_groups, group, offset
     )
+    if group is None:
+        # The entry points are where the change surfaces, not all it
+        # reaches: the same block of every place goes with them.
+        generated = await _generated(tx, sorted(components), repo_url, snapshot_id)
+        answer["paste"] = _places(
+            subject,
+            root,
+            seeds,
+            nodes,
+            depth,
+            parent,
+            entries,
+            components,
+            generated,
+            completeness,
+            behind,
+            failure,
+            None,
+            crossed,
+            passed_on,
+        )["paste"]
     if left_out:
         answer["left_out"] = left_out
     if group is None:
@@ -1450,6 +1535,33 @@ def _hop_target(info):
     return _place_name(info)
 
 
+_DATA_WORDS = {
+    "DbTable": "table",
+    "DbColumn": "column",
+    "MessageDestination": "messages on",
+    "ConfigKey": "setting",
+    "EnvironmentVariable": "variable",
+    "MetadataKey": "metadata",
+}
+
+
+def _data_words(node):
+    """``table d_b_instance``, ``messages on chan:x``, ``Name's value``."""
+    kind = _DATA_WORDS.get(node.get("contract_kind"))
+    if kind:
+        return f"{kind} {node.get('name')}"
+    if node.get("contract"):
+        return node.get("name")
+    return f"the value from {_place_name(node)}"
+
+
+def _stale_from(outcome, data):
+    """Name the data a stale outcome comes from."""
+    if outcome == _STALE and data:
+        return f"works on stale or missing data from {data}"
+    return outcome
+
+
 def _outcome(failure, hop, entry, stale=False):
     """What happens at a place: what its catch does with the failure, or
     what a failure or change does at an entry point."""
@@ -1511,6 +1623,54 @@ def _places(
             node = parent[node][0]
         return found
 
+    def component_of(node):
+        return components.get(nodes[node].get("file"), "./")
+
+    local = {}
+
+    def inside(node):
+        """Code hops from where the change entered ``node``'s component:
+        0 where it crosses in (a data or contract hop, a call from another
+        component, or the subject itself), more for plumbing behind that."""
+        chain, seen = [], set()
+        while node not in local and node not in seen:
+            seen.add(node)
+            hop = parent.get(node)
+            if (
+                hop is None
+                or direct(hop[0])
+                or hop[1] in DATA_HOPS
+                or component_of(hop[0]) != component_of(node)
+            ):
+                local[node] = 0
+                break
+            chain.append(node)
+            node = hop[0]
+        base = local.get(node, 0)
+        for offset, member in enumerate(reversed(chain), start=1):
+            local[member] = base + offset
+        return local[chain[0]] if chain else local[node]
+
+    sources = {}
+
+    def source(node):
+        """The data a place reached across: the table, column, channel or
+        value its chain last read, in words; None when it read none."""
+        chain, seen, found = [], set(), None
+        while node in parent and node not in seen and node not in sources:
+            seen.add(node)
+            chain.append(node)
+            hop = parent[node]
+            if hop[1] in DATA_HOPS:
+                found = _data_words(nodes[hop[0]])
+                break
+            node = hop[0]
+        else:
+            found = sources.get(node)
+        for member in chain:
+            sources[member] = found
+        return found
+
     def call(name):
         return f"getBlastRadius(subject={subject!r}, group={name!r})"
 
@@ -1548,16 +1708,24 @@ def _places(
         first = nearest(node)
         if first is not None and first not in (node, hop[0]):
             words += f" (through {_place_name(nodes[first])})"
+        # Each group shows first where the change crosses into its
+        # component and the entry points that serve users there; the
+        # plumbing between them is counted under "more". A caught call is
+        # first: it decides what happens next.
+        hops = inside(node)
         if caught:
-            rank = min(rank, 15)
-        elif guarded:
-            rank = min(rank, 45)
+            tier = 0
+        elif guarded or hops == 0:
+            tier = 1
         elif entry is not None and entry[0] in _STRONG_ENTRIES:
-            rank = min(rank, 30)
-        elif entry is not None:
+            tier = 2
+        elif entry is None:
+            tier = 3
+        else:
             # An uncalled method or a module: the end of the graph, not a
             # place where behaviour changes.
-            rank = max(rank, 70)
+            tier = 4
+        rank = tier * 1000 + min(hops, 99) * 10 + min(rank, 99) // 10
         file = info.get("file")
         place = fmt.Place(
             file=file,
@@ -1565,11 +1733,18 @@ def _places(
             name=_place_name(info),
             mechanism=words,
             rank=rank,
-            outcome=_outcome(failure, hop, entry, stale),
+            outcome=_stale_from(
+                _outcome(failure, hop, entry, stale),
+                # A direct reader's mechanism names the data already.
+                None if hop[1] in DATA_HOPS else source(node),
+            ),
             component=components.get(file, "./"),
             generated=file in generated,
+            # In a change, a caller of changed code only passes it on; in a
+            # failure, every caller sees the error or the stale data.
             passes_on=(
-                hop[1] in _PASS_ON
+                not failure
+                and hop[1] in _PASS_ON
                 and not direct(hop[0])
                 and not guarded
                 and entry is None
@@ -1607,7 +1782,7 @@ def _places(
     if failure:
         says = f"If {subject_words} fails, {fmt.counted(changing)} are affected"
         handled = sum(1 for p in changing if p.extra.get("handled"))
-        stale = sum(1 for p in changing if p.outcome == _STALE)
+        stale = sum(1 for p in changing if (p.outcome or "").startswith(_STALE))
         fails = sum(
             1
             for p in changing
@@ -1691,8 +1866,8 @@ def _places(
     ]
     if with_more:
         answer["next"] = (
-            f"To list every place in {with_more[0]}, those that only pass it on "
-            f"included: {call(with_more[0])}"
+            "paste names every place; to see what happens at the ones a group "
+            f"counts under more, list the group: {call(with_more[0])}"
         )
     elif held:
         top = max(held, key=lambda k: len(held[k]))
@@ -1702,20 +1877,17 @@ def _places(
         )
     else:
         answer["next"] = "Each line says where to look and what happens there."
-    listed = {line for g in shown["by_component"] for line in g["places"]}
     answer["list_a_group"] = call("<component, tests or logging>")
     hand = [p for p in changing if not p.generated]
-    answer["paste"] = fmt.paste(
-        [p for p in hand if p.line_text() in listed],
-        total=len(hand),
-        rest=answer["list_a_group"] + " for each group with more",
-    )
+    # Every place, one line per file: the groups above show what happens at
+    # the first places of each component; this lists them all.
+    answer["paste"] = fmt.paste_by_file(hand)
     return json.loads(json.dumps(answer))
 
 
 # Entry points that run the change for someone: a route, a queue, a job, a
 # program.
-_STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main")
+_STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main", "ui")
 
 
 # Code that only records a value: logging, metrics and tracing, and mocks.
