@@ -1744,6 +1744,8 @@ _ACTING_HOPS = (
     RESPONDS_VALUE,
     RECEIVES_VALUE,
 )
+# Entry points that are only the end of the graph.
+_WEAK_ENTRIES = ("module", "uncalled", "interface")
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
 _LINES = 60
@@ -2082,18 +2084,18 @@ def _places(
                 # nothing calls), wherever it sits.
                 # In a change, whether the place acts on it or only passes
                 # it on; in a failure every caller sees the error.
+                # (Every value hop counts as crossing data, so ``stale``
+                # says nothing here: the hop itself does.)
                 "acts": (
-                    failure
-                    or direct(hop[0])
-                    or hop[1] in _ACTING_HOPS
-                    or stale
-                    or visible
+                    failure or direct(hop[0]) or hop[1] in _ACTING_HOPS or visible
                 ),
-                # A Go call checked with ``if err != nil`` is guarded, but
-                # only a caught failure decides what happens there.
-                "weak": entry is not None
-                and entry[0] not in _STRONG_ENTRIES
-                and not caught,
+                # In a change, a module that loads or a method nothing calls,
+                # wherever the change enters it: a Go call checked with
+                # ``if err != nil`` is guarded, but decides nothing. In a
+                # failure, by its rank, as before.
+                "weak": tier >= 4
+                if failure
+                else entry is not None and entry[0] in _WEAK_ENTRIES,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):

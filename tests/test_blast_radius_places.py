@@ -456,6 +456,8 @@ class ConsequenceTests(unittest.TestCase):
             {},
             False,
             None,
+            # Every value hop crosses data.
+            {"far", "farther", "user"},
         )
         files = [
             line.split(";")[0].split(":")[0] for line in answer["paste"].split("\n")[1:]
