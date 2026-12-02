@@ -3848,7 +3848,12 @@ class DataContractTool(AnalysisTool):
         typeorm_mappings = [
             m
             if m.table is not None
-            else replace(m, table=table_key(typeorm_names[m.file, m.name]))
+            else replace(
+                m,
+                table=table_key(
+                    (f"{m.schema}." if m.schema else "") + typeorm_names[m.file, m.name]
+                ),
+            )
             for m in typeorm_mappings
             if m.table is not None or (m.file, m.name) in typeorm_names
         ]

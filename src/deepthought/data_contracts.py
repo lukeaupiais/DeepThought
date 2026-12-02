@@ -2783,6 +2783,7 @@ class SaMapping:
     line: int
     column: int
     explicit: bool = True  # False: a default naming strategy's name
+    schema: str | None = None  # a TypeORM @Entity's schema option
 
 
 @dataclass(frozen=True)
@@ -4220,18 +4221,27 @@ def extract_typeorm(tree, content, file, definitions):
                     break
                 if typeorm.get(callee) != "Entity":
                     continue
-                name = None
+                name = schema = None
                 if args:
                     name = _script_string(args[0], content)
                     if args[0].type == "object":
                         for pair in args[0].named_children:
-                            if pair.type == "pair" and _text(
-                                pair.child_by_field_name("key"), content
-                            ) in ("name", '"name"', "'name'"):
+                            if pair.type != "pair":
+                                continue
+                            key = _text(pair.child_by_field_name("key"), content)
+                            if key in ("name", '"name"', "'name'"):
                                 name = _script_string(
                                     pair.child_by_field_name("value"), content
                                 )
                                 if name is None:
+                                    name = PLACEHOLDER
+                            elif key in ("schema", '"schema"', "'schema'"):
+                                # The table is in that schema; one the file
+                                # does not fix leaves the table unknown.
+                                schema = _script_string(
+                                    pair.child_by_field_name("value"), content
+                                )
+                                if schema is None:
                                     name = PLACEHOLDER
                     elif name is None:
                         name = PLACEHOLDER
@@ -4250,10 +4260,15 @@ def extract_typeorm(tree, content, file, definitions):
                         entity,
                         # Without a name, TypeORM's own naming strategy
                         # gives it (deepthought.typeorm_naming).
-                        table_key(name) if name else None,
+                        (
+                            table_key(f"{schema}.{name}" if schema else name)
+                            if name
+                            else None
+                        ),
                         node.start_point.row + 1,
                         node.start_point.column,
                         explicit=bool(name),
+                        schema=schema or None,
                     )
                 )
                 break
