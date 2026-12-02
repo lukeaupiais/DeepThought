@@ -2016,6 +2016,7 @@ def _places(
                 "handled": caught and absorbs(hop[5] if len(hop) > 5 else None),
                 "visible": visible,
                 "hops": hops,
+                "depth": depth.get(node, 99),
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -2214,27 +2215,23 @@ def _fit(places, ask, group):
 
 
 def _consequence(places):
-    """Files most consequential first, and what happens in each. A file
-    where users or operators see the change (an entry point, a catch) comes
-    before one where it crosses into a component, which comes before
-    plumbing; within each, components take turns, so every component's
-    first files come before any component's later ones; then fewer hops
-    from where the change entered. The effect is the outcome of the file's
-    first place."""
+    """Files most consequential first, and what happens in each. The
+    nearer a file is to the change (fewer links walked from the subject),
+    the sooner its behaviour changes and the surer the link: files come by
+    their nearest place. At the same distance, a file where users or
+    operators see the change (an entry point, a catch) comes first, then
+    one where the change crosses into a component, then plumbing. The
+    effect is the outcome of the file's first place."""
     best = {}
     for place in places:
         if not place.file or place.generated or place.test:
             continue
         hops = place.extra.get("hops", 99)
         kind = 0 if place.extra.get("visible") else 1 if hops == 0 else 2
-        key = (kind, hops, place.rank, place.line or 0)
+        key = (place.extra.get("depth", 99), kind, hops, place.rank, place.line or 0)
         if place.file not in best or key < best[place.file][0]:
             best[place.file] = (key, place)
-    turn, files = defaultdict(int), []
-    for file, (key, place) in sorted(best.items(), key=lambda kv: (kv[1][0], kv[0])):
-        files.append(((key[0], turn[(key[0], place.component)], key[1:]), file))
-        turn[(key[0], place.component)] += 1
-    order = [file for _, file in sorted(files)]
+    order = [f for f, _ in sorted(best.items(), key=lambda kv: (kv[1][0], kv[0]))]
     effects = {
         file: _effect(place) for file, (_, place) in best.items() if _effect(place)
     }
