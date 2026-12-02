@@ -6346,6 +6346,20 @@ code with a literal value. `getBlastRadius` walks from a writer to the key
 and back to its readers, and takes a key's name as its subject. On Gitpod,
 14 keys have both a writer and a reader.
 
+Status conditions pass state the same way: ws-manager-mk2's status update
+sets `metav1.Condition{Type: string(workspacev1.WorkspaceConditionsHeadlessTaskFailed)}`
+on a workspace and the API status extraction reads it with
+`getConditionMessageIfTrue(ws.Status.Conditions, string(...))`. Each
+condition type is a `MetadataKey` of kind `condition` (rule
+`service-contracts.k8s-status-condition`, pattern_matched): `SETS_METADATA`
+from the declaration around a `Condition{Type: K}` literal (any package's
+`Condition` type); `READS_METADATA`, for a type some code sets, from the
+one around a call with an argument ending in `Conditions` and `K`, or a
+comparison of `x.Type` with `K`. `K` may be `string(K)`. Every
+`MetadataKey` lists the Go constants declared with its value
+(`constants`), and a subject resolves by one of them
+(`workspacev1.WorkspaceConditionTimeout` or `WorkspaceConditionTimeout`).
+
 ### Records-API hooks
 
 A class a records API runs for one object's operation, registered by
