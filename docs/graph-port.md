@@ -1014,7 +1014,10 @@ the chat model. The port answers from stored edges only:
   those counted under "more" included, one line per file (`file: Name
   (line), ...`); in a change, files that act on it come first (they read
   the value or the data it went into, write, store or send it, answer
-  with it), then files that only pass it on; within
+  with it), then files that only pass it on; in each, files of code a
+  deployment runs (what a workload deploys, what an image that a workload
+  or other code names ships, and the libraries they require) come before
+  development tools, where the graph has deployment links; within
   each, files come nearest the change first (links walked from
   the subject to the file's nearest place), and at one distance those
   with an entry point or a catch, then where the change crosses into a

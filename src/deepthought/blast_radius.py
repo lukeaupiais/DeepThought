@@ -1551,6 +1551,7 @@ async def _walk(
     if view == "places":
         generated = await _generated(tx, sorted(components), repo_url, snapshot_id)
         code = await _code_lines(tx, nodes, depth, parent) if group is None else {}
+        shipped = await _shipped(tx, repo_url, snapshot_id) if group is None else None
         answer = _places(
             subject,
             root,
@@ -1568,6 +1569,7 @@ async def _walk(
             crossed,
             passed_on,
             code,
+            shipped,
         )
         if left_out:
             answer["left_out"] = left_out
@@ -2082,12 +2084,15 @@ def _places(
     crossed=frozenset(),
     passed_on=frozenset(),
     code=None,
+    shipped=None,
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
     counted; what sits behind a handled failure counted per handler.
     ``code``: {node: the source text of the line the change reaches it
-    on}, said on the place's paste line."""
+    on}, said on the place's paste line. ``shipped``: the components a
+    deployment runs, or None where the graph links none; files of other
+    components (development tools) come after theirs."""
     entry_of = {node: (kind, label) for kind, label, node in entries}
 
     def direct(node):
@@ -2244,6 +2249,7 @@ def _places(
                 "hops": hops,
                 "depth": depth.get(node, 99),
                 "code": (code or {}).get(node),
+                "shipped": not shipped or components.get(file) in shipped,
                 # In a change, whether the place acts on it or only passes
                 # it on; in a failure every caller sees the error.
                 # (Every value hop counts as crossing data, so ``stale``
@@ -2520,6 +2526,7 @@ def _consequence(places):
         key = (
             weak,
             not place.extra.get("acts", True),
+            not place.extra.get("shipped", True),
             place.extra.get("depth", 99),
             kind,
             hops,
@@ -2607,6 +2614,30 @@ async def _code_lines(tx, nodes, depth, parent):
             if file:
                 code[node] = (text, f"{file}:{lines[node]}")
     return code
+
+
+_SHIPPED = (
+    "MATCH (w:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE w.kind IN ['k8s_workload', 'compose_service'] "
+    "OR (w.kind = 'container_image' AND EXISTS { ()-[:DEPLOYS]->(w) }) "
+    "MATCH (w)-[:DEPLOYS*0..4]->(p:Component) "
+    "WHERE p.repo_url = $repo_url AND p.snapshot_id = $snapshot_id "
+    "WITH DISTINCT p "
+    "OPTIONAL MATCH (p)-[:REQUIRES*1..6]->(d:Component) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "WITH collect(DISTINCT p.name) + collect(DISTINCT d.name) AS names "
+    "RETURN [n IN names WHERE n IS NOT NULL] AS names"
+)
+
+
+async def _shipped(tx, repo_url, snapshot_id):
+    """The names of the components that run in a deployment: what a
+    workload deploys, what an image that a workload or other code names
+    ships, and the libraries they require; None where the graph has no
+    deployment links."""
+    rows = await _rows(tx, _SHIPPED, repo_url=repo_url, snapshot_id=snapshot_id)
+    names = set(rows[0]["names"]) if rows else set()
+    return names or None
 
 
 def _order(place):

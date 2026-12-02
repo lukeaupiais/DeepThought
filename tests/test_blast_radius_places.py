@@ -494,3 +494,48 @@ class ConsequenceTests(unittest.TestCase):
                 "cli/cmd/info.go",
             ],
         )
+
+    def test_shipped_code_comes_before_development_tools(self):
+        nodes = {
+            "svc": {
+                "name": "Cluster/List",
+                "qualified_name": "r::rpc::Cluster/List",
+                "contract": True,
+                "contract_kind": "RpcMethod",
+            },
+            "tool": code("listClusters", "dev/tool/list.go", 5),
+            "api": code("Api.list", "server/api.ts", 9),
+        }
+        parent = {
+            "tool": ("svc", "REQUESTS", 6, None, None, None),
+            "api": ("svc", "REQUESTS", 12, None, None, None),
+        }
+        depth = {"svc": 0, "tool": 1, "api": 1}
+        components = {"dev/tool/list.go": "dev/tool/", "server/api.ts": "server/"}
+        answer = _places(
+            "Cluster/List",
+            nodes["svc"],
+            {"svc": nodes["svc"]},
+            nodes,
+            depth,
+            parent,
+            [],
+            components,
+            set(),
+            {
+                "walk": "complete over the stored links",
+                "unresolved_by_name": {},
+                "ambiguous_calls_naming_these": 0,
+            },
+            {},
+            True,
+            None,
+            frozenset(),
+            frozenset(),
+            None,
+            {"server/"},
+        )
+        files = [
+            line.split(";")[0].split(":")[0] for line in answer["paste"].split("\n")[1:]
+        ]
+        self.assertEqual(files, ["server/api.ts", "dev/tool/list.go"])
