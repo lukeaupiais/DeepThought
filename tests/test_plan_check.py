@@ -248,6 +248,47 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("TaskService.constructor", await gap("change_signature"))
 
+    async def test_replacing_a_records_object_moves_its_entity_class(self):
+        # The object alone has no code users: they use its entity class,
+        # which moves with it.
+        repo, snapshot, names = await self.write(
+            {
+                "decorators.ts": (
+                    "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
+                    "  return () => undefined;\n"
+                    "}\n"
+                ),
+                "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
+                "hook.ts": (
+                    "import { WorkspaceQueryHook } from './decorators';\n"
+                    "@WorkspaceQueryHook('task.destroyOne')\n"
+                    "export class TaskDestroyOnePreQueryHook {\n"
+                    "  async execute(): Promise<void> {}\n"
+                    "}\n"
+                ),
+                "service.ts": (
+                    "import { TaskWorkspaceEntity } from './entity';\n"
+                    "export function find(): TaskWorkspaceEntity {\n"
+                    "  return new TaskWorkspaceEntity();\n"
+                    "}\n"
+                ),
+            },
+            contracts=True,
+        )
+        report = await self.service.check_plan(
+            {
+                "edits": [
+                    {"op": "replace", "target": "task", "replacement": "core.task"}
+                ]
+            },
+            repo,
+            snapshot_id=snapshot,
+        )
+        self.assertEqual(
+            sorted(i["name"] for i in report["scope_gap"]["items"]),
+            ["TaskDestroyOnePreQueryHook.execute", "find"],
+        )
+
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)
         report = await self.service.check_plan(

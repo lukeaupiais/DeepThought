@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 
-from .blast_radius import _CONTRACT_KINDS, _rows, _seeds, blast_radius
+from .blast_radius import _CONTRACT_KINDS, _NODE, _rows, _seeds, blast_radius
 
 # Edits whose users must change with them; ``change_behaviour`` only needs
 # its users re-tested, and ``add`` creates something nothing uses yet.
@@ -103,6 +103,46 @@ _DIRECT = (
     + _DEPENDENT
     + " AS node ORDER BY dependent, type, line"
 )
+
+
+# A data store's entity: the class that maps to a table or defines a
+# records object holds its schema, so moving the store moves the class, and
+# what uses the class must change with it.
+_STORE_KINDS = ("DbTable", "RecordsObject")
+_ENTITIES = (
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
+    "MATCH (e)-[:MAPS_TO|DEFINES_OBJECT]->(t) "
+    "WHERE e.repo_url = $repo_url AND e.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (e)-[:CONTAINS*1..10]->(m:Symbol) "
+    "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "AND m.source_definition_id IS NULL "
+    "WITH e, collect(m) AS members "
+    "UNWIND [e] + members AS s WITH DISTINCT s "
+    "RETURN elementId(s) AS id, s " + _NODE + " AS node"
+)
+
+
+async def edit_seeds(tx, target, op, repo_url, snapshot_id):
+    """``_seeds`` for one edit's target: removing, moving or replacing a
+    table or records object also changes the entity class that maps to or
+    defines it, with its members."""
+    root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
+    stores = [
+        ident
+        for ident, node in seeds.items()
+        if node.get("contract_kind") in _STORE_KINDS
+    ]
+    if op in ("remove", "move", "replace") and stores:
+        rows = await _rows(
+            tx,
+            _ENTITIES,
+            ids=stores,
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+            contract_kinds=_CONTRACT_KINDS,
+        )
+        seeds = {**seeds, **{row["id"]: row["node"] for row in rows}}
+    return root, seeds
 
 
 def parse_plan(plan):
@@ -280,7 +320,9 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                 try:
                     if _is_place(target):
                         target = await service._anchor(target, repo_url, snapshot_id, 5)
-                    root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
+                    root, seeds = await edit_seeds(
+                        tx, target, edit["op"], repo_url, snapshot_id
+                    )
                 except ValueError as error:
                     unknown.append({"edit": edit["id"], "reason": str(error)})
                     continue

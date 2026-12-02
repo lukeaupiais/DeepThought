@@ -1157,6 +1157,12 @@ the chat model. The port answers from stored edges only:
   `constructor`. Why: on twenty a change to a service's constructor and
   an entity's `id` field set `next` to "Grep for calls named constructor,
   id" for the rest of the plan, over calls that could not be theirs.
+  Removing, moving or replacing a table or records object also changes the
+  entity class that maps to or defines it, with its members, so what uses
+  that class is forced too. Why: on twenty "replace workflowVersion" (the
+  records object `openPlan` starts at) forced nothing, since code uses the
+  object only through `WorkflowVersionWorkspaceEntity`; one run took that
+  as the whole plan and listed 2 of 98 places.
   Removing, moving or replacing a data store (a table, a records object,
   or the entity class that maps to or defines one) also forces the
   constructor (`constructor`, `__init__`) of each class whose methods use

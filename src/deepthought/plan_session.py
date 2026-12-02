@@ -36,6 +36,7 @@ from .plan_check import (
     _short,
     _sites,
     check_plan,
+    edit_seeds,
     parse_plan,
 )
 
@@ -307,7 +308,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         tx = await session.begin_transaction(timeout=timeout)
         try:
             await service._marker(tx, repo_url, snapshot_id)
-            root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
+            root, seeds = await edit_seeds(
+                tx, target, edit["op"], repo_url, snapshot_id
+            )
             replacement = None
             if edit.get("replacement"):
                 # What replaces the target: in the snapshot already, or new.
