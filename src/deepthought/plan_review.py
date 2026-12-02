@@ -368,14 +368,24 @@ async def review_plan(
             entry["owners"] = sorted({o for f in files for o in _owners(rules, f)})
         entry["files"] = len(files)
 
+    gap = report["scope_gap"]
     out = {
-        "verdict": report["verdict"],
-        "summary": report["summary"],
         **({"title": report["title"]} if report.get("title") else {}),
+        "scope": _SCOPE_WORDS.get(report["verdict"], report["verdict"]),
+        "says": report["summary"],
+        "edits": [e["line"] for e in status["edits"]],
+        # Every place the edits force, one line each by component, and the
+        # same as lines to paste: the review an agent ends with holds the
+        # whole plan in the words it reports.
+        "places": _cut(status["open"], max_items),
+        "paste": status["paste"],
+        "complete": status["complete"],
         "coverage": status["coverage"],
         "layers": status["layers"],
-        "scope_gap": report["scope_gap"],
-        "first_unplanned_break": report["first_unplanned_break"],
+        "scope_gap": {
+            "places": gap["places"],
+            "by_evidence": gap.get("by_evidence", {}),
+        },
         "blind_spots": [
             {
                 "edit": e["id"],
@@ -405,7 +415,26 @@ async def review_plan(
     }
     out = json.loads(json.dumps(out))
     if format == "markdown":
-        return {"markdown": _markdown(out, status)}
+        return {"markdown": _markdown(out, status, max_items)}
+    return out
+
+
+def _cut(open_places, cap):
+    """The open places by component, each group at most ``cap`` lines and
+    then the call for the rest (``paste`` keeps every one by file)."""
+    out = dict(open_places)
+    groups = []
+    for group in open_places.get("by_component", []):
+        group = dict(group)
+        if len(group["places"]) > cap:
+            rest = len(group["places"]) - cap
+            group["places"] = group["places"][:cap] + [
+                f"and {rest} more in {group['component']}: every one is in "
+                f'paste, or getPlan(session_id, group="{group["component"]}")'
+            ]
+        groups.append(group)
+    if "by_component" in out:
+        out["by_component"] = groups
     return out
 
 
@@ -419,11 +448,10 @@ _SCOPE_WORDS = {
 }
 
 
-def _markdown(review, status):
+def _markdown(review, status, cap):
     lines = [f"# Plan review: {review.get('title') or 'untitled plan'}", ""]
     lines += [
-        f"**Scope:** {_SCOPE_WORDS.get(review['verdict'], review['verdict'])}. "
-        f"{review['summary']}",
+        f"**Scope:** {review['scope']}. {review['says']}",
         "",
     ]
     lines += ["## Edits", ""]
@@ -435,7 +463,6 @@ def _markdown(review, status):
             f"- {layer.replace('_', ' ')}: {part['edits']} edit(s), "
             f"{part['open_places']} more place(s) to change"
         )
-    cap = len(review["scope_gap"]["items"]) or 50
     groups = status["open"].get("by_component", [])
     if status.get("paste") and any(len(g["places"]) > cap for g in groups):
         # The lists below are cut: every place, one line per file, first.

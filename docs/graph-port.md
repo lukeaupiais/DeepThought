@@ -1152,6 +1152,13 @@ the chat model. The port answers from stored edges only:
   lists are cut, so the review a run ends with holds every place. Why: the paste ignored `group`, so an
   agent asking for each component got the same first 300 places every
   time, called getPlan 13 times and wrote its own summary.
+  reviewPlan's JSON answer reads like the rest: `scope` and `says` in
+  words, the edits as lines, `places` (every forced place by component,
+  each group cut at `max_elements` with the call for the rest), `paste`
+  (every place, one line per file) and `complete`; no qualified names,
+  no `verdict`. Why: on twenty an agent's JSON review was 131 KB of site
+  records opening with `"verdict": "gaps"`; shown 46 of the answer's
+  places, it wrote 6 it had "confirmed" and called its list incomplete.
   Unlinked calls count against an edit only by the names of callables it
   changes: not a field, type alias, interface, enum or namespace, and not
   `constructor`. Why: on twenty a change to a service's constructor and
