@@ -1132,7 +1132,9 @@ the chat model. The port answers from stored edges only:
   The places an edit forces are part of the plan, not a fault in it: the
   answers say how many the edits name and how many more must change with
   them, each listed, and the review's section is "Places the edits force
-  to change". Past 20 such places `next` says to put every listed line in
+  to change", under a **Scope** line ("every place the plan changes is
+  listed below") where the markdown said "Verdict: gaps", which agents
+  still reported as a plan with gaps. Past 20 such places `next` says to put every listed line in
   the plan and to add an edit only where a place's own change reaches
   further. Why: on hatchet's gRPC-to-ConnectRPC migration the tools listed
   78 of the 97 places to change, but read as "the plan misses 689 places,
