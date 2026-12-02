@@ -1196,6 +1196,11 @@ the chat model. The port answers from stored edges only:
   workflowversion" (the table), which reached 48 of the answer's places
   against 70 for runs that replaced the object, and runs made 80 to 106
   addPlanEdit calls, one per place.
+  The grep-the-unlinked-calls step and the "list every place" step also
+  say to add the found edits in one addPlanEdit call with `targets=[...]`.
+  Why: four Sol twenty runs on the change above still made no batched
+  call; `next` there repeated the grep step dozens of times without
+  naming `targets`, and agents added one edit per grep hit.
   Unlinked calls count against an edit only by the names of callables it
   changes: not a field, type alias, interface, enum or namespace, and not
   `constructor`. Why: on twenty a change to a service's constructor and
