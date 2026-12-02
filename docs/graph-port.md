@@ -1971,8 +1971,11 @@ A subject that is no qualified name resolves by name: a service by its
 name as the startup map shows it (`Deployment/bridge`), its package name,
 its directory or the bare name after the slash (`bridge`, which takes the
 package and every unit that deploys it together); a declaration by its
-short name when only one has it. Several declarations with that name, or
-no match at all, fail with up to ten qualified names to pass instead.
+short name when only one has it; a configuration key by its path in any
+case (`timeouts.regularWorkspace`), or by its last key as a config file
+writes it (`regularWorkspace`) when only one key path ends with it. Several
+declarations or keys with that name, or no match at all, fail with the
+names to pass instead.
 
 The deployment's other configuration files (Helm values and templates,
 Compose and `.env` files, ConfigMap manifests) are `File` nodes with
