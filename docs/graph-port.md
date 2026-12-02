@@ -851,7 +851,11 @@ the chat model. The port answers from stored edges only:
   value reaches only code of the same component or of the components it
   requires, transitively (REQUIRES): a field type a shared library declares
   is filled by every service using it, and its readers in other services
-  handle their own values.
+  handle their own values. From a library, a component requiring it is the
+  process (an interface the library declares, implemented in a service).
+  A field of a contract's message (its type is in the signature of a
+  declaration that HANDLES, REQUESTS or CARRIES_MESSAGE a contract) holds
+  no process: the message travels, so its readers anywhere are reached.
 
   Receivers that only observe the value are counted, not listed
   (`left_out`): a declaration whose every call that passes the value out
