@@ -987,8 +987,8 @@ the chat model. The port answers from stored edges only:
   routes, consumers, jobs, programs and pages, then the plumbing nearest
   those, and uncalled methods and modules last. In a failure nothing is
   a pass-on: every caller sees the error or the stale data. An answer over
-  about 150 lines describes fewer per group (at least 5) and says, per
-  group, how many more there are. `paste` names every place, those counted
+  about 60 lines describes fewer per group (at least 3) and says, per
+  group, how many more there are. `paste`, right after `says`, names every place, those counted
   under "more" included, one line per file (`file: Name (line), ...`);
   past about 60,000 characters each file keeps its first names and says
   how many more it has. The startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
@@ -1006,8 +1006,10 @@ the chat model. The port answers from stored edges only:
   only through one is counted under `behind_handled_errors` (`12 places in
   4 files behind DataCacheRedis.get (cache.go:40): they get its fallback
   (falls back to the database), not the error`), not listed. A change
-  (`failure=false`) stops at nothing. `view="entry_points"` keeps the
-  answer below.
+  (`failure=false`) stops at nothing. `view="entry_points"` (CLI and
+  library only; the MCP tool answers with places alone, so an agent has
+  one answer to report from) keeps the answer below, with the same
+  `paste`.
 
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.

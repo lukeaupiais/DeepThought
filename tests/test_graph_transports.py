@@ -322,10 +322,11 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                         self.assertEqual({tool.name for tool in tools}, expected)
                         for tool in tools:
                             if tool.name == "getBlastRadius":
-                                # Answers with counts and up to max_entries
-                                # entry points instead of pages of elements.
-                                bounds = tool.inputSchema["properties"]["max_entries"]
-                                self.assertEqual(bounds["maximum"], 200)
+                                # One answer shape: every place, no paging
+                                # or second view to choose between.
+                                props = tool.inputSchema["properties"]
+                                self.assertNotIn("view", props)
+                                self.assertNotIn("max_entries", props)
                                 continue
                             if tool.name == "checkPlan":
                                 # Lists places per component: max_items.
@@ -486,25 +487,6 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             # Nothing depends on it: no place to list.
                             self.assertTrue(places["says"].startswith("Changing "))
                             self.assertEqual(places["by_component"], [])
-                            radius = await call(
-                                "getBlastRadius",
-                                subject=edge["target_qname"],
-                                view="entry_points",
-                            )
-                            # Nothing calls it: it is its own entry point.
-                            self.assertEqual(radius["dependents"], 0)
-                            self.assertEqual(
-                                [
-                                    (g["role"], g["count"], e["hops"])
-                                    for g in radius["groups"]
-                                    for e in g["examples"]
-                                ],
-                                [("uncalled", 1, 0)],
-                            )
-                            self.assertEqual(
-                                radius["completeness"]["walk"],
-                                "complete over the stored links",
-                            )
                             listed = await session.call_tool(
                                 "listSnapshots", {"repository_id": self.repo}
                             )
