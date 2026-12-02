@@ -110,13 +110,7 @@ _DIRECT = (
 # what uses the class must change with it.
 _STORE_KINDS = ("DbTable", "RecordsObject")
 _ENTITIES = (
-    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
-    # A records object is stored in the unqualified table of its name (one
-    # per workspace schema): the table and the object are one store.
-    "OPTIONAL MATCH (o:RecordsObject {repo_url: $repo_url, "
-    "snapshot_id: $snapshot_id}) WHERE s:DbTable AND NOT s.name CONTAINS '.' "
-    "AND toLower(o.name) = toLower(s.name) "
-    "WITH s, collect(o) AS objects UNWIND [s] + objects AS t "
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
     "MATCH (e)-[:MAPS_TO|DEFINES_OBJECT]->(t) "
     "WHERE e.repo_url = $repo_url AND e.snapshot_id = $snapshot_id "
     "OPTIONAL MATCH (e)-[:CONTAINS*1..10]->(m:Symbol) "
@@ -131,8 +125,7 @@ _ENTITIES = (
 async def edit_seeds(tx, target, op, repo_url, snapshot_id):
     """``_seeds`` for one edit's target: removing, moving or replacing a
     table or records object also changes the entity class that maps to or
-    defines it, with its members; an unqualified table is the store of the
-    records object of its name."""
+    defines it, with its members."""
     root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
     stores = [
         ident

@@ -44,6 +44,7 @@ from .plan_check import (
     _short,
     _sites,
     check_plan,
+    _STORE_KINDS,
     edit_seeds,
     parse_plan,
 )
@@ -433,6 +434,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "forced": found if edit["op"] in BREAKING else {},
         "retest": {} if edit["op"] in BREAKING else found,
         "replacement": replacement,
+        "unmapped_store": edit["op"] in ("remove", "move", "replace")
+        and root.get("contract_kind") in _STORE_KINDS
+        and all(n.get("contract") or n.get("file_node") for n in seeds.values()),
         "runtime": [r for r in runtime if r["users"]],
         "unseen": {
             "ambiguous_calls_naming_it": ambiguous[0]["n"] if ambiguous else 0,
@@ -601,6 +605,13 @@ def _edit_line(ident, state):
         text += f" with {replacement['name']}"
         if replacement.get("status") == "new":
             text += " (new)"
+    if state.get("unmapped_store"):
+        # Nothing in the code is linked to this store: say so rather than
+        # guess which class or object holds its records.
+        text += (
+            " (no class in the code maps to this store, so none moves with it;"
+            " if a class or object holds its records, target that)"
+        )
     if state["forced"]:
         text += f": breaks {fmt.counted(_places(state['forced'].values()))}"
     elif state["retest"]:

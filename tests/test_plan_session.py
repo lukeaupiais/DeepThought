@@ -242,6 +242,21 @@ class CodegenTests(unittest.TestCase):
         self.assertIn("Grep for calls named helper", said)
         self.assertIn("one addPlanEdit call with targets=[...]", said)
 
+    def test_a_store_no_class_maps_to_says_so(self):
+        from deepthought.plan_session import _edit_line
+
+        state = {
+            "root": {"name": "task", "contract_kind": "DbTable"},
+            "target": "task",
+            "edit": {"op": "replace"},
+            "unmapped_store": True,
+            "forced": {},
+            "retest": {},
+        }
+        self.assertIn(
+            "no class in the code maps to this store", _edit_line("e1", state)
+        )
+
     def test_a_title_names_where_a_top_down_plan_starts(self):
         from deepthought.plan_session import _start_answer, _title_words
 

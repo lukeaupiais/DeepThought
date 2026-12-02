@@ -292,9 +292,9 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             ["TaskDestroyOnePreQueryHook.execute", "find"],
         )
 
-    async def test_replacing_an_objects_table_moves_its_entity_class(self):
-        # The unqualified table of an object's name is where its records
-        # live: replacing it moves the object's entity class too.
+    async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
+        # A records object named like a table is not taken to be its store:
+        # without a link from the code, no entity class moves with the table.
         repo, snapshot, names = await self.write(
             {
                 "decorators.ts": (
@@ -327,7 +327,9 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             repo,
             snapshot_id=snapshot,
         )
-        self.assertIn("find", [i["name"] for i in report["scope_gap"]["items"]], report)
+        self.assertNotIn(
+            "find", [i["name"] for i in report["scope_gap"]["items"]], report
+        )
 
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)
