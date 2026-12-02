@@ -291,12 +291,14 @@ def paste(places, *, total=None, rest=None):
     return "\n".join([head, *lines])
 
 
-def paste_by_file(places, *, limit=60000):
+def paste_by_file(places, *, limit=60000, order=None, effects=None):
     """Every place as one block to paste, one line per file: ``file: Name
     (line), Other (line)``. Nothing is folded into a count, so an agent
     that pastes it reports every place; one line per file keeps a long
-    answer short. Past ``limit`` characters each file keeps its first names
-    and says how many more it has; every file is still listed."""
+    answer short. ``order`` lists files most consequential first (the rest
+    follow by path), ``effects`` maps a file to what happens there, said at
+    the end of its line. Past ``limit`` characters each file keeps its
+    first names and says how many more it has; every file is still listed."""
     by_file = {}
     for place in sorted(
         (p for p in places if not p.generated and not p.test and p.file),
@@ -308,14 +310,20 @@ def paste_by_file(places, *, limit=60000):
         if text and text not in names:
             names.append(text)
     total = sum(max(len(v), 1) for v in by_file.values())
+    rank = {file: i for i, file in enumerate(order or ())}
+    files = sorted(by_file, key=lambda f: (rank.get(f, len(rank)), f))
+    effects = effects or {}
 
     def render(cap):
         lines = []
-        for file, names in by_file.items():
+        for file in files:
+            names = by_file[file]
             shown = names if cap is None else names[:cap]
             text = file + (": " + ", ".join(shown) if shown else "")
             if len(shown) < len(names):
                 text += f" and {len(names) - len(shown)} more"
+            if effects.get(file):
+                text += f"; {effects[file]}"
             lines.append(text)
         return lines
 
@@ -324,9 +332,10 @@ def paste_by_file(places, *, limit=60000):
         cap = max(1, (cap or max(len(v) for v in by_file.values())) // 2)
         lines = render(cap)
     head = (
-        f"{_plural(total, 'place')} in {_plural(len(by_file), 'file')}. Paste "
-        "every line into your answer: each is one file and the places in it "
-        "to check or change"
+        f"{_plural(total, 'place')} in {_plural(len(by_file), 'file')}"
+        + (", most consequential first" if order else "")
+        + ". Paste every line into your answer: each is one file and the "
+        "places in it to check or change"
         + (", with how many more a file has past the first few" if cap else "")
         + "."
     )

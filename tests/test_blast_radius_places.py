@@ -178,8 +178,19 @@ class PlacesTests(unittest.TestCase):
         self.assertTrue(all(n.startswith("Helper") for n in names[2:]), names)
         # paste names every place, those counted under "more" included.
         pasted = answer["paste"].split("\n")
-        self.assertTrue(pasted[0].startswith("125 places in 125 files."), pasted[0])
-        self.assertIn("web/d7.ts: Deep7.get (3)", pasted)
+        self.assertTrue(
+            pasted[0].startswith("125 places in 125 files, most"), pasted[0]
+        )
+        self.assertIn("web/h7.ts: Helper7.get (2); stale data from table items", pasted)
+        # Most consequential first: the entry points, then where the change
+        # crosses into a component, then the plumbing nearest it.
+        self.assertEqual(
+            [line.split(":", 1)[0] for line in pasted[1:5]],
+            ["svc/job.ts", "web/api.ts", "svc/writer.ts", "web/reader.ts"],
+        )
+        self.assertEqual(
+            pasted[4], "web/reader.ts: Reader.load (9); stale data (reads items)"
+        )
 
 
 if __name__ == "__main__":

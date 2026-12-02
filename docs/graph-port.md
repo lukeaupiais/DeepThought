@@ -990,7 +990,10 @@ the chat model. The port answers from stored edges only:
   about 60 lines describes fewer per group (at least 3) and says, per
   group, how many more there are. `paste`, right after `says`, names every place, those counted
   under "more" included, one line per file (`file: Name (line), ...`);
-  past about 60,000 characters each file keeps its first names and says
+  files come most consequential first: those with an entry point or a
+  catch, then where the change crosses into a component, then plumbing,
+  components taking turns, each line ending with what happens there; past
+  about 60,000 characters each file keeps its first names and says
   how many more it has. The startup map lists every deployed service by its bare name. The walk is a failure (`failure=true`, the default for a
   datastore or a deployed service; a message destination's failure is
   stale data and is walked as a change): the outcome is what the catch
