@@ -2150,17 +2150,29 @@ def _places(
     # Every place, one line per file: the groups above show what happens at
     # the first places of each component; this lists them all.
     # The complete list leads: an agent reads the top of an answer first.
-    # The whole answer keeps near ``_ANSWER_CHARS``: the paste block gets
-    # what the rest leaves, at least ``_PASTE_MIN``.
-    room = max(_PASTE_MIN, _ANSWER_CHARS - len(json.dumps(answer)))
+    # The whole answer keeps near ``_ANSWER_CHARS``. The paste block comes
+    # first: it gets what the rest leaves besides the component groups, at
+    # least ``_PASTE_MIN``; the groups then get what is left, the largest
+    # first, the rest named with their call.
+    groups = answer.get("by_component", [])
+    rest = len(json.dumps({k: v for k, v in answer.items() if k != "by_component"}))
+    paste = fmt.paste_by_file(
+        hand,
+        limit=max(_PASTE_MIN, _ANSWER_CHARS - rest - _GROUPS_MIN),
+        rest="list them by group: " + call("<component>"),
+        **_consequence(hand),
+    )
+    room = _ANSWER_CHARS - rest - len(json.dumps(paste))
+    while groups and len(json.dumps(groups)) > max(room, _GROUPS_MIN):
+        described = [g for g in groups if g.get("places")]
+        if not described:
+            break
+        last = described[-1]
+        last["more"] = f"{len(last['places'])} listed by {call(last['component'])}"
+        last["places"] = []
     answer = {
         "says": answer["says"],
-        "paste": fmt.paste_by_file(
-            hand,
-            limit=room,
-            rest="list them by group: " + call("<component>"),
-            **_consequence(hand),
-        ),
+        "paste": paste,
         **{k: v for k, v in answer.items() if k != "says"},
     }
     return json.loads(json.dumps(answer))
@@ -2169,7 +2181,9 @@ def _places(
 # The size an answer keeps near, in characters, and the least its paste
 # block gets.
 _ANSWER_CHARS = 40000
-_PASTE_MIN = 12000
+_PASTE_MIN = 24000
+# The least the component groups get when the paste block is long.
+_GROUPS_MIN = 6000
 
 
 # Entry points that run the change for someone: a route, a queue, a job, a

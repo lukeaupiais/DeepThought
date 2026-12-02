@@ -337,7 +337,6 @@ def create_server(instructions=None):
         repository_id: str,
         snapshot_id: str,
         ctx: Context,
-        max_depth: Annotated[int, Field(ge=1, le=30)] = 30,
         exclude_tests: bool = False,
         group: str | None = None,
         failure: bool | None = None,
@@ -352,7 +351,7 @@ def create_server(instructions=None):
         resource reaches every place that uses it in one call: prefer it to
         one call per file. Walks callers, interface dispatch, function
         values, and the routes, messages, tables and settings that join
-        services, as deep as ``max_depth``.
+        services, as deep as they go.
 
         Answers like grep: ``says`` in one sentence, then ``paste``: every
         place, one line per file (``file: Name (line), ...``) under a header
@@ -374,7 +373,6 @@ def create_server(instructions=None):
             subject,
             repository_id,
             snapshot_id=snapshot_id,
-            max_depth=max_depth,
             exclude_tests=exclude_tests,
             group=group,
             failure=failure,
