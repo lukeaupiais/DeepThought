@@ -468,6 +468,24 @@ async def _by_name(tx, scope):
     if len(named) == 1:
         return named
     if not named:
+        # A key as a config file writes it (``regularWorkspace``): the
+        # configuration key whose path ends with it.
+        named = await _rows(
+            tx,
+            "MATCH (s:ConfigKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+            "WHERE s.name ENDS WITH '.' + toLower($subject) "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node "
+            "ORDER BY s.qualified_name LIMIT 20",
+            **scope,
+        )
+        if len(named) == 1:
+            return named
+        if named:
+            raise ValueError(
+                f"{len(named)} configuration keys end with {subject}; pass one "
+                "as the subject: " + "; ".join(r["node"]["name"] for r in named)
+            )
+    if not named:
         tail = re.split(r"[/:.@]", subject.rstrip("/:."))[-1] or subject
         named = await _rows(
             tx,
@@ -518,6 +536,9 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "OR (s:Component AND s.qualified_name = $subject) "
         "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
         "AND (s.qualified_name = $subject OR s.name = $subject)) "
+        # A configuration key is its lowercased key path (json, else yaml
+        # tags): its name in a config file, any case, is it too.
+        "OR (s:ConfigKey AND s.name = toLower($subject)) "
         # A Kubernetes key or condition type by a Go constant declared
         # with its value (pkg.Const or Const).
         "OR (s:MetadataKey AND last(split($subject, '.')) IN "

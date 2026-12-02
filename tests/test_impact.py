@@ -2610,6 +2610,51 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(any("label" in c for c in chains), chains)
 
+    async def test_a_config_key_resolves_as_a_config_file_writes_it(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "svc/go.mod": "module example.com/svc\n\ngo 1.22\n",
+            "svc/main.go": "package main\n\n"
+            'import (\n\t"fmt"\n\t"os"\n)\n\n'
+            "type Timeouts struct {\n"
+            '\tRegularWorkspace string `json:"regularWorkspace"`\n'
+            '\tHeadless         string `json:"headless"`\n}\n\n'
+            "type Config struct {\n"
+            '\tTimeouts Timeouts `json:"timeouts"`\n}\n\n'
+            "func timeout(c *Config) string {\n"
+            "\treturn c.Timeouts.RegularWorkspace\n}\n\n"
+            "func main() {\n"
+            '\tfmt.Println(timeout(&Config{}), os.Getenv("HOME"))\n}\n',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        # The key's path, any case, and its last key as a file writes it.
+        for name in (
+            "timeouts.regularworkspace",
+            "timeouts.regularWorkspace",
+            "regularWorkspace",
+        ):
+            radius = await self.service.get_blast_radius(
+                name, repo, snapshot_id=snapshot, view="entry_points"
+            )
+            self.assertIn("timeouts.regularworkspace", radius["subject"], name)
+        with self.assertRaisesRegex(ValueError, "nothing named"):
+            await self.service.get_blast_radius(
+                "readOnly", repo, snapshot_id=snapshot, view="entry_points"
+            )
+
     async def test_datastores_at_different_addresses_are_told_apart(self):
         from deepthought.analysis_tools.components import ComponentsTool
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
