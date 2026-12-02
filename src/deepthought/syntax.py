@@ -3141,12 +3141,13 @@ def _return_sources(function, content, sources):
     return found or ["0:"]
 
 
-def _parameter_lines(function, content, sources=None):
+def _parameter_lines(function, content, sources=None, parts=False):
     """``"line:N,M"`` for each line of ``function``'s body that reads its
     own parameters N and M, or a local that holds their value
     (``_value_sources``), whole (not a field or element of it, nor where
     an assignment stores into it), in line order; None when there is
-    none."""
+    none. ``parts``: the lines that read a field or element of them
+    instead."""
     body = function.child_by_field_name("body")
     if body is None:
         return None
@@ -3165,11 +3166,12 @@ def _parameter_lines(function, content, sources=None):
         ):
             outer = current.parent
             positions = held.get(_text(current, content))
-            if positions and not (
+            part = (
                 outer is not None
                 and outer.type in _VALUE_PARTS
                 and outer.child_by_field_name(_VALUE_PARTS[outer.type]) == current
-            ):
+            )
+            if positions and part == parts:
                 # Only the parameter itself: a field or element of it
                 # (``o.Title``) is another value.
                 found[current.start_point.row + 1] |= positions
@@ -7356,13 +7358,15 @@ def declaration_sources(
         function = declared_node
         if function.type not in _FUNCTION_NODES:
             function = function.child_by_field_name("value")
-        used = returned = None
+        used = parts = returned = None
         if function is not None and function.type in _FUNCTION_NODES:
             held = _value_sources(function, content)
             used = _parameter_lines(function, content, held)
+            parts = _parameter_lines(function, content, held, parts=True)
             returned = _return_sources(function, content, held)
         sources[definition_id] = {
             **({"parameter_lines": used} if used else {}),
+            **({"parameter_part_lines": parts} if parts else {}),
             **({"return_sources": returned} if returned else {}),
             # Where the declaration starts after its decorators, in characters.
             "signature": _signature(

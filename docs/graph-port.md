@@ -839,6 +839,12 @@ the chat model. The port answers from stored edges only:
   holding their value (as `value_from` traces locals). A Go
   `case x := <-ch` takes the value of the channel it receives from.
 
+  A protobuf message held whole (what a generated getter returns, its
+  callers, and what they pass the message to) holds the value in its
+  fields too, so there a field read of the parameter counts:
+  `parameter_part_lines` lists, in the same form, the lines that read a
+  field or element of the parameters (`status.spec.exposedPortsList`).
+
   A caller that takes what a declaration holding the value returns holds
   it only where one of its return statements takes it: each function's
   Symbol node keeps `return_sources` (`"line:tokens"` per return statement,
