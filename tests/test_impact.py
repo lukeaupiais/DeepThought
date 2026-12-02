@@ -2676,6 +2676,66 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(any("label" in c for c in chains), chains)
 
+    async def test_a_value_a_go_service_stores_in_a_message_reaches_ts_getters(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+        from test_service_contracts_proto_generated import _descriptor, _generated
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        fixtures = Path(__file__).parent / "fixtures" / "proto_generated"
+        # The Go service sets the field protoc-gen-go generates; a
+        # TypeScript client reads it through protoc-gen-js's getter.
+        files = {
+            **go_stub_files(),
+            "proto/order.proto": (fixtures / "order.proto").read_text(),
+            "web/order_pb.js": (fixtures / "order_pb.js").read_text(),
+            "web/order_pb.d.ts": (fixtures / "order_pb.d.ts").read_text(),
+            "web/read.ts": 'import { Order } from "./order_pb";\n'
+            "\n"
+            "function render(text: string): string {\n"
+            "  return text.toUpperCase();\n"
+            "}\n"
+            "\n"
+            "export function show(line: Order.Line): string {\n"
+            "  const sku = line.getSku();\n"
+            "  return render(sku);\n"
+            "}\n",
+            "svc/go.mod": go_mod("example.com/shop", "google.golang.org/protobuf"),
+            "svc/pb/order.pb.go": _generated(_descriptor(), "string"),
+            "svc/main.go": "package main\n\n"
+            'import (\n\t"fmt"\n\t"os"\n\n\t"example.com/shop/pb"\n)\n\n'
+            "func fill(l *pb.Order_Line) {\n"
+            '\tl.Sku = os.Getenv("SKU_CODE")\n}\n\n'
+            "func main() {\n\tl := &pb.Order_Line{}\n\tfill(l)\n\tfmt.Println(l)\n}\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"go", "typescript", "javascript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "SKU_CODE", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # show takes the value from the getter and passes it on.
+        self.assertTrue(
+            any(c.startswith("render (receives value from) show") for c in chains),
+            chains,
+        )
+
     async def test_a_config_key_resolves_as_a_config_file_writes_it(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
