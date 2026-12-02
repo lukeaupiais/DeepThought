@@ -46,6 +46,10 @@ class Image:
     references: tuple
     # Repository-relative directories of the packages it ships.
     ships: tuple
+    # Repository-relative directories of sources the image's build copies
+    # in itself (``srcs`` globs, Dockerfile COPY/ADD from the context): the
+    # packages under them are built into it.
+    sources: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -74,12 +78,77 @@ def image_path(reference):
     return name or None
 
 
+_COPY = re.compile(r"^\s*(?:COPY|ADD)\s+(?P<rest>.*)$", re.IGNORECASE)
+
+
+def _glob_directory(pattern):
+    """``plugins/**`` is ``plugins``; None for a pattern with no fixed
+    directory."""
+    fixed = []
+    for part in pattern.strip().strip("/").split("/"):
+        if any(c in part for c in "*?[{"):
+            break
+        fixed.append(part)
+    else:
+        # A file pattern names its directory.
+        fixed = fixed[:-1]
+    return "/".join(p for p in fixed if p not in ("", ".")) or None
+
+
+def dockerfile_sources(text):
+    """The context paths a Dockerfile's COPY and ADD instructions copy in
+    (not those from another stage or image, nor URLs)."""
+    lines, current = [], ""
+    for raw in text.splitlines():
+        if raw.rstrip().endswith("\\"):
+            current += raw.rstrip()[:-1] + " "
+            continue
+        lines.append(current + raw)
+        current = ""
+    found = []
+    for line in lines:
+        match = _COPY.match(line)
+        if not match:
+            continue
+        rest = match["rest"].strip()
+        if rest.startswith("["):
+            try:
+                import json
+
+                args = [str(a) for a in json.loads(rest)]
+            except ValueError:
+                continue
+        else:
+            args = rest.split()
+        if any(a.startswith("--from") for a in args):
+            continue
+        args = [a for a in args if not a.startswith("--")]
+        for source in args[:-1]:
+            if "://" in source or "$" in source:
+                continue
+            found.append(source)
+    return found
+
+
 def _walk(root):
     for directory, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIPPED and not d.startswith("."))
         relative = Path(directory).relative_to(root).as_posix()
         for name in sorted(names):
             yield ("" if relative == "." else relative + "/") + name
+
+
+def _join(directory, path):
+    joined = PurePosixPath(directory or ".") / path
+    parts = []
+    for part in joined.parts:
+        if part == "..":
+            if not parts:
+                return None
+            parts.pop()
+        elif part != ".":
+            parts.append(part)
+    return "/".join(parts) or None
 
 
 def leeway_images(root, keep=None):
@@ -127,6 +196,26 @@ def leeway_images(root, keep=None):
                     continue
                 where = dep.rsplit(":", 1)[0]
                 ships.add(directory if where == "" else where.strip("/"))
+            sources = set()
+            for pattern in package.get("srcs") or ():
+                if isinstance(pattern, str) and _glob_directory(pattern):
+                    sources.add(_join(directory, _glob_directory(pattern)))
+            dockerfile = config.get("dockerfile") or "Dockerfile"
+            try:
+                text = (root / directory / str(dockerfile)).read_text("utf-8")
+            except (OSError, UnicodeDecodeError, ValueError):
+                text = ""
+            for source in dockerfile_sources(text):
+                # A dependency's build output (``components-x--app``) is
+                # in deps already.
+                head = source.strip("./").split("/", 1)[0]
+                if "--" in head:
+                    continue
+                fixed = _glob_directory(source + "/x") if source else None
+                if fixed:
+                    sources.add(_join(directory, fixed))
+                elif source.strip() in (".", "./"):
+                    sources.add(directory)
             label = str(package.get("name"))
             line = next(
                 (
@@ -147,6 +236,7 @@ def leeway_images(root, keep=None):
                         line,
                         tuple(sorted(r for r in references if isinstance(r, str))),
                         tuple(sorted(ships)),
+                        tuple(sorted(d for d in sources if d is not None)),
                     )
                 )
     return images, diagnostics

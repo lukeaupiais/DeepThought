@@ -1744,13 +1744,14 @@ tag (`${imageRepoBase}/ide/code:${version}` is `ide/code`); it is
 | Edge | Rule | Evidence |
 |------|------|----------|
 | container image -> DEPLOYS -> package component | `components.image-ships`: the docker package's deps name a package of the component's root (`dir:pkg`, or `:pkg` for the same file), whose build output the Dockerfile copies in | resolved |
+| container image -> DEPLOYS -> package component | `components.image-copies`: the package builds the image from sources under the component's root itself: a `srcs` glob's fixed directory, or a Dockerfile (`config.dockerfile`, default `Dockerfile`) COPY or ADD from the build context (not `--from`, not a dep's output such as `components-x--app`) | resolved |
 | package component -> DEPLOYS -> container image | `components.image-named-in-code`: code under the component's nearest root (tests excluded) holds a constant whose name contains `Image` and whose string value is the image's name, or the last segment of exactly one image's name (`SupervisorImage = "supervisor"`) | name_matched |
 
 A package is deployed when a workload or an image DEPLOYS it; an image that
 nothing names (a developer tool image) still ships its packages, so a reader
 that needs "runs in production" follows the edge back to a workload or to the
-code that names the image. Packages a Dockerfile builds itself, without a
-Leeway dep, are not linked yet.
+code that names the image. A package the image's own build compiles (Caddy
+plugins a Dockerfile copies in and builds) is linked by `image-copies`.
 
 ### Environment variables deployments set
 

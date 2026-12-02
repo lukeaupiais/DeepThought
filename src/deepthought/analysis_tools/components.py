@@ -169,6 +169,16 @@ IMAGE_SHIPS_RULE = register_rule(
         "directory, whose build output the image's Dockerfile copies in.",
     )
 )
+IMAGE_COPIES_RULE = register_rule(
+    EvidenceRule(
+        "components.image-copies",
+        "resolved",
+        "A docker package of a Leeway BUILD.yaml builds this container image "
+        "from sources under this component's root directory: a srcs glob of "
+        "the package, or a COPY or ADD of its Dockerfile from the build "
+        "context, names that directory or one above it.",
+    )
+)
 IMAGE_NAMED_RULE = register_rule(
     EvidenceRule(
         "components.image-named-in-code",
@@ -452,21 +462,31 @@ def _images(repo_url, root, scan, images, named, digests):
                 _evidence(DECLARES_RULE),
             )
         )
+        shipped = {}
         for directory in sorted({d for i in same for d in i.ships}):
             for component in packages.get(directory, ()):
-                edges.append(
-                    RelationshipData(
-                        "DEPLOYS",
-                        ["Component"],
-                        {"qualified_name": key, "repo_url": repo_url},
-                        ["Component"],
-                        {
-                            "qualified_name": component_name(repo_url, component),
-                            "repo_url": repo_url,
-                        },
-                        _evidence(IMAGE_SHIPS_RULE),
-                    )
+                shipped.setdefault(component, IMAGE_SHIPS_RULE)
+        for directory in sorted({d for i in same for d in i.sources}):
+            for root, found in packages.items():
+                if root == directory or root.startswith(directory + "/"):
+                    for component in found:
+                        shipped.setdefault(component, IMAGE_COPIES_RULE)
+        for component, rule in sorted(
+            shipped.items(), key=lambda item: component_name(repo_url, item[0])
+        ):
+            edges.append(
+                RelationshipData(
+                    "DEPLOYS",
+                    ["Component"],
+                    {"qualified_name": key, "repo_url": repo_url},
+                    ["Component"],
+                    {
+                        "qualified_name": component_name(repo_url, component),
+                        "repo_url": repo_url,
+                    },
+                    _evidence(rule),
                 )
+            )
     owners = [c for c in scan.components if c.kind in PACKAGE_KINDS]
     seen = set()
     for name in named:
@@ -1086,6 +1106,7 @@ class ComponentsTool(AnalysisTool):
                     i.line,
                     list(i.references),
                     list(i.ships),
+                    list(i.sources),
                 ]
                 for i in images
             ],
