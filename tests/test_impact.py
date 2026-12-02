@@ -2132,6 +2132,20 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         await self.service.get_blast_radius(
             "save_phase", repo, snapshot_id=snapshot, view="entry_points"
         )
+        # A function changes what the code it calls writes, two calls down:
+        # the table's readers depend on it though they never call it.
+        by_function = await self.service.get_blast_radius(
+            "main", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        self.assertIn(
+            "page > running > [DbTable instances] > main",
+            [
+                e["chain"]
+                for g in by_function["groups"]
+                for e in g["examples"]
+                if "chain" in e
+            ],
+        )
         # A miss names the subjects to pass instead.
         with self.assertRaisesRegex(
             ValueError, r"nothing named @acme/bridge.*" + re.escape(deployment)
