@@ -1149,6 +1149,11 @@ the chat model. The port answers from stored edges only:
   lists are cut, so the review a run ends with holds every place. Why: the paste ignored `group`, so an
   agent asking for each component got the same first 300 places every
   time, called getPlan 13 times and wrote its own summary.
+  Unlinked calls count against an edit only by the names of callables it
+  changes: not a field, type alias, interface, enum or namespace, and not
+  `constructor`. Why: on twenty a change to a service's constructor and
+  an entity's `id` field set `next` to "Grep for calls named constructor,
+  id" for the rest of the plan, over calls that could not be theirs.
   The places an edit forces are part of the plan, not a fault in it: the
   answers say how many the edits name and how many more must change with
   them, each listed, and the review's section is "Places the edits force
