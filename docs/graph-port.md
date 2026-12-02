@@ -1164,6 +1164,15 @@ the chat model. The port answers from stored edges only:
   no `verdict`. Why: on twenty an agent's JSON review was 131 KB of site
   records opening with `"verdict": "gaps"`; shown 46 of the answer's
   places, it wrote 6 it had "confirmed" and called its list incomplete.
+  An unlinked call by a name that 8 or more functions or methods declare
+  (`get`, `run`, `execute`) does not leave an answer incomplete: it is
+  almost never one of the few declarations the answer is about. Such names
+  are listed under `common_names_not_counted`. The plan's coverage line
+  reads "N place(s) change with the plan: edits name X, the other Y are
+  listed". Why: on twenty two runs ended "Not complete: 504 calls named
+  delete, execute, get, restore could not be linked" and "8 of 115 forced
+  places not covered", and both agents refused to list the places shown
+  (0 and 1 of 98 written).
   Unlinked calls count against an edit only by the names of callables it
   changes: not a field, type alias, interface, enum or namespace, and not
   `constructor`. Why: on twenty a change to a service's constructor and

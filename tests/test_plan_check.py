@@ -379,6 +379,30 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             0,
         )
 
+    async def test_unlinked_calls_by_a_common_name_do_not_count(self):
+        # Many classes declare helper: an unlinked obj.helper() is almost
+        # never the one the plan changes.
+        many = "".join(
+            f"class C{i}:\n    def helper(self):\n        return {i}\n\n"
+            for i in range(8)
+        )
+        repo, snapshot, names = await self.write(
+            {
+                **SOURCES,
+                "many.py": many,
+                "dyn.py": "def dyn(obj):\n    return obj.helper()\n",
+            }
+        )
+        report = await self.service.check_plan(
+            [{"op": "rename", "target": names["helper"]}],
+            repo,
+            snapshot_id=snapshot,
+        )
+        completeness = report["edits"][0]["completeness"]
+        self.assertEqual(completeness["unresolved_calls_with_these_names"], 0)
+        self.assertEqual(completeness["common_names_not_counted"], ["helper"])
+        self.assertNotEqual(report["verdict"], "not_fully_checked")
+
     async def test_unknown_targets_and_additions(self):
         repo, snapshot, names = await self.write(SOURCES)
         report = await self.service.check_plan(
