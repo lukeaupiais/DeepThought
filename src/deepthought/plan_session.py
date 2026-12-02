@@ -592,14 +592,29 @@ def _call(site):
 PASTE = 300
 
 
-def _paste(places, session_id):
-    """The places as one block to paste into an answer (``fmt.paste``)."""
+def _paste(places, session_id, *, group=None, per_group=fmt.PER_GROUP):
+    """The places as one block to paste into an answer (``fmt.paste``).
+    With ``group``, every place of that group; otherwise at most ``PASTE``
+    places, then the call for each group with places left out."""
+    places = list(places)
+    by_group = fmt.groups(places, per_group)
+    if group is not None:
+        listed = [p for p in by_group.get(group, ()) if p.file]
+        return fmt.paste(listed, total=len(listed))
     listed = [p for p in places if not p.generated and not p.test and p.file]
-    rest = (
-        f'getPlan(session_id="{session_id}", group=...) for each component'
-        if session_id
-        else "checkPlan(the same edits, group=...) for each component"
+    shown = {id(p) for p in listed[:PASTE]}
+    left = sorted(
+        name
+        for name, members in by_group.items()
+        if any(id(p) not in shown for p in members if p.file)
     )
+
+    def call(name):
+        if session_id:
+            return f'getPlan(session_id="{session_id}", group="{name}")'
+        return f'checkPlan(the same edits, group="{name}")'
+
+    rest = ", ".join(call(name) for name in left) or None
     return fmt.paste(listed[:PASTE], total=len(listed), rest=rest)
 
 
@@ -1024,7 +1039,9 @@ def plan_status(service, session_id, *, max_items=50, group=None):
     if pending:
         out["next"] = _transport_next(pending)
     if gap:
-        out["paste"] = _paste(_places(gap), session["id"])
+        out["paste"] = _paste(
+            _places(gap), session["id"], group=group, per_group=max_items
+        )
     out["plan"] = {
         "title": session["title"],
         "edits": [state["edit"] for state in edits.values()],
@@ -1204,5 +1221,5 @@ async def check(
         nxt,
     ).replace("run checkPlan for", "read the re-test scope above for")
     if gap:
-        out["paste"] = _paste(_places(gap), None)
+        out["paste"] = _paste(_places(gap), None, group=group, per_group=max_items)
     return json.loads(json.dumps(out))

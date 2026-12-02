@@ -164,6 +164,15 @@ def _plural(n, word):
     return f"{n} {word}" if n == 1 else f"{n:,} {word}s"
 
 
+def groups(places, per_group=PER_GROUP):
+    """Hand-written places by group name, as ``grouped`` names the groups."""
+    by_group = {}
+    for place in places:
+        if not place.generated and not place.test:
+            by_group.setdefault(place.component or "./", []).append(place)
+    return _split(by_group, per_group)
+
+
 def grouped(places, *, ask, per_group=PER_GROUP, group=None):
     """Hand-written places by component, largest group first, one line each,
     ordered by mechanism then file and line; tests and generated code by
@@ -173,13 +182,9 @@ def grouped(places, *, ask, per_group=PER_GROUP, group=None):
     group="server")``). ``group`` keeps only that group, every line of it.
     """
     places = list(places)
-    hand = [p for p in places if not p.generated and not p.test]
     made = [p for p in places if p.generated]
     tests = [p for p in places if p.test and not p.generated]
-    by_group = {}
-    for place in hand:
-        by_group.setdefault(place.component or "./", []).append(place)
-    by_group = _split(by_group, per_group)
+    by_group = groups(places, per_group)
     if group is not None:
         by_group = {k: v for k, v in by_group.items() if k == group}
     out = []
