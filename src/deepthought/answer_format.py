@@ -293,14 +293,16 @@ def paste(places, *, total=None, rest=None):
     return "\n".join([head, *lines])
 
 
-def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None):
+def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None, keep=40):
     """Every place as one block to paste, one line per file: ``file: Name
     (line), Other (line)``. Nothing is folded into a count, so an agent
     that pastes it reports every place; one line per file keeps a long
     answer short. ``order`` lists files most consequential first (the rest
     follow by path), ``effects`` maps a file to what happens there, said at
     the end of its line. Past ``limit`` characters each file keeps its
-    first names and says how many more it has; every file is still listed."""
+    first names and says how many more it has, then the later files are
+    their paths and counts, but the first ``keep`` files keep their names
+    and effects: the farthest files become a count before they lose them."""
     by_file = {}
     for place in sorted(
         (p for p in places if not p.generated and not p.test and p.file),
@@ -337,15 +339,16 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None):
         return sum(len(x) + 1 for x in lines)
 
     lines, cap, full = render(None), None, None
-    while size(lines) > limit and cap != 1:
-        cap = max(1, (cap or max(len(v) for v in by_file.values())) // 2)
+    while size(lines) > limit and cap != 3:
+        cap = max(3, (cap or max(len(v) for v in by_file.values())) // 2)
         lines = render(cap)
     if size(lines) > limit:
-        # Even one name a file is too long: the most consequential files
+        # Even three names a file is too long: the most consequential files
         # keep theirs, the rest are their paths and counts.
+        floor = min(keep, len(files))
         full = len(files)
-        while size(lines) > limit and full > 0:
-            full = max(0, full - max(1, full // 4))
+        while size(lines) > limit and full > floor:
+            full = max(floor, full - max(1, full // 4))
             lines = render(cap, full)
     left = 0
     while size(lines) > limit and len(lines) > 1:
@@ -365,7 +368,7 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None, rest=None):
         + (", with how many more a file has past the first few" if cap else "")
         + (
             f"; past the first {full:,} files, each is its path and its count"
-            if full is not None
+            if full is not None and full < len(files) - left
             else ""
         )
         + "."

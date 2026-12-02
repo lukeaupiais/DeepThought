@@ -327,6 +327,7 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 props = tool.inputSchema["properties"]
                                 self.assertNotIn("view", props)
                                 self.assertNotIn("max_entries", props)
+                                self.assertNotIn("max_depth", props)
                                 continue
                             if tool.name == "checkPlan":
                                 # Lists places per component: max_items.
