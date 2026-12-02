@@ -661,7 +661,41 @@ async def _outputs(tx, own, scope):
             own=sorted(own),
             **scope,
         )
+    # Fields of stored records they write (a field inside a JSON column's
+    # value, as instance.status.exposedPorts): code in any process reading
+    # the record back from its table reads them.
+    stored = None
+    for start in range(0, len(ids), 2000):
+        written = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
+            "MATCH (m)-[:WRITES_FIELD]->(s:Field)<-[:CONTAINS]-(t:Symbol) "
+            "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+            "WITH DISTINCT s, t "
+            "RETURN elementId(s) AS id, elementId(t) AS owner, s "
+            + _NODE
+            + " AS node, 'WRITES_FIELD' AS kind",
+            ids=ids[start : start + 2000],
+            **scope,
+        )
+        if written and stored is None:
+            stored = {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+        outputs += [row for row in written if row["owner"] in stored]
     return sorted(outputs, key=lambda r: r["node"].get("qualified_name") or "")
+
+
+# The types of stored records: entities mapped to a table (or to columns),
+# what they implement or extend, and the types of their fields, a few
+# levels down (a JSON column's value type and the types inside it).
+_STORED_TYPES = (
+    "MATCH (e:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE EXISTS { (e)-[:MAPS_TO]->(:DbTable) } "
+    "OR EXISTS { (e)-[:MAPS_COLUMN]->(:DbColumn) } "
+    "MATCH p = (e)-[:CONTAINS|USES_TYPE|IMPLEMENTS|INHERITS_FROM*0..6]->(t) "
+    "WHERE NOT t:Field AND all(n IN nodes(p) WHERE n:Field OR n:Class "
+    "OR n:Interface OR n:Struct OR n:TypeAlias) "
+    "RETURN DISTINCT elementId(t) AS id"
+)
 
 
 # How many calls down a stopped service's outputs are looked for, and how

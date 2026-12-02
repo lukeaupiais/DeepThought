@@ -1968,6 +1968,13 @@ way: what it and the declarations it calls (up to 4 calls down) write,
 publish and set changes with it, so a handler that publishes through a
 wrapper reaches the channel's consumers, and one that stores a row through
 a data layer reaches the table's readers.
+Outputs include the fields of stored records the code writes (WRITES_FIELD):
+fields of a type mapped to a table or to columns (MAPS_TO, MAPS_COLUMN),
+of what it implements or extends, or of a type its fields hold, a few
+levels down (a JSON column's value). Code in any process reading such a
+field back reads what was written, so `instance.status.exposedPorts = ...`
+in one service reaches a reader of `status.exposedPorts` in another, as
+working on stale or missing data.
 
 **One Datastore per address.** Separate deployments run separate Redis
 servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;
