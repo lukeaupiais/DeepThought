@@ -310,11 +310,94 @@ class ConsequenceTests(unittest.TestCase):
             "launch",
             "reads Info.CheckoutLocation",
             rank=3020,
-            extra={"depth": 4, "hops": 2, "code": "dir := info.CheckoutLocation"},
+            extra={
+                "depth": 4,
+                "hops": 2,
+                "code": ("dir := info.CheckoutLocation", None),
+            },
         )
         found = _consequence([near, far])
         self.assertEqual(found["order"], ["pkg/launch.go", "cmd/ssh.go"])
         self.assertEqual(
             found["effects"]["pkg/launch.go"],
             "reads Info.CheckoutLocation; line 12: `dir := info.CheckoutLocation`",
+        )
+
+    def test_a_line_in_the_code_that_hands_the_value_says_where_it_is(self):
+        from deepthought.answer_format import Place
+        from deepthought.blast_radius import _effect
+
+        place = Place(
+            "pkg/config.go",
+            44,
+            "NewConfigService",
+            "gets the changed value from Run",
+            rank=3020,
+            extra={
+                "code": ('cs := NewConfigService(root + "/.gitpod.yml")', "s.go:330")
+            },
+        )
+        self.assertEqual(
+            _effect(place),
+            "gets the changed value from Run; at s.go:330: "
+            '`cs := NewConfigService(root + "/.gitpod.yml")`',
+        )
+
+    def test_a_checked_module_call_still_comes_after_files_with_an_effect(self):
+        nodes = {
+            "env": {
+                "name": "ROOT",
+                "qualified_name": "r::env::ROOT",
+                "contract": True,
+                "contract_kind": "EnvironmentVariable",
+            },
+            "read": code("Config.Root", "sup/config.go", 4),
+            "far": code("Status.update", "sup/status.go", 7),
+            "farther": code("Git.status", "sup/git.go", 3),
+            "mod": {
+                "name": "cli/cmd/info.go",
+                "qualified_name": "r::cli/cmd/info.go",
+                "file": "cli/cmd/info.go",
+                "file_node": True,
+            },
+        }
+        parent = {
+            "read": ("env", "READS_ENV", 4, None, None, None),
+            "far": ("read", "PASSES_VALUE", 9, None, None, None),
+            "farther": ("far", "PASSES_VALUE", 5, None, None, None),
+            # A call in another component checked with ``if err != nil``.
+            "mod": ("read", "CALLS", 12, None, "if err", None),
+        }
+        depth = {"env": 0, "read": 1, "far": 2, "mod": 2, "farther": 3}
+        components = {
+            "sup/config.go": "sup/",
+            "sup/status.go": "sup/",
+            "sup/git.go": "sup/",
+            "cli/cmd/info.go": "cli/",
+        }
+        answer = _places(
+            "ROOT",
+            nodes["env"],
+            {"env": nodes["env"]},
+            nodes,
+            depth,
+            parent,
+            [("module", None, "mod")],
+            components,
+            set(),
+            {
+                "walk": "complete over the stored links",
+                "unresolved_by_name": {},
+                "ambiguous_calls_naming_these": 0,
+            },
+            {},
+            False,
+            None,
+        )
+        files = [
+            line.split(";")[0].split(":")[0] for line in answer["paste"].split("\n")[1:]
+        ]
+        self.assertEqual(
+            files,
+            ["sup/config.go", "sup/status.go", "sup/git.go", "cli/cmd/info.go"],
         )

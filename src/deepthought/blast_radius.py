@@ -2031,7 +2031,13 @@ def _places(
         file = info.get("file")
         place = fmt.Place(
             file=file,
-            line=None if info.get("file_node") else hop[2] or info.get("start_line"),
+            # A line in the code that hands the place the value is not
+            # the place's own: the place is where it is declared.
+            line=None
+            if info.get("file_node")
+            else info.get("start_line")
+            if (code or {}).get(node, (None, None))[1]
+            else hop[2] or info.get("start_line"),
             name=_place_name(info),
             mechanism=words,
             rank=rank,
@@ -2059,9 +2065,11 @@ def _places(
                 "code": (code or {}).get(node),
                 # Only the end of the graph (a module that loads, a method
                 # nothing calls), wherever it sits.
+                # A Go call checked with ``if err != nil`` is guarded, but
+                # only a caught failure decides what happens there.
                 "weak": entry is not None
                 and entry[0] not in _STRONG_ENTRIES
-                and not guarded,
+                and not caught,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -2346,8 +2354,10 @@ def _effect(place):
         text = (place.outcome or place.mechanism or "").replace(
             "works on stale or missing data", "stale data"
         )
-    code = place.extra.get("code")
-    if code and place.line:
+    code, where = place.extra.get("code") or (None, None)
+    if code and where:
+        text += f"; at {where}: `{code}`"
+    elif code and place.line:
         text += f"; line {place.line}: `{code}`"
     return text
 
@@ -2355,7 +2365,8 @@ def _effect(place):
 # The most of a line of code a paste line quotes.
 _CODE_CHARS = 100
 _CODE_LINES = (
-    "UNWIND $pairs AS x MATCH (n) WHERE elementId(n) = x.id "
+    "UNWIND $pairs AS x "
+    "MATCH (n) WHERE elementId(n) = last(split(x.id, '|')) "
     "AND n.source_code IS NOT NULL "
     "WITH x, n, x.line - coalesce(n.source_start_line, n.start_line) AS i "
     "WHERE i >= 0 "
@@ -2366,25 +2377,44 @@ _CODE_LINES = (
 
 
 async def _code_lines(tx, nodes, depth, parent):
-    """{node: the source text of the line the change reaches it on}, for
-    the places of an answer, trimmed to ``_CODE_CHARS``."""
-    pairs = [
-        {"id": node, "line": parent[node][2]}
+    """{node: (the source text of the line the change reaches it on, None)}
+    for the places of an answer, trimmed to ``_CODE_CHARS``. Where that
+    line is not in the place itself but in the code that hands it the
+    value (the call that passes it, the statement that stores it), the
+    text is that line's, with its ``file:line`` in place of None."""
+    lines = {
+        node: parent[node][2]
         for node, info in nodes.items()
         if depth.get(node)
         and node in parent
         and isinstance(parent[node][2], int)
         and not info.get("contract")
         and not info.get("file_node")
-    ]
-    code = {}
-    for start in range(0, len(pairs), 2000):
-        for row in await _rows(tx, _CODE_LINES, pairs=pairs[start : start + 2000]):
-            text = " ".join((row["text"] or "").split())
-            if text:
-                if len(text) > _CODE_CHARS:
-                    text = text[: _CODE_CHARS - 3].rstrip() + "..."
-                code[row["id"]] = text
+    }
+
+    async def texts(pairs):
+        found = {}
+        for start in range(0, len(pairs), 2000):
+            for row in await _rows(tx, _CODE_LINES, pairs=pairs[start : start + 2000]):
+                text = " ".join((row["text"] or "").split())
+                if text:
+                    if len(text) > _CODE_CHARS:
+                        text = text[: _CODE_CHARS - 3].rstrip() + "..."
+                    found[row["id"]] = text
+        return found
+
+    own = await texts([{"id": n, "line": line} for n, line in lines.items()])
+    code = {node: (text, None) for node, text in own.items()}
+    rest = [n for n in lines if n not in own and parent[n][0] in nodes]
+    if rest:
+        handed = await texts(
+            [{"id": f"{n}|{parent[n][0]}", "line": lines[n]} for n in rest],
+        )
+        for key, text in handed.items():
+            node, target = key.split("|", 1)
+            file = nodes[target].get("file")
+            if file:
+                code[node] = (text, f"{file}:{lines[node]}")
     return code
 
 
