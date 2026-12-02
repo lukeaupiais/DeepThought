@@ -246,6 +246,27 @@ class CodegenTests(unittest.TestCase):
             )
         )
 
+    def test_a_group_pastes_its_own_places_and_the_rest_names_each_group(self):
+        from deepthought import answer_format as fmt
+        from deepthought import plan_session
+
+        places = [
+            fmt.Place(f"{c}/f{i}.go", i + 1, f"F{i}", "calls", component=c)
+            for c, n in (("sdk", 4), ("server", 3))
+            for i in range(n)
+        ]
+        own = plan_session._paste(places, "plan-1", group="server")
+        self.assertTrue(own.startswith("3 places."), own)
+        self.assertNotIn("sdk/", own)
+        old = plan_session.PASTE
+        plan_session.PASTE = 2
+        try:
+            capped = plan_session._paste(places, "plan-1")
+        finally:
+            plan_session.PASTE = old
+        self.assertIn('getPlan(session_id="plan-1", group="sdk")', capped)
+        self.assertIn('getPlan(session_id="plan-1", group="server")', capped)
+
 
 def lines(grouped):
     """Every place line of a grouped answer."""
