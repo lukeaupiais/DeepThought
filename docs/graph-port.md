@@ -1931,6 +1931,11 @@ declarations, count too; the routes and RPCs only of its own code. A
 deployment unit as the subject runs the packages it DEPLOYS: they are seeds
 too (so code that CONNECTS_TO them is reached), and their code's outputs are
 its outputs.
+A declaration, or a file, as the subject starts from its outputs the same
+way: what it and the declarations it calls (up to 4 calls down) write,
+publish and set changes with it, so a handler that publishes through a
+wrapper reaches the channel's consumers, and one that stores a row through
+a data layer reaches the table's readers.
 
 **One Datastore per address.** Separate deployments run separate Redis
 servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;

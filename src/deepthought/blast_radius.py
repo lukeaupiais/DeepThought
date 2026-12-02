@@ -590,45 +590,50 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
             **scope,
         )
         own = {row["id"] for row in code}
-        # Its code writes and publishes through helpers and shared data
-        # libraries: what the declarations it calls produce, a few calls
-        # down, is its output too.
-        reached, frontier = set(own), sorted(own)
-        for _ in range(_SERVICE_CALL_DEPTH):
-            if not frontier or len(reached) >= _SERVICE_CALL_LIMIT:
-                break
-            step = []
-            for start in range(0, len(frontier), 2000):
-                step += await _rows(
-                    tx,
-                    "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
-                    "MATCH (m)-[:CALLS|DISPATCHES_TO]->(d:Symbol) "
-                    "WHERE d.repo_url = $repo_url "
-                    "AND d.snapshot_id = $snapshot_id "
-                    "RETURN DISTINCT elementId(d) AS id",
-                    ids=frontier[start : start + 2000],
-                    **scope,
-                )
-            frontier = sorted({row["id"] for row in step} - reached)
-            reached.update(frontier)
-        outputs = []
-        ids = sorted(reached)
-        for start in range(0, len(ids), 2000):
-            outputs += await _rows(
-                tx,
-                "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
-                "MATCH (m)-[r:" + "|".join(_SERVICE_OUTPUTS) + "]->(s) "
-                "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
-                "AND (type(r) <> 'HANDLES' OR id IN $own) "
-                "WITH DISTINCT s "
-                "RETURN elementId(s) AS id, s " + _NODE + " AS node",
-                ids=ids[start : start + 2000],
-                own=sorted(own),
-                **scope,
-            )
-        for row in sorted(outputs, key=lambda r: r["node"].get("qualified_name") or ""):
+        for row in await _outputs(tx, own, scope):
             seeds.setdefault(row["id"], row["node"])
     return found[0]["node"], seeds
+
+
+async def _outputs(tx, own, scope):
+    """What the declarations ``own`` produce (``_SERVICE_OUTPUTS``): their
+    own outputs and those of the declarations they call, a few calls down,
+    since code writes and publishes through helpers and shared data
+    libraries. Only ``own`` serve routes."""
+    reached, frontier = set(own), sorted(own)
+    for _ in range(_SERVICE_CALL_DEPTH):
+        if not frontier or len(reached) >= _SERVICE_CALL_LIMIT:
+            break
+        step = []
+        for start in range(0, len(frontier), 2000):
+            step += await _rows(
+                tx,
+                "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
+                "MATCH (m)-[:CALLS|DISPATCHES_TO]->(d:Symbol) "
+                "WHERE d.repo_url = $repo_url "
+                "AND d.snapshot_id = $snapshot_id "
+                "RETURN DISTINCT elementId(d) AS id",
+                ids=frontier[start : start + 2000],
+                **scope,
+            )
+        frontier = sorted({row["id"] for row in step} - reached)
+        reached.update(frontier)
+    outputs = []
+    ids = sorted(reached)
+    for start in range(0, len(ids), 2000):
+        outputs += await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (m) WHERE elementId(m) = id "
+            "MATCH (m)-[r:" + "|".join(_SERVICE_OUTPUTS) + "]->(s) "
+            "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+            "AND (type(r) <> 'HANDLES' OR id IN $own) "
+            "WITH DISTINCT s, type(r) AS kind "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node, kind",
+            ids=ids[start : start + 2000],
+            own=sorted(own),
+            **scope,
+        )
+    return sorted(outputs, key=lambda r: r["node"].get("qualified_name") or "")
 
 
 # How many calls down a stopped service's outputs are looked for, and how
@@ -1055,6 +1060,42 @@ async def _walk(
     if failure is None:
         failure = _fails_by_default(root)
     nodes = dict(seeds)
+    # A declaration (or a file) that changes changes what it produces: what
+    # it and the declarations it calls write, publish and set, whose
+    # readers and consumers depend on it though they never call it. They
+    # are its first hops, as if it wrote them itself.
+    produced = []
+    if not root.get("contract"):
+        (first,) = [id for id, node in seeds.items() if node is root][:1] or [None]
+        own = {
+            id
+            for id, node in seeds.items()
+            if not node.get("contract") and not node.get("file_node")
+        }
+        if first is not None and own:
+            produced = [
+                {
+                    "target": first,
+                    "dependent": row["id"],
+                    "type": row["kind"],
+                    "line": None,
+                    "evidence": None,
+                    "caught": None,
+                    "handling": None,
+                    "result_use": None,
+                    "node": row["node"],
+                }
+                for row in await _outputs(
+                    tx,
+                    own,
+                    dict(
+                        repo_url=repo_url,
+                        snapshot_id=snapshot_id,
+                        contract_kinds=_CONTRACT_KINDS,
+                    ),
+                )
+                if row["id"] not in seeds
+            ]
     # How each reached node was first reached: (the node it depends on, the
     # edge type, its line, its evidence, whether the call is caught, what
     # the catch does).
@@ -1110,6 +1151,8 @@ async def _walk(
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
             )
+        if level == 1 and not walking_behind:
+            rows += produced
         rows += await _value_rows(
             tx,
             frontier,
