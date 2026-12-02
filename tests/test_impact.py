@@ -1971,6 +1971,18 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertIn("Tasks.byName > TaskWorkspaceEntity", chains)
         self.assertFalse(any("Tasks.log" in c for c in chains), chains)
+        # The object is a contract of its own: replacing it reaches the
+        # class and everything using the class or naming the object.
+        radius = await self.service.get_blast_radius(
+            "task", repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        chains = [
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        ]
+        self.assertIn(
+            "Tasks.byClass > TaskWorkspaceEntity > [RecordsObject task]", chains
+        )
+        self.assertTrue(any(c.startswith("Tasks.byName > ") for c in chains), chains)
 
     async def test_blast_radius_crosses_kubernetes_annotations(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool

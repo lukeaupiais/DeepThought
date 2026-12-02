@@ -88,6 +88,7 @@ CONTRACT_KINDS = (
     "JsonRpcMethod",
     "MessageDestination",
     "ErrorCode",
+    "RecordsObject",
 )
 
 

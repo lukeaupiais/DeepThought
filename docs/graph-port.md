@@ -6389,6 +6389,15 @@ of the same name elsewhere pass an entity class, so a log line mentioning
 the name does not. `query_hooks` counts `object_name_linked` and
 `object_name_unknown`.
 
+Each object whose entity class is found is a `RecordsObject` contract
+(`qualified_name` `<repo>::records-object::<name>`, `name` the object's
+nameSingular, `entity` the class), with a `DEFINES_OBJECT` edge from the
+entity class (rule `service-contracts.workspace-object`, pattern_matched).
+The startup map lists these objects with the other contracts, and
+`getBlastRadius` follows DEFINES_OBJECT backwards, so passing an object's
+name (`workflowVersion`) reaches its class, its hooks and the code naming
+it. `query_hooks` counts `objects`.
+
 ### JSON-RPC methods
 
 A JSON-RPC method is a `JsonRpcMethod` contract named by the method's name
