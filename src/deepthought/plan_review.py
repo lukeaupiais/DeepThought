@@ -409,10 +409,21 @@ async def review_plan(
     return out
 
 
+# The verdict in words an agent reports: places a plan's edits force are
+# part of the plan, so "gaps" would read as an unfinished answer.
+_SCOPE_WORDS = {
+    "gaps": "every place the plan changes is listed below",
+    "no_known_gaps": "every place the plan changes is one of its edits",
+    "not_fully_checked": "some calls were not linked; read completeness",
+    "invalid_plan": "some edits name nothing in this snapshot",
+}
+
+
 def _markdown(review, status):
     lines = [f"# Plan review: {review.get('title') or 'untitled plan'}", ""]
     lines += [
-        f"**Verdict:** {review['verdict'].replace('_', ' ')}. {review['summary']}",
+        f"**Scope:** {_SCOPE_WORDS.get(review['verdict'], review['verdict'])}. "
+        f"{review['summary']}",
         "",
     ]
     lines += ["## Edits", ""]
