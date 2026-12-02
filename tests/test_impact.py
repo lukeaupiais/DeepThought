@@ -3043,9 +3043,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "4 places in 2 files, most consequential first. Paste every "
                 "line into your answer: each is one file and the places in it "
                 "to check or change.",
-                "app/live.ts: liveView (4); returns nothing (silent)",
+                "app/live.ts: liveView (4); returns nothing (silent); "
+                "line 4: `return await readCache(key);`",
                 "app/job.ts: load (3), step (6), runJob (9); "
-                "the error passes to its callers",
+                "the error passes to its callers; line 3: `return readCache(key);`",
             ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))

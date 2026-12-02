@@ -1442,6 +1442,7 @@ async def _walk(
     )
     if view == "places":
         generated = await _generated(tx, sorted(components), repo_url, snapshot_id)
+        code = await _code_lines(tx, nodes, depth, parent) if group is None else {}
         answer = _places(
             subject,
             root,
@@ -1458,6 +1459,7 @@ async def _walk(
             group,
             crossed,
             passed_on,
+            code,
         )
         if left_out:
             answer["left_out"] = left_out
@@ -1953,10 +1955,13 @@ def _places(
     group,
     crossed=frozenset(),
     passed_on=frozenset(),
+    code=None,
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
-    counted; what sits behind a handled failure counted per handler."""
+    counted; what sits behind a handled failure counted per handler.
+    ``code``: {node: the source text of the line the change reaches it
+    on}, said on the place's paste line."""
     entry_of = {node: (kind, label) for kind, label, node in entries}
 
     def direct(node):
@@ -2081,7 +2086,13 @@ def _places(
         file = info.get("file")
         place = fmt.Place(
             file=file,
-            line=None if info.get("file_node") else hop[2] or info.get("start_line"),
+            # A line in the code that hands the place the value is not
+            # the place's own: the place is where it is declared.
+            line=None
+            if info.get("file_node")
+            else info.get("start_line")
+            if (code or {}).get(node, (None, None))[1]
+            else hop[2] or info.get("start_line"),
             name=_place_name(info),
             mechanism=words,
             rank=rank,
@@ -2106,6 +2117,14 @@ def _places(
                 "visible": visible,
                 "hops": hops,
                 "depth": depth.get(node, 99),
+                "code": (code or {}).get(node),
+                # Only the end of the graph (a module that loads, a method
+                # nothing calls), wherever it sits.
+                # A Go call checked with ``if err != nil`` is guarded, but
+                # only a caught failure decides what happens there.
+                "weak": entry is not None
+                and entry[0] not in _STRONG_ENTRIES
+                and not caught,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -2358,7 +2377,19 @@ def _consequence(places):
             continue
         hops = place.extra.get("hops", 99)
         kind = 0 if place.extra.get("visible") else 1 if hops == 0 else 2
-        key = (place.extra.get("depth", 99), kind, hops, place.rank, place.line or 0)
+        # A file whose nearest place is only the end of the graph (a module
+        # that loads, a method nothing calls) says nothing that happens:
+        # after every file that does, even where the change crosses into
+        # its component there.
+        weak = place.extra.get("weak", place.rank // 1000 >= 4)
+        key = (
+            weak,
+            place.extra.get("depth", 99),
+            kind,
+            hops,
+            place.rank,
+            place.line or 0,
+        )
         if place.file not in best or key < best[place.file][0]:
             best[place.file] = (key, place)
     order = [f for f, _ in sorted(best.items(), key=lambda kv: (kv[1][0], kv[0]))]
@@ -2369,12 +2400,77 @@ def _consequence(places):
 
 
 def _effect(place):
-    """What happens at a place, briefly: its outcome, or how it is reached."""
+    """What happens at a place, briefly: its outcome, or how it is reached,
+    and the code on the line the change reaches it on."""
     if place.outcome == _STALE:
         # A direct reader: its mechanism names the data.
-        return f"stale data ({place.mechanism})"
-    text = place.outcome or place.mechanism or ""
-    return text.replace("works on stale or missing data", "stale data")
+        text = f"stale data ({place.mechanism})"
+    else:
+        text = (place.outcome or place.mechanism or "").replace(
+            "works on stale or missing data", "stale data"
+        )
+    code, where = place.extra.get("code") or (None, None)
+    if code and where:
+        text += f"; at {where}: `{code}`"
+    elif code and place.line:
+        text += f"; line {place.line}: `{code}`"
+    return text
+
+
+# The most of a line of code a paste line quotes.
+_CODE_CHARS = 100
+_CODE_LINES = (
+    "UNWIND $pairs AS x "
+    "MATCH (n) WHERE elementId(n) = last(split(x.id, '|')) "
+    "AND n.source_code IS NOT NULL "
+    "WITH x, n, x.line - coalesce(n.source_start_line, n.start_line) AS i "
+    "WHERE i >= 0 "
+    "WITH x, split(n.source_code, '\\n') AS lines, i "
+    "WHERE i < size(lines) "
+    "RETURN x.id AS id, lines[i] AS text"
+)
+
+
+async def _code_lines(tx, nodes, depth, parent):
+    """{node: (the source text of the line the change reaches it on, None)}
+    for the places of an answer, trimmed to ``_CODE_CHARS``. Where that
+    line is not in the place itself but in the code that hands it the
+    value (the call that passes it, the statement that stores it), the
+    text is that line's, with its ``file:line`` in place of None."""
+    lines = {
+        node: parent[node][2]
+        for node, info in nodes.items()
+        if depth.get(node)
+        and node in parent
+        and isinstance(parent[node][2], int)
+        and not info.get("contract")
+        and not info.get("file_node")
+    }
+
+    async def texts(pairs):
+        found = {}
+        for start in range(0, len(pairs), 2000):
+            for row in await _rows(tx, _CODE_LINES, pairs=pairs[start : start + 2000]):
+                text = " ".join((row["text"] or "").split())
+                if text:
+                    if len(text) > _CODE_CHARS:
+                        text = text[: _CODE_CHARS - 3].rstrip() + "..."
+                    found[row["id"]] = text
+        return found
+
+    own = await texts([{"id": n, "line": line} for n, line in lines.items()])
+    code = {node: (text, None) for node, text in own.items()}
+    rest = [n for n in lines if n not in own and parent[n][0] in nodes]
+    if rest:
+        handed = await texts(
+            [{"id": f"{n}|{parent[n][0]}", "line": lines[n]} for n in rest],
+        )
+        for key, text in handed.items():
+            node, target = key.split("|", 1)
+            file = nodes[target].get("file")
+            if file:
+                code[node] = (text, f"{file}:{lines[node]}")
+    return code
 
 
 def _order(place):
