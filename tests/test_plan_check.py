@@ -200,6 +200,54 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             ["TaskDestroyOnePreQueryHook.execute"],
         )
 
+    async def test_moving_a_store_changes_the_constructors_that_wire_it(self):
+        # A method reaches the table through its entity; the store client it
+        # uses comes in through its class constructor, which changes too.
+        files = {
+            "decorators.ts": (
+                "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
+                "  return () => undefined;\n"
+                "}\n"
+            ),
+            "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
+            "hook.ts": (
+                "import { WorkspaceQueryHook } from './decorators';\n"
+                "@WorkspaceQueryHook('task.destroyOne')\n"
+                "export class TaskDestroyOnePreQueryHook {\n"
+                "  async execute(): Promise<void> {}\n"
+                "}\n"
+            ),
+            "service.ts": (
+                "import { TaskWorkspaceEntity } from './entity';\n"
+                "export class TaskService {\n"
+                "  constructor(private readonly manager: object) {}\n"
+                "  find(): TaskWorkspaceEntity {\n"
+                "    const task: TaskWorkspaceEntity = new TaskWorkspaceEntity();\n"
+                "    return task;\n"
+                "  }\n"
+                "}\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files, contracts=True)
+
+        async def gap(op):
+            edit = {"op": op, "target": names["TaskWorkspaceEntity"]}
+            if op == "replace":
+                edit["replacement"] = "TaskEntity"
+            report = await self.service.check_plan(
+                {"edits": [edit]}, repo, snapshot_id=snapshot
+            )
+            return {i["name"]: i for i in report["scope_gap"]["items"]}
+
+        moved = await gap("replace")
+        self.assertIn("TaskService.find", moved)
+        self.assertIn("TaskService.constructor", moved)
+        self.assertEqual(moved["TaskService.constructor"]["relations"], ["WIRES"])
+        self.assertEqual(
+            moved["TaskService.constructor"]["evidence_type"], "pattern_matched"
+        )
+        self.assertNotIn("TaskService.constructor", await gap("change_signature"))
+
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)
         report = await self.service.check_plan(

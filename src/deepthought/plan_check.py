@@ -62,24 +62,44 @@ _DEPENDENT = (
     ".start_line, file_node: d:File, contract: d:Contract, "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]}"
 )
+_EDGE = (
+    "type(r) AS type, r.line AS line, r.evidence_type AS evidence, r.rule_id AS rule"
+)
+# How a method reaches a data store (a table, a records object, the entity
+# that maps to one): moving or replacing the store changes the store client
+# the method's class has injected, so the class constructor changes too.
+_STORE_USES = (
+    "USES_TYPE|READS|WRITES|READS_FIELD|WRITES_FIELD|READS_COLUMN"
+    "|WRITES_COLUMN|REFERENCES_TABLE|HOOKS"
+)
 _DIRECT = (
     "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
     "CALL { WITH t "
-    "MATCH (d)-[r:" + _USES + "]->(t) RETURN d, r, null AS via "
+    "MATCH (d)-[r:" + _USES + "]->(t) RETURN d, " + _EDGE + ", null AS via "
     "UNION WITH t "
-    "MATCH (d)-[r:" + _PROVIDES + "]->(t:Contract) RETURN d, r, null AS via "
+    "MATCH (d)-[r:" + _PROVIDES + "]->(t:Contract) "
+    "RETURN d, " + _EDGE + ", null AS via "
+    "UNION WITH t "
+    "MATCH (m:Method)-[r:" + _STORE_USES + "]->(t) "
+    "WHERE $moves AND (t:Contract OR EXISTS { "
+    "MATCH (t)-[:MAPS_TO|DEFINES_OBJECT]->(:Contract) }) "
+    "MATCH (k)-[:CONTAINS]->(m) MATCH (k)-[:CONTAINS]->(d:Method) "
+    "WHERE d.name IN [k.name + '.constructor', k.name + '.__init__'] "
+    "AND d <> m "
+    "RETURN DISTINCT d, 'WIRES' AS type, null AS line, "
+    "'pattern_matched' AS evidence, 'store-client-wiring' AS rule, "
+    "null AS via "
     "UNION WITH t "
     # A removed handler takes its route or RPC with it, unless something
     # else the plan keeps also serves it.
     "MATCH (t)-[:HANDLES]->(c:Contract)<-[r:REQUESTS]-(d) "
     "WHERE $removes AND NOT EXISTS { MATCH (o)-[:HANDLES]->(c) "
     "WHERE NOT elementId(o) IN $ids } "
-    "RETURN d, r, c.name AS via } "
-    "WITH t, d, r, via WHERE d.repo_url = $repo_url "
+    "RETURN d, " + _EDGE + ", c.name AS via } "
+    "WITH t, d, type, line, evidence, rule, via WHERE d.repo_url = $repo_url "
     "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
     "RETURN elementId(t) AS target, t.qualified_name AS changed, "
-    "elementId(d) AS dependent, type(r) AS type, r.line AS line, "
-    "r.evidence_type AS evidence, r.rule_id AS rule, via, "
+    "elementId(d) AS dependent, type, line, evidence, rule, via, "
     + _DEPENDENT
     + " AS node ORDER BY dependent, type, line"
 )
@@ -284,6 +304,7 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     _DIRECT,
                     ids=sorted(seeds),
                     removes=edit["op"] == "remove",
+                    moves=edit["op"] in ("remove", "move", "replace"),
                     repo_url=repo_url,
                     snapshot_id=snapshot_id,
                     contract_kinds=_CONTRACT_KINDS,
