@@ -226,6 +226,23 @@ class ToolTests(unittest.TestCase):
                 "      image:\n"
                 "        - ${imageRepoBase}/agent:${version}\n"
             ),
+            "components/edge/plugins/auth/go.mod": "module example.com/auth\n",
+            "components/edge/extra/log/go.mod": "module example.com/log\n",
+            "components/edge/BUILD.yaml": (
+                "packages:\n"
+                "  - name: docker\n"
+                "    type: docker\n"
+                "    srcs:\n"
+                "      - 'extra/**'\n"
+                "    config:\n"
+                "      image: ${imageRepoBase}/edge:${version}\n"
+            ),
+            "components/edge/Dockerfile": (
+                "FROM golang AS build\n"
+                "COPY --from=other /x /x\n"
+                "COPY components-edge--app/bin /bin\n"
+                "COPY plugins \\\n    /plugins\n"
+            ),
             "tools/dev/go.mod": "module example.com/dev\n",
             "tools/dev/BUILD.yaml": (
                 "packages:\n"
@@ -249,7 +266,7 @@ class ToolTests(unittest.TestCase):
             for n in output.nodes
             if n.properties.get("kind") == "container_image"
         }
-        self.assertEqual(sorted(images), ["agent", "x/dev-tools"])
+        self.assertEqual(sorted(images), ["agent", "edge", "x/dev-tools"])
         agent = images["agent"]["qualified_name"]
         self.assertEqual(
             agent,
@@ -282,6 +299,16 @@ class ToolTests(unittest.TestCase):
                         agent,
                         "repo::components/cli/go.mod::go_module::component",
                         "components.image-ships",
+                    ),
+                    (
+                        "repo::components/edge/BUILD.yaml::container_image::edge::component",
+                        "repo::components/edge/extra/log/go.mod::go_module::component",
+                        "components.image-copies",
+                    ),
+                    (
+                        "repo::components/edge/BUILD.yaml::container_image::edge::component",
+                        "repo::components/edge/plugins/auth/go.mod::go_module::component",
+                        "components.image-copies",
                     ),
                     (
                         "repo::tools/dev/BUILD.yaml::container_image::x/dev-tools::component",
