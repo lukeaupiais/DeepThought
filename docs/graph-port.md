@@ -857,6 +857,17 @@ the chat model. The port answers from stored edges only:
   declaration that HANDLES, REQUESTS or CARRIES_MESSAGE a contract) holds
   no process: the message travels, so its readers anywhere are reached.
 
+  A protobuf message field is one field in every language's generated
+  code: protoc-gen-js's getX/setX accessors (in the module's .d.ts) and
+  protobuf-es's and ts-proto's properties are GENERATED_FROM the
+  ProtoField (`service-contracts.generated-proto-field`), and the
+  ProtoField's `go_name` is the Go field protoc-gen-go generates in the Go
+  type GENERATED_FROM its message (Go fields come from SCIP, after the
+  contracts tool). A value passed to a generated setter is stored in that
+  field (SAME_FIELD, then STORES_VALUE), so the readers of the Go field in
+  the service receiving the message are reached; such a field holds no
+  process either.
+
   Receivers that only observe the value are counted, not listed
   (`left_out`): a declaration whose every call that passes the value out
   of the repository is on a line where it uses a logging, metrics, tracing

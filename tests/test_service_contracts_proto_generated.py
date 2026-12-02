@@ -175,9 +175,21 @@ class GoGeneratedTypeTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8")
             output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        self.output = output
         edges = [r for r in output.relationships if r.type == "GENERATED_FROM"]
         for edge in edges:
             self.assertEqual(edge.properties["evidence_type"], "resolved")
+        self.fields = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].removeprefix("r::proto::"),
+            )
+            for r in edges
+            if "::field::" in r.target_match["qualified_name"]
+        )
+        edges = [
+            r for r in edges if "::field::" not in r.target_match["qualified_name"]
+        ]
         return sorted(
             (
                 r.source_match["qualified_name"].split("::")[2],
@@ -204,6 +216,25 @@ class GoGeneratedTypeTests(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(metrics["proto_generated_types"], 7)
+                # Each field names the Go field protoc-gen-go generates.
+                self.assertEqual(self.fields, [])
+                self.assertEqual(
+                    sorted(
+                        (n.properties["display_name"], n.properties["go_name"])
+                        for n in self.output.nodes
+                        if "ProtoField" in n.labels
+                    ),
+                    [
+                        ("shop.v1.Item.Tag.name", "Name"),
+                        ("shop.v1.Item.tags", "Tags"),
+                        ("shop.v1.Order.Line.kind", "Kind"),
+                        ("shop.v1.Order.Line.sku", "Sku"),
+                        ("shop.v1.Order.channel", "Channel"),
+                        ("shop.v1.Order.lines", "Lines"),
+                        ("shop.v1.Order.status", "Status"),
+                        ("shop.v1.Order.totals", "Totals"),
+                    ],
+                )
 
     def test_no_proto_in_the_repository_links_nothing(self):
         found, _ = self.generated_from("string", proto=False)

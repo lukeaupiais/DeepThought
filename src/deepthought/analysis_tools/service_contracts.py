@@ -1828,6 +1828,18 @@ PROTO_GO_TYPE_RULE = register_rule(
         "from the type of that full name in the repository's .proto files.",
     )
 )
+PROTO_FIELD_MEMBER_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.generated-proto-field",
+        "resolved",
+        "A member of a type generated from a protobuf message (GENERATED_FROM "
+        "it) is generated from the message's field its generator names it "
+        "after: protoc-gen-js's getX/setX accessors in the module's .d.ts (X the "
+        "field name in upper camel case, List or Map after a repeated or map "
+        "field), and protobuf-es's and ts-proto's property (the field's JSON "
+        "name).",
+    )
+)
 PROTO_PY_MODULE_RULE = register_rule(
     EvidenceRule(
         "service-contracts.python-generated-proto-module",
@@ -1898,6 +1910,7 @@ NON_SITE_RULES = frozenset(
         PROTO_FIELD_TYPE_RULE.rule_id,
         PROTO_RPC_MESSAGE_RULE.rule_id,
         PROTO_GO_TYPE_RULE.rule_id,
+        PROTO_FIELD_MEMBER_RULE.rule_id,
         PROTO_PY_MODULE_RULE.rule_id,
         PROTO_JS_MODULE_RULE.rule_id,
         PROTO_ES_TYPE_RULE.rule_id,
@@ -3711,6 +3724,7 @@ def _proto_type_graph(
     python_modules=(),
     script_protos=(),
     declarations_named=None,
+    members=None,
 ):
     """ProtoMessage, ProtoField and ProtoEnum nodes of the compiled .proto
     files, and the rpcs' request and response messages (CARRIES). Copies of
@@ -3733,6 +3747,10 @@ def _proto_type_graph(
     for item in grpc.proto_types:
         copies[(key(item), item.full_name)].append(item)
     labels = {"message": ["ProtoMessage"], "enum": ["ProtoEnum"]}
+    # The fields of each message whose copies agree, and the generated
+    # types (generator, file, symbol) of each.
+    fields_of = {}
+    typed = defaultdict(set)
 
     def edge(kind, source_labels, source, target_labels, target, rule, extra=None):
         relationships.append(
@@ -3797,6 +3815,7 @@ def _proto_type_graph(
             )
         if kind != "message" or not agree:
             continue
+        fields_of[full_name] = first.fields
         for field in first.fields:
             field_name = f"{name}::field::{field.name}"
             nodes.append(
@@ -3812,6 +3831,10 @@ def _proto_type_graph(
                         "type": field.type,
                         "type_kind": field.kind,
                         "json_name": field.json_name,
+                        # The Go field protoc-gen-go generates for it, in
+                        # the Go type GENERATED_FROM the message (Go fields
+                        # come from SCIP, after this tool).
+                        "go_name": _go_camel(field.name),
                         "file_path": first.file,
                         "line": field.line,
                         **({"label": field.label} if field.label else {}),
@@ -3948,11 +3971,16 @@ def _proto_type_graph(
         generator = item["generator"]
         if generator == "protoc-gen-js":
             link(file_node(file), "message", item["full"], PROTO_JS_MODULE_RULE)
+            if file.endswith(".js") and ("message", item["full"]) in copies:
+                package = copies[("message", item["full"])][0].package
+                written = item["full"][len(package) + 1 :] if package else item["full"]
+                typed[item["full"]].add(("js", file[:-3] + ".d.ts", written))
             link(file_node(file), "enum", item["full"], PROTO_JS_MODULE_RULE)
         elif generator == "protobuf-es" and "full" in item:
             found = symbol(item.get("file", file), item["name"], item["line"])
             if found is not None:
                 link(found, item["kind"], item["full"], PROTO_ES_TYPE_RULE)
+                typed[item["full"]].add(("es", item.get("file", file), item["name"]))
         elif generator == "protobuf-es" and "path" in item:
             owner = item["owner"]
             data = descriptors.get((owner["file"], owner["name"], owner["line"]))
@@ -3967,6 +3995,7 @@ def _proto_type_graph(
             found = target and symbol(target["file"], target["name"], target["line"])
             if found:
                 link(found, item["kind"], full_name, PROTO_ES_TYPE_RULE)
+                typed[full_name].add(("es", target["file"], target["name"]))
         elif generator == "ts-proto":
             package = item["package"]
             for kind, full_name in sorted(copies):
@@ -3982,7 +4011,74 @@ def _proto_type_graph(
                         full_name,
                         PROTO_TS_PROTO_RULE,
                     )
+                    typed[full_name].add(("es", file, written.replace(".", "_")))
+    # Each message field: the members its generated types name after it.
+    if members is not None:
+        done = set()
+        for full_name, generated_types in sorted(typed.items()):
+            for field in fields_of.get(full_name, ()):
+                field_name = f"{qualified('message', full_name)}::field::{field.name}"
+                for generator, file, owner in sorted(generated_types):
+                    for member in _proto_field_members(generator, owner, field):
+                        for definition_id in members(file, member):
+                            if (definition_id, field_name) in done:
+                                continue
+                            done.add((definition_id, field_name))
+                            edge(
+                                "GENERATED_FROM",
+                                *symbol_node(definition_id),
+                                ["ProtoField"],
+                                field_name,
+                                PROTO_FIELD_MEMBER_RULE,
+                            )
     return carried, generated
+
+
+def _go_camel(name):
+    """protoc-gen-go's GoCamelCase of a field name."""
+    out = []
+    i = 0
+    while i < len(name):
+        c = name[i]
+        if c == "." and i + 1 < len(name) and name[i + 1].islower():
+            pass
+        elif c == ".":
+            out.append("_")
+        elif c == "_" and (i == 0 or name[i - 1] == "."):
+            out.append("X")
+        elif c == "_" and i + 1 < len(name) and name[i + 1].islower():
+            pass
+        elif c.isdigit():
+            out.append(c)
+        else:
+            out.append(c.upper() if "a" <= c <= "z" else c)
+            while i + 1 < len(name) and "a" <= name[i + 1] <= "z":
+                i += 1
+                out.append(name[i])
+        i += 1
+    return "".join(out)
+
+
+def _js_upper(name):
+    """protoc-gen-js's upper camel case of a field name: an underscore
+    drops and capitalises the next letter."""
+    out, upper = [], True
+    for c in name:
+        if c == "_":
+            upper = True
+            continue
+        out.append(c.upper() if upper else c)
+        upper = False
+    return "".join(out)
+
+
+def _proto_field_members(generator, owner, field):
+    """The members of the generated type ``owner`` named after ``field``."""
+    if generator == "js":
+        suffix = "Map" if field.map_key else "List" if field.label == "repeated" else ""
+        name = _js_upper(field.name) + suffix
+        return [f"{owner}.get{name}", f"{owner}.set{name}"]
+    return [f"{owner}.{field.json_name}"]
 
 
 @register_tool
@@ -4993,8 +5089,10 @@ class ServiceContractTool(AnalysisTool):
         # writes for the request and the response, as the TypeScript
         # compiler resolves them.
         type_declarations = defaultdict(list)
+        member_declarations = defaultdict(list)
         for d in definitions.values():
             type_declarations[(d.file, d.symbol.rsplit(".", 1)[-1])].append(d)
+            member_declarations[(d.file, d.symbol)].append(d)
         carried = 0
         carried_edges = set()
         payload_unresolved = 0
@@ -5559,6 +5657,9 @@ class ServiceContractTool(AnalysisTool):
             script_protos=() if scripts is None else scripts.compiler.protos,
             declarations_named=lambda file, name: [
                 d.id for d in type_declarations.get((file, name), ())
+            ],
+            members=lambda file, name: [
+                d.id for d in member_declarations.get((file, name), ())
             ],
         )
         for handler in grpc.handlers:
