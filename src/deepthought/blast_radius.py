@@ -2150,12 +2150,26 @@ def _places(
     # Every place, one line per file: the groups above show what happens at
     # the first places of each component; this lists them all.
     # The complete list leads: an agent reads the top of an answer first.
+    # The whole answer keeps near ``_ANSWER_CHARS``: the paste block gets
+    # what the rest leaves, at least ``_PASTE_MIN``.
+    room = max(_PASTE_MIN, _ANSWER_CHARS - len(json.dumps(answer)))
     answer = {
         "says": answer["says"],
-        "paste": fmt.paste_by_file(hand, **_consequence(hand)),
+        "paste": fmt.paste_by_file(
+            hand,
+            limit=room,
+            rest="list them by group: " + call("<component>"),
+            **_consequence(hand),
+        ),
         **{k: v for k, v in answer.items() if k != "says"},
     }
     return json.loads(json.dumps(answer))
+
+
+# The size an answer keeps near, in characters, and the least its paste
+# block gets.
+_ANSWER_CHARS = 40000
+_PASTE_MIN = 12000
 
 
 # Entry points that run the change for someone: a route, a queue, a job, a
