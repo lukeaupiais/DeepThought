@@ -2086,9 +2086,9 @@ def _places(
                 # it on; in a failure every caller sees the error.
                 # (Every value hop counts as crossing data, so ``stale``
                 # says nothing here: the hop itself does.)
-                "acts": (
-                    failure or direct(hop[0]) or hop[1] in _ACTING_HOPS or visible
-                ),
+                # An entry point acts only by its own hop: a command that
+                # calls a client which returns the value passes it on.
+                "acts": failure or direct(hop[0]) or hop[1] in _ACTING_HOPS,
                 # In a change, a module that loads or a method nothing calls,
                 # wherever the change enters it: a Go call checked with
                 # ``if err != nil`` is guarded, but decides nothing. In a
