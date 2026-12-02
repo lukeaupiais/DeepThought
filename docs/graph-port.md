@@ -770,7 +770,7 @@ the chat model. The port answers from stored edges only:
   qualified name, a place (`file:line`), a file path (all its declarations)
   or a contract (`GET /api/x`). It walks backwards breadth first, so each
   declaration is reached once, by a shortest chain, and the walk is linear in
-  what it reaches (default 12 hops, at most 30). A hop is CALLS,
+  what it reaches (default and at most 30 hops: a failure reaches across services, and the answer orders places nearest first). A hop is CALLS,
   DISPATCHES_TO, REFERENCES_FUNCTION, USES_FIXTURE or USES_DEPENDENCY, and
   across services forwards over HANDLES, PUBLISHES, WRITES and WRITES_COLUMN
   and then backwards over REQUESTS, CONSUMES, READS and READS_COLUMN: code

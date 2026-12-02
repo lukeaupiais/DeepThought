@@ -355,7 +355,7 @@ async def blast_radius(
     repo_url,
     *,
     snapshot_id,
-    max_depth=12,
+    max_depth=30,
     max_nodes=20000,
     max_entries=25,
     exclude_tests=False,
