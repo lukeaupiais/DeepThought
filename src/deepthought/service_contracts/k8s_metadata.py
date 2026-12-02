@@ -14,8 +14,20 @@ from the syntax (tree-sitter):
   ``GetAnnotations()`` / ``GetLabels()`` call.
 
 ``K`` is a string literal, or a constant (``K``, ``pkg.K``) declared once in
-the repository's Go code with a string literal value; other keys are not
-read. The key's kind is ``annotation`` or ``label``, from the name.
+the repository's Go code with a string literal value, also through a
+``string(K)`` conversion; other keys are not read. The key's kind is
+``annotation`` or ``label``, from the name.
+
+Status conditions (``condition_uses``) pass state the same way: a
+controller sets ``metav1.Condition{Type: string(WorkspaceConditionTimeout)}``
+on a custom resource's status and another reads it with
+``meta.IsStatusConditionTrue(ws.Status.Conditions, string(...))``:
+
+- writes: a ``Condition{Type: K}`` composite literal (any package's
+  ``Condition`` type);
+- reads, of a type some code writes: a call one of whose arguments ends in
+  ``Conditions`` and another is ``K``, and a comparison of ``x.Type`` with
+  ``K``.
 """
 
 from dataclasses import dataclass
@@ -179,6 +191,18 @@ def key_resolver(all_constants, content):
         text = _string(node, content)
         if text is not None:
             return text
+        if node.type == "call_expression":
+            # A conversion: string(K).
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            if (
+                function is not None
+                and _text(function, content) == "string"
+                and arguments is not None
+                and len(arguments.named_children) == 1
+            ):
+                return resolve(arguments.named_children[0])
+            return None
         if node.type in ("identifier", "selector_expression"):
             name = _text(node, content).rsplit(".", 1)[-1]
             values = all_constants.get(name, set())
@@ -187,3 +211,90 @@ def key_resolver(all_constants, content):
         return None
 
     return resolve
+
+
+def condition_writes(file, tree, content, resolve):
+    """The status condition types a Go file sets: MetadataUses (kind
+    ``condition``) of each ``Condition{Type: K}`` literal."""
+    found = []
+    for node in _walk(tree.root_node):
+        if node.type != "composite_literal":
+            continue
+        kind = node.child_by_field_name("type")
+        body = node.child_by_field_name("body")
+        if kind is None or body is None:
+            continue
+        if _text(kind, content).rsplit(".", 1)[-1] != "Condition":
+            continue
+        for element in body.named_children:
+            if element.type != "keyed_element" or len(element.named_children) < 2:
+                continue
+            name, value = element.named_children[0], element.named_children[-1]
+            if _text(name, content) != "Type":
+                continue
+            if value.type == "literal_element" and value.named_children:
+                value = value.named_children[0]
+            key = resolve(value)
+            if key:
+                found.append(
+                    MetadataUse(
+                        file,
+                        element.start_point[0] + 1,
+                        element.start_point[1],
+                        "condition",
+                        key,
+                        True,
+                    )
+                )
+    return found
+
+
+def condition_reads(file, tree, content, resolve, written):
+    """The reads of status condition types in ``written`` a Go file makes:
+    a call passing conditions (an argument ending in ``Conditions``) and
+    the type, or a comparison of ``x.Type`` with the type."""
+    found = []
+
+    def add(node, key):
+        found.append(
+            MetadataUse(
+                file,
+                node.start_point[0] + 1,
+                node.start_point[1],
+                "condition",
+                key,
+                False,
+            )
+        )
+
+    for node in _walk(tree.root_node):
+        if node.type == "call_expression":
+            arguments = node.child_by_field_name("arguments")
+            if arguments is None or len(arguments.named_children) < 2:
+                continue
+            items = arguments.named_children
+            if not any(
+                _text(item, content).rsplit(".", 1)[-1].lower().endswith("conditions")
+                for item in items
+            ):
+                continue
+            for item in items:
+                key = resolve(item)
+                if key in written:
+                    add(node, key)
+        elif node.type == "binary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is None or _text(operator, content) not in ("==", "!="):
+                continue
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            for side, other in ((left, right), (right, left)):
+                if (
+                    side is not None
+                    and side.type == "selector_expression"
+                    and _text(side, content).endswith(".Type")
+                ):
+                    key = resolve(other)
+                    if key in written:
+                        add(node, key)
+    return found

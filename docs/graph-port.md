@@ -1931,6 +1931,11 @@ declarations, count too; the routes and RPCs only of its own code. A
 deployment unit as the subject runs the packages it DEPLOYS: they are seeds
 too (so code that CONNECTS_TO them is reached), and their code's outputs are
 its outputs.
+A declaration, or a file, as the subject starts from its outputs the same
+way: what it and the declarations it calls (up to 4 calls down) write,
+publish and set changes with it, so a handler that publishes through a
+wrapper reaches the channel's consumers, and one that stores a row through
+a data layer reaches the table's readers.
 
 **One Datastore per address.** Separate deployments run separate Redis
 servers (Gitpod's openvsx-proxy has a sidecar at `localhost:6379`;
@@ -6361,6 +6366,20 @@ is a `MetadataKey` node (`kind` `annotation` or `label`, qualified name
 code with a literal value. `getBlastRadius` walks from a writer to the key
 and back to its readers, and takes a key's name as its subject. On Gitpod,
 14 keys have both a writer and a reader.
+
+Status conditions pass state the same way: ws-manager-mk2's status update
+sets `metav1.Condition{Type: string(workspacev1.WorkspaceConditionsHeadlessTaskFailed)}`
+on a workspace and the API status extraction reads it with
+`getConditionMessageIfTrue(ws.Status.Conditions, string(...))`. Each
+condition type is a `MetadataKey` of kind `condition` (rule
+`service-contracts.k8s-status-condition`, pattern_matched): `SETS_METADATA`
+from the declaration around a `Condition{Type: K}` literal (any package's
+`Condition` type); `READS_METADATA`, for a type some code sets, from the
+one around a call with an argument ending in `Conditions` and `K`, or a
+comparison of `x.Type` with `K`. `K` may be `string(K)`. Every
+`MetadataKey` lists the Go constants declared with its value
+(`constants`), and a subject resolves by one of them
+(`workspacev1.WorkspaceConditionTimeout` or `WorkspaceConditionTimeout`).
 
 ### Records-API hooks
 
