@@ -338,12 +338,8 @@ def create_server(instructions=None):
         snapshot_id: str,
         ctx: Context,
         max_depth: Annotated[int, Field(ge=1, le=30)] = 12,
-        max_entries: Annotated[int, Field(ge=0, le=200)] = 25,
         exclude_tests: bool = False,
-        max_groups: Annotated[int, Field(ge=1, le=200)] = 12,
         group: str | None = None,
-        offset: Annotated[int, Field(ge=0)] = 0,
-        view: Literal["places", "entry_points"] = "places",
         failure: bool | None = None,
     ) -> dict:
         """Every place a change or a failure reaches, across files and services.
@@ -352,45 +348,35 @@ def create_server(instructions=None):
         (``file:line``), a file path, a contract (``GET /api/x``, a gRPC
         method, a table) or a shared resource: a datastore (``redis``), a
         message destination (``chan:prebuilds``), a configuration key
-        (``redis.address``) or a deployed service's qualified name. A shared
+        (``redis.address``) or a deployed service by name (``api``). A shared
         resource reaches every place that uses it in one call: prefer it to
         one call per file. Walks callers, interface dispatch, function
         values, and the routes, messages, tables and settings that join
         services, as deep as ``max_depth``.
 
-        Answers like grep: ``says`` in one sentence, then ``by_component``,
-        one line per place (``file:line Name: how the change reaches it,
-        what happens there``: ``calls DataCache.get, falls back to the
-        database``). Code that only passes the change on to its callers is
-        counted per component with the call that lists it; ``group`` (a
-        component, or ``tests``) lists all of one; a long answer lists
-        fewer lines per group and says how to get the rest. A datastore or a
-        deployed service is walked as a failure (``failure`` overrides):
-        where a caller handles the error and carries on, the walk stops, and
-        what lies behind is counted under ``behind_handled_errors``; code
-        that reads what the failed side writes or sends works on stale or
-        missing data. ``completeness`` says whether the
-        list is everything, ``next`` the one next step, ``paste`` the
-        listed places as ``file:line Name`` lines under a header that says
-        how many there are: put every line in your answer.
-
-        ``view="entry_points"`` answers instead with counts and the entry
-        points (api, consumer, main, ui, test ...) grouped by role, each with
-        its chain to the change: ``max_entries`` examples over at most
-        ``max_groups`` groups, ``group`` (an id from groups or by_component)
-        and ``offset`` to page one group.
+        Answers like grep: ``says`` in one sentence, then ``paste``: every
+        place, one line per file (``file: Name (line), ...``) under a header
+        that counts them; put every line in your answer. ``by_component``
+        then says what happens at the first places of each component
+        (``file:line Name: how the change reaches it, what happens there``:
+        ``calls DataCache.get, falls back to the database``); ``group`` (a
+        component, ``tests`` or ``logging``) describes all of one. A
+        datastore or a deployed service is walked as a failure (``failure``
+        overrides): where a caller handles the error and carries on, the walk
+        stops, and what lies behind is counted under
+        ``behind_handled_errors``; code that reads what the failed side
+        writes or sends works on stale or missing data, and says which.
+        ``completeness`` says whether the list is everything. One call
+        answers the question: calling again with the same subject returns
+        the same answer.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
             repository_id,
             snapshot_id=snapshot_id,
             max_depth=max_depth,
-            max_entries=max_entries,
             exclude_tests=exclude_tests,
-            max_groups=max_groups,
             group=group,
-            offset=offset,
-            view=view,
             failure=failure,
         )
 

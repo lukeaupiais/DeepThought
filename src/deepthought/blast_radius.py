@@ -1435,7 +1435,7 @@ DATA_HOPS = (
 )
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
-_LINES = 150
+_LINES = 60
 _PASS_EXAMPLES = 3
 # What a catch does that hands the failure on to the caller after all.
 _PASSES_FAILURE = ("rethrows", "returns the error", "panics", "passes to")
@@ -1881,7 +1881,12 @@ def _places(
     hand = [p for p in changing if not p.generated]
     # Every place, one line per file: the groups above show what happens at
     # the first places of each component; this lists them all.
-    answer["paste"] = fmt.paste_by_file(hand)
+    # The complete list leads: an agent reads the top of an answer first.
+    answer = {
+        "says": answer["says"],
+        "paste": fmt.paste_by_file(hand),
+        **{k: v for k, v in answer.items() if k != "says"},
+    }
     return json.loads(json.dumps(answer))
 
 
@@ -1914,15 +1919,15 @@ def _is_noise(info, hop):
 
 def _fit(places, ask, group):
     """The places grouped, as many lines per group as keep the answer near
-    ``_LINES`` lines (at least 5 per group), each group's pass-on count with
+    ``_LINES`` lines (at least 3 per group), each group's pass-on count with
     a few examples."""
     per_group = fmt.PER_GROUP
     while True:
         shown = fmt.grouped(places, ask=ask, per_group=per_group, group=group)
         lines = sum(len(g["places"]) for g in shown["by_component"])
-        if group is not None or lines <= _LINES or per_group <= 5:
+        if group is not None or lines <= _LINES or per_group <= 3:
             break
-        per_group = max(5, min(per_group - 1, per_group * _LINES // lines))
+        per_group = max(3, min(per_group - 1, per_group * _LINES // lines))
     if group is None:
         hand = defaultdict(list)
         for place in places:
