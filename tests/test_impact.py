@@ -575,6 +575,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "def helper():\n"
             "    return 4\n",
             "notes.py": "# helper only in a comment\nX = 1\n",
+            # A mention the graph links to nothing.
+            "loose.py": "def take(obj):\n    return obj.helper\n",
             "tests/test_other.py": "def test_x():\n    helper = 2\n    assert helper\n",
         }
         repo, snapshot, names = await self.write(TreeSitterTool, sources, "tree-sitter")
@@ -589,9 +591,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "base.py:5", repo, snapshot_id=snapshot, failure=False
             )
         said = radius["text_search"]
-        self.assertIn("appear in 2 files above, 1 test file, 2 comment lines", said[0])
-        self.assertIn("in code in 1 more file that", said[0])
-        self.assertEqual(said[1], "other.py: helper (5)")
+        self.assertIn(
+            "appear in 2 files above, 1 test file, 2 comment lines, 1 file with "
+            "another declaration of the same name, and in code in 1 more file",
+            said[0],
+        )
+        self.assertEqual(said[1], "loose.py: helper (2)")
         # Without a workspace there is no search.
         plain = await self.service.get_blast_radius(
             "base.py:5", repo, snapshot_id=snapshot, failure=False

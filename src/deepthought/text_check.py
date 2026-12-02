@@ -69,11 +69,22 @@ def mentions(path, content, name):
     as a whole identifier. A line with any code mention is ``code``; else
     ``string`` when a string names it; else ``comment``. Without a grammar
     for the file's language every mention reads as code."""
-    word = name.encode()
-    if word not in content:
+    return mentions_of(path, content, [name]).get(name, {})
+
+
+def mentions_of(path, content, names):
+    """``{name: {line: kind}}`` for each of ``names`` that ``content``
+    names as a whole identifier, as ``mentions`` says, parsing the file
+    once."""
+    words = [n.encode() for n in names if n.encode() in content]
+    if not words:
         return {}
-    pattern = re.compile(rb"(?<![\w$])" + re.escape(word) + rb"(?![\w$])")
-    found = [m.start() for m in pattern.finditer(content)]
+    pattern = re.compile(
+        rb"(?<![\w$])("
+        + b"|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
+        + rb")(?![\w$])"
+    )
+    found = [(m.start(), m.group(1)) for m in pattern.finditer(content)]
     if not found:
         return {}
     suffix = "." + path.rpartition(".")[2] if "." in path else ""
@@ -85,18 +96,19 @@ def mentions(path, content, name):
             from .syntax import parse_source
 
             tree = parse_source(parser, language, suffix, content)
-    lines = {}
+    out = {}
     rank = {COMMENT: 0, STRING: 1, CODE: 2}
-    for start in found:
+    for start, word in found:
         line = content.count(b"\n", 0, start) + 1
         if tree is None:
             kind = CODE
         else:
             node = tree.root_node.descendant_for_byte_range(start, start + len(word))
             kind = _kind(node)
+        lines = out.setdefault(word.decode(), {})
         if rank[kind] > rank.get(lines.get(line), -1):
             lines[line] = kind
-    return lines
+    return out
 
 
 def declaration_lines(source_code, start_line, name):

@@ -441,7 +441,7 @@ async def blast_radius(
         tx = await session.begin_transaction(timeout=timeout)
         try:
             await service._marker(tx, repo_url, snapshot_id)
-            return await _walk(
+            answer = await _walk(
                 tx,
                 subject,
                 repo_url,
@@ -459,6 +459,12 @@ async def blast_radius(
             )
         finally:
             await tx.rollback()
+    # The text search reads the workspace's files after the walk's
+    # transaction: it takes longer than a transaction may stay open.
+    inputs = answer.pop("_text_search", None)
+    if inputs:
+        answer["text_search"] = await _text_search(service, inputs, timeout)
+    return answer
 
 
 async def _rows(tx, query, **parameters):
@@ -1580,11 +1586,12 @@ async def _walk(
         if left_out:
             answer["left_out"] = left_out
         if group is None:
-            searched = await _text_search(
-                service, tx, seeds, nodes, depth, repo_url, snapshot_id
-            )
-            if searched:
-                answer["text_search"] = searched
+            if service is not None:
+                inputs = await _text_search_inputs(
+                    service, tx, seeds, nodes, depth, repo_url, snapshot_id
+                )
+                if inputs:
+                    answer["_text_search"] = inputs
             shared = await _shared_resources(tx, seeds, repo_url, snapshot_id)
             if shared:
                 answer["shared_resources"] = [
@@ -2440,13 +2447,16 @@ def _places(
 # A name a text search is run for: an identifier or a configuration key,
 # long enough not to be a common word.
 _SEARCHABLE = re.compile(r"[A-Za-z_$][\w$]{3,}")
+_WORDS = re.compile(rb"[A-Za-z_$][\w$]{3,}")
 # At most this many names are searched, and this many files that hold no
 # place are named.
-_SEARCH_NAMES = 2000
+_SEARCH_NAMES = 5000
 _SEARCH_LISTED = 15
-# A name more lines than this mention outside the answer's files is too
-# common a word to account for.
-_SEARCH_COMMON = 150
+# A place's name is accounted for when this many files or fewer name it
+# (a rarer name is what a search checks an answer with); the change's own
+# names, when this many or fewer.
+_SEARCH_RARE = 12
+_SEARCH_OWN = 300
 
 
 def _searched_names(seeds, nodes, depth):
@@ -2463,25 +2473,18 @@ def _searched_names(seeds, nodes, depth):
     return list(names)[:_SEARCH_NAMES]
 
 
-async def _text_search(service, tx, seeds, nodes, depth, repo_url, snapshot_id):
-    """What a whole-word text search for the answer's names finds outside
-    the answer's files: an agent that would search for them to check the
-    answer is complete reads this instead. Every analyzed file of the
-    workspace is searched once for all the names; a hit outside the files
-    the walk reached is a test, generated code, a comment, or code the
-    graph links to nothing of the answer, named with its lines. Names too
-    common to account for are counted. Without a workspace there is no
-    search."""
-    workspace = getattr(service, "workspace", None)
-    if workspace is None:
-        return []
-    from .graph_queries import _OUTSIDE
-    from .text_check import COMMENT, mentions
-
+async def _text_search_inputs(service, tx, seeds, nodes, depth, repo_url, snapshot_id):
+    """What ``_text_search`` needs from the graph, read in the walk's
+    transaction; the search itself reads files after it ends. None
+    without a workspace."""
+    if getattr(service, "workspace", None) is None:
+        return None
     names = _searched_names(seeds, nodes, depth)
     if not names:
-        return []
-    walked = {nodes[n].get("file") for n in depth if nodes[n].get("file")}
+        return None
+    own = set()
+    for seed in seeds:
+        own.add(str(nodes.get(seed, {}).get("name") or "").rsplit(".", 1)[-1])
     rows = await _rows(
         tx,
         "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -2491,103 +2494,188 @@ async def _text_search(service, tx, seeds, nodes, depth, repo_url, snapshot_id):
         repo_url=repo_url,
         snapshot_id=snapshot_id,
     )
-    pattern = re.compile(
-        rb"(?<![\w$])("
-        + b"|".join(re.escape(n.encode()) for n in sorted(names, key=len, reverse=True))
-        + rb")(?![\w$])"
-    )
-    inside, changed = set(), 0
-    # name -> {file: [lines]} outside the walked files.
-    outside = defaultdict(dict)
-    kinds = {}
-    for row in rows:
+    return {
+        "names": names,
+        "own": own,
+        "walked": {nodes[n].get("file") for n in depth if nodes[n].get("file")},
+        "reached": sorted(depth),
+        "files": rows,
+        "repo_url": repo_url,
+        "snapshot_id": snapshot_id,
+    }
+
+
+def _scan(service, inputs):
+    """The files that name each of ``inputs``' names, read once each, and
+    for the rare names, how each file outside the answer names them."""
+    from .graph_queries import _OUTSIDE
+    from .text_check import COMMENT, mentions_of
+
+    workspace = service.workspace
+    wanted = set(inputs["names"])
+    named = defaultdict(set)
+    outside, changed = {}, 0
+    for row in inputs["files"]:
         path = row["path"]
         try:
             content = (workspace / path).read_bytes()
         except OSError:
             continue
-        hits = defaultdict(set)
-        for match in pattern.finditer(content):
-            hits[match.group(1).decode()].add(match.start())
+        hits = {w.decode() for w in set(_WORDS.findall(content))} & wanted
         if not hits:
             continue
-        if path in walked:
-            inside.add(path)
-            continue
-        if service._workspace_digest(path) in (_OUTSIDE, None):
-            continue
-        if service._workspace_digest(path) != row["digest"]:
-            changed += 1
-            continue
-        kinds[path] = (
-            "test" if _is_test(path) else "generated" if row["generated"] else None
-        )
-        for name, starts in hits.items():
-            outside[name][path] = (content, len(starts))
-    common = sorted(
+        if path not in inputs["walked"]:
+            digest = service._workspace_digest(path)
+            if digest is _OUTSIDE or digest is None:
+                continue
+            if digest != row["digest"]:
+                changed += 1
+                continue
+            outside[path] = (row["generated"], hits)
+        for name in hits:
+            named[name].add(path)
+    rare = {
         name
-        for name, files in outside.items()
-        if sum(n for _, n in files.values()) > _SEARCH_COMMON
-    )
-    tests, generated, comments, unlinked = set(), set(), 0, defaultdict(dict)
-    for name, files in outside.items():
-        if name in common:
+        for name, files in named.items()
+        if len(files) <= (_SEARCH_OWN if name in inputs["own"] else _SEARCH_RARE)
+    }
+    tests, generated, comments, code = set(), set(), 0, {}
+    for path, (is_generated, hits) in outside.items():
+        hits &= rare
+        if not hits:
             continue
-        for path, (content, _) in files.items():
-            if kinds[path] == "test":
-                tests.add(path)
-                continue
-            if kinds[path] == "generated":
-                generated.add(path)
-                continue
-            lines = mentions(path, content, name)
-            code = sorted(x for x, kind in lines.items() if kind != COMMENT)
-            comments += len(lines) - len(code)
-            if code:
-                unlinked[path][name] = code
+        if _is_test(path):
+            tests.add(path)
+            continue
+        if is_generated:
+            generated.add(path)
+            continue
+        try:
+            content = (workspace / path).read_bytes()
+        except OSError:
+            continue
+        for name, lines in mentions_of(path, content, sorted(hits)).items():
+            kept = sorted(x for x, kind in lines.items() if kind != COMMENT)
+            comments += len(lines) - len(kept)
+            if kept:
+                code.setdefault(path, {})[name] = kept
+    return {
+        "names": len(inputs["names"]),
+        "rare": len(rare),
+        "inside": {p for files in (named[n] for n in rare) for p in files}
+        & inputs["walked"],
+        "tests": tests,
+        "generated": generated,
+        "comments": comments,
+        "code": code,
+        "changed": changed,
+    }
+
+
+# The (file, name) pairs whose file declares another symbol of that name,
+# or links to one the walk did not reach.
+_OTHER_DECLARATIONS = (
+    "UNWIND $pairs AS x "
+    "CALL { WITH x "
+    "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,file_path:x.file}) "
+    "WHERE s.name = x.name OR s.name ENDS WITH '.' + x.name "
+    "RETURN count(s) AS n UNION WITH x "
+    "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,file_path:x.file})"
+    "-[]->(t) "
+    "WHERE (t.name = x.name OR t.name ENDS WITH '.' + x.name) "
+    "AND NOT elementId(t) IN $reached "
+    "RETURN count(t) AS n } "
+    "WITH x, sum(n) AS n WHERE n > 0 RETURN x.file AS file, x.name AS name"
+)
+
+
+async def _text_search(service, inputs, timeout=30):
+    """What a whole-word text search for the answer's names finds outside
+    the answer's files: an agent that would search for them to check the
+    answer is complete reads this instead. Every analyzed file of the
+    workspace is read once (outside the walk's transaction). The names
+    checked are the rare ones (a common word finds everything) and the
+    change's own; a mention outside the files the walk reached is a test,
+    generated code, a comment, code that declares or links another symbol
+    of the same name, or code the graph links to nothing of the answer,
+    named with its lines."""
+    import asyncio
+
+    found = await asyncio.to_thread(_scan, service, inputs)
+    code = found["code"]
+    other = set()
+    pairs = [{"file": f, "name": n} for f, names in code.items() for n in names]
+    if pairs:
+        async with service.driver.session(
+            database=service.database, default_access_mode="READ"
+        ) as session:
+            tx = await session.begin_transaction(timeout=timeout)
+            try:
+                for start in range(0, len(pairs), 2000):
+                    for row in await _rows(
+                        tx,
+                        _OTHER_DECLARATIONS,
+                        pairs=pairs[start : start + 2000],
+                        reached=inputs["reached"],
+                        repo_url=inputs["repo_url"],
+                        snapshot_id=inputs["snapshot_id"],
+                    ):
+                        other.add((row["file"], row["name"]))
+            finally:
+                await tx.rollback()
+    unlinked = {}
+    for path, names in code.items():
+        left = {n: v for n, v in names.items() if (path, n) not in other}
+        if left:
+            unlinked[path] = left
+    others = {f for f, _ in other}
 
     def counted(n, word):
         return f"{n:,} {word}" + ("" if n == 1 else "s")
 
+    parts = [f"{counted(len(found['inside']), 'file')} above"]
+    if found["tests"]:
+        parts.append(counted(len(found["tests"]), "test file"))
+    if found["generated"]:
+        parts.append(counted(len(found["generated"]), "generated file"))
+    if found["comments"]:
+        parts.append(counted(found["comments"], "comment line"))
+    if others:
+        parts.append(
+            f"{counted(len(others), 'file')} with another declaration of the same name"
+        )
     said = [
-        f"Text search: the {counted(len(names), 'name')} in this answer (the "
-        "change's and every place's), searched as whole words in every "
-        f"analyzed file, appear in {counted(len(inside), 'file')} above"
-        + (f", {counted(len(tests), 'test file')}" if tests else "")
-        + (f", {counted(len(generated), 'generated file')}" if generated else "")
-        + (f", {counted(comments, 'comment line')}" if comments else "")
+        f"Text search: {found['rare']:,} of the {counted(found['names'], 'name')} "
+        f"in this answer are rare enough to check (named in {_SEARCH_RARE} files "
+        "or fewer, and the change's own). As whole words in every analyzed "
+        "file they appear in "
+        + ", ".join(parts)
         + (
-            f" and in code in {counted(len(unlinked), 'more file')} that the "
-            "graph does not link to this change (another declaration of the "
-            "same name, or a link to check):"
+            f", and in code in {counted(len(unlinked), 'more file')} the graph "
+            "does not link to this change:"
             if unlinked
-            else " and nowhere else: searching for them adds nothing"
+            else ", and nowhere else: searching for them adds nothing"
         )
     ]
     # Files that name more of the answer first: the likelier links.
-    for path, found in sorted(unlinked.items(), key=lambda kv: (-len(kv[1]), kv[0]))[
-        :_SEARCH_LISTED
-    ]:
+    ranked = sorted(unlinked.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    for path, names in ranked[:_SEARCH_LISTED]:
         said.append(
             f"{path}: "
             + ", ".join(
                 f"{name} ({','.join(str(x) for x in lines[:3])}"
                 + (f" and {len(lines) - 3} more" if len(lines) > 3 else "")
                 + ")"
-                for name, lines in sorted(found.items())[:4]
+                for name, lines in sorted(names.items())[:4]
             )
-            + (f" and {len(found) - 4} more names" if len(found) > 4 else "")
+            + (f" and {len(names) - 4} more names" if len(names) > 4 else "")
         )
     if len(unlinked) > _SEARCH_LISTED:
         said.append(f"and {len(unlinked) - _SEARCH_LISTED:,} more files")
-    if common:
+    if found["changed"]:
         said.append(
-            f"{len(common):,} names are too common to account for: "
-            + ", ".join(common[:15])
-            + (" and more" if len(common) > 15 else "")
+            f"{found['changed']:,} files edited since analysis were not searched"
         )
-    if changed:
-        said.append(f"{changed:,} files edited since analysis were not searched")
     return said
 
 
