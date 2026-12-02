@@ -103,7 +103,19 @@ class QueryHookTests(unittest.TestCase):
         )
         self.assertEqual(
             output.metadata.custom_metrics["query_hooks"],
-            {"entity_unknown": 1, "linked": 2},
+            {"entity_unknown": 1, "linked": 2, "objects": 2},
+        )
+        # Each object is a records-API contract its entity class defines.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::")[-1],
+                )
+                for r in output.relationships
+                if r.type == "DEFINES_OBJECT"
+            ),
+            [("TaskWorkspaceEntity", "task"), ("VersionRecord", "workflowVersion")],
         )
 
 

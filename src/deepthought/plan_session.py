@@ -890,6 +890,7 @@ _NAMED = {
     "DbTable",
     "DbColumn",
     "ExternalPackage",
+    "RecordsObject",
 }
 
 
@@ -901,6 +902,7 @@ def _kind_words(kind):
         "DbTable": "table",
         "DbColumn": "column",
         "ExternalPackage": "package",
+        "RecordsObject": "records object",
         "TypeAlias": "type",
     }.get(kind, (kind or "declaration").lower())
 

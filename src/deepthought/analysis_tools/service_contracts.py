@@ -1708,6 +1708,15 @@ QUERY_HOOK_RULE = register_rule(
         "with, else the one class named <Object>WorkspaceEntity.",
     )
 )
+RECORDS_OBJECT_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.workspace-object",
+        "pattern_matched",
+        "A records-API object: the nameSingular an @WorkspaceEntity "
+        "declares, else <Object> of the one class named "
+        "<Object>WorkspaceEntity. The entity class DEFINES_OBJECT it.",
+    )
+)
 OBJECT_NAME_RULE = register_rule(
     EvidenceRule(
         "service-contracts.workspace-object-name",
@@ -6117,6 +6126,38 @@ class ServiceContractTool(AnalysisTool):
                         },
                     )
                 )
+            # Each object is a contract of the records API: its entity class
+            # defines it, and what uses the class (its hooks, the code
+            # naming it) is reached from it.
+            for name in sorted(objects):
+                entity = query_hooks.entity_class(name, entity_names, class_counts)
+                if entity is None:
+                    continue
+                labels, source = symbol_node(entity_classes[entity].id)
+                qualified_object = f"{repo_url}::records-object::{name}"
+                nodes.append(
+                    NodeData(
+                        ["RecordsObject", "Contract"],
+                        {
+                            "qualified_name": qualified_object,
+                            "repo_url": repo_url,
+                            "name": name,
+                            "display_name": name,
+                            "entity": entity,
+                        },
+                    )
+                )
+                relationships.append(
+                    RelationshipData(
+                        "DEFINES_OBJECT",
+                        labels,
+                        {"qualified_name": source, "repo_url": repo_url},
+                        ["RecordsObject", "Contract"],
+                        {"qualified_name": qualified_object, "repo_url": repo_url},
+                        _evidence(RECORDS_OBJECT_RULE),
+                    )
+                )
+                hook_counts["objects"] = hook_counts.get("objects", 0) + 1
 
         # JSON-RPC methods: Go clients calling one by name, and the methods
         # of interfaces a TypeScript JSON-RPC proxy serves.
