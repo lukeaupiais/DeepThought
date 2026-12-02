@@ -2272,12 +2272,12 @@ def _places(
     if group == "tests":
         return {
             "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
-            "tests": [p.line_text() for p in sorted(tests, key=_order)],
+            "tests": _cap_lines([p.line_text() for p in sorted(tests, key=_order)]),
         }
     if group == "logging":
         return {
             "says": f"{fmt.counted(noise)} only log, measure or mock {subject_words}.",
-            "logging": [p.line_text() for p in sorted(noise, key=_order)],
+            "logging": _cap_lines([p.line_text() for p in sorted(noise, key=_order)]),
         }
     shown = _fit(places, ask, group)
     if group is not None and not shown["by_component"]:
@@ -2324,6 +2324,8 @@ def _places(
     answer = {"says": says + (": " + "; ".join(parts) if parts else "") + "."}
     answer.update(shown)
     if group is not None:
+        for entry in answer["by_component"]:
+            entry["places"] = _cap_lines(entry["places"])
         return answer
     if held:
         lines = []
@@ -2377,8 +2379,9 @@ def _places(
     ]
     if with_more:
         answer["next"] = (
-            "paste names every place; to see what happens at the ones a group "
-            f"counts under more, list the group: {call(with_more[0])}"
+            "paste names every place: report from it. To see what happens at "
+            "each place of one component, list it: "
+            f"{call(with_more[0])}"
         )
     elif held:
         top = max(held, key=lambda k: len(held[k]))
@@ -2419,6 +2422,27 @@ def _places(
         **{k: v for k, v in answer.items() if k != "says"},
     }
     return json.loads(json.dumps(answer))
+
+
+def _cap_lines(lines, limit=None):
+    """``lines`` as far as they fit in ``limit`` characters (an answer's
+    size), then how many more there are: a listing keeps an answer's size
+    as the answer does."""
+    limit = limit or _ANSWER_CHARS - 2000
+    kept, size = [], 0
+    for line in lines:
+        size += len(line) + 4
+        if size > limit:
+            break
+        kept.append(line)
+    if len(kept) < len(lines):
+        files = {line.split(":", 1)[0] for line in lines[len(kept) :]}
+        kept.append(
+            f"and {len(lines) - len(kept):,} more places in "
+            f"{len(files):,} files, named in the paste block of the answer "
+            "without a group"
+        )
+    return kept
 
 
 # The size an answer keeps near, in characters, and the least its paste
