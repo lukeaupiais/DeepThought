@@ -838,11 +838,15 @@ _PACKAGE_LINES = (
 _IN_PROCESS = ("CALLS", PASSES_VALUE, STORES_VALUE, "READS_FIELD", "DISPATCHES_TO")
 
 
-def _home(row, nodes, home, component_of):
+def _home(row, nodes, home, component_of, messages):
     """The component whose process holds the value along ``row``: its
     target's, for an in-process hop from what holds the value in memory
-    (a declaration the value is passed to or stored by); None otherwise."""
+    (a declaration the value is passed to or stored by); None otherwise,
+    and for a field of a contract's message (``messages``): the message
+    travels to the contract's other side."""
     if row["type"] not in _IN_PROCESS:
+        return None
+    if messages.get(row["target"]) or messages.get(row["dependent"]):
         return None
     target = row["target"]
     if target in home:
@@ -853,11 +857,35 @@ def _home(row, nodes, home, component_of):
 
 
 async def _process_bounds(
-    tx, rows, nodes, home, component_of, allowed, repo_url, snapshot_id
+    tx, rows, nodes, home, component_of, allowed, messages, repo_url, snapshot_id
 ):
     """Fill ``component_of`` (file: component) for the files of ``rows``'
-    in-process hops and ``allowed`` (component: itself and the components
-    it requires, transitively) for the components holding the value."""
+    in-process hops, ``allowed`` (component: itself and the components
+    it requires, transitively) for the components holding the value, and
+    ``messages`` (field: whether its type is a contract's message: a
+    declaration handling, requesting or carrying a contract's messages has
+    it in its signature)."""
+    fields = set()
+    for row in rows:
+        if row["type"] == "READS_FIELD":
+            fields.add(row["target"])
+        elif row["type"] == STORES_VALUE:
+            fields.add(row["dependent"])
+    fields -= set(messages)
+    if fields:
+        found = {
+            row["id"]
+            for row in await _rows(
+                tx,
+                "UNWIND $ids AS id "
+                "MATCH (f) WHERE elementId(f) = id "
+                "MATCH (f)<-[:CONTAINS]-(:Symbol)<-[:SIGNATURE_USES]-(:Symbol)"
+                "-[:HANDLES|REQUESTS|CARRIES_MESSAGE]->(:Contract) "
+                "RETURN DISTINCT id",
+                ids=sorted(fields),
+            )
+        }
+        messages.update((field, field in found) for field in fields)
     files = set()
     for row in rows:
         if row["type"] in _IN_PROCESS and (
@@ -868,9 +896,13 @@ async def _process_bounds(
     files = sorted(f for f in files - set(component_of) if f)
     if files:
         component_of.update(await _components(tx, files, repo_url, snapshot_id))
-    homes = (
-        {_home(row, nodes, home, component_of) for row in rows} - set(allowed) - {None}
-    )
+    homes = set()
+    for row in rows:
+        within = _home(row, nodes, home, component_of, messages)
+        if within is not None:
+            homes.add(within)
+            homes.add(component_of.get(row["node"].get("file")))
+    homes -= set(allowed) | {None}
     if homes:
         for row in await _rows(
             tx,
@@ -889,13 +921,21 @@ async def _process_bounds(
             allowed[name] = None
 
 
-def _out_of_process(row, within, component_of, allowed):
-    """Whether ``row``'s dependent is code that cannot run in the process
-    of the component ``within`` (``_process_bounds``)."""
+def _in_process(row, within, component_of, allowed):
+    """The component whose process holds the value at ``row``'s dependent,
+    for an in-process hop (``_home``); False when the dependent is code
+    that cannot run in that process (``_process_bounds``). Code of
+    ``within`` or of a component it requires runs there; a component that
+    requires ``within`` (an application implementing an interface a library
+    declares) is the process when ``within`` is a library it uses."""
     if within is None or allowed.get(within) is None:
-        return False
+        return within
     component = component_of.get(row["node"].get("file"))
-    return component is not None and component not in allowed[within]
+    if component is None or component in allowed[within]:
+        return within
+    if within in (allowed.get(component) or ()):
+        return component
+    return False
 
 
 def _is_double(path):
@@ -1021,7 +1061,7 @@ async def _walk(
     # the declarations and fields it reached in process (``_IN_PROCESS``):
     # code that cannot run in that process (a component it does not
     # require) handles other values.
-    home, component_of, allowed = {}, {}, {}
+    home, component_of, allowed, messages = {}, {}, {}, {}
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
@@ -1076,13 +1116,26 @@ async def _walk(
             )
         )
         await _process_bounds(
-            tx, rows, nodes, home, component_of, allowed, repo_url, snapshot_id
+            tx,
+            rows,
+            nodes,
+            home,
+            component_of,
+            allowed,
+            messages,
+            repo_url,
+            snapshot_id,
         )
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
-            within = _home(row, nodes, home, component_of)
-            if _out_of_process(row, within, component_of, allowed):
+            within = _in_process(
+                row,
+                _home(row, nodes, home, component_of, messages),
+                component_of,
+                allowed,
+            )
+            if within is False:
                 continue
             if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
                 "type"
