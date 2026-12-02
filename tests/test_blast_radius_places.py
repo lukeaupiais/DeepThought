@@ -401,3 +401,72 @@ class ConsequenceTests(unittest.TestCase):
             files,
             ["sup/config.go", "sup/status.go", "sup/git.go", "cli/cmd/info.go"],
         )
+
+    def test_files_that_act_on_a_change_come_before_files_that_pass_it_on(self):
+        nodes = {
+            "env": {
+                "name": "ROOT",
+                "qualified_name": "r::env::ROOT",
+                "contract": True,
+                "contract_kind": "EnvironmentVariable",
+            },
+            "read": code("Config.Root", "sup/config.go", 4),
+            "far": code("Status.update", "sup/status.go", 7),
+            "farther": code("Git.status", "sup/git.go", 3),
+            "user": code("launch", "ide/launcher.go", 8),
+            "mod": {
+                "name": "cli/cmd/info.go",
+                "qualified_name": "r::cli/cmd/info.go",
+                "file": "cli/cmd/info.go",
+                "file_node": True,
+            },
+        }
+        parent = {
+            "read": ("env", "READS_ENV", 4, None, None, None),
+            "far": ("read", "PASSES_VALUE", 9, None, None, None),
+            "farther": ("far", "PASSES_VALUE", 5, None, None, None),
+            # Deeper, but reads a field the value went into.
+            "user": ("farther", "READS_FIELD", 8, None, None, None),
+            # A call in another component checked with ``if err != nil``.
+            "mod": ("read", "CALLS", 12, None, "if err", None),
+        }
+        depth = {"env": 0, "read": 1, "far": 2, "mod": 2, "farther": 3, "user": 4}
+        components = {
+            "sup/config.go": "sup/",
+            "sup/status.go": "sup/",
+            "sup/git.go": "sup/",
+            "cli/cmd/info.go": "cli/",
+            "ide/launcher.go": "ide/",
+        }
+        answer = _places(
+            "ROOT",
+            nodes["env"],
+            {"env": nodes["env"]},
+            nodes,
+            depth,
+            parent,
+            [("module", None, "mod")],
+            components,
+            set(),
+            {
+                "walk": "complete over the stored links",
+                "unresolved_by_name": {},
+                "ambiguous_calls_naming_these": 0,
+            },
+            {},
+            False,
+            None,
+        )
+        files = [
+            line.split(";")[0].split(":")[0] for line in answer["paste"].split("\n")[1:]
+        ]
+        self.assertEqual(
+            files,
+            [
+                "sup/config.go",
+                "ide/launcher.go",
+                "sup/status.go",
+                "sup/git.go",
+                "cli/cmd/info.go",
+            ],
+        )

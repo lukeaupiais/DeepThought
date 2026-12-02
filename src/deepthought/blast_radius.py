@@ -1729,6 +1729,21 @@ DATA_HOPS = (
     # A field a reader of the changed value stores it in.
     "STORES_VALUE",
 )
+# Hops after which a place acts on the change itself: it reads the value
+# or the data it went into, writes or stores it, sends it in a request or
+# answers with it. A place reached only by a call, or handed the value as
+# an argument, passes it on until one of these.
+_ACTING_HOPS = (
+    *VALUE_READS,
+    "READS_METADATA",
+    "CONSUMES",
+    DELIVERS,
+    *VALUE_CHANGES,
+    "WRITES_FIELD",
+    SENDS_VALUE,
+    RESPONDS_VALUE,
+    RECEIVES_VALUE,
+)
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
 _LINES = 60
@@ -2065,6 +2080,15 @@ def _places(
                 "code": (code or {}).get(node),
                 # Only the end of the graph (a module that loads, a method
                 # nothing calls), wherever it sits.
+                # In a change, whether the place acts on it or only passes
+                # it on; in a failure every caller sees the error.
+                "acts": (
+                    failure
+                    or direct(hop[0])
+                    or hop[1] in _ACTING_HOPS
+                    or stale
+                    or visible
+                ),
                 # A Go call checked with ``if err != nil`` is guarded, but
                 # only a caught failure decides what happens there.
                 "weak": entry is not None
@@ -2329,6 +2353,7 @@ def _consequence(places):
         weak = place.extra.get("weak", place.rank // 1000 >= 4)
         key = (
             weak,
+            not place.extra.get("acts", True),
             place.extra.get("depth", 99),
             kind,
             hops,
