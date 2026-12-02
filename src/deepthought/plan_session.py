@@ -547,9 +547,22 @@ def _hand_first(sites, key):
     )
 
 
+# Past this many places to change, the next step is to list them, not to
+# add an edit for each: an edit per place is a review loop, not a plan.
+_LIST_PAST = 20
+
+_LIST_THEM = (
+    "{n} places must change with the plan's edits, each listed in paste: put "
+    "every line in the plan. Add an edit only where a place's own change "
+    "reaches further (a signature it changes, a value it stops sending)."
+)
+
+
 def _next(gap, new_gaps, state, dropped=False, key=_order):
     new_gaps = [s for s in new_gaps if not s.get("generated")]
     gap = [s for s in gap if not s.get("generated")]
+    if len(gap) > _LIST_PAST and (state is None or not _unseen(state)):
+        return _LIST_THEM.format(n=len(gap))
     if new_gaps:
         first = _hand_first(new_gaps, key)[0]
         return (
@@ -599,7 +612,8 @@ def _answer(session, before, places, extra):
         **extra,
         "plan_now": (
             f"The plan must change {fmt.counted(_places(places.values()))}; "
-            f"its edits cover {total - len(gap_now)}, {len(gap_now)} still open."
+            f"its edits name {total - len(gap_now)}, {len(gap_now)} more must "
+            "change with them (each listed: it belongs in the plan)."
             if total
             else "The plan forces no place outside its own edits yet."
         ),
@@ -859,7 +873,8 @@ def plan_status(service, session_id, *, max_items=50, group=None):
         says = (
             f"{len(edits)} edit(s). The plan must change "
             f"{fmt.counted(_places(places.values()))}; "
-            f"{len(places) - len(gap)} are covered by its edits, {len(gap)} still open."
+            f"its edits name {len(places) - len(gap)}, {len(gap)} more must "
+            "change with them (each listed: it belongs in the plan)."
         )
     out = {
         "session_id": session["id"],
@@ -1026,8 +1041,9 @@ async def check(
     must = len(places)
     if verdict == "gaps":
         says = (
-            f"{fmt.counted(_places(gap))} must change and no edit covers them; "
-            f"the plan's edits cover {must - len(gap)} of {must}."
+            f"{fmt.counted(_places(gap))} must change with the plan's edits "
+            f"and are listed (each belongs in the plan); the edits name "
+            f"{must - len(gap)} of {must}."
         )
         says = says[0].upper() + says[1:]
     elif must:

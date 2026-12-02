@@ -155,3 +155,80 @@ def entity_class(object_name, entities, class_names):
     if class_names.get(candidate, 0) == 1:
         return candidate
     return None
+
+
+@dataclass(frozen=True)
+class ObjectArgument:
+    """A call argument naming a workspace object: its entity class
+    (``kind`` "class") or the object's name as a string ("object"), as
+    ``getRepository(WorkflowWorkspaceEntity)`` and ``getRepository(
+    workspaceId, 'workflow')`` do."""
+
+    file: str
+    line: int  # of the argument, 1-based
+    column: int
+    callee: str  # the called name (a method's own name)
+    position: int
+    kind: str
+    value: str
+
+
+def object_arguments(file, tree, content, classes, objects):
+    """The ObjectArguments of a TypeScript file: arguments that are an
+    identifier in ``classes`` or a string in ``objects``."""
+    found = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type not in ("call_expression", "new_expression"):
+            continue
+        function = node.child_by_field_name(
+            "function" if node.type == "call_expression" else "constructor"
+        )
+        arguments = node.child_by_field_name("arguments")
+        if function is None or arguments is None:
+            continue
+        if function.type == "member_expression":
+            function = function.child_by_field_name("property")
+        if function is None or function.type not in (
+            "identifier",
+            "property_identifier",
+        ):
+            continue
+        callee = _text(function, content)
+        items = [a for a in arguments.named_children if a.type != "comment"]
+        for position, item in enumerate(items):
+            if item.type == "identifier" and _text(item, content) in classes:
+                kind, value = "class", _text(item, content)
+            elif item.type in ("string", "template_string"):
+                value = _string(item, content)
+                if value not in objects:
+                    continue
+                kind = "object"
+            else:
+                continue
+            found.append(
+                ObjectArgument(
+                    file,
+                    item.start_point[0] + 1,
+                    item.start_point[1],
+                    callee,
+                    position,
+                    kind,
+                    value,
+                )
+            )
+    return found
+
+
+def object_uses(arguments):
+    """The ``arguments`` naming an object by its name where the same
+    callee takes an entity class in that position elsewhere: a function
+    that takes either, as twenty's ``getRepository``."""
+    takes_classes = {(a.callee, a.position) for a in arguments if a.kind == "class"}
+    return [
+        a
+        for a in arguments
+        if a.kind == "object" and (a.callee, a.position) in takes_classes
+    ]

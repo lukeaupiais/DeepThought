@@ -35,7 +35,7 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(time.perf_counter() - started, 5)
         self.assertIn("sig: change the signature of helper", answer["says"])
         self.assertIn("breaks 3 places in 3 files", answer["says"])
-        self.assertIn("its edits cover 0, 3 still open", answer["plan_now"])
+        self.assertIn("its edits name 0, 3 more must change", answer["plan_now"])
         self.assertTrue(answer["complete"].startswith("Complete:"))
         self.assertEqual(names_in(answer["must_change"]), ["use", "Base.run"])
         # Tests are listed apart, by file.
@@ -60,7 +60,7 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             [n.split(":")[-1] for n in answer["now_covered"]], [" calls helper"]
         )
         self.assertIn("Base.run", answer["now_covered"][0])
-        self.assertIn("its edits cover 1, 2 still open", answer["plan_now"])
+        self.assertIn("its edits name 1, 2 more must change", answer["plan_now"])
         self.assertNotIn("must_change", answer)
         self.assertNotIn("reopened", answer)
 
@@ -71,19 +71,19 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         answer = await self.service.add_plan_edit(
             plan, {"op": "change_behaviour", "target": "tests/test_base.py"}
         )
-        self.assertIn("its edits cover 3, 0 still open", answer["plan_now"])
+        self.assertIn("its edits name 3, 0 more must change", answer["plan_now"])
         self.assertTrue(answer["next"].startswith("Nothing open"))
 
         # Dropping an edit reopens what only it covered.
         answer = await self.service.drop_plan_edit(plan, "base")
         self.assertTrue(answer["says"].startswith("Dropped base: change the behaviour"))
         self.assertEqual(names_in(answer["reopened"]), ["Base.run"])
-        self.assertIn("1 still open", answer["plan_now"])
+        self.assertIn("1 more must change", answer["plan_now"])
         self.assertIn("Base.run", answer["next"])
 
         # The session's plan is a plan checkPlan takes, with the same answer.
         status = self.service.plan_status(plan)
-        self.assertIn("1 still open", status["says"])
+        self.assertIn("1 more must change", status["says"])
         self.assertEqual(names_in(status["open"]), ["Base.run"])
         report = await self.service.check_plan(
             status["plan"], repo, snapshot_id=snapshot
@@ -104,8 +104,8 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(answer["verdict"], "gaps")
         self.assertTrue(answer["says"].startswith("2 places in 2 files"))
-        self.assertIn("no edit covers them", answer["says"])
-        self.assertIn("cover 1 of 3", answer["says"])
+        self.assertIn("must change with the plan's edits", answer["says"])
+        self.assertIn("name 1 of 3", answer["says"])
         self.assertTrue(answer["edits"][0].startswith("sig: change the signature"))
         self.assertIn("re-test 2 places", answer["edits"][1])
         self.assertEqual(answer["edits"][1].count("re-test"), 1)
@@ -132,7 +132,7 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             answer = await self.service.add_plan_edit(
                 plan, {"op": "change_behaviour", "target": target}
             )
-        self.assertIn("0 still open", answer["plan_now"])
+        self.assertIn("0 more must change", answer["plan_now"])
         status = self.service.plan_status(plan)
         self.assertIn("calls named helper", status["next"])
         self.assertTrue(status["complete"].startswith("Not complete:"))
@@ -201,6 +201,17 @@ class CodegenTests(unittest.TestCase):
         )
         session["edits"]["e3"] = state("replace", "grpc")
         self.assertEqual(_transport(session), [("nice-grpc", 3)])
+
+    def test_a_long_list_of_places_is_listed_not_edited_one_by_one(self):
+        from deepthought.plan_session import _LIST_PAST, _next
+
+        def site(i):
+            return {"name": f"f{i}", "file": f"a/f{i}.go", "edits": {"e1"}}
+
+        many = [site(i) for i in range(_LIST_PAST + 1)]
+        said = _next(many, many, None)
+        self.assertTrue(said.startswith(f"{_LIST_PAST + 1} places must change"))
+        self.assertIn("put every line in the plan", said)
 
 
 def lines(grouped):
