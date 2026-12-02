@@ -2144,13 +2144,19 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column\n\n"
             "class Base(DeclarativeBase):\n    pass\n\n"
             "@dataclass\nclass Status:\n    ports: list\n    phase: str\n\n"
+            "class Pool:\n    conn = None\n    KEY = 'int'\n\n"
+            "def column(kind):\n    return mapped_column(primary_key=True)\n\n"
+            "def table(kind):\n    return lambda cls: cls\n\n"
+            "@table(Pool.KEY)\n"
             "class Instance(Base):\n"
             '    __tablename__ = "instances"\n'
-            "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+            "    id: Mapped[int] = column(\n        Pool.KEY\n    )\n"
             "    status: Status = mapped_column(JSON)\n",
             "bridge/pyproject.toml": '[project]\nname = "bridge"\n',
             "bridge/sync.py": "import os\n"
-            "from store.models import Instance, Status\n\n"
+            "from store.models import Instance, Pool, Status\n\n"
+            "def connect(instance: Instance):\n"
+            "    Pool.conn = object()\n\n"
             "def update(instance: Instance, ports):\n"
             "    status: Status = instance.status\n"
             "    status.ports = ports\n\n"
@@ -2161,6 +2167,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "def main(instance):\n"
             "    configure(instance)\n",
             "dashboard/pyproject.toml": '[project]\nname = "dashboard"\n',
+            "dashboard/pool.py": "from store.models import Pool\n\n"
+            "def pooled():\n"
+            "    return Pool.conn\n",
             "dashboard/show.py": "from store.models import Status\n\n"
             "def ports(status: Status):\n"
             "    return status.ports\n\n"
@@ -2197,6 +2206,12 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         ]
         self.assertTrue(any(c.startswith("ports > ") for c in chains), chains)
+        # A type the record class only names in a decorator or a column's
+        # options (a connection holder) holds none of its data.
+        radius = await self.service.get_blast_radius(
+            "bridge", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        self.assertNotIn("pooled", str(radius["groups"]))
         # A field it does not write is not reached.
         self.assertFalse(any(c.startswith("phase") for c in chains), chains)
         # A changed value stored in such a field reaches its readers in
