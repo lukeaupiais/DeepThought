@@ -287,3 +287,32 @@ class SizeTests(unittest.TestCase):
         # what fits, a count with the call that lists them.
         head = answer["paste"].split("\n")[0]
         self.assertIn("each is its path and its count", head)
+
+
+class ConsequenceTests(unittest.TestCase):
+    def test_files_that_only_load_come_after_files_with_an_effect(self):
+        from deepthought.answer_format import Place
+        from deepthought.blast_radius import _consequence
+
+        near = Place(
+            "cmd/ssh.go",
+            None,
+            "cmd/ssh.go",
+            "calls GetWSInfo",
+            rank=4010,
+            extra={"depth": 1, "hops": 1},
+        )
+        far = Place(
+            "pkg/launch.go",
+            12,
+            "launch",
+            "reads Info.CheckoutLocation",
+            rank=3020,
+            extra={"depth": 4, "hops": 2, "code": "dir := info.CheckoutLocation"},
+        )
+        found = _consequence([near, far])
+        self.assertEqual(found["order"], ["pkg/launch.go", "cmd/ssh.go"])
+        self.assertEqual(
+            found["effects"]["pkg/launch.go"],
+            "reads Info.CheckoutLocation; line 12: `dir := info.CheckoutLocation`",
+        )

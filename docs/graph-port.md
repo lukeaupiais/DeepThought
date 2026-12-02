@@ -1009,7 +1009,12 @@ the chat model. The port answers from stored edges only:
   (line), ...`); files come nearest the change first (links walked from
   the subject to the file's nearest place), and at one distance those
   with an entry point or a catch, then where the change crosses into a
-  component, then plumbing, each line ending with what happens there.
+  component, then plumbing, each line ending with what happens there and
+  the code on the line where the change reaches the file's first place
+  (``line 293: `cfg.RepoRoot + "/.gitpod.yml"` ``, at most 100
+  characters). A file whose nearest place is only the end of the graph (a
+  module that loads, a method nothing calls) comes after every file with
+  an effect.
   The whole answer keeps near 40,000 characters: the paste block gets
   what the rest leaves (at least 12,000). Over that, each file keeps its
   first names and says how many more it has; then the later files are
