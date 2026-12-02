@@ -839,6 +839,20 @@ the chat model. The port answers from stored edges only:
   holding their value (as `value_from` traces locals). A Go
   `case x := <-ch` takes the value of the channel it receives from.
 
+  A caller that takes what a declaration holding the value returns holds
+  it only where one of its return statements takes it: each function's
+  Symbol node keeps `return_sources` (`"line:tokens"` per return statement,
+  as `value_from` gives an argument's; `"0:"` when it returns nothing; a
+  bare Go return returns its named results, and what a Go function returns
+  in a result declared `error` is left out, as the error is not the value).
+
+  An in-process hop (a call, a passed value, a stored field and its
+  readers, an interface method's implementation) from code holding the
+  value reaches only code of the same component or of the components it
+  requires, transitively (REQUIRES): a field type a shared library declares
+  is filled by every service using it, and its readers in other services
+  handle their own values.
+
   Receivers that only observe the value are counted, not listed
   (`left_out`): a declaration whose every call that passes the value out
   of the repository is on a line where it uses a logging, metrics, tracing

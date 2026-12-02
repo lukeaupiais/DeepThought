@@ -3073,7 +3073,75 @@ def _value_sources(function, content):
     return sources
 
 
-def _parameter_lines(function, content):
+def _return_sources(function, content, sources):
+    """``"line:tokens"`` for each return statement of ``function`` (not of
+    the functions in it), as ``CallSite.value_from`` gives an argument's:
+    the lines whose values reach what it returns and ``pN`` for its own
+    parameters; an expression body is returned. ``["0:"]`` when it returns
+    nothing."""
+    body = function.child_by_field_name("body")
+    if body is None:
+        return None
+    results = function.child_by_field_name("result")
+    # A Go result declared ``error``: what a return statement gives there is
+    # the error, not the value.
+    errors = (
+        [
+            _text(t, content) == "error"
+            for item in results.named_children
+            if item.type == "parameter_declaration"
+            for t in [item.child_by_field_name("type")]
+            * max(1, len(item.children_by_field_name("name")))
+        ]
+        if results is not None and results.type == "parameter_list"
+        else [_text(results, content) == "error"]
+        if results is not None and results.type == "type_identifier"
+        else []
+    )
+    named = (
+        {
+            _text(n, content)
+            for item in results.named_children
+            if item.type == "parameter_declaration"
+            and _text(item.child_by_field_name("type"), content) != "error"
+            for n in item.children_by_field_name("name")
+        }
+        if results is not None and results.type == "parameter_list"
+        else set()
+    )
+    returns = []
+    if body.type not in {"block", "statement_block", "compound_statement"}:
+        returns.append((body, [body]))
+    stack = [body]
+    while stack:
+        current = stack.pop()
+        if current.type == "return_statement":
+            values = [c for c in current.named_children if c.type != "comment"]
+            returns.append((current, values))
+        elif current is body or current.type not in _FUNCTION_NODES:
+            stack.extend(current.named_children)
+    found = []
+    for statement, values in returns:
+        bare = not values
+        if len(values) == 1 and values[0].type == "expression_list":
+            values = [v for v in values[0].named_children if v.type != "comment"]
+        if len(values) == len(errors):
+            values = [v for v, error in zip(values, errors) if not error]
+        tokens = set().union(*(_value_lines(v) for v in values))
+        names = set().union(*(_value_names(v, content) for v in values))
+        if bare:
+            # A bare Go return returns its named results.
+            names = named
+        for name in names:
+            tokens |= sources.get(name, set())
+        listed = sorted(tokens, key=_value_token_order)[:_VALUE_LINES]
+        found.append(
+            f"{statement.start_point.row + 1}:" + ",".join(str(t) for t in listed)
+        )
+    return found or ["0:"]
+
+
+def _parameter_lines(function, content, sources=None):
     """``"line:N,M"`` for each line of ``function``'s body that reads its
     own parameters N and M, or a local that holds their value
     (``_value_sources``), whole (not a field or element of it, nor where
@@ -3082,7 +3150,8 @@ def _parameter_lines(function, content):
     body = function.child_by_field_name("body")
     if body is None:
         return None
-    sources = _value_sources(function, content)
+    if sources is None:
+        sources = _value_sources(function, content)
     held = {
         name: {t[1:] for t in tokens if isinstance(t, str) and t.startswith("p")}
         for name, tokens in sources.items()
@@ -7287,13 +7356,14 @@ def declaration_sources(
         function = declared_node
         if function.type not in _FUNCTION_NODES:
             function = function.child_by_field_name("value")
-        used = (
-            _parameter_lines(function, content)
-            if function is not None and function.type in _FUNCTION_NODES
-            else None
-        )
+        used = returned = None
+        if function is not None and function.type in _FUNCTION_NODES:
+            held = _value_sources(function, content)
+            used = _parameter_lines(function, content, held)
+            returned = _return_sources(function, content, held)
         sources[definition_id] = {
             **({"parameter_lines": used} if used else {}),
+            **({"return_sources": returned} if returned else {}),
             # Where the declaration starts after its decorators, in characters.
             "signature": _signature(
                 head,

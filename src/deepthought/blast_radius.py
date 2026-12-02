@@ -193,6 +193,30 @@ _VALUE_READ_LINES = (
     "UNWIND coalesce(r.lines, [r.line]) AS line "
     "RETURN x.id AS id, collect(DISTINCT line) AS lines"
 )
+_RETURN_SOURCES = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
+    "RETURN id, n.return_sources AS returns"
+)
+
+
+async def _returning(tx, callees, carriers, received):
+    """The ``callees`` that return the value: one of their return
+    statements takes it from a line they hold it on (``carriers``) or a
+    parameter they receive it in (``received``), by ``return_sources``;
+    all of them where the parser recorded none."""
+    if not callees:
+        return set()
+    found = set()
+    for row in await _rows(tx, _RETURN_SOURCES, ids=sorted(callees)):
+        node = row["id"]
+        if row["returns"] is None or any(
+            _carries(entry, carriers.get(node, set()), received.get(node, set()))
+            for entry in row["returns"]
+        ):
+            found.add(node)
+    return found
+
+
 _PARAMETER_LINES = (
     "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
     "AND n.parameter_lines IS NOT NULL "
@@ -656,6 +680,18 @@ async def _value_rows(
     value in a field; the frontier's are added."""
     reads, receivers, contracts, answering = [], set(), set(), set()
     lines = defaultdict(set)
+    returning = await _returning(
+        tx,
+        {
+            parent[node][0]
+            for node in frontier
+            if node in parent
+            and parent[node][1] == "CALLS"
+            and parent[node][0] in carriers
+        },
+        carriers,
+        received,
+    )
     for node in frontier:
         hop = parent.get(node)
         if hop is None:
@@ -666,7 +702,7 @@ async def _value_rows(
                 reads.append({"id": node, "value": value})
         elif (
             hop[1] == "CALLS"
-            and hop[0] in carriers
+            and hop[0] in returning
             and len(hop) > 6
             and hop[6] not in (None, "dropped")
             and isinstance(hop[2], int)
@@ -796,6 +832,72 @@ _PACKAGE_LINES = (
 )
 
 
+# Hops that keep a value in one process's memory: a call, a value passed
+# as an argument, stored in a field and read from it, an interface method's
+# implementation.
+_IN_PROCESS = ("CALLS", PASSES_VALUE, STORES_VALUE, "READS_FIELD", "DISPATCHES_TO")
+
+
+def _home(row, nodes, home, component_of):
+    """The component whose process holds the value along ``row``: its
+    target's, for an in-process hop from what holds the value in memory
+    (a declaration the value is passed to or stored by); None otherwise."""
+    if row["type"] not in _IN_PROCESS:
+        return None
+    target = row["target"]
+    if target in home:
+        return home[target]
+    if row["type"] in (PASSES_VALUE, STORES_VALUE):
+        return component_of.get(nodes[target].get("file"))
+    return None
+
+
+async def _process_bounds(
+    tx, rows, nodes, home, component_of, allowed, repo_url, snapshot_id
+):
+    """Fill ``component_of`` (file: component) for the files of ``rows``'
+    in-process hops and ``allowed`` (component: itself and the components
+    it requires, transitively) for the components holding the value."""
+    files = set()
+    for row in rows:
+        if row["type"] in _IN_PROCESS and (
+            row["target"] in home or row["type"] in (PASSES_VALUE, STORES_VALUE)
+        ):
+            files.add(nodes[row["target"]].get("file"))
+            files.add(row["node"].get("file"))
+    files = sorted(f for f in files - set(component_of) if f)
+    if files:
+        component_of.update(await _components(tx, files, repo_url, snapshot_id))
+    homes = (
+        {_home(row, nodes, home, component_of) for row in rows} - set(allowed) - {None}
+    )
+    if homes:
+        for row in await _rows(
+            tx,
+            "UNWIND $names AS name "
+            "MATCH (c:Component {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+            "name: name}) "
+            "OPTIONAL MATCH (c)-[:REQUIRES*1..]->(d:Component) "
+            "RETURN name, collect(DISTINCT d.name) AS required",
+            names=sorted(homes),
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        ):
+            allowed[row["name"]] = {row["name"], *row["required"]}
+        for name in homes - set(allowed):
+            # No component declares it (a directory): no bound.
+            allowed[name] = None
+
+
+def _out_of_process(row, within, component_of, allowed):
+    """Whether ``row``'s dependent is code that cannot run in the process
+    of the component ``within`` (``_process_bounds``)."""
+    if within is None or allowed.get(within) is None:
+        return False
+    component = component_of.get(row["node"].get("file"))
+    return component is not None and component not in allowed[within]
+
+
 def _is_double(path):
     roles = source_roles(path)
     return "test" in roles or "mock" in roles
@@ -915,6 +1017,11 @@ async def _walk(
     carriers = {}
     sinks = {}
     responding, fielded = set(), set()
+    # The component whose process holds the changed value in memory, for
+    # the declarations and fields it reached in process (``_IN_PROCESS``):
+    # code that cannot run in that process (a component it does not
+    # require) handles other values.
+    home, component_of, allowed = {}, {}, {}
     handles = defaultdict(list)
     frontier = sorted(seeds)
     level = 0
@@ -968,9 +1075,15 @@ async def _walk(
                 row["line"] if isinstance(row["line"], int) else -1,
             )
         )
+        await _process_bounds(
+            tx, rows, nodes, home, component_of, allowed, repo_url, snapshot_id
+        )
         found = []
         for row in rows:
             target, dependent = row["target"], row["dependent"]
+            within = _home(row, nodes, home, component_of)
+            if _out_of_process(row, within, component_of, allowed):
+                continue
             if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
                 "type"
             ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE,):
@@ -1020,6 +1133,8 @@ async def _walk(
                 break
             depth[dependent] = depth[target] + 1
             nodes[dependent] = row["node"]
+            if within is not None:
+                home[dependent] = within
             if row.get("received"):
                 received[dependent] = set(row["received"])
             parent[dependent] = (
