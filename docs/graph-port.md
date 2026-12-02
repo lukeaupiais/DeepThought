@@ -1006,7 +1006,10 @@ the chat model. The port answers from stored edges only:
   group, how many more there are; past the 20 largest groups a group is
   its count and its call. `paste`, right after `says`, names every place,
   those counted under "more" included, one line per file (`file: Name
-  (line), ...`); files come nearest the change first (links walked from
+  (line), ...`); in a change, files that act on it come first (they read
+  the value or the data it went into, write, store or send it, answer
+  with it), then files that only pass it on; within
+  each, files come nearest the change first (links walked from
   the subject to the file's nearest place), and at one distance those
   with an entry point or a catch, then where the change crosses into a
   component, then plumbing, each line ending with what happens there and

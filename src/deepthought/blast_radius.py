@@ -1812,6 +1812,24 @@ DATA_HOPS = (
     # A field a reader of the changed value stores it in.
     "STORES_VALUE",
 )
+# Hops after which a place acts on the change itself: it reads the value
+# or the data it went into, writes or stores it, sends it in a request or
+# answers with it. A place reached only by a call, or handed the value as
+# an argument, passes it on until one of these.
+_ACTING_HOPS = (
+    *VALUE_READS,
+    "READS_METADATA",
+    "CONSUMES",
+    DELIVERS,
+    # A field that holds the value is not code that acts: its readers are.
+    *(hop for hop in VALUE_CHANGES if hop != STORES_VALUE),
+    "WRITES_FIELD",
+    SENDS_VALUE,
+    RESPONDS_VALUE,
+    RECEIVES_VALUE,
+)
+# Entry points that are only the end of the graph.
+_WEAK_ENTRIES = ("module", "uncalled", "interface")
 _STALE = "works on stale or missing data"
 # Answers longer than this many place lines list fewer per group.
 _LINES = 60
@@ -2146,13 +2164,22 @@ def _places(
                 "hops": hops,
                 "depth": depth.get(node, 99),
                 "code": (code or {}).get(node),
-                # Only the end of the graph (a module that loads, a method
-                # nothing calls), wherever it sits.
-                # A Go call checked with ``if err != nil`` is guarded, but
-                # only a caught failure decides what happens there.
-                "weak": entry is not None
-                and entry[0] not in _STRONG_ENTRIES
-                and not caught,
+                # In a change, whether the place acts on it or only passes
+                # it on; in a failure every caller sees the error.
+                # (Every value hop counts as crossing data, so ``stale``
+                # says nothing here: the hop itself does.)
+                # An entry point acts only by its own hop: a command that
+                # calls a client which returns the value passes it on.
+                # A request to a contract further along whose response
+                # carries the value gets the whole response: it acts only
+                # where it reads the field (READS_FIELD), not by calling.
+                "acts": failure or depth.get(hop[0]) == 0 or hop[1] in _ACTING_HOPS,
+                # A module that loads or a method nothing calls, wherever
+                # the change enters it: a Go call checked with
+                # ``if err != nil`` is guarded, but only a caught failure
+                # decides what happens there. Code a framework runs is not
+                # weak: it is how a service serves.
+                "weak": entry is not None and entry[0] in _WEAK_ENTRIES and not caught,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -2412,6 +2439,7 @@ def _consequence(places):
         weak = place.extra.get("weak", place.rank // 1000 >= 4)
         key = (
             weak,
+            not place.extra.get("acts", True),
             place.extra.get("depth", 99),
             kind,
             hops,
