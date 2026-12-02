@@ -253,6 +253,11 @@ def _scope(repo_url, snapshot_id):
     return {"repo_url": repo_url, "snapshot_id": snapshot_id}
 
 
+# Declaration kinds no call names: unlinked calls of their names are
+# someone else's.
+_NOT_CALLED = frozenset(
+    {"field", "property", "typealias", "interface", "enum", "namespace", "variable"}
+)
 _UNRESOLVED = (
     "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE u.candidates IS NULL AND u.name IS NOT NULL "
@@ -362,8 +367,15 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 for n in seeds.values()
                 if not n.get("contract") and not n.get("file_node")
             ]
+            # Only a callable is called by its name: a field, type or enum
+            # is not, and a TypeScript constructor runs through its class.
             names = sorted(
-                {(n.get("name") or "").split(".")[-1] for n in declared} - {""}
+                {
+                    (n.get("name") or "").split(".")[-1]
+                    for n in declared
+                    if (n.get("kind") or "").lower() not in _NOT_CALLED
+                }
+                - {"", "constructor"}
             )
             ambiguous = await _rows(
                 tx,
