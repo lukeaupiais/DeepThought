@@ -3277,6 +3277,17 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))
+        # The code where the change lands, so the place need not be read.
+        self.assertEqual(list(failing)[:3], ["says", "paste", "code"])
+        self.assertIn(
+            "app/live.ts:4 liveView\n"
+            "     3   try {\n"
+            ">    4     return await readCache(key);\n"
+            "     5   } catch (e) {\n"
+            "     6     return null;",
+            failing["code"],
+        )
+        self.assertIn(">    3   return readCache(key);", failing["code"])
         # In a change, step only passes it on: listed with its group.
         (component,) = [g["component"] for g in failing["by_component"]]
         listed = await self.service.get_blast_radius(

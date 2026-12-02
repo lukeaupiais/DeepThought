@@ -1024,6 +1024,10 @@ the chat model. The port answers from stored edges only:
   characters). A file whose nearest place is only the end of the graph (a
   module that loads, a method nothing calls) comes after every file with
   an effect.
+  `code`, after `paste`, shows the first 25 files' code where the change
+  lands: the reached line (marked `>`), the line before and four after,
+  numbered, at most 9,000 characters, so an agent need not open those
+  files to say what happens there.
   The whole answer keeps near 40,000 characters. The paste block comes
   first: it gets what the rest leaves besides the component groups (at
   least 24,000), and the groups get what is left after it, the smallest

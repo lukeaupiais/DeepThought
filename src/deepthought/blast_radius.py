@@ -1569,6 +1569,17 @@ async def _walk(
             passed_on,
             code,
         )
+        targets = answer.pop("_excerpts", None)
+        if targets:
+            blocks = await _excerpts(tx, targets)
+            if blocks:
+                answer = {
+                    "says": answer["says"],
+                    "paste": answer["paste"],
+                    "code": "The code where the change lands in the first files "
+                    "(> marks the line):\n\n" + "\n\n".join(blocks),
+                    **{k: v for k, v in answer.items() if k not in ("says", "paste")},
+                }
         if left_out:
             answer["left_out"] = left_out
         if group is None:
@@ -2244,6 +2255,7 @@ def _places(
                 "hops": hops,
                 "depth": depth.get(node, 99),
                 "code": (code or {}).get(node),
+                "node": node,
                 # In a change, whether the place acts on it or only passes
                 # it on; in a failure every caller sees the error.
                 # (Every value hop counts as crossing data, so ``stale``
@@ -2402,11 +2414,16 @@ def _places(
     # first, the rest named with their call.
     groups = answer.get("by_component", [])
     rest = len(json.dumps({k: v for k, v in answer.items() if k != "by_component"}))
+    consequence = _consequence(hand)
+    excerpts = _excerpt_targets(hand, consequence["order"]) if code else []
     paste = fmt.paste_by_file(
         hand,
-        limit=max(_PASTE_MIN, _ANSWER_CHARS - rest - _GROUPS_MIN),
+        limit=max(
+            _PASTE_MIN,
+            _ANSWER_CHARS - rest - _GROUPS_MIN - (_EXCERPT_CHARS if excerpts else 0),
+        ),
         rest="list them by group: " + call("<component>"),
-        **_consequence(hand),
+        **consequence,
     )
     room = _ANSWER_CHARS - rest - len(json.dumps(paste))
     while groups and len(json.dumps(groups)) > max(room, _GROUPS_MIN):
@@ -2421,7 +2438,91 @@ def _places(
         "paste": paste,
         **{k: v for k, v in answer.items() if k != "says"},
     }
+    if excerpts:
+        # Filled in by the caller, which reads the source: the lines where
+        # the change lands in the first files, after the paste block.
+        answer["_excerpts"] = excerpts
     return json.loads(json.dumps(answer))
+
+
+# The first files whose code an answer shows, and the most characters
+# that block takes.
+_EXCERPT_FILES = 25
+_EXCERPT_CHARS = 9000
+
+
+def _excerpt_targets(places, order):
+    """For the first ``_EXCERPT_FILES`` files in ``order``, the place to
+    show the code of: the file's nearest place whose own line the change
+    reaches it on."""
+    best = {}
+    for place in places:
+        code, where = place.extra.get("code") or (None, None)
+        if not code or where or not place.line or not place.extra.get("node"):
+            continue
+        key = (place.extra.get("depth", 99), place.rank, place.line)
+        if place.file not in best or key < best[place.file][0]:
+            best[place.file] = (key, place)
+    targets = []
+    for file in order:
+        if file in best:
+            place = best[file][1]
+            targets.append(
+                {
+                    "node": place.extra["node"],
+                    "file": file,
+                    "line": place.line,
+                    "name": place.name,
+                }
+            )
+        if len(targets) >= _EXCERPT_FILES:
+            break
+    return targets
+
+
+_EXCERPT_LINES = (
+    "UNWIND $targets AS x MATCH (n) WHERE elementId(n) = x.node "
+    "AND n.source_code IS NOT NULL "
+    "WITH x, split(n.source_code, '\\n') AS lines, "
+    "coalesce(n.source_start_line, n.start_line) AS first "
+    "WITH x, lines, first, x.line - first AS i "
+    "WHERE i >= 0 AND i < size(lines) "
+    "WITH x, first, lines, "
+    "CASE WHEN i - $before < 0 THEN 0 ELSE i - $before END AS a, "
+    "CASE WHEN i + $after >= size(lines) THEN size(lines) - 1 "
+    "ELSE i + $after END AS b "
+    "RETURN x.node AS node, first + a AS start, lines[a..b + 1] AS text"
+)
+
+
+async def _excerpts(tx, targets, limit=_EXCERPT_CHARS):
+    """The code where the change lands in each target's file: the line
+    and the lines around it, numbered, the line itself marked ``>``."""
+    rows = {
+        row["node"]: row
+        for row in await _rows(tx, _EXCERPT_LINES, targets=targets, before=1, after=4)
+    }
+    blocks, size = [], 0
+    for target in targets:
+        row = rows.get(target["node"])
+        if row is None:
+            continue
+        text = [line.rstrip() for line in row["text"]]
+        indent = min((len(t) - len(t.lstrip()) for t in text if t.strip()), default=0)
+        lines = [f"{target['file']}:{target['line']} {target['name']}"]
+        for offset, line in enumerate(text):
+            number = row["start"] + offset
+            mark = ">" if number == target["line"] else " "
+            body = line[indent:]
+            if len(body) > 110:
+                body = body[:107] + "..."
+            lines.append(f"{mark}{number:>5} {body}")
+        block = "\n".join(lines)
+        if size + len(block) > limit:
+            break
+        blocks.append(block)
+        size += len(block) + 2
+    return blocks
 
 
 def _cap_lines(lines, limit=None):

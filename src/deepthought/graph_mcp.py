@@ -355,7 +355,9 @@ def create_server(instructions=None):
 
         Answers like grep: ``says`` in one sentence, then ``paste``: every
         place, one line per file (``file: Name (line), ...``) under a header
-        that counts them; put every line in your answer. ``by_component``
+        that counts them; put every line in your answer. ``code`` shows,
+        for the first files, the lines where the change lands (the line
+        marked ``>``), so you need not open them. ``by_component``
         then says what happens at the first places of each component
         (``file:line Name: how the change reaches it, what happens there``:
         ``calls DataCache.get, falls back to the database``); ``group`` (a
