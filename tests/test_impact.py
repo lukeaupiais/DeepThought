@@ -2676,6 +2676,109 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(any("label" in c for c in chains), chains)
 
+    async def test_a_caller_reached_first_still_takes_a_value_passed_to_it(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # save calls get_port, so the walk reaches it as a caller first;
+        # notify then passes it the value, which save hands to sink.
+        files = {
+            "app.py": "import os\n"
+            "\n"
+            "def get_port():\n"
+            '    return os.environ.get("PORT")\n'
+            "\n"
+            "def sink(x):\n"
+            "    print(x)\n"
+            "\n"
+            "def save(s):\n"
+            "    get_port()\n"
+            "    sink(s)\n"
+            "\n"
+            "def notify():\n"
+            "    p = get_port()\n"
+            "    save(p)\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "PORT", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        self.assertTrue(
+            any(c.startswith("sink (receives value from) save") for c in chains),
+            chains,
+        )
+
+    async def test_a_callback_passed_in_an_object_literal_receives_the_value(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # subscribe calls the onUpdate its caller passes in an object.
+        files = {
+            "package.json": '{"name": "app", "version": "1.0.0"}\n',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}\n',
+            "lib.ts": "export function subscribe(callbacks: {\n"
+            "  onUpdate: (s: string) => void;\n"
+            "}): void {\n"
+            '  const value = process.env.FEED_URL || "";\n'
+            "  callbacks.onUpdate(value);\n"
+            "}\n",
+            "app.ts": 'import { subscribe } from "./lib";\n'
+            "\n"
+            "function sink(text: string): void {\n"
+            "  console.log(text);\n"
+            "}\n"
+            "\n"
+            "export function start(): void {\n"
+            "  const onUpdate = (s: string) => {\n"
+            "    sink(s);\n"
+            "  };\n"
+            "  subscribe({ onUpdate });\n"
+            "}\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"typescript"}
+            )
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "FEED_URL", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        self.assertTrue(
+            any(
+                c.startswith("sink (receives value from) start.onUpdate")
+                for c in chains
+            ),
+            chains,
+        )
+
     async def test_a_config_key_resolves_as_a_config_file_writes_it(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 

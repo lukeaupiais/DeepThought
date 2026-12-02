@@ -236,6 +236,17 @@ _VALUE_OUT = (
     "MATCH (t)-[r:REQUESTS]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t)-[r:DISPATCHES_TO]->(d) RETURN d, r, type(r) AS kind "
+    # A callback member of a parameter's type (callbacks.onUpdate) runs the
+    # function a caller passes for it in an object literal ({ onUpdate }):
+    # the caller names both on one line, the function under the member's
+    # name.
+    "UNION WITH t "
+    "MATCH (c)-[k:REFERENCES_FUNCTION]->(t) "
+    "MATCH (c)-[r:REFERENCES_FUNCTION]->(d) "
+    "WHERE r.line = k.line AND d <> t AND NOT (d)-[:CONTAINS]->(t) "
+    "AND (d.name ENDS WITH '.' + last(split(t.name, '.')) "
+    "OR d.name = last(split(t.name, '.'))) "
+    "RETURN d, r, 'DISPATCHES_TO' AS kind "
     "UNION WITH t "
     "MATCH (t)-[r:WRITES_FIELD]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
@@ -909,6 +920,29 @@ async def _value_rows(
     ]
 
 
+# Hops by which code depends on code, carrying no value.
+_PLAIN = ("CALLS", "DISPATCHES_TO", "REFERENCES_FUNCTION", RUNS)
+
+
+def _takes_value(row, dependent, target, parent, received, upgraded):
+    """Whether ``row`` passes the changed value to ``dependent``, which the
+    walk reached before by a plain hop (``_PLAIN``) only, and not on the way
+    to ``target``."""
+    if row["type"] not in (PASSES_VALUE, RECEIVES_VALUE):
+        return False
+    if dependent in received or dependent in upgraded:
+        return False
+    if parent.get(dependent, (None, None))[1] not in _PLAIN:
+        return False
+    node, seen = target, set()
+    while node in parent and node not in seen:
+        if node == dependent:
+            return False
+        seen.add(node)
+        node = parent[node][0]
+    return node != dependent
+
+
 _PACKAGE_LINES = (
     "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id "
     "MATCH (n)-[r:USES_PACKAGE]->(p:ExternalPackage) "
@@ -1187,6 +1221,8 @@ async def _walk(
     # require) handles other values.
     home, component_of, allowed, messages = {}, {}, {}, {}
     handles = defaultdict(list)
+    # Declarations a value hop reached again after a plain one.
+    upgraded = set()
     frontier = sorted(seeds)
     level = 0
     cut = 0
@@ -1304,6 +1340,22 @@ async def _walk(
             else:
                 called.add(target)
             if dependent in depth:
+                if _takes_value(row, dependent, target, parent, received, upgraded):
+                    # Reached before only as code depending on code (a
+                    # caller): it receives the changed value too, so its
+                    # value hops are walked from here.
+                    upgraded.add(dependent)
+                    received[dependent] = set(row.get("received") or ())
+                    parent[dependent] = (
+                        target,
+                        row["type"],
+                        row["line"],
+                        row["evidence"],
+                        row["caught"],
+                        row.get("handling"),
+                        row.get("result_use"),
+                    )
+                    found.append(dependent)
                 continue
             if exclude and _is_test(row["node"].get("file")):
                 continue
