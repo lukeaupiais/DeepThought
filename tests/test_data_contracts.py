@@ -3175,6 +3175,38 @@ class ScriptOrmTests(unittest.TestCase):
         for relationship in output.relationships:
             self.assertIsNotNone(get_rule(relationship.properties["rule_id"]))
 
+    def test_typeorm_entity_schema(self):
+        # An entity in a schema maps to the schema's table, the one raw SQL
+        # names the same way.
+        files = {
+            "src/workflow-version.entity.ts": (
+                "import { Entity, PrimaryColumn } from 'typeorm';\n\n"
+                "@Entity({ name: 'workflowVersion', schema: 'core' })\n"
+                "export class WorkflowVersionEntity {\n"
+                "  @PrimaryColumn()\n  id: string;\n}\n"
+            ),
+            "src/prefill.ts": (
+                "export async function prefill(db: { query(sql: string): void }) {\n"
+                "  await db.query('INSERT INTO core.\"workflowVersion\" (id) VALUES (1)');\n"
+                "}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["typescript"])
+            )
+        maps = sorted(
+            r.target_match["qualified_name"].rsplit("::", 1)[1]
+            for r in output.relationships
+            if r.type == "MAPS_TO"
+        )
+        self.assertEqual(maps, ["core.workflowversion"])
+        tables = sorted(
+            n.properties["name"] for n in output.nodes if "DbTable" in n.labels
+        )
+        self.assertEqual(tables, ["core.workflowversion"])
+
     def test_typeorm_release_of_an_entity(self):
         from deepthought.typeorm_naming import project_release
 
