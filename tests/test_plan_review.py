@@ -1,5 +1,6 @@
 """Reviewing a whole plan: layers, gap, components, owners and risks."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -86,9 +87,16 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
                 repo_url=repo,
                 snapshot_id=snapshot,
             )
-        self.assertEqual(review["verdict"], "gaps")
+        self.assertEqual(
+            review["scope"], "every place the plan changes is listed below"
+        )
         self.assertEqual(review["title"], "Drop the item route")
-        self.assertEqual(review["first_unplanned_break"]["name"], "fetch")
+        # The review holds every place in the words an agent reports, and no
+        # graph ids.
+        self.assertIn("fetch", review["paste"])
+        lines = [p for g in review["places"]["by_component"] for p in g["places"]]
+        self.assertTrue(any("fetch" in line for line in lines), lines)
+        self.assertNotIn("qualified_name", json.dumps(review))
         self.assertEqual(review["layers"]["edits"]["open_places"], 1)
         self.assertEqual(review["owners"], "read from CODEOWNERS")
         parts = review["by_component"]

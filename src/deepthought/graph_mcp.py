@@ -45,12 +45,12 @@ PLAN_A_CHANGE = (
     "replacement, then close its gaps layer by layer as above. A target "
     "the graph does not know answers did_you_mean: retry with one of "
     "those.\n"
-    "5. Finish with reviewPlan and report its verdict, open gaps, blind "
-    "spots, risks and waves (expand, migrate by component, contract) with "
-    "the plan. Report every place the plan lists, one line each, as the "
-    "tools give it (paste the getPlan paste block, every line), grouped by "
-    "component; never fold places into 'methods such as'. Name generated "
-    "files once, to regenerate."
+    "5. Finish with reviewPlan. Report every place the plan changes: its "
+    "edits and every line of its paste block, as the tools give them, "
+    "grouped by component or step; never fold places into 'methods such "
+    "as' or keep only the ones you checked by hand. Add its risks and "
+    "waves (expand, migrate by component, contract). Name generated files "
+    "once, to regenerate."
 )
 
 
@@ -539,10 +539,12 @@ def create_server(instructions=None):
         """Review a whole plan before it is carried out.
 
         Pass an open plan's ``session_id``, or ``edits`` with
-        ``repository_id`` and ``snapshot_id``. The report: the verdict and
-        summary of checkPlan, coverage per layer (contracts and services,
-        components, declarations), the scope gap, blind spots, each edit's
-        re-test scope, the plan by component with owners from CODEOWNERS
+        ``repository_id`` and ``snapshot_id``. The report: its scope in
+        words, the edits, every place they force (``places`` by component,
+        and ``paste``: every place, one line per file, to report as is),
+        coverage per layer (contracts and services, components,
+        declarations), blind spots, each edit's re-test scope, the plan by
+        component with owners from CODEOWNERS
         (when a workspace is configured), and risks, each with the rule
         that found it (a breaking change across a contract with no expand
         step, gap places on weak evidence, blind spots, components with
