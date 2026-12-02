@@ -2129,6 +2129,60 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("Timeout", by_constant["subject"])
 
+    async def test_a_field_written_into_a_stored_record_reaches_its_readers(self):
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # bridge writes a field inside the JSON value of a mapped column;
+        # dashboard, another program, reads the field back from the table.
+        files = {
+            "store/pyproject.toml": '[project]\nname = "store"\n',
+            "store/__init__.py": "",
+            "store/models.py": "from dataclasses import dataclass\n"
+            "from sqlalchemy import JSON\n"
+            "from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column\n\n"
+            "class Base(DeclarativeBase):\n    pass\n\n"
+            "@dataclass\nclass Status:\n    ports: list\n    phase: str\n\n"
+            "class Instance(Base):\n"
+            '    __tablename__ = "instances"\n'
+            "    id: Mapped[int] = mapped_column(primary_key=True)\n"
+            "    status: Status = mapped_column(JSON)\n",
+            "bridge/pyproject.toml": '[project]\nname = "bridge"\n',
+            "bridge/sync.py": "from store.models import Instance, Status\n\n"
+            "def update(instance: Instance, ports):\n"
+            "    status: Status = instance.status\n"
+            "    status.ports = ports\n",
+            "dashboard/pyproject.toml": '[project]\nname = "dashboard"\n',
+            "dashboard/show.py": "from store.models import Status\n\n"
+            "def ports(status: Status):\n"
+            "    return status.ports\n\n"
+            "def phase(status: Status):\n"
+            "    return status.phase\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "update", repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        chains = [
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        ]
+        self.assertTrue(any(c.startswith("ports > ") for c in chains), chains)
+        # A field it does not write is not reached.
+        self.assertFalse(any(c.startswith("phase") for c in chains), chains)
+
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
     ):
