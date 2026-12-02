@@ -182,14 +182,14 @@ class PlacesTests(unittest.TestCase):
             pasted[0].startswith("125 places in 125 files, most"), pasted[0]
         )
         self.assertIn("web/h7.ts: Helper7.get (2); stale data from table items", pasted)
-        # Most consequential first: the entry points, then where the change
-        # crosses into a component, then the plumbing nearest it.
+        # Most consequential first: nearest the change, and at one distance
+        # an entry point before plumbing.
         self.assertEqual(
             [line.split(":", 1)[0] for line in pasted[1:5]],
-            ["svc/job.ts", "web/api.ts", "svc/writer.ts", "web/reader.ts"],
+            ["svc/writer.ts", "svc/job.ts", "web/reader.ts", "web/h0.ts"],
         )
         self.assertEqual(
-            pasted[4], "web/reader.ts: Reader.load (9); stale data (reads items)"
+            pasted[3], "web/reader.ts: Reader.load (9); stale data (reads items)"
         )
 
 

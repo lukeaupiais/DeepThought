@@ -315,10 +315,14 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None):
     files = sorted(by_file, key=lambda f: (rank.get(f, len(rank)), f))
     effects = effects or {}
 
-    def render(cap):
+    def render(cap, full=None):
+        # Past ``full`` files a line is the file alone, with its count.
         lines = []
-        for file in files:
+        for i, file in enumerate(files):
             names = by_file[file]
+            if full is not None and i >= full:
+                lines.append(file + (f" ({len(names)})" if len(names) > 1 else ""))
+                continue
             shown = names if cap is None else names[:cap]
             text = file + (": " + ", ".join(shown) if shown else "")
             if len(shown) < len(names):
@@ -328,16 +332,31 @@ def paste_by_file(places, *, limit=60000, order=None, effects=None):
             lines.append(text)
         return lines
 
-    lines, cap = render(None), None
-    while sum(len(x) + 1 for x in lines) > limit and cap != 1:
+    def size(lines):
+        return sum(len(x) + 1 for x in lines)
+
+    lines, cap, full = render(None), None, None
+    while size(lines) > limit and cap != 1:
         cap = max(1, (cap or max(len(v) for v in by_file.values())) // 2)
         lines = render(cap)
+    if size(lines) > limit:
+        # Even one name a file is too long: the most consequential files
+        # keep theirs, the rest are their paths and counts.
+        full = len(files)
+        while size(lines) > limit and full > 0:
+            full = max(0, full - max(1, full // 4))
+            lines = render(cap, full)
     head = (
         f"{_plural(total, 'place')} in {_plural(len(by_file), 'file')}"
         + (", most consequential first" if order else "")
         + ". Paste every line into your answer: each is one file and the "
         "places in it to check or change"
         + (", with how many more a file has past the first few" if cap else "")
+        + (
+            f"; past the first {full:,} files, each is its path and its count"
+            if full is not None
+            else ""
+        )
         + "."
     )
     return "\n".join([head, *lines])
