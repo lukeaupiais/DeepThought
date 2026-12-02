@@ -518,6 +518,10 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
         "OR (s:Component AND s.qualified_name = $subject) "
         "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
         "AND (s.qualified_name = $subject OR s.name = $subject)) "
+        # A Kubernetes key or condition type by a Go constant declared
+        # with its value (pkg.Const or Const).
+        "OR (s:MetadataKey AND last(split($subject, '.')) IN "
+        "coalesce(s.constants, [])) "
         "OR (s:File AND s.path = $subject) "
         "OR (s:ExternalPackage AND (s.qualified_name = $subject "
         "OR s.name = $subject)) "

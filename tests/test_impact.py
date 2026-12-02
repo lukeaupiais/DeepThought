@@ -2035,6 +2035,88 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Apply > limited > [MetadataKey example.io/limit] > Annotate"],
         )
 
+    async def test_blast_radius_crosses_status_conditions(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # A controller sets a condition through a constructor in the API
+        # package; the status extraction reads it by its type.
+        files = {
+            "go.mod": "module example.test/ws\n\ngo 1.22\n",
+            "api/types.go": (
+                "package api\n\n"
+                "type WorkspaceCondition string\n\n"
+                "type Condition struct {\n\tType    string\n\tMessage string\n}\n\n"
+                "const (\n"
+                '\tWorkspaceConditionTimeout WorkspaceCondition = "Timeout"\n'
+                '\tWorkspaceConditionFailed  WorkspaceCondition = "Failed"\n'
+                ")\n\n"
+                "func NewTimeout(m string) Condition {\n"
+                "\treturn Condition{Type: string(WorkspaceConditionTimeout), "
+                "Message: m}\n}\n"
+            ),
+            "controller/timeout.go": (
+                "package controller\n\n"
+                'import "example.test/ws/api"\n\n'
+                "type Status struct{ Conditions []api.Condition }\n\n"
+                "func Expire(s *Status) {\n"
+                '\ts.Conditions = append(s.Conditions, api.NewTimeout("idle"))\n'
+                "}\n"
+            ),
+            "service/status.go": (
+                "package service\n\n"
+                'import "example.test/ws/api"\n\n'
+                "func message(conditions []api.Condition, kind string) string {\n"
+                "\tfor _, c := range conditions {\n"
+                "\t\tif c.Type == kind {\n\t\t\treturn c.Message\n\t\t}\n"
+                '\t}\n\treturn ""\n}\n\n'
+                "type Status struct{ Conditions []api.Condition }\n\n"
+                "func Extract(s Status) string {\n"
+                "\treturn message(s.Conditions, "
+                "string(api.WorkspaceConditionTimeout))\n}\n\n"
+                "func Failed(s Status) string {\n"
+                "\treturn message(s.Conditions, "
+                "string(api.WorkspaceConditionFailed))\n}\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(
+                repo, languages=["go"]
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (setter,) = [
+            n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("name") == "NewTimeout"
+        ]
+        radius = await self.service.get_blast_radius(
+            setter, repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        chains = [
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        ]
+        self.assertIn("Extract > [MetadataKey Timeout] > NewTimeout", chains)
+        # Failed is never set: no condition, and no reader of it.
+        self.assertFalse(any("Failed" in c for c in chains), chains)
+        # The condition type resolves by its constant.
+        by_constant = await self.service.get_blast_radius(
+            "api.WorkspaceConditionTimeout",
+            repo,
+            snapshot_id=snapshot,
+            view="entry_points",
+            failure=False,
+        )
+        self.assertIn("Timeout", by_constant["subject"])
+
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
     ):
