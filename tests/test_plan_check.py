@@ -8,6 +8,7 @@ import unittest
 from uuid import uuid4
 
 from deepthought.analysis_tools import ServiceContractTool, TreeSitterTool
+from deepthought.analysis_tools.data_contracts import DataContractTool
 from deepthought.graph_queries import GraphQueryService
 from deepthought.plan_check import parse_plan
 from deepthought.storage.graph import (
@@ -133,7 +134,7 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
                     )
                 ).consume()
 
-    async def write(self, files, contracts=False):
+    async def write(self, files, contracts=False, data=False):
         repo = "plan-" + uuid4().hex
         self.repos.append(repo)
         with tempfile.TemporaryDirectory() as directory:
@@ -144,6 +145,8 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             outputs = [output]
             if contracts:
                 outputs.append(await ServiceContractTool(Path(directory)).analyze(repo))
+            if data:
+                outputs.append(await DataContractTool(Path(directory)).analyze(repo))
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
         ).write_outputs(
@@ -288,6 +291,43 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             sorted(i["name"] for i in report["scope_gap"]["items"]),
             ["TaskDestroyOnePreQueryHook.execute", "find"],
         )
+
+    async def test_replacing_an_objects_table_moves_its_entity_class(self):
+        # The unqualified table of an object's name is where its records
+        # live: replacing it moves the object's entity class too.
+        repo, snapshot, names = await self.write(
+            {
+                "decorators.ts": (
+                    "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
+                    "  return () => undefined;\n"
+                    "}\n"
+                ),
+                "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
+                "hook.ts": (
+                    "import { WorkspaceQueryHook } from './decorators';\n"
+                    "@WorkspaceQueryHook('task.destroyOne')\n"
+                    "export class TaskDestroyOnePreQueryHook {\n"
+                    "  async execute(): Promise<void> {}\n"
+                    "}\n"
+                ),
+                "service.ts": (
+                    "import { TaskWorkspaceEntity } from './entity';\n"
+                    "export function find(): TaskWorkspaceEntity {\n"
+                    "  return new TaskWorkspaceEntity();\n"
+                    "}\n"
+                ),
+                "migrations/001_task.sql": "CREATE TABLE task (id integer);\n",
+            },
+            contracts=True,
+            data=True,
+        )
+        table = f"{repo}::.::db-table::task"
+        report = await self.service.check_plan(
+            {"edits": [{"op": "replace", "target": table, "replacement": "core.task"}]},
+            repo,
+            snapshot_id=snapshot,
+        )
+        self.assertIn("find", [i["name"] for i in report["scope_gap"]["items"]], report)
 
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)

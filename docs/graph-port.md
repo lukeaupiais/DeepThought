@@ -1187,6 +1187,15 @@ the chat model. The port answers from stored edges only:
   delete, execute, get, restore could not be linked" and "8 of 115 forced
   places not covered", and both agents refused to list the places shown
   (0 and 1 of 98 written).
+  An unqualified table named like a records object (any case) is that
+  object's store: removing, moving or replacing the table moves the object
+  and its entity class too. addPlanEdit takes `targets`, one edit per
+  target in one call (read at once; `added` lists each, `must_change` and
+  `paste` hold every new place), and `next` says so when an edit adds more
+  than one new place. Why: on Sol two twenty runs began "replace
+  workflowversion" (the table), which reached 48 of the answer's places
+  against 70 for runs that replaced the object, and runs made 80 to 106
+  addPlanEdit calls, one per place.
   Unlinked calls count against an edit only by the names of callables it
   changes: not a field, type alias, interface, enum or namespace, and not
   `constructor`. Why: on twenty a change to a service's constructor and
