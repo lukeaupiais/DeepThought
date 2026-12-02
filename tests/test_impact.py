@@ -2149,10 +2149,17 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "    id: Mapped[int] = mapped_column(primary_key=True)\n"
             "    status: Status = mapped_column(JSON)\n",
             "bridge/pyproject.toml": '[project]\nname = "bridge"\n',
-            "bridge/sync.py": "from store.models import Instance, Status\n\n"
+            "bridge/sync.py": "import os\n"
+            "from store.models import Instance, Status\n\n"
             "def update(instance: Instance, ports):\n"
             "    status: Status = instance.status\n"
-            "    status.ports = ports\n",
+            "    status.ports = ports\n\n"
+            "def configure(instance: Instance):\n"
+            "    status: Status = instance.status\n"
+            '    status.phase = os.environ.get("PHASE")\n',
+            "bridge/main.py": "from bridge.sync import configure\n\n"
+            "def main(instance):\n"
+            "    configure(instance)\n",
             "dashboard/pyproject.toml": '[project]\nname = "dashboard"\n',
             "dashboard/show.py": "from store.models import Status\n\n"
             "def ports(status: Status):\n"
@@ -2168,10 +2175,20 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             tables = await DataContractTool(Path(directory)).analyze(
                 repo, languages=["python"]
             )
+            from deepthought.analysis_tools.service_contracts import (
+                ServiceContractTool,
+            )
+
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            from deepthought.analysis_tools.components import ComponentsTool
+
+            components = await ComponentsTool(Path(directory)).analyze(repo)
         snapshot = trees.metadata.custom_metrics["snapshot_id"]
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
-        ).write_outputs([trees, tables], repo, snapshot_id=snapshot)
+        ).write_outputs(
+            [trees, tables, contracts, components], repo, snapshot_id=snapshot
+        )
         self.assertTrue(written.success, written.errors)
         radius = await self.service.get_blast_radius(
             "update", repo, snapshot_id=snapshot, view="entry_points", failure=False
@@ -2182,6 +2199,15 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(c.startswith("ports > ") for c in chains), chains)
         # A field it does not write is not reached.
         self.assertFalse(any(c.startswith("phase") for c in chains), chains)
+        # A changed value stored in such a field reaches its readers in
+        # other programs too.
+        radius = await self.service.get_blast_radius(
+            "PHASE", repo, snapshot_id=snapshot, view="entry_points", failure=False
+        )
+        chains = [
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        ]
+        self.assertTrue(any(c.startswith("phase ") for c in chains), chains)
 
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
@@ -2676,6 +2702,66 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(any("label" in c for c in chains), chains)
 
+    async def test_a_value_a_go_service_stores_in_a_message_reaches_ts_getters(self):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+        from test_service_contracts_proto_generated import _descriptor, _generated
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        fixtures = Path(__file__).parent / "fixtures" / "proto_generated"
+        # The Go service sets the field protoc-gen-go generates; a
+        # TypeScript client reads it through protoc-gen-js's getter.
+        files = {
+            **go_stub_files(),
+            "proto/order.proto": (fixtures / "order.proto").read_text(),
+            "web/order_pb.js": (fixtures / "order_pb.js").read_text(),
+            "web/order_pb.d.ts": (fixtures / "order_pb.d.ts").read_text(),
+            "web/read.ts": 'import { Order } from "./order_pb";\n'
+            "\n"
+            "function render(text: string): string {\n"
+            "  return text.toUpperCase();\n"
+            "}\n"
+            "\n"
+            "export function show(line: Order.Line): string {\n"
+            "  const sku = line.getSku();\n"
+            "  return render(sku);\n"
+            "}\n",
+            "svc/go.mod": go_mod("example.com/shop", "google.golang.org/protobuf"),
+            "svc/pb/order.pb.go": _generated(_descriptor(), "string"),
+            "svc/main.go": "package main\n\n"
+            'import (\n\t"fmt"\n\t"os"\n\n\t"example.com/shop/pb"\n)\n\n'
+            "func fill(l *pb.Order_Line) {\n"
+            '\tl.Sku = os.Getenv("SKU_CODE")\n}\n\n'
+            "func main() {\n\tl := &pb.Order_Line{}\n\tfill(l)\n\tfmt.Println(l)\n}\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(
+                repo, languages={"go", "typescript", "javascript"}
+            )
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "SKU_CODE", repo, snapshot_id=snapshot, view="entry_points"
+        )
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        # show takes the value from the getter and passes it on.
+        self.assertTrue(
+            any(c.startswith("render (receives value from) show") for c in chains),
+            chains,
+        )
+
     async def test_a_caller_reached_first_still_takes_a_value_passed_to_it(self):
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
@@ -3120,9 +3206,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "4 places in 2 files, most consequential first. Paste every "
                 "line into your answer: each is one file and the places in it "
                 "to check or change.",
-                "app/live.ts: liveView (4); returns nothing (silent)",
+                "app/live.ts: liveView (4); returns nothing (silent); "
+                "line 4: `return await readCache(key);`",
                 "app/job.ts: load (3), step (6), runJob (9); "
-                "the error passes to its callers",
+                "the error passes to its callers; line 3: `return readCache(key);`",
             ],
         )
         self.assertTrue(failing["completeness"].startswith("Complete"))

@@ -265,6 +265,13 @@ _VALUE_OUT = (
     "MATCH (t)-[:GENERATED_FROM]->(p:ProtoField)<-[:HAS_FIELD]-(:ProtoMessage)"
     "<-[r:GENERATED_FROM]-(s:Symbol)-[:CONTAINS]->(d:Field) "
     "WHERE d.name = s.name + '.' + p.go_name "
+    "RETURN d, r, '" + SAME_FIELD + "' AS kind "
+    # From a Go field of a generated message, the accessors other
+    # languages' code generated from the same protobuf field.
+    "UNION WITH t "
+    "MATCH (t:Field)<-[:CONTAINS]-(s:Symbol)-[:GENERATED_FROM]->(:ProtoMessage)"
+    "-[:HAS_FIELD]->(p:ProtoField)<-[r:GENERATED_FROM]-(d) "
+    "WHERE t.name = s.name + '.' + p.go_name AND d <> t "
     "RETURN d, r, '" + SAME_FIELD + "' AS kind } "
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
@@ -724,6 +731,10 @@ _SERVICE_OUTPUTS = (
 )
 
 
+# Generated accessors that change a message field rather than read it.
+_MUTATOR = re.compile(r"(set|clear|has|add)[A-Z]")
+
+
 def _carries(entry, lines, received):
     """Whether a call argument's sources (``"i:tokens"``) carry the value:
     one of the value's read ``lines``, or a parameter in ``received``
@@ -769,7 +780,7 @@ async def _value_rows(
     ``responding``: the contracts whose handlers answer with the value; the
     frontier's are added. ``fielded``: the declarations that store the
     value in a field; the frontier's are added."""
-    reads, receivers, contracts, answering = [], set(), set(), set()
+    reads, receivers, contracts, answering, fields = [], set(), set(), set(), set()
     lines = defaultdict(set)
     returning = await _returning(
         tx,
@@ -809,6 +820,10 @@ async def _value_rows(
             lines[node].add(hop[2])
         elif hop[1] in (PASSES_VALUE, RECEIVES_VALUE):
             receivers.add(node)
+        elif hop[1] == STORES_VALUE:
+            # A message field holding the value: its twins in other
+            # languages' generated code hold it too.
+            fields.add(node)
         elif hop[1] == SENDS_VALUE:
             contracts.add(node)
         elif hop[1] == RESPONDS_VALUE or (
@@ -817,7 +832,7 @@ async def _value_rows(
             # A contract whose handler holds the value answers with it.
             responding.add(node)
             answering.add(node)
-    if not (reads or receivers or contracts or answering or lines):
+    if not (reads or receivers or contracts or answering or lines or fields):
         return []
     if reads:
         for row in await _rows(
@@ -825,7 +840,12 @@ async def _value_rows(
         ):
             lines[row["id"]].update(row["lines"])
     ids = sorted(
-        {x["id"] for x in reads} | set(lines) | receivers | contracts | answering
+        {x["id"] for x in reads}
+        | set(lines)
+        | receivers
+        | contracts
+        | answering
+        | fields
     )
     # The lines a receiver reads the parameters it gets the value in on
     # (``parameter_lines``): a field it stores one of them in holds it.
@@ -855,6 +875,15 @@ async def _value_rows(
             for row in rows:
                 if row["kind"] == "REQUESTED_BY" and not row["node"].get("contract"):
                     found.append((row, RECEIVES_RESPONSE, ()))
+            continue
+        if target in fields:
+            for row in rows:
+                if row["kind"] == SAME_FIELD and not _MUTATOR.match(
+                    (row["node"].get("name") or "").rsplit(".", 1)[-1]
+                ):
+                    # A getter returns the value to its callers.
+                    found.append((row, SAME_FIELD, ()))
+                    carriers.setdefault(row["dependent"], set())
             continue
         read, got = lines.get(target, set()), received.get(target, set())
         if got:
@@ -975,15 +1004,20 @@ def _home(row, nodes, home, component_of, messages):
     return None
 
 
+# ``messages``' entry for the stored record types, found once a walk.
+_STORED = ("stored record types",)
+
+
 async def _process_bounds(
     tx, rows, nodes, home, component_of, allowed, messages, repo_url, snapshot_id
 ):
     """Fill ``component_of`` (file: component) for the files of ``rows``'
     in-process hops, ``allowed`` (component: itself and the components
     it requires, transitively) for the components holding the value, and
-    ``messages`` (field: whether its type is a contract's message: a
-    declaration handling, requesting or carrying a contract's messages has
-    it in its signature, or it is generated from a protobuf message)."""
+    ``messages`` (field: whether it carries no process: its type is a
+    contract's message (a declaration handling, requesting or carrying a
+    contract's messages has it in its signature, or it is generated from a
+    protobuf message), or a stored record's, read back from its table)."""
     fields = set()
     for row in rows:
         if row["type"] == "READS_FIELD":
@@ -1007,6 +1041,26 @@ async def _process_bounds(
                 ids=sorted(fields),
             )
         }
+        # A field of a stored record (``_STORED_TYPES``) is read back from
+        # its table by code in any process.
+        owners = await _rows(
+            tx,
+            "UNWIND $ids AS id MATCH (f) WHERE elementId(f) = id "
+            "MATCH (t:Symbol)-[:CONTAINS]->(f) RETURN id, elementId(t) AS owner",
+            ids=sorted(fields - found),
+        )
+        if owners:
+            if _STORED not in messages:
+                messages[_STORED] = {
+                    row["id"]
+                    for row in await _rows(
+                        tx,
+                        _STORED_TYPES,
+                        repo_url=repo_url,
+                        snapshot_id=snapshot_id,
+                    )
+                }
+            found |= {row["id"] for row in owners if row["owner"] in messages[_STORED]}
         messages.update((field, field in found) for field in fields)
     files = set()
     for row in rows:
@@ -1305,10 +1359,9 @@ async def _walk(
                 # What receives the value changes with it; its callers, a
                 # contract's other clients, do not.
                 continue
-            if (
-                parent.get(target, (None, None))[1] == STORES_VALUE
-                and row["type"] != "READS_FIELD"
-            ):
+            if parent.get(target, (None, None))[1] == STORES_VALUE and row[
+                "type"
+            ] not in ("READS_FIELD", SAME_FIELD):
                 # A field that holds the changed value: its readers read it.
                 continue
             if row["type"] == "RAISES" and depth.get(target) != 0:
@@ -1328,7 +1381,7 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in VALUE_HOPS + (STORES_VALUE,):
+            if row["type"] in VALUE_HOPS + (STORES_VALUE, SAME_FIELD):
                 passed_on.add(target)
             elif row["type"] in FORWARD or row["type"] in (
                 RUNS,
@@ -1469,6 +1522,7 @@ async def _walk(
     )
     if view == "places":
         generated = await _generated(tx, sorted(components), repo_url, snapshot_id)
+        code = await _code_lines(tx, nodes, depth, parent) if group is None else {}
         answer = _places(
             subject,
             root,
@@ -1485,6 +1539,7 @@ async def _walk(
             group,
             crossed,
             passed_on,
+            code,
         )
         if left_out:
             answer["left_out"] = left_out
@@ -1980,10 +2035,13 @@ def _places(
     group,
     crossed=frozenset(),
     passed_on=frozenset(),
+    code=None,
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
-    counted; what sits behind a handled failure counted per handler."""
+    counted; what sits behind a handled failure counted per handler.
+    ``code``: {node: the source text of the line the change reaches it
+    on}, said on the place's paste line."""
     entry_of = {node: (kind, label) for kind, label, node in entries}
 
     def direct(node):
@@ -2108,7 +2166,13 @@ def _places(
         file = info.get("file")
         place = fmt.Place(
             file=file,
-            line=None if info.get("file_node") else hop[2] or info.get("start_line"),
+            # A line in the code that hands the place the value is not
+            # the place's own: the place is where it is declared.
+            line=None
+            if info.get("file_node")
+            else info.get("start_line")
+            if (code or {}).get(node, (None, None))[1]
+            else hop[2] or info.get("start_line"),
             name=_place_name(info),
             mechanism=words,
             rank=rank,
@@ -2133,6 +2197,14 @@ def _places(
                 "visible": visible,
                 "hops": hops,
                 "depth": depth.get(node, 99),
+                "code": (code or {}).get(node),
+                # Only the end of the graph (a module that loads, a method
+                # nothing calls), wherever it sits.
+                # A Go call checked with ``if err != nil`` is guarded, but
+                # only a caught failure decides what happens there.
+                "weak": entry is not None
+                and entry[0] not in _STRONG_ENTRIES
+                and not caught,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -2385,7 +2457,19 @@ def _consequence(places):
             continue
         hops = place.extra.get("hops", 99)
         kind = 0 if place.extra.get("visible") else 1 if hops == 0 else 2
-        key = (place.extra.get("depth", 99), kind, hops, place.rank, place.line or 0)
+        # A file whose nearest place is only the end of the graph (a module
+        # that loads, a method nothing calls) says nothing that happens:
+        # after every file that does, even where the change crosses into
+        # its component there.
+        weak = place.extra.get("weak", place.rank // 1000 >= 4)
+        key = (
+            weak,
+            place.extra.get("depth", 99),
+            kind,
+            hops,
+            place.rank,
+            place.line or 0,
+        )
         if place.file not in best or key < best[place.file][0]:
             best[place.file] = (key, place)
     order = [f for f, _ in sorted(best.items(), key=lambda kv: (kv[1][0], kv[0]))]
@@ -2396,12 +2480,77 @@ def _consequence(places):
 
 
 def _effect(place):
-    """What happens at a place, briefly: its outcome, or how it is reached."""
+    """What happens at a place, briefly: its outcome, or how it is reached,
+    and the code on the line the change reaches it on."""
     if place.outcome == _STALE:
         # A direct reader: its mechanism names the data.
-        return f"stale data ({place.mechanism})"
-    text = place.outcome or place.mechanism or ""
-    return text.replace("works on stale or missing data", "stale data")
+        text = f"stale data ({place.mechanism})"
+    else:
+        text = (place.outcome or place.mechanism or "").replace(
+            "works on stale or missing data", "stale data"
+        )
+    code, where = place.extra.get("code") or (None, None)
+    if code and where:
+        text += f"; at {where}: `{code}`"
+    elif code and place.line:
+        text += f"; line {place.line}: `{code}`"
+    return text
+
+
+# The most of a line of code a paste line quotes.
+_CODE_CHARS = 100
+_CODE_LINES = (
+    "UNWIND $pairs AS x "
+    "MATCH (n) WHERE elementId(n) = last(split(x.id, '|')) "
+    "AND n.source_code IS NOT NULL "
+    "WITH x, n, x.line - coalesce(n.source_start_line, n.start_line) AS i "
+    "WHERE i >= 0 "
+    "WITH x, split(n.source_code, '\\n') AS lines, i "
+    "WHERE i < size(lines) "
+    "RETURN x.id AS id, lines[i] AS text"
+)
+
+
+async def _code_lines(tx, nodes, depth, parent):
+    """{node: (the source text of the line the change reaches it on, None)}
+    for the places of an answer, trimmed to ``_CODE_CHARS``. Where that
+    line is not in the place itself but in the code that hands it the
+    value (the call that passes it, the statement that stores it), the
+    text is that line's, with its ``file:line`` in place of None."""
+    lines = {
+        node: parent[node][2]
+        for node, info in nodes.items()
+        if depth.get(node)
+        and node in parent
+        and isinstance(parent[node][2], int)
+        and not info.get("contract")
+        and not info.get("file_node")
+    }
+
+    async def texts(pairs):
+        found = {}
+        for start in range(0, len(pairs), 2000):
+            for row in await _rows(tx, _CODE_LINES, pairs=pairs[start : start + 2000]):
+                text = " ".join((row["text"] or "").split())
+                if text:
+                    if len(text) > _CODE_CHARS:
+                        text = text[: _CODE_CHARS - 3].rstrip() + "..."
+                    found[row["id"]] = text
+        return found
+
+    own = await texts([{"id": n, "line": line} for n, line in lines.items()])
+    code = {node: (text, None) for node, text in own.items()}
+    rest = [n for n in lines if n not in own and parent[n][0] in nodes]
+    if rest:
+        handed = await texts(
+            [{"id": f"{n}|{parent[n][0]}", "line": lines[n]} for n in rest],
+        )
+        for key, text in handed.items():
+            node, target = key.split("|", 1)
+            file = nodes[target].get("file")
+            if file:
+                code[node] = (text, f"{file}:{lines[node]}")
+    return code
 
 
 def _order(place):
