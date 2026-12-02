@@ -123,6 +123,132 @@ _CANDIDATES = (
 )
 
 
+# Where a top-down plan starts: the contracts a title names (by protocol,
+# service, or a long word in the contract's name) and the libraries whose
+# names hold one of its words, with how much code uses each.
+_START_CONTRACTS = (
+    "MATCH (c:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WITH c, toLower(coalesce(c.protocol, '')) AS protocol, "
+    "toLower(coalesce(c.service, '')) AS service, toLower(c.name) AS name "
+    "WHERE NOT c:ErrorCode AND (any(w IN $words WHERE protocol = w "
+    "OR (service <> '' AND service CONTAINS w)) "
+    "OR any(w IN $rare WHERE name CONTAINS w)) "
+    "RETURN [l IN labels(c) WHERE NOT l IN ['GraphNode', 'Contract']][0] AS kind, "
+    "coalesce(c.service, c.table, c.name) AS owner, "
+    "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first, "
+    "CASE WHEN c:GrpcMethod THEN 0 WHEN c:HttpRoute THEN 1 WHEN c:DbTable THEN 2 "
+    "ELSE 3 END AS rank "
+    "ORDER BY rank, n DESC, owner LIMIT 30"
+)
+# How many contracts' names hold each title word: only a rare word names
+# the contracts a change is about ("workflowversion", not "workspace").
+_WORD_COUNTS = (
+    "UNWIND $words AS w "
+    "OPTIONAL MATCH (c:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE NOT c:ErrorCode AND toLower(c.name) CONTAINS w "
+    "WITH w, count(c) AS n "
+    "OPTIONAL MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE toLower(p.name) CONTAINS w "
+    "RETURN w, n, count(p) AS packages"
+)
+_RARE = 25
+_RARE_PACKAGES = 12
+_START_PACKAGES = (
+    "MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE any(w IN $package_words WHERE toLower(p.name) CONTAINS w) "
+    "MATCH (u)-[:USES_PACKAGE]->(p) "
+    "RETURN p.name AS name, count(DISTINCT u) AS users "
+    "ORDER BY users DESC, name LIMIT 8"
+)
+_KIND_WORDS = {
+    "GrpcMethod": "gRPC method",
+    "HttpRoute": "HTTP route",
+    "DbTable": "table",
+    "DbColumn": "column",
+}
+
+
+_PLAIN_WORDS = frozenset(
+    "the and for from into onto with without out all any each every this that "
+    "move migrate change replace rename remove drop add use new old plan code "
+    "stop start then off over".split()
+)
+
+
+def _title_words(title):
+    """The words of a plan title worth matching: three letters or more, not
+    the plain words any plan title has."""
+    return sorted(
+        {
+            w
+            for w in re.findall(r"[a-z0-9]+", (title or "").lower())
+            if len(w) >= 3 and w not in _PLAIN_WORDS
+        }
+    )
+
+
+async def _start(service, repo_url, snapshot_id, title, timeout):
+    """The contracts and libraries a new plan's title names, as the places
+    to start a top-down plan; None when the title names none."""
+    # The repository's own name matches its own packages, not a change.
+    words = [w for w in _title_words(title) if w not in repo_url.lower()]
+    if not words:
+        return None
+    params = {"repo_url": repo_url, "snapshot_id": snapshot_id, "words": words}
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as session:
+        tx = await session.begin_transaction(timeout=timeout)
+        try:
+            counts = await (await tx.run(_WORD_COUNTS, params)).data()
+            params["rare"] = [
+                r["w"] for r in counts if len(r["w"]) >= 6 and 0 < r["n"] <= _RARE
+            ]
+            params["package_words"] = [
+                r["w"]
+                for r in counts
+                if len(r["w"]) >= 4 and 0 < r["packages"] <= _RARE_PACKAGES
+            ]
+            contracts = await (await tx.run(_START_CONTRACTS, params)).data()
+            packages = await (await tx.run(_START_PACKAGES, params)).data()
+        finally:
+            await tx.rollback()
+    return _start_answer(contracts, packages)
+
+
+def _start_answer(contracts, packages):
+    if not contracts and not packages:
+        return None
+    lines = []
+    for row in contracts:
+        kind = _KIND_WORDS.get(row["kind"], (row["kind"] or "contract").lower())
+        where = f"{row['file']} " if row["file"] else ""
+        lines.append(
+            f"{where}{row['owner']}: {row['n']} {kind}{'s' if row['n'] != 1 else ''}"
+            f", e.g. {row['first']}"
+        )
+    libs = [f"{p['name']}: used by {p['users']}" for p in packages]
+    parts = []
+    if contracts:
+        parts.append(f"{len(contracts)} contract group(s)")
+    if packages:
+        parts.append(f"{len(packages)} librar{'y' if len(packages) == 1 else 'ies'}")
+    out = {
+        "says": "The title names " + " and ".join(parts) + ": a top-down plan "
+        "starts there, one edit for each, and each edit lists what it forces.",
+    }
+    if lines:
+        out["contracts"] = lines
+    if libs:
+        out["libraries"] = libs
+    first = contracts[0]["first"] if contracts else packages[0]["name"]
+    out["next"] = (
+        f'addPlanEdit(op="replace", target="{first}", replacement="..."), then '
+        "the same for each group and library listed that the change moves."
+    )
+    return out
+
+
 def _scope(repo_url, snapshot_id):
     return {"repo_url": repo_url, "snapshot_id": snapshot_id}
 
@@ -678,6 +804,11 @@ async def open_plan(
         answers.append(await add_edit(service, ident, edit))
     store[ident].pop("read_ahead", None)
     out = plan_status(service, ident)
+    if not edits and title:
+        start = await _start(service, repo_url, snapshot_id, title, timeout)
+        if start:
+            out["start"] = start
+            out["next"] = start["next"]
     refused = [
         a for a in answers if "did_you_mean" in a or a.get("status") == "unknown_target"
     ]
