@@ -299,8 +299,10 @@ class ConsequenceTests(unittest.TestCase):
             None,
             "cmd/ssh.go",
             "calls GetWSInfo",
-            rank=4010,
-            extra={"depth": 1, "hops": 1},
+            # Where the change crosses into the component: ranked high, but
+            # only a module that loads.
+            rank=1010,
+            extra={"depth": 1, "hops": 0, "weak": True},
         )
         far = Place(
             "pkg/launch.go",

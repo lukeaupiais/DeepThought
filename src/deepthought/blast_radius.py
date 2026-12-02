@@ -2057,6 +2057,11 @@ def _places(
                 "hops": hops,
                 "depth": depth.get(node, 99),
                 "code": (code or {}).get(node),
+                # Only the end of the graph (a module that loads, a method
+                # nothing calls), wherever it sits.
+                "weak": entry is not None
+                and entry[0] not in _STRONG_ENTRIES
+                and not guarded,
             },
         )
         if (entry and entry[0] == "test") or _is_test(file):
@@ -2311,8 +2316,9 @@ def _consequence(places):
         kind = 0 if place.extra.get("visible") else 1 if hops == 0 else 2
         # A file whose nearest place is only the end of the graph (a module
         # that loads, a method nothing calls) says nothing that happens:
-        # after every file that does.
-        weak = place.rank // 1000 >= 4
+        # after every file that does, even where the change crosses into
+        # its component there.
+        weak = place.extra.get("weak", place.rank // 1000 >= 4)
         key = (
             weak,
             place.extra.get("depth", 99),
