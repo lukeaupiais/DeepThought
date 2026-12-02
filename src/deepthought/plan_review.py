@@ -433,8 +433,18 @@ def _markdown(review, status):
         part = review["layers"][layer]
         lines.append(
             f"- {layer.replace('_', ' ')}: {part['edits']} edit(s), "
-            f"{part['open_places']} open place(s)"
+            f"{part['open_places']} more place(s) to change"
         )
+    cap = len(review["scope_gap"]["items"]) or 50
+    groups = status["open"].get("by_component", [])
+    if status.get("paste") and any(len(g["places"]) > cap for g in groups):
+        # The lists below are cut: every place, one line per file, first.
+        lines += [
+            "",
+            "## Every place to change, one line per file",
+            "",
+            status["paste"],
+        ]
     lines += [
         "",
         "## Places the edits force to change",
@@ -444,8 +454,6 @@ def _markdown(review, status):
     ]
     # Every hand-written place, one line each, by component; generated
     # files to regenerate apart.
-    cap = len(review["scope_gap"]["items"]) or 50
-    groups = status["open"].get("by_component", [])
     for group in groups:
         lines += [f"### {group['component']}: {group['says']}", ""]
         lines += [f"- {line}" for line in group["places"][:cap]]

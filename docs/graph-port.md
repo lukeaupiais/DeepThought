@@ -1132,8 +1132,10 @@ the chat model. The port answers from stored edges only:
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
   With `group`, getPlan's and checkPlan's `paste` holds that group's
-  places, every one; without it, at most 300, then the call for each group
-  with places left out, by name. Why: the paste ignored `group`, so an
+  places, every one; without it, every place, one per line up to 300 and
+  one line per file past that (`answer_format.paste_by_file`). reviewPlan's
+  markdown puts the same per-file block first whenever its per-component
+  lists are cut, so the review a run ends with holds every place. Why: the paste ignored `group`, so an
   agent asking for each component got the same first 300 places every
   time, called getPlan 13 times and wrote its own summary.
   The places an edit forces are part of the plan, not a fault in it: the

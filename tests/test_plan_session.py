@@ -246,7 +246,7 @@ class CodegenTests(unittest.TestCase):
             )
         )
 
-    def test_a_group_pastes_its_own_places_and_the_rest_names_each_group(self):
+    def test_a_group_pastes_its_own_places_and_a_long_plan_pastes_by_file(self):
         from deepthought import answer_format as fmt
         from deepthought import plan_session
 
@@ -264,8 +264,8 @@ class CodegenTests(unittest.TestCase):
             capped = plan_session._paste(places, "plan-1")
         finally:
             plan_session.PASTE = old
-        self.assertIn('getPlan(session_id="plan-1", group="sdk")', capped)
-        self.assertIn('getPlan(session_id="plan-1", group="server")', capped)
+        self.assertTrue(capped.startswith("7 places in 7 files."), capped)
+        self.assertIn("\nsdk/f0.go: F0 (1)", capped)
 
 
 def lines(grouped):
