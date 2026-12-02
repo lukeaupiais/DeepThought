@@ -3083,11 +3083,27 @@ def _return_sources(function, content, sources):
     if body is None:
         return None
     results = function.child_by_field_name("result")
+    # A Go result declared ``error``: what a return statement gives there is
+    # the error, not the value.
+    errors = (
+        [
+            _text(t, content) == "error"
+            for item in results.named_children
+            if item.type == "parameter_declaration"
+            for t in [item.child_by_field_name("type")]
+            * max(1, len(item.children_by_field_name("name")))
+        ]
+        if results is not None and results.type == "parameter_list"
+        else [_text(results, content) == "error"]
+        if results is not None and results.type == "type_identifier"
+        else []
+    )
     named = (
         {
             _text(n, content)
             for item in results.named_children
             if item.type == "parameter_declaration"
+            and _text(item.child_by_field_name("type"), content) != "error"
             for n in item.children_by_field_name("name")
         }
         if results is not None and results.type == "parameter_list"
@@ -3106,9 +3122,14 @@ def _return_sources(function, content, sources):
             stack.extend(current.named_children)
     found = []
     for statement, values in returns:
-        tokens = set(_value_lines(statement)) if values else set()
+        bare = not values
+        if len(values) == 1 and values[0].type == "expression_list":
+            values = [v for v in values[0].named_children if v.type != "comment"]
+        if len(values) == len(errors):
+            values = [v for v, error in zip(values, errors) if not error]
+        tokens = set().union(*(_value_lines(v) for v in values))
         names = set().union(*(_value_names(v, content) for v in values))
-        if not values:
+        if bare:
             # A bare Go return returns its named results.
             names = named
         for name in names:
