@@ -460,15 +460,19 @@ def create_server(instructions=None):
             "deprecate",
             "add",
         ],
-        target: str,
         ctx: Context,
+        target: str | None = None,
+        targets: list[str] | None = None,
         replacement: str | None = None,
         id: str | None = None,
         note: str | None = None,
     ) -> dict:
         """Add one typed edit to an open plan and get its effect at once.
 
-        ``op`` and ``target`` are as for checkPlan. The answer: ``says``
+        ``op`` and ``target`` are as for checkPlan. ``targets`` adds the same
+        op to several targets in one call (one edit each, read at once): the
+        answer lists each under ``added`` and every new place together. The
+        answer: ``says``
         (what the edit is and what it breaks), ``plan_now`` (what the whole
         plan must change and covers), ``must_change`` (the places this edit
         adds that no edit covers, by component, one line each:
@@ -480,17 +484,24 @@ def create_server(instructions=None):
         paste into an answer, every line). An unknown target
         answers ``did_you_mean``.
         """
-        edit = {"op": op, "target": target}
-        if replacement:
-            edit["replacement"] = replacement
-        if id:
-            edit["id"] = id
-        if note:
-            edit["note"] = note
+        names = [t for t in ([target] if target else []) + list(targets or []) if t]
+        if not names:
+            return {"status": "invalid_input", "error": "pass target or targets"}
+        edits = []
+        for name in names:
+            edit = {"op": op, "target": name}
+            if replacement:
+                edit["replacement"] = replacement
+            if note:
+                edit["note"] = note
+            edits.append(edit)
+        if id and len(edits) == 1:
+            edits[0]["id"] = id
+        service = ctx.request_context.lifespan_context
         try:
-            return await ctx.request_context.lifespan_context.add_plan_edit(
-                session_id, edit
-            )
+            if len(edits) == 1:
+                return await service.add_plan_edit(session_id, edits[0])
+            return await service.add_plan_edits(session_id, edits)
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 

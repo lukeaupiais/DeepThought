@@ -1700,6 +1700,12 @@ class GraphQueryService:
 
         return await add_edit(self, session_id, edit)
 
+    async def add_plan_edits(self, session_id, edits):
+        """Add several edits to a plan session in one call."""
+        from .plan_session import add_edits
+
+        return await add_edits(self, session_id, edits)
+
     async def drop_plan_edit(self, session_id, edit_id):
         """Drop one edit from a plan session; the answer is what reopens."""
         from .plan_session import drop_edit

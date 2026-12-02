@@ -727,10 +727,18 @@ def _next(gap, new_gaps, state, dropped=False, key=_order):
     if len(gap) > _LIST_PAST and (state is None or not _unseen(state)):
         return _LIST_THEM.format(n=len(gap))
     if new_gaps:
-        first = _hand_first(new_gaps, key)[0]
+        hand = _hand_first(new_gaps, key)
+        first = hand[0]
+        more = (
+            f" To add edits for several places at once, pass targets=[...] "
+            f"({len(hand)} are new here)."
+            if len(hand) > 1
+            else ""
+        )
         return (
             f"{_call(first)}: {first['name']} must change with "
-            f"{', '.join(sorted(first['edits']))} and nothing in the plan covers it."
+            f"{', '.join(sorted(first['edits']))} and nothing in the plan "
+            f"covers it.{more}"
         )
     if state is not None and _unseen(state):
         names = sorted(state["unseen"]["unlinked_calls_by_name"])
@@ -1003,6 +1011,71 @@ async def add_edit(service, session_id, edit):
         answer["next"] = _transport_next(pending)
     if new_gaps:
         answer["paste"] = _paste(_places(new_gaps), session["id"])
+    return json.loads(json.dumps(answer))
+
+
+async def add_edits(service, session_id, edits):
+    """Add several edits in one call: their files read at once, then added
+    in order. The answer is the last edit's, with every edit's line under
+    ``added`` and every new place under ``must_change`` and ``paste``."""
+    session = _session(service, session_id)
+    edits = [dict(e) for e in edits]
+    if len(session["edits"]) + len(edits) > MAX_EDITS:
+        raise ValueError(f"a plan holds at most {MAX_EDITS} edits")
+    for edit in edits:
+        if "id" not in edit:
+            session["numbered"] += 1
+            while f"e{session['numbered']}" in session["edits"]:
+                session["numbered"] += 1
+            edit["id"] = f"e{session['numbered']}"
+    _, parsed = parse_plan({"edits": edits})
+    limit = asyncio.Semaphore(_READS)
+
+    async def read(edit):
+        async with limit:
+            try:
+                return await _read_edit(
+                    service,
+                    edit,
+                    session["repo_url"],
+                    session["snapshot_id"],
+                    session["timeout"],
+                )
+            except ValueError:
+                return None
+
+    states = await asyncio.gather(*(read(e) for e in parsed))
+    session["read_ahead"] = {e["id"]: st for e, st in zip(parsed, states) if st}
+    before = _state(session)
+    answers = []
+    try:
+        for edit in parsed:
+            answers.append(await add_edit(service, session_id, edit))
+    finally:
+        session.pop("read_ahead", None)
+    answer = dict(answers[-1])
+    answer.pop("edit", None)
+    answer["added"] = [a.get("says") for a in answers if "did_you_mean" not in a]
+    refused = [
+        {k: a[k] for k in ("edit", "says", "did_you_mean") if k in a}
+        for a in answers
+        if "did_you_mean" in a or a.get("status") == "unknown_target"
+    ]
+    if refused:
+        answer["not_added"] = refused
+    places = _state(session)
+    new_gaps = [
+        st for n, st in places.items() if not st["covered_by"] and n not in before
+    ]
+    answer.pop("must_change", None)
+    answer.pop("paste", None)
+    if new_gaps:
+        answer["must_change"] = fmt.grouped(_places(new_gaps), ask=_ask(session["id"]))
+        answer["paste"] = _paste(_places(new_gaps), session["id"])
+    answer["says"] = (
+        f"Added {len(answer['added'])} edit(s); {len(new_gaps)} new place(s) "
+        "must change with them, listed."
+    )
     return json.loads(json.dumps(answer))
 
 

@@ -91,6 +91,21 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(report["scope_gap"]["places"], 1)
         self.assertEqual(report["first_unplanned_break"]["name"], "Base.run")
 
+    async def test_several_targets_are_added_in_one_call(self):
+        repo, snapshot, names, plan = await self.open()
+        answer = await self.service.add_plan_edits(
+            plan,
+            [
+                {"op": "change_signature", "target": names["helper"]},
+                {"op": "change_behaviour", "target": "app.py:4"},
+            ],
+        )
+        self.assertEqual(len(answer["added"]), 2)
+        self.assertIn("Added 2 edit(s)", answer["says"])
+        status = self.service.plan_status(plan)
+        self.assertEqual(len(status["edits"]), 2)
+        self.assertNotIn("app.py:4 use", answer.get("paste") or "")
+
     async def test_check_plan_reads_like_the_session(self):
         repo, snapshot, names, _ = await self.open()
         sessions = len(self.service._plan_sessions)
