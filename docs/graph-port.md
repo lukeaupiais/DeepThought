@@ -2860,6 +2860,14 @@ failure ("stopped for memory"). Run again in no more room it is killed
 again, and the kernel may then stop the analysis too: on grafana's backend
 (a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
 then its rerun, and the analysis with it.
+A program killed again when it runs alone runs once more without its test
+files (`GOCALLGRAPH_TESTS=0`): a package whose tests import most of the
+module is a far larger program than the package, and its own dynamic calls
+(within what it imports) are kept; `go_dynamic_calls.without_tests` and a
+warning name each such package. Killed that way too, its failure says so
+(`killed by signal 9 when run alone, and again without its test files`):
+a killed program writes nothing, and three of coder's largest packages had
+failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
