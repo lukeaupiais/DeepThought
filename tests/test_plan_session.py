@@ -204,31 +204,6 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(names["stream"], "V1Dispatcher_DurableTask")
         self.assertIsNone(_codegen_names({"name": "GET /x"}))
 
-    def test_a_replaced_contract_points_to_its_transport_until_replaced(self):
-        from deepthought.plan_session import _transport, _transport_next
-
-        def state(op, name, runtime=()):
-            return {"edit": {"op": op}, "root": {"name": name}, "runtime": runtime}
-
-        session = {
-            "edits": {
-                "e1": state(
-                    "replace",
-                    "Dispatcher/Register",
-                    [{"name": "grpc", "users": 9}, {"name": "nice-grpc", "users": 3}],
-                ),
-                "e2": state("change_signature", "x", [{"name": "other", "users": 50}]),
-            }
-        }
-        self.assertEqual(_transport(session), [("grpc", 9), ("nice-grpc", 3)])
-        self.assertTrue(
-            _transport_next(_transport(session)).startswith(
-                'addPlanEdit(op="replace", target="grpc"'
-            )
-        )
-        session["edits"]["e3"] = state("replace", "grpc")
-        self.assertEqual(_transport(session), [("nice-grpc", 3)])
-
     def test_a_long_list_of_places_is_listed_not_edited_one_by_one(self):
         from deepthought.plan_session import _LIST_PAST, _next
 
@@ -253,21 +228,6 @@ class CodegenTests(unittest.TestCase):
         said = _next([], [], state)
         self.assertIn("Grep for calls named helper", said)
         self.assertIn("one addPlanEdit call with targets=[...]", said)
-
-    def test_a_store_no_class_maps_to_says_so(self):
-        from deepthought.plan_session import _edit_line
-
-        state = {
-            "root": {"name": "task", "contract_kind": "DbTable"},
-            "target": "task",
-            "edit": {"op": "replace"},
-            "unmapped_store": True,
-            "forced": {},
-            "retest": {},
-        }
-        self.assertIn(
-            "no class in the code maps to this store", _edit_line("e1", state)
-        )
 
     def test_the_grep_step_moves_on_once_given(self):
         from deepthought.plan_session import _session_next

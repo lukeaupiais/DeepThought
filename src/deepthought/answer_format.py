@@ -46,7 +46,6 @@ _WORDING = {
     "WRITES_COLUMN": ("writes column {t}", 56),
     "READS_COLUMN": ("reads column {t}", 57),
     "REFERENCES_TABLE": ("names table {t}", 58),
-    "WIRES": ("wires in the store client for {t}", 59),
     "CATCHES": ("handles error {t}", 60),
     "RAISES": ("raises {t}", 61),
     "USES_PACKAGE": ("uses package {t}", 70),
