@@ -6,7 +6,6 @@ confidence. This tool records only what manifests declare (see
 deepthought.components); each edge names the rule that made it.
 """
 
-from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import json
@@ -15,12 +14,10 @@ import time
 
 from .._version import __version__
 from .. import component_dependencies as deps
-from .. import container_images
 from .. import deployments
 from .. import environment
 from ..components import (
     COMPONENT_KINDS,
-    DEPLOYMENT_KINDS,
     PACKAGE_KINDS,
     Component,
     enclosing_components,
@@ -158,35 +155,6 @@ DEPLOYS_RULES[deployments.K8S_WORKLOAD_NAME] = register_rule(
         "nothing (a program builds them from parts it does not fix); the "
         "workload's name equals the name (or the last /-segment of the name) "
         "of exactly one package component.",
-    )
-)
-IMAGE_SHIPS_RULE = register_rule(
-    EvidenceRule(
-        "components.image-ships",
-        "resolved",
-        "A docker package of a Leeway BUILD.yaml builds this container image "
-        "and lists, among its deps, a package of this component's root "
-        "directory, whose build output the image's Dockerfile copies in.",
-    )
-)
-IMAGE_COPIES_RULE = register_rule(
-    EvidenceRule(
-        "components.image-copies",
-        "resolved",
-        "A docker package of a Leeway BUILD.yaml builds this container image "
-        "from sources under this component's root directory: a srcs glob of "
-        "the package, or a COPY or ADD of its Dockerfile from the build "
-        "context, names that directory or one above it.",
-    )
-)
-IMAGE_NAMED_RULE = register_rule(
-    EvidenceRule(
-        "components.image-named-in-code",
-        "name_matched",
-        "Code of this component holds a constant whose name contains Image "
-        "and whose value is the container image's name (or the last segment "
-        "of exactly one image's name): the program builds the reference it "
-        "starts the image by from it.",
     )
 )
 SELECTS_RULE = register_rule(
@@ -377,150 +345,6 @@ def file_name(repo_url, path):
     return f"{repo_url}::{path}::file"
 
 
-def image_component_name(repo_url, manifest, name):
-    return f"{repo_url}::{manifest}::container_image::{name}::component"
-
-
-def _images(repo_url, root, scan, images, named, digests):
-    """Container image components, the BUILD.yaml files declaring them, and
-    DEPLOYS edges: image -> the package components it ships, and the
-    package component whose code names an image -> that image."""
-    nodes, edges = [], []
-    packages = {}
-    for component in scan.components:
-        if component.kind in PACKAGE_KINDS and component.root is not None:
-            packages.setdefault(component.root, []).append(component)
-    files = {}
-    by_name = {}
-    for image in images:
-        key = image_component_name(repo_url, image.manifest, image.name)
-        by_name.setdefault(image.name, set()).add(key)
-        if key in files:
-            continue
-        files[key] = image
-        if image.manifest not in digests:
-            try:
-                content = (Path(root) / image.manifest).read_bytes()
-            except OSError:
-                content = b""
-            digests[image.manifest] = sha256(content).hexdigest()
-            nodes.append(
-                NodeData(
-                    ["File"],
-                    {
-                        "qualified_name": file_name(repo_url, image.manifest),
-                        "repo_url": repo_url,
-                        "path": image.manifest,
-                        "file_path": image.manifest,
-                        "name": image.manifest,
-                        "file_sha256": digests[image.manifest],
-                        "deployment_config": True,
-                    },
-                )
-            )
-            edges.append(
-                RelationshipData(
-                    "CONTAINS",
-                    ["Repository"],
-                    {"qualified_name": f"{repo_url}::repository", "repo_url": repo_url},
-                    ["File"],
-                    {
-                        "qualified_name": file_name(repo_url, image.manifest),
-                        "repo_url": repo_url,
-                    },
-                    _evidence(CONTAINS_RULE),
-                )
-            )
-    for key, image in sorted(files.items()):
-        same = [
-            i for i in images if i.manifest == image.manifest and i.name == image.name
-        ]
-        properties = {
-            "qualified_name": key,
-            "repo_url": repo_url,
-            "kind": "container_image",
-            "manifest": image.manifest,
-            "file_path": image.manifest,
-            "name": image.name,
-            "display_name": image.name,
-            "packages": sorted({i.package for i in same}),
-            "images": sorted({r for i in same for r in i.references}),
-        }
-        if image.line is not None:
-            properties["start_line"] = min(i.line for i in same if i.line is not None)
-        nodes.append(NodeData(["Component"], properties))
-        edges.append(
-            RelationshipData(
-                "DECLARES",
-                ["File"],
-                {
-                    "qualified_name": file_name(repo_url, image.manifest),
-                    "repo_url": repo_url,
-                },
-                ["Component"],
-                {"qualified_name": key, "repo_url": repo_url},
-                _evidence(DECLARES_RULE),
-            )
-        )
-        shipped = {}
-        for directory in sorted({d for i in same for d in i.ships}):
-            for component in packages.get(directory, ()):
-                shipped.setdefault(component, IMAGE_SHIPS_RULE)
-        for directory in sorted({d for i in same for d in i.sources}):
-            for root, found in packages.items():
-                if root == directory or root.startswith(directory + "/"):
-                    for component in found:
-                        shipped.setdefault(component, IMAGE_COPIES_RULE)
-        for component, rule in sorted(
-            shipped.items(), key=lambda item: component_name(repo_url, item[0])
-        ):
-            edges.append(
-                RelationshipData(
-                    "DEPLOYS",
-                    ["Component"],
-                    {"qualified_name": key, "repo_url": repo_url},
-                    ["Component"],
-                    {
-                        "qualified_name": component_name(repo_url, component),
-                        "repo_url": repo_url,
-                    },
-                    _evidence(rule),
-                )
-            )
-    owners = [c for c in scan.components if c.kind in PACKAGE_KINDS]
-    seen = set()
-    for name in named:
-        # The package whose code it is: the nearest enclosing root.
-        found = enclosing_components(name.file, owners)
-        deepest = max(
-            (len(c.root.split("/")) if c.root else 0 for c in found), default=0
-        )
-        for owner in found:
-            if (len(owner.root.split("/")) if owner.root else 0) != deepest:
-                continue
-            for key in sorted(by_name.get(name.value, ())):
-                pair = (component_name(repo_url, owner), key)
-                if pair in seen:
-                    continue
-                seen.add(pair)
-                edges.append(
-                    RelationshipData(
-                        "DEPLOYS",
-                        ["Component"],
-                        {"qualified_name": pair[0], "repo_url": repo_url},
-                        ["Component"],
-                        {"qualified_name": key, "repo_url": repo_url},
-                        {
-                            **_evidence(IMAGE_NAMED_RULE),
-                            "declared_in": name.file,
-                            "declared_line": name.line,
-                            "constant": name.constant,
-                        },
-                    )
-                )
-    return nodes, edges
-
-
 def _component_node(repo_url, component, coordinates=None):
     properties = {
         "qualified_name": component_name(repo_url, component),
@@ -604,81 +428,6 @@ def bind_components(nodes, repo_url):
                 )
             )
     return relationships, {"files_linked": linked, "files_outside": unlinked}
-
-
-UNIT_LOOKUP_RULE = register_rule(
-    EvidenceRule(
-        "components.unit-lookup",
-        "pattern_matched",
-        "Go code calls a function that looks up pods, Services or workloads "
-        "(Find/Get/Lookup/WaitFor... Pod/Service/Deployment/Component) or "
-        "forwards a port to them, with a string argument (a literal or a "
-        "constant declared once) equal to a deployed unit's name; failing "
-        "that, to a package's directory name, then to a package's name "
-        "without its @scope. A name more than two components share links to none.",
-    )
-)
-
-
-def _unit_names(node):
-    """(tier, names) pairs a component answers to: a deployment unit's
-    name, then a package's directory, then its name without its @scope."""
-    p = node.properties
-    if p.get("kind") in DEPLOYMENT_KINDS:
-        return [(0, {p.get("name")})]
-    name = p.get("name") or ""
-    root = (p.get("root") or "").rstrip("/")
-    return [
-        (1, {root.rsplit("/", 1)[-1]} if root else set()),
-        (2, {name, name.rsplit("/", 1)[-1]}),
-    ]
-
-
-def bind_unit_lookups(nodes, lookups, repo_url):
-    """CONNECTS_TO edges from the code that looks a deployed unit up by name
-    (``unit_lookups``: [source, name, file, line, callee] facts) to the
-    components of that name: deployment units first, then package
-    directories, then package names, and only when that tier has at most
-    two (a workload and its Service)."""
-    tiers = ({}, {}, {})
-    for node in nodes:
-        if "Component" not in node.labels:
-            continue
-        if node.properties.get("kind") not in COMPONENT_KINDS:
-            continue
-        for tier, names in _unit_names(node):
-            for name in names - {None, ""}:
-                tiers[tier].setdefault(name, []).append(node)
-    relationships, seen = [], set()
-    for source, name, file, line, callee in sorted(map(tuple, lookups)):
-        found = next((t[name] for t in tiers if name in t), [])
-        if not found or len(found) > 2:
-            continue
-        for target in found:
-            key = (source, target.properties["qualified_name"])
-            if key in seen:
-                continue
-            seen.add(key)
-            relationships.append(
-                RelationshipData(
-                    "CONNECTS_TO",
-                    ["Symbol"],
-                    {"qualified_name": source, "repo_url": repo_url},
-                    ["Component"],
-                    {
-                        "qualified_name": target.properties["qualified_name"],
-                        "repo_url": repo_url,
-                    },
-                    {
-                        **_evidence(UNIT_LOOKUP_RULE),
-                        "file_path": file,
-                        "line": line,
-                        "call": callee,
-                        "name": name,
-                    },
-                )
-            )
-    return relationships
 
 
 CONTRACT_RULE = register_rule(
@@ -1041,14 +790,7 @@ class ComponentsTool(AnalysisTool):
         scan = scan_components(self.repo_path, include=include, exclude=exclude)
         self.last_scan = scan
 
-        def keep(path):
-            return any(fnmatchcase(path, p) for p in include) and not any(
-                fnmatchcase(path, p) for p in exclude
-            )
-
-        images, image_diagnostics = container_images.leeway_images(self.repo_path, keep)
-        named = container_images.image_names(self.repo_path, images, keep)
-        diagnostics = list(scan.diagnostics) + image_diagnostics
+        diagnostics = list(scan.diagnostics)
         status = "succeeded" if not diagnostics else "partial"
         identity = {
             "repository_id": repo_url,
@@ -1098,20 +840,6 @@ class ComponentsTool(AnalysisTool):
                 [list(r.setting.unit), r.setting.name, list(r.target), r.host]
                 for r in scan.references
             ],
-            "images": [
-                [
-                    i.manifest,
-                    i.package,
-                    i.name,
-                    i.line,
-                    list(i.references),
-                    list(i.ships),
-                    list(i.sources),
-                ]
-                for i in images
-            ],
-            "image_names": [[n.file, n.line, n.constant, n.value] for n in named],
-            "image_diagnostics": image_diagnostics,
         }
         snapshot_id = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         repository = f"{repo_url}::repository"
@@ -1307,11 +1035,6 @@ class ComponentsTool(AnalysisTool):
                     _evidence(DEPLOYS_RULES[rule]),
                 )
             )
-        image_nodes, image_edges = _images(
-            repo_url, self.repo_path, scan, images, named, digests
-        )
-        nodes.extend(image_nodes)
-        relationships.extend(image_edges)
         environment_nodes, environment_edges = _environment(repo_url, scan)
         nodes.extend(environment_nodes)
         relationships.extend(environment_edges)
@@ -1337,7 +1060,6 @@ class ComponentsTool(AnalysisTool):
                     "capabilities": ["components"],
                     "manifests": [list(item) for item in scan.manifests],
                     "diagnostics": [list(item) for item in diagnostics],
-                    "container_images": len({(i.manifest, i.name) for i in images}),
                     "component_counts": dict(sorted(counts.items())),
                     "environment": {
                         "settings": len(scan.settings),
