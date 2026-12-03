@@ -3128,7 +3128,22 @@ def _go_messaging_facts(root, sources):
         and not jsonrpc
         and not listening
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], ([], []), [], []
+        return (
+            {},
+            {},
+            {},
+            ([], []),
+            {},
+            set(),
+            (),
+            (),
+            [],
+            ([], []),
+            [],
+            ([], []),
+            [],
+            [],
+        )
     facts = go_facts.collect(
         root,
         sorted(
