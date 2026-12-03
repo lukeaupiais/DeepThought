@@ -1213,6 +1213,15 @@ the chat model. The port answers from stored edges only:
   the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
+  The session keeps that start. Once an edit covers every contract group
+  it named (or nothing is open), the next add or drop answer names, once,
+  the start items no edit covers yet, ahead of its usual `next`. A
+  library is covered by an edit on that package, and a group by an edit
+  on one of its contracts. Why: runs worked through the contracts one
+  edit at a time and never came back to the libraries listed beside
+  them. One hatchet run that never replaced the gRPC library listed 66
+  of 97 places; the reach walk from the same start, with the libraries,
+  reaches 92.
   With `group`, getPlan's and checkPlan's `paste` holds that group's
   places, every one; without it, every place, one per line up to 300 and
   one line per file past that (`answer_format.paste_by_file`). reviewPlan's

@@ -210,7 +210,23 @@ async def _start(service, repo_url, snapshot_id, title, timeout):
             packages = await (await tx.run(_START_PACKAGES, params)).data()
         finally:
             await tx.rollback()
-    return _start_answer(contracts, packages)
+    answer = _start_answer(contracts, packages)
+    if answer:
+        answer["_items"] = [
+            {
+                "owner": r["owner"],
+                "says": f"{r['n']} {_KIND_WORDS.get(r['kind'], 'contract')}(s) of "
+                f"{r['owner']}",
+            }
+            for r in contracts
+        ] + [
+            {
+                "package": p["name"],
+                "says": f"library {p['name']} (used by {p['users']})",
+            }
+            for p in packages
+        ]
+    return answer
 
 
 def _start_answer(contracts, packages):
@@ -565,7 +581,47 @@ def _session_next(session, gap, new_gaps, dropped=False):
         asked["names"].update(sorted(unseen["unlinked_calls_by_name"])[:4])
     elif said.startswith("Some calls could be this declaration"):
         asked["ambiguous"] = True
+    else:
+        said = _start_left(session, said)
     return said
+
+
+def _covers(root, item):
+    """Whether an edit's resolved target is one of the plan's start items:
+    the library itself, or a contract of the group."""
+    name = root.get("name") or ""
+    if "package" in item:
+        return name == item["package"]
+    owner = item["owner"]
+    return owner in (name, root.get("service"), root.get("table")) or (
+        name.startswith(owner + "/")
+    )
+
+
+_START_LEFT = "The plan title also names "
+
+
+def _start_left(session, said):
+    """Once the plan has an edit for every contract group its title named
+    (or has nothing open), name once the start items no edit covers yet:
+    a plan that works through the contracts one by one forgets the
+    libraries listed beside them."""
+    items = session.get("start") or []
+    roots = [s["root"] for s in session["edits"].values()]
+    left = [i for i in items if not any(_covers(r, i) for r in roots)]
+    asked = session["asked"].setdefault("start", set())
+    pending = [i for i in left if i["says"] not in asked]
+    groups_open = any("owner" in i for i in left)
+    if not pending or (groups_open and not said.startswith("Nothing open")):
+        return said
+    asked.update(i["says"] for i in pending)
+    return (
+        _START_LEFT
+        + "; ".join(i["says"] for i in pending)
+        + ", and no edit covers them yet. If the change replaces or removes "
+        "any of them, add those edits together in one addPlanEdit call with "
+        "targets=[...]. Then: " + said
+    )
 
 
 _OPS = {
@@ -875,6 +931,7 @@ async def open_plan(
     if not edits and title:
         start = await _start(service, repo_url, snapshot_id, title, timeout)
         if start:
+            store[ident]["start"] = start.pop("_items")
             out["start"] = start
             out["next"] = start["next"]
     refused = [
@@ -1082,6 +1139,10 @@ async def add_edits(service, session_id, edits):
         session.pop("read_ahead", None)
     answer = dict(answers[-1])
     answer.pop("edit", None)
+    # The start reminder is given once: keep it if an earlier edit got it.
+    reminder = [a["next"] for a in answers if a.get("next", "").startswith(_START_LEFT)]
+    if reminder and not answer.get("next", "").startswith(_START_LEFT):
+        answer["next"] = reminder[0]
     answer["added"] = [a.get("says") for a in answers if "did_you_mean" not in a]
     refused = [
         {k: a[k] for k in ("edit", "says", "did_you_mean") if k in a}
