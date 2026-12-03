@@ -1934,6 +1934,28 @@ instead of `environment_variable`, placed at the ConfigMap:
 |------|------|----------|
 | workload -> CONNECTS_TO -> Service | `components.kubernetes-config-service-name`: a string of a file a ConfigMap carries, the ConfigMap being of the same rendering, manifest or Go program and namespace and mounted by a container of the workload (as a volume or a projected source, only its listed items when it lists them), names the Service as for `kubernetes-service-name` | resolved |
 
+The command line a unit runs names services too (a load generator's
+`--target=http://frontend:8080`, an init container's `rpk cluster info
+--brokers redpanda:9092`). Each argument of a Compose service's `command` or
+`entrypoint` (as the last file of the project that writes one gives it) and
+of a Kubernetes container's `command` or `args` (as rendered) is read as a
+configuration string is: a URL, `host:port` or dotted name, not a bare word.
+The value of an option written `--option=value` or `--option value` is that
+value; an argument holding a shell script (`sh -c "..."`) is read word by
+word, comments left out; a value using a shell variable is not read. A host
+that names a service gives a `CONNECTS_TO` edge with `argument` (the field,
+position and option, as `args[1] --backend`) instead of
+`environment_variable`, placed at the argument (a chart's values default
+when it holds the argument, else the template; a kustomization's source):
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| unit -> CONNECTS_TO -> service | `components.compose-argument-service-name`: an argument of the Compose service's command line names another service of the same project | resolved |
+| workload -> CONNECTS_TO -> Service | `components.kubernetes-argument-service-name`: an argument of a container's command or args names the Service as for `kubernetes-service-name` | resolved |
+
+Locust's `--host` stays a framework rule on top: it also gives the host of
+the Locust requests written without one (see the service contracts).
+
 A ConfigMap that Go code builds (see "Objects a Go program builds") carries
 the text `encoding/json` writes: `json.Marshal`/`MarshalIndent` of a value
 gofacts evaluates (struct fields by their json tags, `json:"-"` left out),

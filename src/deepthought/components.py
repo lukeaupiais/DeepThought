@@ -470,9 +470,19 @@ def scan_components(
             )
             if s.unit in units
         )
+        arguments = tuple(
+            a
+            for a in (
+                *environment.repository_arguments(root, facts, plain_manifests),
+                *environment.go_arguments(go_objects),
+            )
+            if a.unit in units
+        )
         references = tuple(
             r
-            for r in environment.service_references(settings + configs, services)
+            for r in environment.service_references(
+                settings + configs + arguments, services
+            )
             if (r.setting.unit, r.target) not in own
         )
     return ManifestScan(

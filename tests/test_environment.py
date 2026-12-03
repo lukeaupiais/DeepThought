@@ -248,6 +248,61 @@ spec:
 }
 
 
+COMMANDS = {
+    "compose.yaml": (
+        "services:\n"
+        "  loadgen:\n"
+        "    build: ./loadgen\n"
+        "    command: ['run', '--target=http://frontend:8080', '--rate', '5']\n"
+        "  proxy:\n"
+        "    image: envoy\n"
+        "    entrypoint: envoy --upstream frontend:8080 --log ${LOG_DIR}/x\n"
+        "  frontend:\n"
+        "    build: ./frontend\n"
+        "    command: serve --listen 0.0.0.0:8080 --config frontend.yaml\n"
+        "  worker:\n"
+        "    build: ./worker\n"
+        "    command: ['work', '--queue', 'redis://$${REDIS_HOST}:6379']\n"
+        "  init:\n"
+        "    image: busybox\n"
+        "    command:\n"
+        "      - sh\n"
+        "      - -c\n"
+        "      - |\n"
+        "        # wait for frontend.example\n"
+        "        until nc -z frontend:8080; do sleep 1; done\n"
+        "        nc -z frontend:8080\n"
+    ),
+    "k8s/app.yaml": (
+        "apiVersion: apps/v1\n"
+        "kind: Deployment\n"
+        "metadata: {name: gateway, namespace: shop}\n"
+        "spec:\n"
+        "  template:\n"
+        "    spec:\n"
+        "      containers:\n"
+        "        - name: gateway\n"
+        "          image: gateway\n"
+        "          command: [gateway]\n"
+        "          args:\n"
+        "            - --backend\n"
+        "            - cart.shop.svc:7070\n"
+        "            - http://quote.other\n"
+        "            - cart\n"
+        "---\n"
+        "apiVersion: v1\n"
+        "kind: Service\n"
+        "metadata: {name: cart, namespace: shop}\n"
+        "spec: {selector: {app: cart}}\n"
+        "---\n"
+        "apiVersion: v1\n"
+        "kind: Service\n"
+        "metadata: {name: quote, namespace: other}\n"
+        "spec: {selector: {app: quote}}\n"
+    ),
+}
+
+
 @needs_deploy_tools
 class EnvironmentTests(unittest.TestCase):
     def setUp(self):
@@ -329,6 +384,97 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual([str(p) for p in redis.setting.value_at], ["k8s/app.yaml:1"])
         # A config value is not an environment variable.
         self.assertFalse(any("config.json" in s.name for s in scan.settings))
+
+    def test_services_a_command_line_names(self):
+        _write(self.root, COMMANDS)
+        scan = scan_components(self.root)
+        # An option's value (--o=v or --o v) or a positional URL names a
+        # service, also in a shell script (read word by word, comments
+        # left out); a listen address, a file name, a bare word and a value
+        # using a shell variable do not.
+        self.assertEqual(
+            _references(scan),
+            [
+                (
+                    "Deployment/shop/gateway",
+                    "args[1] --backend",
+                    "Service/shop/cart",
+                    "cart.shop.svc",
+                    "kubernetes-argument-service-name",
+                ),
+                (
+                    "Deployment/shop/gateway",
+                    "args[2]",
+                    "Service/other/quote",
+                    "quote.other",
+                    "kubernetes-argument-service-name",
+                ),
+                (
+                    "init",
+                    "command[2] -z",
+                    "frontend",
+                    "frontend",
+                    "compose-argument-service-name",
+                ),
+                (
+                    "loadgen",
+                    "command[1] --target",
+                    "frontend",
+                    "frontend",
+                    "compose-argument-service-name",
+                ),
+                (
+                    "proxy",
+                    "entrypoint[2] --upstream",
+                    "frontend",
+                    "frontend",
+                    "compose-argument-service-name",
+                ),
+            ],
+        )
+        places = {
+            r.setting.name: [str(p) for p in r.setting.value_at]
+            for r in scan.references
+        }
+        self.assertEqual(places["command[1] --target"], ["compose.yaml:4"])
+        self.assertEqual(places["args[1] --backend"], ["k8s/app.yaml:13"])
+        self.assertEqual(places["args[2]"], ["k8s/app.yaml:14"])
+        # Arguments are not environment variables.
+        self.assertFalse(any("[" in s.name for s in scan.settings))
+
+        import asyncio
+
+        from deepthought.analysis_tools.components import ComponentsTool
+
+        output = asyncio.run(ComponentsTool(self.root).analyze("repo"))
+        (target,) = [
+            r
+            for r in output.relationships
+            if r.type == "CONNECTS_TO" and r.properties.get("argument") == "args[2]"
+        ]
+        self.assertEqual(
+            (
+                target.target_match["qualified_name"].endswith(
+                    "::Service/other/quote::component"
+                ),
+                target.properties["file_path"],
+                target.properties["line"],
+                target.properties["rule_id"],
+            ),
+            (
+                True,
+                "k8s/app.yaml",
+                14,
+                "components.kubernetes-argument-service-name",
+            ),
+        )
+        # An argument is no variable or key that code reads.
+        self.assertFalse(
+            any(
+                r.type == "NAMES_SERVICE" and "argument" in r.properties
+                for r in output.relationships
+            )
+        )
 
     def test_kubernetes_manifest_settings(self):
         _write(self.root, MANIFESTS)
