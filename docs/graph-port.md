@@ -1198,6 +1198,14 @@ the chat model. The port answers from stored edges only:
   be the records object of the same name, which only one framework's
   objects (twenty's workspace entities) could ever match; a name match is
   a guess tied to one framework, while the note holds for any store.
+  Removing, moving, replacing or renaming a target also lists up to four
+  other declarations or contracts with the same name in any case ("also
+  named alike: Task (class, entity.ts:1); target one of these if it is
+  what changes"). Why: on Sol, twenty runs that replaced the table
+  `workflowversion` broke 4 places and found 40 to 49 of 98; runs that
+  replaced the same-named records object broke 114 and found 60 to 61.
+  The store note alone did not turn them; a table, the object stored in
+  it and the class holding its records often share a name in any ORM.
   The grep-the-unlinked-calls step and the "list every place" step also
   say to add the found edits in one addPlanEdit call with `targets=[...]`.
   Why: four Sol twenty runs still made no batched call; `next` there
