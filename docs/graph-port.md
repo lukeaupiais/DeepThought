@@ -7426,14 +7426,29 @@ project's `.env`; a value holding text no variable sets is not read, nor are
 `env_file` entries, host/port/name variables split
 across several keys and URLs fixed in code are not read. Otherwise the
 namespace is the nearest package. One service's private
-`owners` is therefore not another's. A table a package nested inside
-another maps too, where the enclosing package (or the repository's top
-level) maps the same name, is the enclosing package's table: Gitpod's
-`components/gitpod-db/go` module and the TypeScript `components/gitpod-db`
-package both map `d_b_workspace_instance`, and the Go readers and the
-TypeORM writers now meet on one node and its columns
-(`tables_merged_into_enclosing_package` counts them). Sibling packages
-stay apart. URLs written with `${...}`, profiles and
+`owners` is therefore not another's. A table a package uses but does not
+declare (no CREATE TABLE, migration, schema model or table definition of
+its own) resolves to the nearest enclosing package, or the repository's top
+level, that declares it, the way a name resolves to its nearest enclosing
+definition: services below a shared schema meet on its tables, in any
+language (`tables_resolved_to_enclosing_declaration` counts them). When no
+enclosing package declares it (its migrations run in another repository,
+or in code the rules do not read), the nested users share the outermost enclosing user's table,
+marked `creator_unresolved`, rather than being split without evidence of
+different databases (`tables_merged_without_declaration`). A nested package
+that declares its own table of the name keeps it. A table a package still
+uses without a declaration, where other packages use or declare one of the
+same name, is linked with `POSSIBLY_SHARED` (both ways, rule
+`data-contracts.possibly-shared-table`, name_matched) to a
+`<repo>::?::db-table::<name>` node (`possibly_shared`, and
+`creator_unresolved` when nothing declares it) that also links those
+packages' tables and the repository's one declared table of the name, when
+exactly one package declares it (`tables_possibly_shared` counts the
+nodes). Each package keeps its own table node, so a datasource URL or
+Compose database that tells two databases apart is not overridden;
+`get_impact` crosses the link both ways and shows the hop as `(possibly
+the same table as)`, so a change to one service's table reaches its
+siblings' readers as a possible, not a proven, effect. URLs written with `${...}`, profiles and
 environment variables are not resolved, and migrations kept in a separate
 package from their entities meet them only through a shared datasource URL.
 SQL and JPQL text is read where the code fixes it: literals, text blocks,

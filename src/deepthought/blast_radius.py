@@ -62,6 +62,9 @@ BACKWARD = (
     # The store's Datastore at one address, or of unknown address: from the
     # store, every one of them.
     "INSTANCE_OF",
+    # Tables of the same name that packages use with no creator in the
+    # repository: possibly one shared table (name_matched), both ways.
+    "POSSIBLY_SHARED",
     # A datastore client built from a configuration key or an environment
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
@@ -1846,6 +1849,8 @@ def _chain(node, nodes, parent, shown):
         text += (
             " (receives value from) "
             if hop[1] in VALUE_HOPS + (STORES_VALUE,)
+            else " (possibly the same table as) "
+            if hop[1] == "POSSIBLY_SHARED"
             else " > "
         )
         node = hop[0]
