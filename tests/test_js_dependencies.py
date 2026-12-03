@@ -371,9 +371,11 @@ class InstalledPackagesTest(unittest.TestCase):
         write(
             self.root,
             {
+                # Typed, so no @types package is fetched for it.
                 "vendor/other/package.json": json.dumps(
-                    {"name": "other", "version": "1.0.0"}
+                    {"name": "other", "version": "1.0.0", "types": "index.d.ts"}
                 ),
+                "vendor/other/index.d.ts": "export declare const other: number;\n",
                 "package-lock.json": json.dumps(
                     {
                         "name": "app",
@@ -408,9 +410,11 @@ class InstalledPackagesTest(unittest.TestCase):
         write(
             self.root,
             {
+                # Typed, so no @types package is fetched for it.
                 "vendor/other/package.json": json.dumps(
-                    {"name": "other", "version": "1.0.0"}
+                    {"name": "other", "version": "1.0.0", "types": "index.d.ts"}
                 ),
+                "vendor/other/index.d.ts": "export declare const other: number;\n",
                 "vendor/tinylib/package.json": json.dumps(
                     {
                         "name": "tinylib",
