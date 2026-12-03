@@ -4324,12 +4324,19 @@ its directory failed on is left out of the copy's package.json when the
 managers' failure lines name a URL it is fetched from (the same host, below
 the same path; npm, pnpm and Yarn fetch a GitHub dependency's tarball from
 `codeload.github.com`, which counts as `github.com`), and the directory
-installs once more without a frozen lockfile. The registry's package of the
-same name is not put in its place, since it is not the pinned commit or
-tarball. Each one left out is recorded under `unreachable_dependencies`
-(`package`, `name`, `spec`, `location`) and in the run's `reason`, and the
-run is `partial`, so its index is not kept for reuse; the rest of the
-project's packages install. When those packages are all the install missed
+installs once more without a frozen lockfile. Where the npm registry
+publishes a package of the same name, its release stands in instead of
+leaving the dependency out: the version the spec's git ref names
+(`#release/v0.1.3-novu.8`) when the registry has it, else its `latest`. Such
+a dependency is usually a fork or a prerelease of that package, so the
+release's declarations type the code using it, where leaving it out typed
+nothing; the run is then `installed`, and nothing is marked as missing
+dependencies. Each one left out or stood in for is recorded under
+`unreachable_dependencies` (`package`, `name`, `spec`, `location`, and
+`substitute`, the release's version) and in the run's `reason`
+(`@maily-to/core installed as registry release 0.3.7`), and its index is
+not kept for reuse, so the next run tries the host again. A run that left a
+package out is `partial`; the rest of the project's packages install. When those packages are all the install missed
 (every directory installed, with its declarations), the ingested index also
 carries one `dependency_left_out` diagnostic per package, and only a file
 that writes a module specifier of one of them (`'pkg'`, `"pkg/sub"`) gets
