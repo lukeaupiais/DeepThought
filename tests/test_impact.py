@@ -2952,7 +2952,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         files = {
             "svc/go.mod": "module example.com/svc\n\ngo 1.22\n",
             "svc/main.go": "package main\n\n"
-            'import (\n\t"fmt"\n\t"os"\n)\n\n'
+            'import (\n\t"encoding/json"\n\t"fmt"\n\t"os"\n)\n\n'
             "type Timeouts struct {\n"
             '\tRegularWorkspace string `json:"regularWorkspace"`\n'
             '\tHeadless         string `json:"headless"`\n}\n\n'
@@ -2960,8 +2960,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             '\tTimeouts Timeouts `json:"timeouts"`\n}\n\n'
             "func timeout(c *Config) string {\n"
             "\treturn c.Timeouts.RegularWorkspace\n}\n\n"
+            "func load(path string) *Config {\n"
+            "\tdata, _ := os.ReadFile(path)\n"
+            "\tvar c Config\n"
+            "\t_ = json.Unmarshal(data, &c)\n"
+            "\treturn &c\n}\n\n"
             "func main() {\n"
-            '\tfmt.Println(timeout(&Config{}), os.Getenv("HOME"))\n}\n',
+            '\tfmt.Println(timeout(load("c.json")), os.Getenv("HOME"))\n}\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             for path, content in files.items():
