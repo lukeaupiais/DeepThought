@@ -466,6 +466,7 @@ def create_server(instructions=None):
         replacement: str | None = None,
         id: str | None = None,
         note: str | None = None,
+        parts: list[str] | None = None,
     ) -> dict:
         """Add one typed edit to an open plan and get its effect at once.
 
@@ -482,7 +483,10 @@ def create_server(instructions=None):
         ``complete`` (whether every use was seen), ``next`` (the one call to
         make now) and ``paste`` (the places as ``file:line Name`` lines to
         paste into an answer, every line). An unknown target
-        answers ``did_you_mean``.
+        answers ``did_you_mean``. ``parts`` (with an op that breaks users)
+        names the members, fields or columns of the target that change:
+        only their users must change, and users of the other parts are
+        listed under ``retest``.
         """
         names = [t for t in ([target] if target else []) + list(targets or []) if t]
         if not names:
@@ -492,6 +496,8 @@ def create_server(instructions=None):
             edit = {"op": op, "target": name}
             if replacement:
                 edit["replacement"] = replacement
+            if parts:
+                edit["parts"] = parts
             if note:
                 edit["note"] = note
             edits.append(edit)
