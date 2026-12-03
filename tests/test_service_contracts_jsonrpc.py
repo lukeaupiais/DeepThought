@@ -42,7 +42,10 @@ func (a *API) Elsewhere(ctx context.Context, conn *jsonrpc2.Conn) error {
 }
 """
 
-PROTOCOL = """export interface AdminServer {
+PROTOCOL = """import { JsonRpcProxy } from "@theia/core/lib/common/messaging/proxy-factory";
+import { JsonRpcProxy as Own } from "./proxy";
+
+export interface AdminServer {
     adminBlockUser(): Promise<void>;
 }
 
@@ -59,6 +62,13 @@ export type ServerProxy<S extends Server> = JsonRpcProxy<S>;
 export interface Unrelated {
     getWorkspace(id: string): Promise<string>;
 }
+
+export interface Local {
+    notServedHere(): void;
+}
+
+// The repository's own type of that name is not the library's proxy.
+export type LocalProxy = Own<Local>;
 """
 
 PROXY = """export type JsonRpcProxy<T> = T & { onDidOpenConnection(): void };

@@ -6,13 +6,14 @@ methods a JSON-RPC proxy serves under that name.
   interface the package declares), with the method's name as gofacts folds
   the second argument (``conn.Call(ctx, "getWorkspace", params, &res)``).
 - TypeScript servers: a JSON-RPC proxy (``JsonRpcProxy<T>``,
-  ``JsonRpcProxyFactory<T>``, ``RpcProxy<T>``, ``RpcProxyFactory<T>``, as
-  vscode-jsonrpc based messaging in Theia and Gitpod declares them) calls the
-  target's methods by their names, so each method of the interface ``T``
+  ``JsonRpcProxyFactory<T>``, ``RpcProxy<T>``, ``RpcProxyFactory<T>``, imported
+  from ``@theia/core``, whose messaging exports them) calls the target's
+  methods by their names, so each method of the interface ``T``
   names (or the interface a type parameter ``T extends X`` is bound by), and
   of the interfaces it extends, serves the method of its name. Interfaces are
   found by name among the repository's declarations; a name declared by
-  several interfaces is not read.
+  several interfaces is not read. A type of one of those names that the
+  file does not import from ``@theia/core`` (a repository's own) is not read.
 """
 
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ GO_METHODS = frozenset({"Call", "Notify", "DispatchCall"})
 PROXY_TYPES = frozenset(
     {"JsonRpcProxy", "JsonRpcProxyFactory", "RpcProxy", "RpcProxyFactory"}
 )
+PROXY_PACKAGE = "@theia/core"
 _PLACEHOLDER = "{"
 
 
@@ -97,10 +99,56 @@ def _bound(name, node, content):
     return None
 
 
+def _from_package(module):
+    return module == PROXY_PACKAGE or module.startswith(PROXY_PACKAGE + "/")
+
+
+def _proxy_bindings(root, content):
+    """(local names bound to a proxy type, namespace names) that the file's
+    imports from ``@theia/core`` bind."""
+    named, spaces = set(), set()
+    for statement in root.named_children:
+        if statement.type != "import_statement":
+            continue
+        source = statement.child_by_field_name("source")
+        if source is None or not _from_package(_text(source, content).strip("'\"`")):
+            continue
+        stack = list(statement.named_children)
+        while stack:
+            node = stack.pop()
+            if node.type == "import_specifier":
+                imported = node.child_by_field_name("name")
+                alias = node.child_by_field_name("alias") or imported
+                if imported is not None and _text(imported, content) in PROXY_TYPES:
+                    named.add(_text(alias, content))
+            elif node.type == "namespace_import":
+                spaces.update(
+                    _text(c, content)
+                    for c in node.named_children
+                    if c.type == "identifier"
+                )
+            else:
+                stack.extend(node.named_children)
+    return named, spaces
+
+
+def _is_proxy(head, content, named, spaces):
+    if head.type in ("type_identifier", "identifier"):
+        return _text(head, content) in named
+    if head.type in ("nested_type_identifier", "member_expression"):
+        space, _, last = _text(head, content).rpartition(".")
+        return space in spaces and last in PROXY_TYPES
+    return False
+
+
 def proxied_interfaces(tree, content):
     """The names of the interfaces this file serves (or calls) through a
     JSON-RPC proxy: the first type argument of ``JsonRpcProxy<...>`` and the
-    other proxy types, a type parameter replaced by its bound."""
+    other proxy types imported from ``@theia/core``, a type parameter
+    replaced by its bound."""
+    named, spaces = _proxy_bindings(tree.root_node, content)
+    if not named and not spaces:
+        return set()
     names = set()
     stack = [tree.root_node]
     while stack:
@@ -116,7 +164,7 @@ def proxied_interfaces(tree, content):
             continue
         if head is None or arguments is None:
             continue
-        if _last_name(head, content) not in PROXY_TYPES:
+        if not _is_proxy(head, content, named, spaces):
             continue
         first = next(iter(arguments.named_children), None)
         if first is None:

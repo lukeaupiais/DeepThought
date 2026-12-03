@@ -53,6 +53,26 @@ SERVICES = {
 }
 
 
+# A store with two methods; each caller uses one.
+STORE = {
+    "store.py": "class Store:\n"
+    "    def find(self, key):\n"
+    "        return key\n"
+    "\n"
+    "    def save(self, key):\n"
+    "        return key\n",
+    "reader.py": "from store import Store\n"
+    "\n"
+    "def read(store: Store):\n"
+    "    return store.find(1)\n",
+    "writer.py": "from store import Store\n"
+    "\n"
+    "def write(store: Store):\n"
+    "    return store.save(1)\n",
+    "maker.py": "from store import Store\n\ndef make():\n    return Store()\n",
+}
+
+
 class ParsePlanTests(unittest.TestCase):
     def test_edits_get_ids_and_are_checked(self):
         title, edits = parse_plan(
@@ -88,6 +108,11 @@ class ParsePlanTests(unittest.TestCase):
             ({"edits": [{"op": "remove", "target": ""}]}, "target must be"),
             ({"edits": [{"op": "remove", "target": "x", "why": 1}]}, "unknown fields"),
             (
+                {"edits": [{"op": "move", "target": "x", "parts": ["a"]}]},
+                "only change_signature, remove, rename take parts",
+            ),
+            ({"edits": [{"op": "remove", "target": "x", "parts": []}]}, "parts must"),
+            (
                 {
                     "edits": [
                         {"id": "a", "op": "remove", "target": "x"},
@@ -100,6 +125,54 @@ class ParsePlanTests(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
                     parse_plan(plan)
+
+
+class PackagePartsTests(unittest.IsolatedAsyncioTestCase):
+    """An outside package's parts are the library names its users use."""
+
+    async def test_users_of_names_that_stay_are_retested(self):
+        from deepthought.plan_check import UnknownParts, split_by_parts
+
+        rows = [
+            {"user": "a", "symbols": ["grpc.Dial", "grpc.DialOption"], "total": None},
+            {"user": "b", "symbols": ["grpc.NewServer"], "total": None},
+            {"user": "c", "symbols": ["grpc.NewServer"], "total": 40},
+        ]
+
+        class Record:
+            def __init__(self, row):
+                self.row = row
+
+            def data(self):
+                return self.row
+
+        class Result:
+            def __aiter__(self):
+                async def records():
+                    for row in rows:
+                        yield Record(row)
+
+                return records()
+
+        class Tx:
+            async def run(self, query, parameters):
+                return Result()
+
+        root = {
+            "name": "grpc",
+            "qualified_name": "p",
+            "contract_kind": "ExternalPackage",
+        }
+        seeds = {"r": root}
+        found = {n: {"relations": {"USES_PACKAGE"}} for n in ("a", "b", "c", "d")}
+        must, retest = await split_by_parts(
+            Tx(), root, seeds, found, ["Dial"], "x", "s"
+        )
+        # c's names were cut and d's are unknown: they cannot be cleared.
+        self.assertEqual(sorted(must), ["a", "c", "d"])
+        self.assertEqual({k: sorted(v) for k, v in retest.items()}, {"grpc": ["b"]})
+        with self.assertRaisesRegex(UnknownParts, "no code uses a grpc name Listen"):
+            await split_by_parts(Tx(), root, seeds, found, ["Listen"], "x", "s")
 
 
 @unittest.skipUnless(
@@ -231,6 +304,38 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             "find", [i["name"] for i in report["scope_gap"]["items"]], report
         )
 
+    async def test_named_parts_narrow_what_must_change(self):
+        repo, snapshot, names = await self.write(STORE)
+
+        async def check(**extra):
+            edit = {"op": "change_signature", "target": names["Store"]} | extra
+            return await self.service.check_plan(
+                {"edits": [edit]}, repo, snapshot_id=snapshot
+            )
+
+        # Without parts every user of the class must change.
+        report = await check()
+        self.assertEqual(
+            sorted(i["name"] for i in report["scope_gap"]["items"]),
+            ["make", "read", "write"],
+        )
+        # Naming the part that changes keeps its users and the users the
+        # graph cannot tie to a part (make calls the class itself); the user
+        # of the part that stays is counted to re-test.
+        report = await check(parts=["find"])
+        self.assertEqual(
+            sorted(i["name"] for i in report["scope_gap"]["items"]),
+            ["make", "read"],
+        )
+        self.assertEqual(
+            report["edits"][0]["parts"],
+            {"changed": ["find"], "uses_of_parts_that_stay": {"save": 1}},
+        )
+        report = await check(parts=["missing"])
+        self.assertEqual(report["verdict"], "invalid_plan")
+        self.assertIn("no part named missing", report["edits"][0]["reason"])
+        self.assertIn("find, save", report["edits"][0]["reason"])
+
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)
         report = await self.service.check_plan(
@@ -321,9 +426,9 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             0,
         )
 
-    async def test_unlinked_calls_by_a_common_name_do_not_count(self):
-        # Many classes declare helper: an unlinked obj.helper() is almost
-        # never the one the plan changes.
+    async def test_unlinked_calls_by_a_common_name_still_count(self):
+        # Many classes declare helper: an unlinked obj.helper() may still
+        # be the one the plan changes, so it is counted.
         many = "".join(
             f"class C{i}:\n    def helper(self):\n        return {i}\n\n"
             for i in range(8)
@@ -341,9 +446,8 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             snapshot_id=snapshot,
         )
         completeness = report["edits"][0]["completeness"]
-        self.assertEqual(completeness["unresolved_calls_with_these_names"], 0)
-        self.assertEqual(completeness["common_names_not_counted"], ["helper"])
-        self.assertNotEqual(report["verdict"], "not_fully_checked")
+        self.assertEqual(completeness["unresolved_calls_with_these_names"], 1)
+        self.assertNotIn("common_names_not_counted", completeness)
 
     async def test_unknown_targets_and_additions(self):
         repo, snapshot, names = await self.write(SOURCES)

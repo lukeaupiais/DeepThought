@@ -39,6 +39,9 @@ from .blast_radius import _CONTRACT_KINDS, _NODE, _rows, _seeds, blast_radius
 # later: they are listed, not forced.
 BREAKING = ("change_signature", "remove", "rename", "move", "replace")
 OPS = BREAKING + ("change_behaviour", "deprecate", "add")
+# Edits that may name the parts of their target that change; a move or a
+# replace takes the whole target with it.
+PART_OPS = ("change_signature", "remove", "rename")
 _EVIDENCE = ("resolved", "pattern_matched", "name_matched")
 _EVIDENCE_WORDS = {
     "resolved": "linked by a compiler or indexer",
@@ -141,11 +144,155 @@ async def edit_seeds(tx, target, op, repo_url, snapshot_id):
     return root, seeds
 
 
+# The parts of a target (its direct members, a table's columns) and the
+# dependents that use each, at the part or anything inside it.
+_PARTS = (
+    "UNWIND $roots AS root MATCH (t) WHERE elementId(t) = root "
+    "MATCH (t)-[:CONTAINS|HAS_COLUMN]->(m) "
+    "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (m)-[:CONTAINS*1..10]->(x) "
+    "WITH m, [m] + collect(DISTINCT x) AS inside "
+    "UNWIND inside AS x "
+    "OPTIONAL MATCH (d)-[r]->(x) WHERE elementId(d) IN $dependents "
+    "AND NOT type(r) IN ['CONTAINS', 'DEFINES', 'HAS_COLUMN'] "
+    "RETURN m.name AS part, collect(DISTINCT elementId(d)) AS users"
+)
+
+
+# The library names each dependent uses of an outside package, as the
+# indexers record them on its USES_PACKAGE link (``symbols_total`` when the
+# list was cut).
+_PACKAGE_PARTS = (
+    "UNWIND $roots AS root MATCH (t:ExternalPackage) WHERE elementId(t) = root "
+    "MATCH (d)-[r:USES_PACKAGE]->(t) WHERE elementId(d) IN $dependents "
+    "RETURN elementId(d) AS user, r.symbols AS symbols, "
+    "r.symbols_total AS total"
+)
+
+
+def _names(symbol, part):
+    """Whether the library name ``symbol`` (``Connection.query``,
+    ``status.Error``) is ``part`` or inside it."""
+    return (
+        symbol == part
+        or symbol.startswith(part + ".")
+        or symbol.endswith("." + part)
+        or f".{part}." in symbol
+    )
+
+
+async def _split_package(tx, root, roots, found, parts, repo_url, snapshot_id):
+    rows = await _rows(
+        tx,
+        _PACKAGE_PARTS,
+        roots=roots,
+        dependents=sorted(found),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    used, cut = {}, set()
+    for row in rows:
+        used.setdefault(row["user"], set()).update(row["symbols"] or ())
+        if row["total"]:
+            cut.add(row["user"])
+    every = set().union(*used.values()) if used else set()
+    missing = sorted(p for p in parts if not any(_names(s, p) for s in every))
+    if missing:
+        listed = ", ".join(sorted({s.split(".")[0] for s in every})[:30]) or "none"
+        raise UnknownParts(
+            f"no code uses a {root.get('name')} name {', '.join(missing)}; "
+            f"names it uses: {listed}"
+        )
+    must, retest = {}, {}
+    for node, site in found.items():
+        symbols = used.get(node, set())
+        if (
+            not symbols
+            or node in cut
+            or any(_names(s, p) for s in symbols for p in parts)
+        ):
+            must[node] = site
+            continue
+        for top in sorted({s.split(".")[0] for s in symbols}):
+            retest.setdefault(top, {})[node] = site
+    return must, retest
+
+
+class UnknownParts(ValueError):
+    """An edit names parts its target does not have."""
+
+
+def _part_name(name):
+    return (name or "").rsplit(".", 1)[-1]
+
+
+async def split_by_parts(tx, root, seeds, found, parts, repo_url, snapshot_id):
+    """(must, retest): ``found`` (sites by element id) split by the
+    ``parts`` of the edit's target that change. A part is a node the
+    target CONTAINS or HAS_COLUMN; of an outside package, a name of it the
+    indexers record a dependent using (its USES_PACKAGE ``symbols``), so a
+    dependent whose list was cut must change. A site that uses a changed part, or
+    uses none of the target's parts the graph can tell (it uses the target
+    itself), must change; a site that uses only parts that stay goes to
+    ``retest``, by part. A site that only names the target's type
+    (USES_TYPE) and uses no changed part goes to ``retest`` too, under the
+    target's name: the type it names stays. Unknown part names raise with the parts
+    there are."""
+    roots = [
+        ident
+        for ident, node in seeds.items()
+        if node.get("qualified_name") == root.get("qualified_name")
+    ]
+    if root.get("contract_kind") == "ExternalPackage" or any(
+        seeds[r].get("contract_kind") == "ExternalPackage" for r in roots
+    ):
+        return await _split_package(
+            tx, root, roots, found, parts, repo_url, snapshot_id
+        )
+    rows = await _rows(
+        tx,
+        _PARTS,
+        roots=roots,
+        dependents=sorted(found),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    names = {_part_name(row["part"]) for row in rows}
+    wanted = {_part_name(p) for p in parts}
+    missing = sorted(wanted - names)
+    if missing:
+        listed = ", ".join(sorted(names)[:30]) or "none"
+        raise UnknownParts(
+            f"{root.get('name')} has no part named {', '.join(missing)}; "
+            f"its parts: {listed}"
+        )
+    touched = {}
+    for row in rows:
+        for user in row["users"]:
+            touched.setdefault(user, set()).add(_part_name(row["part"]))
+    must, retest = {}, {}
+    for node, site in found.items():
+        used = touched.get(node, set())
+        if used & wanted:
+            must[node] = site
+        elif used:
+            for part in sorted(used):
+                retest.setdefault(part, {})[node] = site
+        elif site["relations"] == {"USES_TYPE"}:
+            retest.setdefault(root.get("name") or "type", {})[node] = site
+        else:
+            must[node] = site
+    return must, retest
+
+
 def parse_plan(plan):
     """The plan's edits, checked: ``plan`` is a JSON object (or its text)
     with ``edits``, each an object with ``op`` (one of ``OPS``) and
     ``target`` (a qualified name, ``file:line``, a file path or a contract),
-    and optionally ``id`` (default ``e1``, ``e2``, ...) and ``note``. A
+    and optionally ``id`` (default ``e1``, ``e2``, ...) and ``note``. An
+    edit that breaks users may name the ``parts`` of its target that change
+    (members of a class, interface or module, columns of a table): then
+    only the users of those parts must change (``split_by_parts``). A
     ``replace`` edit also names what replaces its target in ``replacement``: a
     name in the snapshot, or a new one."""
     if isinstance(plan, str):
@@ -166,7 +313,9 @@ def parse_plan(plan):
     for number, edit in enumerate(edits, 1):
         if not isinstance(edit, dict):
             raise ValueError(f"edit {number} must be an object")
-        unknown = sorted(set(edit) - {"id", "op", "target", "note", "replacement"})
+        unknown = sorted(
+            set(edit) - {"id", "op", "target", "note", "replacement", "parts"}
+        )
         if unknown:
             raise ValueError(f"edit {number} has unknown fields: {', '.join(unknown)}")
         op = edit.get("op")
@@ -188,8 +337,24 @@ def parse_plan(plan):
                 raise ValueError(f"edit {number}: replace needs a nonempty replacement")
         elif replacement is not None:
             raise ValueError(f"edit {number}: only replace takes a replacement")
+        parts = edit.get("parts")
+        if parts is not None:
+            if op not in PART_OPS:
+                raise ValueError(
+                    f"edit {number}: only {', '.join(PART_OPS)} take parts; "
+                    "a moved or replaced target moves under all its users"
+                )
+            if (
+                not isinstance(parts, list)
+                or not parts
+                or not all(isinstance(p, str) and p.strip() for p in parts)
+            ):
+                raise ValueError(
+                    f"edit {number}: parts must be a nonempty list of names"
+                )
         parsed.append(
             {"id": ident, "op": op, "target": target.strip()}
+            | ({"parts": sorted({p.strip() for p in parts})} if parts else {})
             | ({"replacement": replacement.strip()} if replacement else {})
             | ({"note": note} if note else {})
         )
@@ -348,6 +513,22 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     contract_kinds=_CONTRACT_KINDS,
                 )
                 found = _sites(rows, edit["id"])
+                if edit.get("parts"):
+                    target, root, _ = resolved[edit["id"]]
+                    try:
+                        found, edit["_retest_parts"] = await split_by_parts(
+                            tx,
+                            root,
+                            seeds,
+                            found,
+                            edit["parts"],
+                            repo_url,
+                            snapshot_id,
+                        )
+                    except ValueError as error:
+                        unknown.append({"edit": edit["id"], "reason": str(error)})
+                        del resolved[edit["id"]]
+                        continue
                 if later:
                     # Users of a deprecated target move later: listed, not
                     # forced.
@@ -432,6 +613,14 @@ async def check_plan(
                 "covered": covered,
                 "not_covered": len(must) - covered,
             }
+        if edit.get("parts"):
+            retest = edit.get("_retest_parts", {})
+            out["parts"] = {
+                "changed": edit["parts"],
+                "uses_of_parts_that_stay": {
+                    part: len(users) for part, users in sorted(retest.items())
+                },
+            }
         if "_later" in edit:
             later = sorted(edit["_later"].values(), key=_order)
             out["to_migrate_later"] = {
@@ -508,7 +697,10 @@ async def check_plan(
         report["not_fully_checked"] = unseen
     report["semantics"] = (
         "Must-change places are the direct dependents of each breaking edit "
-        "over stored links; a place another edit changes is covered, the rest "
+        "over stored links; when an edit names the parts of its target that "
+        "change, a dependent using only parts that stay is not one (it is "
+        "counted under parts.uses_of_parts_that_stay, to re-test). A place "
+        "another edit changes is covered, the rest "
         "is the scope gap. Retest scope is the blast radius of each edit. "
         "Links no rule made (dynamic dispatch, reflection, unanalyzed files) "
         "are not seen; completeness says where calls naming a changed "

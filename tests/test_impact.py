@@ -1605,7 +1605,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "func Run(a *API) { _ = a.GetWorkspace(context.Background()) }\n"
             ),
             "protocol/src/service.ts": (
-                "export type JsonRpcProxy<T> = T & { close(): void };\n"
+                "import { JsonRpcProxy } from '@theia/core';\n"
                 "export interface Server {\n"
                 "    getWorkspace(id: string): Promise<string>;\n"
                 "}\n"
@@ -2774,7 +2774,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         files = {
             "svc/go.mod": "module example.com/svc\n\ngo 1.22\n",
             "svc/main.go": "package main\n\n"
-            'import (\n\t"fmt"\n\t"os"\n)\n\n'
+            'import (\n\t"encoding/json"\n\t"fmt"\n\t"os"\n)\n\n'
             "type Timeouts struct {\n"
             '\tRegularWorkspace string `json:"regularWorkspace"`\n'
             '\tHeadless         string `json:"headless"`\n}\n\n'
@@ -2782,8 +2782,13 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             '\tTimeouts Timeouts `json:"timeouts"`\n}\n\n'
             "func timeout(c *Config) string {\n"
             "\treturn c.Timeouts.RegularWorkspace\n}\n\n"
+            "func load(path string) *Config {\n"
+            "\tdata, _ := os.ReadFile(path)\n"
+            "\tvar c Config\n"
+            "\t_ = json.Unmarshal(data, &c)\n"
+            "\treturn &c\n}\n\n"
             "func main() {\n"
-            '\tfmt.Println(timeout(&Config{}), os.Getenv("HOME"))\n}\n',
+            '\tfmt.Println(timeout(load("c.json")), os.Getenv("HOME"))\n}\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             for path, content in files.items():
@@ -3145,6 +3150,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "export const ErrorCodes = {\n"
                 "  NOT_FOUND: 404,\n"
                 "  CONFLICT: 409,\n"
+                "  STARTED: 202,\n"
                 "} as const;\n"
                 "export class ApplicationError extends Error {\n"
                 "  constructor(readonly code: number, message: string) {\n"
@@ -3163,6 +3169,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "export function rename(id: string) {\n"
                 "  findProject(id);\n"
                 '  throw new ApplicationError(ErrorCodes.CONFLICT, "taken");\n'
+                "  new Notice(ErrorCodes.STARTED);\n"
                 "}\n"
             ),
             "web/page.tsx": (
@@ -3185,7 +3192,31 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             trees = await TreeSitterTool(directory).analyze(
                 repo, languages={"typescript"}
             )
-            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            from test_fastapi_dependencies import scip_index
+
+            def member(path, line, name):
+                symbol = (
+                    "scip-typescript npm acme 1.0.0 protocol/`errors.ts`/"
+                    f"ErrorCodes.{name}."
+                )
+                return (line, name, 0, symbol, False)
+
+            occurrences = {
+                "server/service.ts": [
+                    member("server/service.ts", 3, "NOT_FOUND"),
+                    member("server/service.ts", 9, "CONFLICT"),
+                    member("server/service.ts", 10, "STARTED"),
+                ],
+                "web/page.tsx": [
+                    member("web/page.tsx", 2, "NOT_FOUND"),
+                    member("web/page.tsx", 6, "CONFLICT"),
+                ],
+            }
+            with tempfile.TemporaryDirectory() as scratch:
+                indexes = (scip_index(files, occurrences, scratch),)
+                contracts = await ServiceContractTool(Path(directory)).analyze(
+                    repo, scip_indexes=indexes
+                )
         snapshot = trees.metadata.custom_metrics["snapshot_id"]
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
@@ -3207,25 +3238,25 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                     "CATCHES",
                     "showError",
                     "ErrorCodes.CONFLICT",
-                    "service-contracts.error-code-catch-written",
+                    "service-contracts.error-code-catch",
                 ),
                 (
                     "CATCHES",
                     "showError",
                     "ErrorCodes.NOT_FOUND",
-                    "service-contracts.error-code-catch-written",
+                    "service-contracts.error-code-catch",
                 ),
                 (
                     "RAISES",
                     "findProject",
                     "ErrorCodes.NOT_FOUND",
-                    "service-contracts.error-code-raise-written",
+                    "service-contracts.error-code-raise",
                 ),
                 (
                     "RAISES",
                     "rename",
                     "ErrorCodes.CONFLICT",
-                    "service-contracts.error-code-raise-written",
+                    "service-contracts.error-code-raise",
                 ),
             ],
         )

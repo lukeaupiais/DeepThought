@@ -119,8 +119,8 @@ type argument struct {
 // field read; "" when the expression is not one.
 // configReads emits a "config_read" fact for each longest chain of struct
 // fields (cfg.Redis.Address) that fieldPath keys, when a json or yaml tag
-// names at least one of its fields: a value decoded from a configuration
-// file.
+// names at least one of its fields and the chain reads through a type the
+// repository decodes from a file's contents (decodedTypes).
 func configReads(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int)) {
 	inner := map[ast.Expr]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {
@@ -151,10 +151,11 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 	})
 }
 
-var configTypeName = regexp.MustCompile(`(?i)(config|configuration|settings|options)$`)
+// decodedConfig holds the typeKey of each type decodedTypes finds.
+var decodedConfig = map[string]bool{}
 
 // configChain reports whether a struct type the chain of fields expr reads
-// through is named as configuration (ServiceConfig, Settings, Options).
+// through is one the repository decodes from a file's contents.
 func configChain(expr ast.Expr, info *types.Info) bool {
 	e := ast.Unparen(expr)
 	for {
@@ -166,14 +167,188 @@ func configChain(expr ast.Expr, info *types.Info) bool {
 		if s == nil || s.Kind() != types.FieldVal {
 			return false
 		}
-		t := s.Recv()
-		if p, ok := t.(*types.Pointer); ok {
-			t = p.Elem()
-		}
-		if n, ok := t.(*types.Named); ok && configTypeName.MatchString(n.Obj().Name()) {
+		if decodedConfig[typeKey(s.Recv())] {
 			return true
 		}
 		e = ast.Unparen(sel.X)
+	}
+}
+
+// typeKey names a named type (through one pointer) by package path and
+// name; "" for any other type.
+func typeKey(t types.Type) string {
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := t.(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return ""
+	}
+	return n.Obj().Pkg().Path() + "." + n.Obj().Name()
+}
+
+// fileReaders are the standard library calls that read a file's contents.
+var fileReaders = map[string]bool{
+	"os.ReadFile": true, "os.Open": true, "os.OpenFile": true,
+	"io/ioutil.ReadFile": true,
+}
+
+// decoderPackages decode structured text (JSON, YAML, TOML, XML) into a
+// value whose address they are given.
+var decoderPackages = map[string]bool{
+	"encoding/json": true, "encoding/xml": true,
+	"gopkg.in/yaml.v2": true, "gopkg.in/yaml.v3": true,
+	"sigs.k8s.io/yaml": true, "github.com/ghodss/yaml": true,
+	"github.com/BurntSushi/toml": true, "github.com/pelletier/go-toml": true,
+	"github.com/pelletier/go-toml/v2": true,
+}
+
+func calleeFunc(call *ast.CallExpr, info *types.Info) *types.Func {
+	var id *ast.Ident
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		id = f
+	case *ast.SelectorExpr:
+		id = f.Sel
+	default:
+		return nil
+	}
+	fn, _ := info.Uses[id].(*types.Func)
+	return fn
+}
+
+// decodedTypes are the named types the repository decodes from a file's
+// contents, and every named type their fields hold: inside one function, a
+// value read by os.ReadFile or os.Open (or built from such a value) reaches
+// a decoder of a structured-text package with the address of a variable of
+// that type.
+func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Type) {
+	for _, file := range files {
+		ast.Inspect(file, func(node ast.Node) bool {
+			var body *ast.BlockStmt
+			switch fn := node.(type) {
+			case *ast.FuncDecl:
+				body = fn.Body
+			case *ast.FuncLit:
+				body = fn.Body
+			}
+			if body == nil {
+				return true
+			}
+			tainted := map[types.Object]bool{}
+			taints := func(expr ast.Expr) bool {
+				found := false
+				ast.Inspect(expr, func(n ast.Node) bool {
+					switch x := n.(type) {
+					case *ast.Ident:
+						if o := info.Uses[x]; o != nil && tainted[o] {
+							found = true
+						}
+					case *ast.CallExpr:
+						if fn := calleeFunc(x, info); fn != nil && fn.Pkg() != nil &&
+							fileReaders[fn.Pkg().Path()+"."+fn.Name()] {
+							found = true
+						}
+					}
+					return !found
+				})
+				return found
+			}
+			mark := func(lhs []ast.Expr, rhs []ast.Expr) bool {
+				changed := false
+				for i, l := range lhs {
+					r := rhs[0]
+					if len(rhs) == len(lhs) {
+						r = rhs[i]
+					}
+					id, ok := ast.Unparen(l).(*ast.Ident)
+					if !ok || !taints(r) {
+						continue
+					}
+					o := info.Defs[id]
+					if o == nil {
+						o = info.Uses[id]
+					}
+					if o != nil && !tainted[o] {
+						tainted[o] = true
+						changed = true
+					}
+				}
+				return changed
+			}
+			for changed := true; changed; {
+				changed = false
+				ast.Inspect(body, func(n ast.Node) bool {
+					switch s := n.(type) {
+					case *ast.AssignStmt:
+						changed = mark(s.Lhs, s.Rhs) || changed
+					case *ast.ValueSpec:
+						if len(s.Values) > 0 {
+							lhs := make([]ast.Expr, len(s.Names))
+							for i, name := range s.Names {
+								lhs[i] = name
+							}
+							changed = mark(lhs, s.Values) || changed
+						}
+					}
+					return true
+				})
+			}
+			ast.Inspect(body, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				fn := calleeFunc(call, info)
+				if fn == nil || fn.Pkg() == nil || !decoderPackages[fn.Pkg().Path()] {
+					return true
+				}
+				from := false
+				if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && taints(sel.X) {
+					from = true
+				}
+				for _, arg := range call.Args {
+					from = from || taints(arg)
+				}
+				if !from {
+					return true
+				}
+				for _, arg := range call.Args {
+					if tv, ok := info.Types[arg]; ok {
+						if p, ok := tv.Type.(*types.Pointer); ok {
+							holdTypes(p.Elem(), into)
+						}
+					}
+				}
+				return true
+			})
+			return true
+		})
+	}
+}
+
+// holdTypes adds t's named type and those its fields, elements and map
+// values hold, by typeKey.
+func holdTypes(t types.Type, into map[string]types.Type) {
+	if k := typeKey(t); k != "" {
+		if _, seen := into[k]; seen {
+			return
+		}
+		into[k] = t
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Pointer:
+		holdTypes(u.Elem(), into)
+	case *types.Slice:
+		holdTypes(u.Elem(), into)
+	case *types.Array:
+		holdTypes(u.Elem(), into)
+	case *types.Map:
+		holdTypes(u.Elem(), into)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			holdTypes(u.Field(i).Type(), into)
+		}
 	}
 }
 
@@ -719,6 +894,13 @@ func main() {
 	}
 	sort.Slice(packages, func(i, j int) bool { return packages[i].Path() < packages[j].Path() })
 	objects := &objectEmitter{ev, emit, where, map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	held := map[string]types.Type{}
+	for _, c := range units {
+		decodedTypes(c.files, c.info, held)
+	}
+	for k := range held {
+		decodedConfig[k] = true
+	}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
 		for _, file := range c.files {

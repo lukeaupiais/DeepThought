@@ -1501,24 +1501,15 @@ CONFIG_READ_RULES = {
         EvidenceRule(
             "service-contracts.config-read-go",
             "resolved",
-            "go/types: a chain of struct fields through a struct type named "
-            "as configuration (ending Config, Configuration, Settings or "
-            "Options), one of them json- or yaml-tagged (a value decoded "
-            "from a configuration file), keyed by the fields' json (else "
+            "go/types: a chain of struct fields through a struct type that "
+            "the repository decodes from a file's contents (in one function, "
+            "a value read by os.ReadFile or os.Open, or built from one, "
+            "reaches a JSON, YAML, TOML or XML decoder with the address of a "
+            "variable of that type, or of a type whose fields hold it), one "
+            "of them json- or yaml-tagged, keyed by the fields' json (else "
             "yaml) tags or names, lowercased (cfg.Redis.Address: "
             "redis.address). The key is the deployed configuration files' "
             "key of that path.",
-        )
-    ),
-    "script": register_rule(
-        EvidenceRule(
-            "service-contracts.config-read-script",
-            "name_matched",
-            "A JavaScript or TypeScript property chain read from a name "
-            "called config (cfg, conf, settings, options) or a field of this "
-            "named so (this.config.redis.address), keyed by the chain after "
-            "it, lowercased; the key joins the deployed configuration "
-            "files' key of that path by name.",
         )
     ),
 }
@@ -1594,34 +1585,26 @@ DATASTORE_ADDRESS_RULES = {
         )
     ),
 }
-_ERROR_CODE_TEXT = {
-    "raise": (
-        "A new of a class named *Error or *Exception whose first argument is "
-        "a member Owner.CODE of a capitalized object, or whose later argument "
-        "is a member of an object named Code or *Codes, raises that code"
-    ),
-    "catch": (
-        "A comparison of an error's .code with a member Owner.CODE of a "
-        "capitalized object (===, ==, !==, !=), or a case Owner.CODE of a "
-        "switch on a .code, reacts to that code"
-    ),
-}
 ERROR_CODE_RULES = {
-    (role, resolved): register_rule(
+    "catch": register_rule(
         EvidenceRule(
-            f"service-contracts.error-code-{role}" + ("" if resolved else "-written"),
-            "resolved" if resolved else "name_matched",
-            _ERROR_CODE_TEXT[role]
-            + (
-                "; the SCIP index names the member's declaration, which keys the code."
-                if resolved
-                else "; no index names the member, so the code is keyed by "
-                "the text written."
-            ),
+            "service-contracts.error-code-catch",
+            "resolved",
+            "A comparison of an error's .code with a member (===, ==, !==, "
+            "!=), or a case of a switch on a .code, reacts to that code; the "
+            "SCIP index names the member's declaration, which keys the code.",
         )
-    )
-    for role in ("raise", "catch")
-    for resolved in (True, False)
+    ),
+    "raise": register_rule(
+        EvidenceRule(
+            "service-contracts.error-code-raise",
+            "resolved",
+            "A new expression passes a member whose declaration the SCIP "
+            "index names, and code elsewhere compares an error's .code with "
+            "that same declaration (service-contracts.error-code-catch): "
+            "the new raises that code.",
+        )
+    ),
 }
 ENV_READ_RULES = {
     **{
@@ -1710,8 +1693,8 @@ JSONRPC_PROXY_RULE = register_rule(
         "pattern_matched",
         "A TypeScript file names the interface (or a type parameter bound by "
         "it) as the type argument of JsonRpcProxy, JsonRpcProxyFactory, "
-        "RpcProxy or RpcProxyFactory, the vscode-jsonrpc proxies that call a "
-        "target's methods by name; this method of it, or of an interface it "
+        "RpcProxy or RpcProxyFactory imported from @theia/core, whose "
+        "messaging proxies call a target's methods by name; this method of it, or of an interface it "
         "extends, serves the JSON-RPC method of its name. The interface is "
         "found by name, declared once in the repository.",
     )
@@ -4426,12 +4409,6 @@ class ServiceContractTool(AnalysisTool):
         calls = ScriptCalls(scripts) if scripts is not None else None
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
-                config_reads += [
-                    (*read, "script")
-                    for read in environment_reads.javascript_config_reads(
-                        coverage.file, tree, content
-                    )
-                ]
                 known_script = scripts is not None and coverage.file in scripts.sources
                 environment_found += environment_reads.javascript_reads(
                     coverage.file,
@@ -6040,12 +6017,19 @@ class ServiceContractTool(AnalysisTool):
         # Typed error codes: the code that raises one and the code that
         # reacts to it meet at the code's node.
         codes = {}
+        resolved_sites = []
         for site in sorted(
             set(error_code_sites), key=lambda e: (e.file, e.line, e.column, e.role)
         ):
             if site.file not in languages_by_file:
                 continue
-            code, resolved = error_codes.resolved_code(site, indexed)
+            code = error_codes.resolved_code(site, indexed)
+            if code is not None:
+                resolved_sites.append((site, code))
+        caught = {code for site, code in resolved_sites if site.role == "catch"}
+        for site, code in resolved_sites:
+            if code not in caught:
+                continue
             point = (site.line, site.column)
             around = [
                 d
@@ -6082,7 +6066,7 @@ class ServiceContractTool(AnalysisTool):
                         "column": site.column,
                         "file_path": site.file,
                         "written": site.code,
-                        **_evidence(ERROR_CODE_RULES[(site.role, resolved)]),
+                        **_evidence(ERROR_CODE_RULES[site.role]),
                     },
                 )
             )
