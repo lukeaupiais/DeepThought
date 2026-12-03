@@ -574,6 +574,32 @@ type Service struct {
 \tSpec              ServiceSpec `json:"spec,omitempty"`
 }
 """,
+    "core/v1/register.go": """package v1
+
+const GroupName = ""
+""",
+    "apps/v1/register.go": """package v1
+
+const GroupName = "apps"
+""",
+    "rbac/v1/register.go": """package v1
+
+const GroupName = "rbac.authorization.k8s.io"
+""",
+    "rbac/v1/types.go": """package v1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+type PolicyRule struct {
+\tVerbs     []string `json:"verbs"`
+\tResources []string `json:"resources,omitempty"`
+}
+type ClusterRole struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+\tRules             []PolicyRule `json:"rules"`
+}
+""",
     "apps/v1/types.go": """package v1
 
 import (
