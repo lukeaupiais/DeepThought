@@ -248,6 +248,30 @@ spec:
 }
 
 
+LITERALS = {
+    "compose.yaml": (
+        "services:\n"
+        "  result:\n"
+        "    build: ./result\n"
+        "  vote:\n"
+        "    build: ./vote\n"
+        "  db:\n"
+        "    image: postgres\n"
+        "  redis:\n"
+        "    image: redis\n"
+    ),
+    "result/server.js": (
+        "const { Pool } = require('pg');\n"
+        "const pool = new Pool({\n"
+        "  connectionString: 'postgres://postgres:postgres@db/postgres'\n"
+        "});\n"
+        "const self = `http://result:80`;\n"
+    ),
+    # A bare word is not read as a host; a test does not run deployed.
+    "vote/app.py": "redis = Redis(host='redis')\nother = 'cache:6379'\n",
+    "vote/test_app.py": "URL = 'redis://redis:6379'\n",
+}
+
 COMMANDS = {
     "compose.yaml": (
         "services:\n"
@@ -474,6 +498,22 @@ class EnvironmentTests(unittest.TestCase):
                 r.type == "NAMES_SERVICE" and "argument" in r.properties
                 for r in output.relationships
             )
+        )
+
+    def test_services_an_address_literal_in_code_names(self):
+        _write(self.root, LITERALS)
+        scan = scan_components(self.root)
+        self.assertEqual(
+            _references(scan),
+            [
+                (
+                    "result",
+                    "result/server.js:3",
+                    "db",
+                    "db",
+                    "compose-code-service-name",
+                )
+            ],
         )
 
     def test_kubernetes_manifest_settings(self):

@@ -470,6 +470,9 @@ def scan_components(
             )
             if s.unit in units
         )
+        literals = tuple(
+            a for a in environment.code_addresses(root, components) if a.unit in units
+        )
         arguments = tuple(
             a
             for a in (
@@ -481,7 +484,7 @@ def scan_components(
         references = tuple(
             r
             for r in environment.service_references(
-                settings + configs + arguments, services
+                settings + configs + arguments + literals, services
             )
             if (r.setting.unit, r.target) not in own
         )

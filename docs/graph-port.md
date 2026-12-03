@@ -1961,6 +1961,22 @@ when it holds the argument, else the template; a kustomization's source):
 Locust's `--host` stays a framework rule on top: it also gives the host of
 the Locust requests written without one (see the service contracts).
 
+Code names services too, when an address is written in it
+(`new Pool({connectionString: 'postgres://u:p@db/app'})`). Each quoted
+string literal of a Python, Go, JavaScript or TypeScript file under a
+unit's build context (a Compose service's, or the Skaffold artifact a
+workload runs; the nearest context above the file, outside dependency,
+build and hidden folders, test files left out) that is a URL, connection
+URI or `host:port` is read as a configuration string is, and a host that
+names another service gives a `CONNECTS_TO` edge with `literal` (the file
+and line). A bare word (`Redis(host='redis')`) is not taken for a host: in
+code it is as often a word as an address.
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| unit -> CONNECTS_TO -> service | `components.compose-code-service-name`: an address literal in the code of the service's build context names another service of the same Compose project | pattern_matched |
+| workload -> CONNECTS_TO -> Service | `components.kubernetes-code-service-name`: an address literal in the code of the workload's artifact context names the Service as for `kubernetes-service-name` | pattern_matched |
+
 A ConfigMap that Go code builds (see "Objects a Go program builds") carries
 the text `encoding/json` writes: `json.Marshal`/`MarshalIndent` of a value
 gofacts evaluates (struct fields by their json tags, `json:"-"` left out),
