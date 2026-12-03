@@ -1150,9 +1150,11 @@ the chat model. The port answers from stored edges only:
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
   lists one component in full. A breaking edit on a gRPC method also
   changes the code a gRPC generator writes for its service (in generated
-  files: the service's client, server, stub, servicer and definition types,
-  their constructors and registration, and that method's stream types), so
-  their users must change too. Replacing such a method points `next` at
+  files: every declaration whose name carries the service's name, such as
+  its client and server types, constructors and registration, whatever the
+  generator calls them, and that method's stream types), so their users
+  must change too. Why no list of suffixes: a fixed list of what each
+  protoc plugin names its types fits only the plugins it lists. Replacing such a method points `next` at
   the libraries that generated code imports, with their hand-written
   users, until an edit replaces them: moving a transport replaces its
   library. `next` never points at generated code, which is regenerated. Places in

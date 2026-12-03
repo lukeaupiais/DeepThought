@@ -186,9 +186,7 @@ class CodegenTests(unittest.TestCase):
         from deepthought.plan_session import _codegen_names
 
         names = _codegen_names({"name": "v1.V1Dispatcher/DurableTask"})
-        self.assertIn("V1DispatcherClient", names["names"])
-        self.assertIn("UnimplementedV1DispatcherServer", names["names"])
-        self.assertIn("add_V1DispatcherServicer_to_server", names["names"])
+        self.assertEqual(names["service"], "V1Dispatcher")
         self.assertEqual(names["stream"], "V1Dispatcher_DurableTask")
         self.assertIsNone(_codegen_names({"name": "GET /x"}))
 

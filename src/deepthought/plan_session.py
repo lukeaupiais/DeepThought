@@ -60,15 +60,17 @@ _AMBIGUOUS = (
     "AND any(c IN u.candidates WHERE c IN $qualified) "
     "RETURN count(u) AS n"
 )
-# The code a gRPC code generator writes for a service: its client and server
-# types, their constructors and registration, and one method's stream types.
-# Replacing or re-shaping the method regenerates them, so their users change.
+# The code a code generator writes for a service: the declarations in
+# generated files whose names carry the service's name (its client and
+# server types, their constructors and registration, whatever the
+# generator calls them) and one method's stream types. Replacing or
+# re-shaping the method regenerates them, so their users change.
 _CODEGEN = (
     "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE f.generated_by IS NOT NULL "
     "MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
     "file_path: f.path}) WHERE NOT s:Field AND NOT s:Method "
-    "AND (s.name IN $names OR s.name STARTS WITH $stream) "
+    "AND (s.name CONTAINS $service OR s.name STARTS WITH $stream) "
     "RETURN elementId(s) AS id, s " + _NODE + " AS node"
 )
 
@@ -90,29 +92,13 @@ _RUNTIME = (
 
 
 def _codegen_names(contract):
-    """``Dispatcher/Listen`` -> the generated names of its service."""
+    """``Dispatcher/Listen`` -> the service name its generated code
+    carries, and the method's stream prefix."""
     service, _, method = (contract.get("name") or "").rpartition("/")
     service = service.rsplit(".", 1)[-1]
     if not (service.isidentifier() and method.isidentifier()):
         return None
-    names = [
-        service + suffix
-        for suffix in (
-            "Client",
-            "Server",
-            "Stub",
-            "Servicer",
-            "Definition",
-            "ServiceImplementation",
-        )
-    ] + [
-        f"Unimplemented{service}Server",
-        f"Unsafe{service}Server",
-        f"Register{service}Server",
-        f"New{service}Client",
-        f"add_{service}Servicer_to_server",
-    ]
-    return {"names": names, "stream": f"{service}_{method}"}
+    return {"service": service, "stream": f"{service}_{method}"}
 
 
 _GENERATED = (
