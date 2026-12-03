@@ -388,6 +388,7 @@ def prepare(root, scratch, *, environ=None, timeout=600):
                 copy,
                 relative,
                 {u for a in attempts for u in a.get("unreachable", ())},
+                env,
             )
             outcome.setdefault("unreachable_dependencies", []).extend(unreachable)
             for manager, arguments, lockfile in managers[:1] if unreachable else ():
@@ -427,7 +428,13 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         if i["status"] != "installed"
     ]
     reasons += [
-        f"{d['package']}: {d['name']} left out, {d['location']} unreachable"
+        f"{d['package']}: {d['name']} "
+        + (
+            f"installed as registry release {d['substitute']}"
+            if d.get("substitute")
+            else "left out"
+        )
+        + f", {d['location']} unreachable"
         for d in outcome.get("unreachable_dependencies", ())
     ]
     if reasons:
@@ -441,7 +448,10 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         return outcome
     if (
         len(succeeded) < len(outcome["installs"])
-        or outcome.get("unreachable_dependencies")
+        # A registry release that stood in leaves nothing missing.
+        or any(
+            not d.get("substitute") for d in outcome.get("unreachable_dependencies", ())
+        )
         or any(i.get("types", {}).get("status") == "failed" for i in succeeded)
     ):
         outcome["status"] = "partial"
@@ -1015,15 +1025,70 @@ def _fetches(spec_location, url):
     )
 
 
-def drop_unreachable_dependencies(copy, relative, locations):
+_VERSION_IN_REF = re.compile(r"(?<![\d.])v?(\d+\.\d+\.\d+)(?![\d])")
+
+
+def registry_versions(name, env=None, timeout=60):
+    """The versions the npm registry the environment configures publishes
+    for ``name``, oldest first, with its ``latest`` tag last; empty when it
+    publishes none or cannot be asked."""
+    npm = shutil.which("npm", path=(env or os.environ).get("PATH"))
+    if npm is None:
+        return []
+    try:
+        listed = subprocess.run(
+            [npm, "view", name, "versions", "dist-tags.latest", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+            check=False,
+        )
+        found = json.loads(listed.stdout or "null")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    if not isinstance(found, dict):
+        return []
+    versions = [v for v in found.get("versions") or () if isinstance(v, str)]
+    latest = found.get("dist-tags.latest")
+    if isinstance(latest, str) and latest in versions:
+        versions.remove(latest)
+        versions.append(latest)
+    return versions
+
+
+def registry_substitute(name, spec, env=None):
+    """The registry release that stands in for a dependency fetched from a
+    URL or git host: the version the spec's git ref names (``#v1.2.3``,
+    ``#release/v0.1.3-fork``) when the registry publishes it, else the
+    registry's latest; None when the registry publishes no package of that
+    name."""
+    versions = registry_versions(name, env)
+    if not versions:
+        return None
+    ref = spec.partition("#")[2] if isinstance(spec, str) else ""
+    named = _VERSION_IN_REF.search(ref)
+    if named and named[1] in versions:
+        return named[1]
+    return versions[-1]
+
+
+def drop_unreachable_dependencies(copy, relative, locations, env=None):
     """Leave out of the package.json files at and below ``relative`` in
     ``copy`` each direct dependency fetched from one of ``locations`` (URLs
     a failed install could not fetch). Returns one ``{"package", "name",
-    "spec", "location"}`` per dependency left out."""
+    "spec", "location"}`` per dependency left out.
+
+    A dependency whose name the npm registry publishes is not left out: the
+    registry's release stands in for it (``registry_substitute``), its
+    entry carrying the version as ``substitute``. The fetched code is
+    usually a fork or a prerelease of that package, so its declarations
+    type the code using it, where leaving it out types nothing."""
     copy = Path(copy)
     dropped = []
     if not locations:
         return dropped
+    substitutes = {}
     for directory, names, filenames in os.walk(copy / relative):
         names[:] = sorted(
             n for n in names if n not in _COPY_SKIP and not n.startswith(".")
@@ -1045,7 +1110,13 @@ def drop_unreachable_dependencies(copy, relative, locations):
                 )
                 if not failed:
                     continue
-                del declared[name]
+                if (name, spec) not in substitutes:
+                    substitutes[(name, spec)] = registry_substitute(name, spec, env)
+                substitute = substitutes[(name, spec)]
+                if substitute is None:
+                    del declared[name]
+                else:
+                    declared[name] = substitute
                 changed = True
                 dropped.append(
                     {
@@ -1053,6 +1124,7 @@ def drop_unreachable_dependencies(copy, relative, locations):
                         "name": name,
                         "spec": spec,
                         "location": failed,
+                        **({"substitute": substitute} if substitute else {}),
                     }
                 )
         if changed:

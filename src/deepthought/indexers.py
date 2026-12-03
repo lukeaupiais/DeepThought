@@ -1322,10 +1322,15 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
 def _dependencies_complete(dependencies):
     """Whether an index was built with every dependency it needed: one
     built while an install failed or only partly succeeded is never kept or
-    reused, so the next run installs again."""
+    reused, so the next run installs again. Nor is one built with a
+    registry release standing in for a dependency its host refused: the
+    next run tries the host again."""
     return not (
         isinstance(dependencies, dict)
-        and dependencies.get("status") in {"partial", "failed"}
+        and (
+            dependencies.get("status") in {"partial", "failed"}
+            or dependencies.get("unreachable_dependencies")
+        )
     )
 
 
@@ -2264,7 +2269,14 @@ def left_out_packages(run):
     ):
         return ()
     return tuple(
-        sorted({d["name"] for d in dependencies.get("unreachable_dependencies") or ()})
+        sorted(
+            {
+                d["name"]
+                for d in dependencies.get("unreachable_dependencies") or ()
+                # A registry release stood in: the package is installed.
+                if not d.get("substitute")
+            }
+        )
     )
 
 

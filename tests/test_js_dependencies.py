@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from deepthought import indexers
@@ -735,15 +736,20 @@ class UnreachableDependencyLocationTest(unittest.TestCase):
                     ),
                 },
             )
-            dropped = js_dependencies.drop_unreachable_dependencies(
-                copy,
-                ".",
-                {
-                    "https://codeload.github.com/acme/kit/tar.gz/0abc",
-                    "https://cdn.example/x-1.tgz",
-                    "https://registry.npmjs.org/left/-/left-1.0.0.tgz",
-                },
+            # No registry publishes these names: they are left out.
+            registry = mock.patch.object(
+                js_dependencies, "registry_versions", return_value=[]
             )
+            with registry:
+                dropped = js_dependencies.drop_unreachable_dependencies(
+                    copy,
+                    ".",
+                    {
+                        "https://codeload.github.com/acme/kit/tar.gz/0abc",
+                        "https://cdn.example/x-1.tgz",
+                        "https://registry.npmjs.org/left/-/left-1.0.0.tgz",
+                    },
+                )
             self.assertEqual(
                 [(d["package"], d["name"]) for d in dropped],
                 [(".", "kit"), ("packages/a", "x")],
@@ -856,6 +862,30 @@ class UnreachableDependencyHostTest(unittest.TestCase):
         self.assertIn(
             "gone", json.loads((root / "package.json").read_text())["dependencies"]
         )
+
+        # A fork of a package the registry publishes, fetched from a host
+        # that refuses it: the registry's release stands in, the version
+        # its git ref names when published.
+        fork = base / "fork"
+        spec = registry + "private/tinylib.git#release/v1.0.0-fork.3"
+        write(
+            fork,
+            {
+                "package.json": json.dumps(
+                    {"name": "app", "private": True, "dependencies": {"tinylib": spec}}
+                ),
+                "app.ts": 'import { Thing } from "tinylib";\n',
+            },
+        )
+        outcome = js_dependencies.prepare(fork, base / "out-fork", environ=environ)
+        self.assertEqual(outcome["status"], "installed", outcome)
+        (substituted,) = outcome["unreachable_dependencies"]
+        self.assertEqual(
+            (substituted["name"], substituted["substitute"]), ("tinylib", "1.0.0")
+        )
+        self.assertIn("tinylib installed as registry release 1.0.0", outcome["reason"])
+        installed = Path(outcome["root"]) / "node_modules"
+        self.assertTrue((installed / "tinylib" / "index.d.ts").is_file())
 
 
 @unittest.skipUnless(
