@@ -469,6 +469,36 @@ ROUTE_RULES = {
             "package); the url_prefix it is registered with is joined.",
         )
     ),
+    **{
+        framework: register_rule(
+            EvidenceRule(
+                f"service-contracts.{framework}-route",
+                "pattern_matched",
+                f"A function carries a route decorator of a {name} app or "
+                f"Blueprint bound once in the file to {framework}.{app} or "
+                f"{framework}.Blueprint (Flask's API: route defaults to GET); "
+                "the Blueprint's url_prefix is joined, or the one it is "
+                f"registered with ({mount}) in its place.",
+            )
+        )
+        for framework, name, app, mount in (
+            ("quart", "Quart", "Quart", "register_blueprint"),
+            ("sanic", "Sanic", "Sanic", "app.blueprint"),
+        )
+    },
+    **{
+        f"{framework}-indexed": register_rule(
+            EvidenceRule(
+                f"service-contracts.{framework}-route-imported-router",
+                "pattern_matched",
+                "A function carries a route decorator whose receiver the "
+                f"scip-python index resolves to a {name} app or Blueprint "
+                "another module binds; the url_prefix it is registered with "
+                "is joined.",
+            )
+        )
+        for framework, name in (("quart", "Quart"), ("sanic", "Sanic"))
+    },
     "fastapi-indexed": register_rule(
         EvidenceRule(
             "service-contracts.fastapi-route-imported-router",

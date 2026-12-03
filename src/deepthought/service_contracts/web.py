@@ -29,7 +29,16 @@ _PY_FRAMEWORKS = {
     ("flask", "Blueprint"): "flask",
     ("fastapi", "FastAPI"): "fastapi",
     ("fastapi", "APIRouter"): "fastapi",
+    # Quart and Sanic keep Flask's API: an app and Blueprints with a
+    # url_prefix, route decorators (``route`` defaulting to GET, and one per
+    # verb) and ``<name>`` path variables.
+    ("quart", "Quart"): "quart",
+    ("quart", "Blueprint"): "quart",
+    ("sanic", "Sanic"): "sanic",
+    ("sanic", "Blueprint"): "sanic",
 }
+# Frameworks that read routes, prefixes and path variables as Flask does.
+_FLASK_STYLE = frozenset({"flask", "quart", "sanic"})
 _PY_PREFIX = {"Blueprint": "url_prefix", "APIRouter": "prefix"}
 _PY_CLIENTS = ("requests", "httpx")
 # Client objects whose methods send requests: their client name, and the
@@ -211,8 +220,9 @@ def _unknown_base(path):
 def _python_path(path, framework):
     """Flask ``<id>``/``<int:id>`` and FastAPI ``{rest:path}`` in route
     template form; a Flask ``<path:rest>`` converter matches several segments."""
-    if framework == "flask":
-        path = re.sub(r"<path:[^>]*>", "{*rest}", path)
+    if framework in _FLASK_STYLE:
+        # Flask's <path:rest>, Sanic's <rest:path>: several segments.
+        path = re.sub(r"<path:[^>]*>|<[^>:]*:path>", "{*rest}", path)
         return re.sub(r"<[^>]*>", "{var}", path)
     return re.sub(r"\{[^{}:]*:path\}", "{*rest}", path)
 
@@ -270,6 +280,8 @@ def _python_origin(function, imports, content):
 _PY_MOUNTS = {
     "include_router": ("fastapi", "prefix"),
     "register_blueprint": ("flask", "url_prefix"),
+    # Sanic: app.blueprint(bp, url_prefix=...).
+    "blueprint": ("sanic", "url_prefix"),
 }
 
 
@@ -444,7 +456,7 @@ def compose_python_prefixes(found):
         prefixes = set()
         for parent, framework, prefix in parents[key]:
             outer = full(parent, active | {key}) if parent is not None else {""}
-            if framework == "flask":
+            if framework in _FLASK_STYLE:
                 tail = own if prefix is None else prefix
             else:
                 tail = (prefix or "") + own
@@ -611,7 +623,7 @@ def extract_python(context):
                 elif verb in ("route", "api_route"):
                     listed = keywords.get("methods")
                     if listed is None:
-                        methods = ["GET"] if framework == "flask" else [ANY_METHOD]
+                        methods = ["GET"] if framework in _FLASK_STYLE else [ANY_METHOD]
                     else:
                         methods = _string_list(context.folder, listed)
                         if methods is None or any(
