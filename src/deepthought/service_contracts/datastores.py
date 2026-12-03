@@ -326,11 +326,20 @@ def script_uses(found, indexed):
 # node-redis's ``createClient(...)``/``createCluster(...)``.
 _SCRIPT_CONSTRUCTOR = re.compile(
     r"scip-typescript npm (ioredis|redis|@redis/\S+) \S+ "
-    r".*(?:/(?:Redis|Cluster)#(?:`<constructor>`\(\)\.)?|/create(?:Client|Cluster)\(\)\.)$"
+    r".*/(?:(Redis|Cluster)#(?:`<constructor>`\(\)\.)?|(create(?:Client|Cluster))\(\)\.)$"
 )
-# A key or variable that holds a server's address.
-_ADDRESS_NAME = re.compile(
-    r"(?i)(addr|address|host|hostname|url|uri|endpoint|server|servers|nodes|dsn)$"
+# Where each client constructor takes the server's address, as the
+# libraries document it: (argument shape, option path) pairs. ioredis's
+# ``new Redis(port, host)``, ``new Redis(url)`` and ``new Redis({host, port,
+# path})``; ``new Cluster([node, ...])`` with each node a URL or ``{host,
+# port}``; node-redis's ``createClient({url, socket: {host, port, path}})``
+# and ``createCluster({rootNodes: [{url, socket}]})``.
+_IOREDIS_OPTIONS = (("host",), ("port",), ("path",))
+_NODE_REDIS_OPTIONS = (
+    ("url",),
+    ("socket", "host"),
+    ("socket", "port"),
+    ("socket", "path"),
 )
 _SCRIPT_FUNCTIONS = (
     "function_declaration",
@@ -432,37 +441,193 @@ def _chain(node, content):
     return parts[::-1]
 
 
-def _address_reads(arguments, content, depth=0):
+def _property(node, name, content):
+    """The value of property ``name`` of an object literal, or None."""
+    for item in node.named_children:
+        if item.type == "pair":
+            key = item.child_by_field_name("key")
+            if key is not None and _text(key, content).strip("'\"") == name:
+                return item.child_by_field_name("value")
+        elif item.type == "shorthand_property_identifier":
+            if _text(item, content) == name:
+                return item
+    return None
+
+
+def _text(node, content):
+    return content[node.start_byte : node.end_byte].decode()
+
+
+def _parameters(function, content):
+    """{name: index} of a function's plain parameters."""
+    found = {}
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None:
+        single = function.child_by_field_name("parameter")
+        return {_text(single, content): 0} if single is not None else {}
+    for index, item in enumerate(parameters.named_children):
+        name = item.child_by_field_name("pattern") or item
+        if name.type == "identifier":
+            found[_text(name, content)] = index
+    return found
+
+
+def _chain_root(node):
+    while node.type == "member_expression":
+        node = node.child_by_field_name("object")
+    return node
+
+
+def _select(node, path, content, parameters, depth=0):
+    """What the option ``path`` of ``node`` holds: ``("value", node)`` for
+    an expression, ``("param", index, path)`` for an option of the
+    enclosing function's parameter, or ``("chain", node, path)`` for an
+    option of a configuration object read whole (``new Redis(config.cache)``
+    with ``path`` ``host``: the key ``cache.host``)."""
+    if node is None or depth > 4:
+        return []
+    if node.type == "parenthesized_expression" and node.named_children:
+        return _select(node.named_children[0], path, content, parameters, depth)
+    if node.type == "member_expression":
+        parts = _chain(node, content)
+        if (
+            parts is not None
+            and parts[0] in parameters
+            and _declared_value(_chain_root(node), content) is None
+        ):
+            # opts.host, with opts the function's parameter.
+            return [("param", parameters[parts[0]], (*parts[1:], *path))]
+    if not path:
+        if node.type in ("identifier", "shorthand_property_identifier"):
+            name = _text(node, content)
+            if name in parameters and _declared_value(node, content) is None:
+                return [("param", parameters[name], ())]
+        return [("value", node)]
+    if node.type == "object":
+        value = _property(node, path[0], content)
+        return _select(value, path[1:], content, parameters, depth + 1)
+    if node.type in ("identifier", "shorthand_property_identifier"):
+        value = _declared_value(node, content)
+        if value is not None:
+            return _select(value, path, content, parameters, depth + 1)
+        name = _text(node, content)
+        if name in parameters:
+            return [("param", parameters[name], tuple(path))]
+        return []
+    if node.type == "member_expression":
+        return [("chain", node, tuple(path))]
+    return []
+
+
+def _address_options(call, kind, content, parameters):
+    """The address parts a client constructor call is given (``_select``
+    results), by the library's documented arguments."""
+    arguments = call.child_by_field_name("arguments")
+    if arguments is None:
+        return []
+    args = [a for a in arguments.named_children if a.type != "comment"]
+    found = []
+
+    def options(node, paths):
+        for path in paths:
+            found.extend(_select(node, list(path), content, parameters))
+
+    def literal(node):
+        """The object or array literal a node is, through its declaration."""
+        seen = 0
+        while node is not None and node.type == "identifier" and seen < 3:
+            node, seen = _declared_value(node, content), seen + 1
+        return node
+
+    if kind == "Redis":
+        for arg in args:
+            shape = literal(arg)
+            if shape is not None and shape.type == "object":
+                options(arg, _IOREDIS_OPTIONS)
+            else:
+                found.extend(_select(arg, [], content, parameters))
+    elif kind == "Cluster":
+        nodes = literal(args[0]) if args else None
+        for item in (
+            nodes.named_children if nodes is not None and nodes.type == "array" else ()
+        ):
+            shape = literal(item)
+            if shape is not None and shape.type == "object":
+                options(item, _IOREDIS_OPTIONS)
+            else:
+                found.extend(_select(item, [], content, parameters))
+    elif kind == "createClient":
+        if args:
+            options(args[0], _NODE_REDIS_OPTIONS)
+    elif kind == "createCluster":
+        roots = _select(args[0], ["rootNodes"], content, parameters) if args else []
+        for root in roots:
+            if root[0] != "value":
+                continue
+            shape = literal(root[1])
+            for item in (
+                shape.named_children
+                if shape is not None and shape.type == "array"
+                else ()
+            ):
+                options(item, _NODE_REDIS_OPTIONS)
+    return found
+
+
+def _value_reads(node, content, depth=0):
     """("config", key path) and ("env", name) of the configuration chains
-    (``config.redis.address``) and ``process.env`` reads holding an
-    address, in ``arguments`` and the declared values of the names it
-    uses."""
+    (``config.redis.address``) and ``process.env`` reads a value is built
+    from, through the declared values of the names it uses. A chain is read
+    whole (``config.redis.address`` in ``config.redis.address.split(":")``),
+    without the method it calls."""
     found = set()
-    for node in _walk(arguments):
-        if node.type == "member_expression":
-            if node.parent is not None and node.parent.type == "member_expression":
-                if node.parent.child_by_field_name("object") == node:
-                    outer = _chain(node.parent, content)
-                    if outer is not None and _ADDRESS_NAME.search(outer[-1]):
-                        continue  # the longer chain is read instead
-            parts = _chain(node, content)
-            if parts is None or not _ADDRESS_NAME.search(parts[-1]):
-                continue
-            if parts[:2] == ["process", "env"] and len(parts) == 3:
-                found.add(("env", parts[2]))
-                continue
-            # Drop the configuration object: its name, or this and the
-            # field holding it.
-            keys = parts[2:] if parts[0] == "this" else parts[1:]
-            if len(keys) >= 2:
-                found.add(("config", ".".join(keys).lower()))
-        elif node.type in ("identifier", "shorthand_property_identifier") and depth < 2:
-            parent = node.parent
+    for item in _walk(node):
+        if item.type == "member_expression":
+            parent = item.parent
+            if parent is not None and parent.type == "member_expression":
+                if parent.child_by_field_name("object") == item and not (
+                    parent.parent is not None
+                    and parent.parent.type == "call_expression"
+                    and parent.parent.child_by_field_name("function") == parent
+                ):
+                    continue  # the longer chain is read instead
+            if (
+                parent is not None
+                and parent.type == "call_expression"
+                and parent.child_by_field_name("function") == item
+            ):
+                continue  # a method called, not a value
+            found |= _chain_read(_chain(item, content))
+        elif item.type in ("identifier", "shorthand_property_identifier") and depth < 2:
+            parent = item.parent
             if parent is not None and parent.type == "member_expression":
                 continue
-            value = _declared_value(node, content)
+            value = _declared_value(item, content)
             if value is not None:
-                found |= _address_reads(value, content, depth + 1)
+                found |= _value_reads(value, content, depth + 1)
+    return found
+
+
+def _chain_read(parts, path=()):
+    """The read a member chain (plus an option ``path`` below it) is."""
+    if parts is None:
+        return set()
+    parts = [*parts, *path]
+    if parts[:2] == ["process", "env"]:
+        return {("env", parts[2])} if len(parts) == 3 else set()
+    # Drop the configuration object: its name, or this and the field
+    # holding it.
+    keys = parts[2:] if parts[0] == "this" else parts[1:]
+    return {("config", ".".join(keys).lower())} if len(keys) >= 2 else set()
+
+
+def _reads(selected, content):
+    found = set()
+    for item in selected:
+        if item[0] == "value":
+            found |= _value_reads(item[1], content)
+        elif item[0] == "chain":
+            found |= _chain_read(_chain(item[1], content), item[2])
     return found
 
 
@@ -470,38 +635,15 @@ def script_addresses(found, indexed):
     """DatastoreAddresses of the Redis clients built where the SCIP index
     (``ScipReferences``) resolves a construction (``script_constructions``)
     to a Redis client constructor, or to a function of the repository that
-    builds one (``newRedisClient(...)``): from the configuration chains and
-    ``process.env`` reads holding an address that its arguments use."""
-    built, factories = [], set()
-    for file, node, name, content in found:
-        symbols = indexed.symbols(file, name.start_point[0] + 1, name.start_point[1])
-        matched = next(
-            filter(None, map(_SCRIPT_CONSTRUCTOR.match, symbols or ())), None
-        )
-        if matched is None:
-            continue
-        package = matched.group(1)
-        client = "ioredis" if package == "ioredis" else "node-redis"
-        built.append((file, node, client, content))
-        declared = _function_name(_enclosing_function(node))
-        if declared is not None:
-            factories.add(
-                (file, declared.start_point[0] + 1, declared.start_point[1], client)
-            )
-    sites = {(f, line, column): client for f, line, column, client in factories}
-    for file, node, name, content in found:
-        defined = indexed.definition_sites(
-            file, name.start_point[0] + 1, name.start_point[1]
-        )
-        client = next((sites[d] for d in defined or () if d in sites), None)
-        if client is not None:
-            built.append((file, node, client, content))
+    builds one from its parameters (``newRedisClient(opts)``). The address
+    is what the library takes it from (``_address_options``: ioredis's
+    host, port, path or URL, node-redis's url or socket), followed into the
+    factory's arguments, and its deployed sources are the configuration
+    chains and ``process.env`` reads that value is built from."""
     addresses = []
-    for file, node, client, content in built:
-        arguments = node.child_by_field_name("arguments")
-        if arguments is None:
-            continue
-        for source, key in sorted(_address_reads(arguments, content)):
+
+    def add(file, node, client, reads):
+        for source, key in sorted(reads):
             addresses.append(
                 DatastoreAddress(
                     file,
@@ -512,4 +654,43 @@ def script_addresses(found, indexed):
                     key,
                 )
             )
+
+    factories = {}
+    for file, node, name, content in found:
+        symbols = indexed.symbols(file, name.start_point[0] + 1, name.start_point[1])
+        matched = next(
+            filter(None, map(_SCRIPT_CONSTRUCTOR.match, symbols or ())), None
+        )
+        if matched is None:
+            continue
+        client = "ioredis" if matched.group(1) == "ioredis" else "node-redis"
+        kind = matched.group(2) or matched.group(3)
+        function = _enclosing_function(node)
+        parameters = _parameters(function, content) if function is not None else {}
+        selected = _address_options(node, kind, content, parameters)
+        add(file, node, client, _reads(selected, content))
+        declared = _function_name(function)
+        if declared is not None:
+            site = (file, declared.start_point[0] + 1, declared.start_point[1])
+            refs = [item[1:] for item in selected if item[0] == "param"]
+            factories.setdefault(site, (client, set()))[1].update(refs)
+    for file, node, name, content in found:
+        defined = indexed.definition_sites(
+            file, name.start_point[0] + 1, name.start_point[1]
+        )
+        site = next((d for d in defined or () if d in factories), None)
+        if site is None:
+            continue
+        client, refs = factories[site]
+        arguments = node.child_by_field_name("arguments")
+        args = (
+            [a for a in arguments.named_children if a.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        reads = set()
+        for index, path in refs:
+            if index < len(args):
+                reads |= _reads(_select(args[index], list(path), content, {}), content)
+        add(file, node, client, reads)
     return addresses
