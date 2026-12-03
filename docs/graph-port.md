@@ -1236,6 +1236,11 @@ the chat model. The port answers from stored edges only:
   and a count past that. Why: on twenty a plan that removed a listener
   class said only "remove" it, and answers written from the plan left
   out the seven methods that go with it.
+  A change_signature edit on a field (its type changes) lists the fields
+  its value is copied into (COPIES_FIELD) as places: "holds a copy of
+  total". Other edits don't, since the copy site already reads the field.
+  Why: a copy holds the same datum, so its declared type changes with the
+  source's, in any language the copy rule parses.
   A name part is what a package name splits into at `@ / . _ : -`, so
   "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
   match, "mirror" in a twenty plan title listed four prosemirror
