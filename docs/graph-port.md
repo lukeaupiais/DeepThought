@@ -2051,16 +2051,23 @@ it from:
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
 call to a Redis client constructor (ioredis's `new Redis(...)` or `new
-Cluster(...)`, node-redis's `createClient(...)`), or to a repository
-function that calls one (Gitpod's `newRedisClient(...)` in gitpod-db). The
-call's arguments, and the declared values of the names they use (a
-destructured `const [host, port] = config.redis.address.split(":")`
-included), give the address:
+Cluster(...)`, node-redis's `createClient(...)` or `createCluster(...)`),
+or to a repository function that passes its parameters to one. The address
+is the value the library documents as the server's: ioredis's positional
+port, host, path or URL and its `host`, `port` and `path` options, each
+node of `new Cluster([...])`, and node-redis's `url` and `socket` `host`,
+`port` and `path` (of each `rootNodes` entry for a cluster). Through a
+factory, the option is followed to the parameter it reads and on to the
+caller's argument (`newRedisClient({ host })` with `opts.host` inside). The
+configuration chains and `process.env` reads that value is built from, and
+the declared values of the names it uses (a destructured `const [host,
+port] = config.redis.address.split(":")` included), give the address,
+whatever they are called; a password or database option is not read:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a property chain ending in an address name (`addr`, `address`, `host`, `url`, `uri`, `endpoint`, ...), keyed by the chain after its root object (after `this` and its field), at least two keys, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-script-config` | name_matched |
-| `process.env.NAME`, an address name | `EnvironmentVariable NAME` | `service-contracts.datastore-address-script-env` | name_matched: the name is read, but its flow into the client is only through the call's arguments |
+| a property chain, read whole without a method it calls, keyed by the chain after its root object (after `this` and its field), at least two keys, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-script-config` | name_matched: the key joins the deployed configuration's key of that name |
+| `process.env.NAME` | `EnvironmentVariable NAME` | `service-contracts.datastore-address-script-env` | name_matched: the variable joins the deployment's of that name |
 
 The components tool links each setting whose value names a service (the
 CONNECTS_TO links above) to that service with a NAMES_SERVICE edge, from
