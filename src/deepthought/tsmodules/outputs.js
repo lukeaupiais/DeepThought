@@ -5,11 +5,12 @@
 // argv: path of the pinned typescript package's lib/typescript.js.
 // stdin: {"configs": [absolute tsconfig.json paths]}.
 // stdout: one JSON object per config:
-//   {"config", "outDir", "rootDir", "error"}
+//   {"config", "outDir", "rootDir", "walked", "error"}
 // ``outDir`` is compilerOptions.outDir (extends followed), absolute, or null.
 // ``rootDir`` is compilerOptions.rootDir, or else the directory tsc computes
 // for it: the longest common directory of the project's input files that are
-// not declaration files. ``error`` is the config's first error, or null.
+// not declaration files. ``walked`` are the directories the config's include
+// patterns search recursively (absolute). ``error`` is the config's first error, or null.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -37,7 +38,7 @@ function commonDirectory(files) {
 }
 
 for (const config of input.configs) {
-  let row = { config, outDir: null, rootDir: null, error: null };
+  let row = { config, outDir: null, rootDir: null, walked: [], error: null };
   try {
     const parsed = ts.getParsedCommandLineOfConfigFile(config, {}, host);
     if (!parsed) {
@@ -51,6 +52,9 @@ for (const config of input.configs) {
         : options.composite
           ? path.dirname(path.resolve(config))
           : commonDirectory(sources);
+      row.walked = Object.entries(parsed.wildcardDirectories || {})
+        .filter(([, flags]) => flags & ts.WatchDirectoryFlags.Recursive)
+        .map(([directory]) => path.resolve(directory));
       if (parsed.errors.length) {
         row.error = ts.flattenDiagnosticMessageText(parsed.errors[0].messageText, "\n");
       }

@@ -4720,7 +4720,12 @@ and `rootDir`, `src` when it names no `rootDir`). When tsconfig.json emits
 nothing there, a build config beside it (`tsconfig.build.json`,
 `tsconfig.lib.json`, any `tsconfig.*.json`) gives the `outDir`, provided the
 package.json's entry points (`main`, `module`, `types`, `typings`,
-`exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
+`exports`) sit inside it; a test config's output is not linked. An
+`outDir` the package's own tsconfig.json searches (no `include`, so the
+whole directory) is not linked: the compiler reads each file once by its
+real path, and the excluded link (`dist/`, read before `src/`) took every
+source with it, so the package's own run indexed no file (immich's server:
+`no files got indexed`; now indexed). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
