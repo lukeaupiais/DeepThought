@@ -6579,39 +6579,54 @@ read.
 
 ### Kubernetes annotation and label keys
 
-A program often hands a value to another through an object's metadata:
-ws-manager sets `annotations[wsk8s.WorkspaceNetConnLimitAnnotation] =
-"true"` on a workspace pod and ws-daemon reads
-`ws.Pod.Annotations[kubernetes.WorkspaceNetConnLimitAnnotation]`. Each key
-is a `MetadataKey` node (`kind` `annotation` or `label`, qualified name
-`<repo>::k8s-<kind>::<key>`; `service_contracts.k8s_metadata`, rule
-`service-contracts.k8s-metadata-key`, pattern_matched, from the syntax):
+A program often hands a value to another through an object's metadata: a
+controller sets an annotation on a pod and an agent on the node reads it
+back. Each key is a `MetadataKey` node (`kind` `annotation` or `label`,
+qualified name `<repo>::k8s-<kind>::<key>`; rule
+`service-contracts.k8s-metadata-key`, resolved), read from the Go type
+checker (gofacts `metadataUses`) in every module whose go.mod requires
+`k8s.io/apimachinery`. A metadata map is:
 
-- `SETS_METADATA` from the innermost declaration around `x[K] = v` where
-  `x` ends in `annotations` or `labels` (any case), or around a key of a
-  `map[string]string{K: v}` given as `Annotations:` / `Labels:` or assigned
-  to such a name;
-- `READS_METADATA` from the one around any other `x[K]`, or
-  `GetAnnotations()[K]` / `GetLabels()[K]`.
+- an `ObjectMeta`'s `Annotations` or `Labels` field of apimachinery's
+  `meta/v1` (also promoted, as `pod.Annotations`);
+- the result of apimachinery's `GetAnnotations()` / `GetLabels()` (of
+  `ObjectMeta`, the `metav1.Object` interface, or an `Unstructured`);
+- a local variable the same file stores into such a field or passes to
+  `SetAnnotations` / `SetLabels`.
 
-`K` is a string literal or a constant declared once in the repository's Go
-code with a literal value. `getBlastRadius` walks from a writer to the key
-and back to its readers, and takes a key's name as its subject. On Gitpod,
-14 keys have both a writer and a reader.
+`SETS_METADATA` comes from the innermost declaration around `m[K] = v` on a
+metadata map, or around a key of a map literal that is an `ObjectMeta`'s
+`Annotations:` / `Labels:` value, is stored into one, is passed to a setter,
+or initializes such a variable. `READS_METADATA` comes from the one around
+any other `m[K]`. A map that only has the name `labels` or `annotations` is
+not one. `K` is any string constant the type checker folds (a literal, a
+constant of any package, or `string(K)`), or an unexported package
+variable only ever given one string. `getBlastRadius` walks from a
+writer to the key and back to its readers, and takes a key's name as its
+subject.
 
-Status conditions pass state the same way: ws-manager-mk2's status update
-sets `metav1.Condition{Type: string(workspacev1.WorkspaceConditionsHeadlessTaskFailed)}`
-on a workspace and the API status extraction reads it with
-`getConditionMessageIfTrue(ws.Status.Conditions, string(...))`. Each
-condition type is a `MetadataKey` of kind `condition` (rule
-`service-contracts.k8s-status-condition`, pattern_matched): `SETS_METADATA`
-from the declaration around a `Condition{Type: K}` literal (any package's
-`Condition` type); `READS_METADATA`, for a type some code sets, from the
-one around a call with an argument ending in `Conditions` and `K`, or a
-comparison of `x.Type` with `K`. `K` may be `string(K)`. Every
-`MetadataKey` lists the Go constants declared with its value
+Status conditions pass state the same way: a controller sets
+`metav1.Condition{Type: string(v1.ConditionReady)}` on a resource's status,
+and other code reads it with `meta.IsStatusConditionTrue(obj.Status.Conditions,
+...)`. Each condition type is a `MetadataKey` of kind `condition` (rule
+`service-contracts.k8s-status-condition`, resolved). A condition type is
+apimachinery's `metav1.Condition`, or a struct with a string `Type` field
+and a `Status` field (the required condition fields of the Kubernetes API
+conventions) that is declared in a package that also declares a Kubernetes
+object type (one embedding `TypeMeta`), as a custom resource's API package
+does:
+
+- `SETS_METADATA` comes from the declaration around a literal of a
+  condition type with `Type: K`.
+- `READS_METADATA` is given only for a type some code sets. It comes from
+  the declaration around a call of apimachinery's condition helpers
+  (`k8s.io/apimachinery/pkg/api/meta`), or of any function passed a slice
+  of conditions, with `K` as an argument; or around a comparison of a
+  condition's `Type` with `K`.
+
+Every `MetadataKey` lists the Go constants its key is written as
 (`constants`), and a subject resolves by one of them
-(`workspacev1.WorkspaceConditionTimeout` or `WorkspaceConditionTimeout`).
+(`v1.ConditionReady` or `ConditionReady`).
 
 ### JSON-RPC methods
 

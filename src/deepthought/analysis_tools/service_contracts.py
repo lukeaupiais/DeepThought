@@ -46,7 +46,6 @@ from ..service_contracts.deployed import (
 from ..service_contracts.folding import compiler_values
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
-from ..service_contracts import k8s_metadata
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
@@ -1659,23 +1658,31 @@ ENV_READ_RULES = {
 CONDITION_RULE = register_rule(
     EvidenceRule(
         "service-contracts.k8s-status-condition",
-        "pattern_matched",
-        "Go code sets a status condition type K (a Condition{Type: K} "
-        "literal of any package's Condition type) or reads one that code "
-        "sets (a call with an argument ending in Conditions and K, or a "
-        "comparison of x.Type with K); K is a string literal or a constant "
-        "declared once in the repository's Go code, also as string(K).",
+        "resolved",
+        "Go code sets a Kubernetes status condition type K (a literal of a "
+        "condition type with Type: K) or reads one that code sets (a call "
+        "of apimachinery's pkg/api/meta condition helpers, or of any "
+        "function passed a slice of conditions, with K as an argument, or a "
+        "comparison of a condition's Type with K), as the Go type checker "
+        "resolves them. A condition type is metav1.Condition, or a struct "
+        "with a string Type field and a Status field declared in a package "
+        "that declares a Kubernetes object type (one embedding TypeMeta); K "
+        "is a string constant the checker folds.",
     )
 )
 METADATA_RULE = register_rule(
     EvidenceRule(
         "service-contracts.k8s-metadata-key",
-        "pattern_matched",
-        "Go code writes (x[K] = v, or a map[string]string{K: v} given as "
-        "Annotations:/Labels: or assigned to such a name) or reads (x[K], "
-        "GetAnnotations()[K], GetLabels()[K]) the Kubernetes annotation or "
-        "label key K, where x ends in annotations or labels; K is a string "
-        "literal or a constant declared once in the repository's Go code.",
+        "resolved",
+        "Go code writes (m[K] = v, or a key of a map literal given as an "
+        "ObjectMeta's Annotations/Labels, stored into one, passed to "
+        "SetAnnotations/SetLabels or initializing a variable that is) or "
+        "reads (m[K]) the Kubernetes annotation or label key K, where m is "
+        "an apimachinery ObjectMeta's Annotations or Labels field, the "
+        "result of GetAnnotations()/GetLabels(), or a local variable the "
+        "file stores into one, as the Go type checker resolves them; K is a "
+        "string constant the checker folds, or an unexported package variable "
+        "only ever given one string.",
     )
 )
 JSONRPC_GO_CALL_RULE = register_rule(
@@ -3014,6 +3021,10 @@ def _go_messaging_facts(root, sources):
     # one, since a client travels through the module's fields and
     # parameters into files that do not import it.
     datastore_modules = []
+    # Kubernetes metadata and conditions: every file of a module that
+    # requires apimachinery, since an object travels through the module's
+    # own functions into files that import nothing of it.
+    kubernetes_modules = []
     for directory in _go_modules(root, sources).values():
         try:
             text = (root / directory / "go.mod").read_text(
@@ -3023,6 +3034,8 @@ def _go_messaging_facts(root, sources):
             continue
         if datastores.go_module_uses_datastore(text):
             datastore_modules.append(directory)
+        if "k8s.io/apimachinery" in text:
+            kubernetes_modules.append(directory)
     datastore_files = [
         c.file
         for c, _, _ in sources
@@ -3033,8 +3046,19 @@ def _go_messaging_facts(root, sources):
             for directory in datastore_modules
         )
     ]
+    kubernetes_files = [
+        c.file
+        for c, _, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and any(
+            not directory or c.file.startswith(directory + "/")
+            for directory in kubernetes_modules
+        )
+    ]
     if (
         not files
+        and not kubernetes_files
         and not handlers
         and not routing
         and not generated
@@ -3042,7 +3066,7 @@ def _go_messaging_facts(root, sources):
         and not datastore_files
         and not jsonrpc
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], []
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], [], []
     facts = go_facts.collect(
         root,
         sorted(
@@ -3054,6 +3078,7 @@ def _go_messaging_facts(root, sources):
                 *environment,
                 *datastore_files,
                 *jsonrpc,
+                *kubernetes_files,
             }
         ),
         list(_go_modules(root, sources).values()),
@@ -3122,6 +3147,7 @@ def _go_messaging_facts(root, sources):
         jsonrpc_contracts.go_requests(
             c for c in facts.calls if c.file in jsonrpc_files
         ),
+        [m for m in facts.metadata if m.file in set(kubernetes_files)],
     )
 
 
@@ -4301,6 +4327,7 @@ class ServiceContractTool(AnalysisTool):
             (datastore_uses, datastore_addresses),
             go_config_reads,
             go_jsonrpc_requests,
+            go_metadata,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -5814,56 +5841,22 @@ class ServiceContractTool(AnalysisTool):
             )
         nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
         # Kubernetes annotation and label keys one program writes on an
-        # object and another reads.
-        go_sources = [
-            (coverage, content, tree)
-            for coverage, content, tree in sources
-            if coverage.language == "go"
-        ]
-        go_constants = {}
-        for coverage, content, tree in go_sources:
-            if b"const" in content:
-                for name, value in k8s_metadata.constants(tree, content).items():
-                    go_constants.setdefault(name, set()).add(value)
+        # object and another reads, and the status condition types a
+        # controller sets and other code reads, from the type checker.
         metadata_nodes = {}
-        metadata_uses = []
-        for coverage, content, tree in go_sources:
-            if b"nnotation" not in content and b"abel" not in content:
-                continue
-            metadata_uses += k8s_metadata.uses(
-                coverage.file,
-                tree,
-                content,
-                k8s_metadata.key_resolver(go_constants, content),
-            )
-        # Status conditions a controller sets on a resource and other code
-        # reads.
-        written_conditions = []
-        for coverage, content, tree in go_sources:
-            if b"Condition{" in content:
-                written_conditions += k8s_metadata.condition_writes(
-                    coverage.file,
-                    tree,
-                    content,
-                    k8s_metadata.key_resolver(go_constants, content),
-                )
-        metadata_uses += written_conditions
-        condition_types = {use.key for use in written_conditions}
-        if condition_types:
-            for coverage, content, tree in go_sources:
-                if b"onditions" in content or b".Type" in content:
-                    metadata_uses += k8s_metadata.condition_reads(
-                        coverage.file,
-                        tree,
-                        content,
-                        k8s_metadata.key_resolver(go_constants, content),
-                        condition_types,
-                    )
-        # The constants each key is declared as, so a key resolves by them.
+        written_conditions = {
+            m.key for m in go_metadata if m.kind == "condition" and m.writes
+        }
+        metadata_uses = [
+            m
+            for m in go_metadata
+            if m.kind != "condition" or m.writes or m.key in written_conditions
+        ]
+        # The constants each key is written as, so a key resolves by them.
         constant_names = defaultdict(set)
-        for constant, values in go_constants.items():
-            if len(values) == 1:
-                constant_names[next(iter(values))].add(constant)
+        for use in metadata_uses:
+            if use.constant:
+                constant_names[use.key].add(use.constant.rsplit(".", 1)[-1])
         for use in metadata_uses:
             point = (use.line, use.column)
             around = [
