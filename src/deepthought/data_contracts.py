@@ -13673,3 +13673,207 @@ def imports_kysely(content):
     return bool(
         re.search(rb"""(?:from|require\()\s*['"]kysely(?:/[^'"]*)?['"]""", content)
     )
+
+
+# Alembic migrations ------------------------------------------------------------
+# Alembic (SQLAlchemy's migration tool) writes each revision as a Python
+# module whose upgrade() calls alembic.op: these build the schema as SQL
+# migration files do.
+_ALEMBIC_CREATE = "create_table"
+_ALEMBIC_COLUMN_TYPES = frozenset({"Column"})
+
+
+@dataclass(frozen=True)
+class AlembicRevision:
+    """One Alembic revision module: its ``revision`` and ``down_revision``
+    ids (a tuple for a merge), and the tables (Ddl, reader "alembic") and
+    changes its upgrade() makes, in the order SQL replay reads them."""
+
+    file: str
+    revision: str | None
+    down_revisions: tuple
+    tables: tuple
+    changes: tuple
+
+
+def _alembic_ids(node, content):
+    if node is None:
+        return ()
+    if node.type == "none":
+        return ()
+    text = _string(node, content)
+    if text is not None:
+        return (text,)
+    if node.type in ("tuple", "list"):
+        found = tuple(_string(c, content) for c in node.named_children)
+        return tuple(f for f in found if f)
+    return ()
+
+
+def extract_alembic(tree, content, file):
+    """The AlembicRevision of a Python module that imports alembic's ``op``
+    and declares a ``revision``; None otherwise. Only the operations
+    upgrade() runs are read (directly, or through functions of the module
+    it calls): create_table (with its Column arguments), drop_table,
+    rename_table, add_column, drop_column and alter_column's
+    new_column_name. downgrade() undoes the revision and is not read."""
+    root = tree.root_node
+    imports = _python_imports(root, content)
+    op_names = {local for local, origin in imports.items() if origin == "alembic.op"}
+    if not op_names:
+        return None
+    revision, down = None, ()
+    functions = {}
+    for node in root.named_children:
+        if node.type == "decorated_definition":
+            node = node.child_by_field_name("definition") or node
+        if node.type == "function_definition":
+            functions[_text(node.child_by_field_name("name"), content)] = node
+        elif node.type == "expression_statement" and node.named_children:
+            statement = node.named_children[0]
+            if statement.type != "assignment":
+                continue
+            left = statement.child_by_field_name("left")
+            right = statement.child_by_field_name("right")
+            if left is None or left.type not in ("identifier",):
+                continue
+            name = _text(left, content)
+            if name == "revision":
+                found = _alembic_ids(right, content)
+                revision = found[0] if found else None
+            elif name == "down_revision":
+                down = _alembic_ids(right, content)
+    if revision is None or "upgrade" not in functions:
+        return None
+    reached, queue = [], ["upgrade"]
+    while queue:
+        name = queue.pop(0)
+        if name in reached or name not in functions or name == "downgrade":
+            continue
+        reached.append(name)
+        for call in _descendants(functions[name], "call"):
+            callee = call.child_by_field_name("function")
+            if callee is not None and callee.type == "identifier":
+                queue.append(_text(callee, content))
+    tables, changes = [], []
+
+    def arguments(call):
+        node = call.child_by_field_name("arguments")
+        positional, keywords = [], {}
+        for child in node.named_children if node is not None else ():
+            if child.type == "keyword_argument":
+                keywords[_text(child.child_by_field_name("name"), content)] = (
+                    child.child_by_field_name("value")
+                )
+            elif child.type not in ("comment", "list_splat", "dictionary_splat"):
+                positional.append(child)
+        return positional, keywords
+
+    def column_name(node):
+        """The name a ``Column("name", ...)`` call declares, or None."""
+        if node is None or node.type != "call":
+            return None
+        callee = node.child_by_field_name("function")
+        last = (
+            callee.child_by_field_name("attribute")
+            if callee.type == "attribute"
+            else callee
+        )
+        if last is None or _text(last, content) not in _ALEMBIC_COLUMN_TYPES:
+            return None
+        positional, keywords = arguments(node)
+        first = positional[0] if positional else keywords.get("name")
+        return _string(first, content)
+
+    for name in reached:
+        for call in _descendants(functions[name], "call"):
+            callee = call.child_by_field_name("function")
+            if callee is None or callee.type != "attribute":
+                continue
+            owner = callee.child_by_field_name("object")
+            if owner is None or owner.type != "identifier":
+                continue
+            if _text(owner, content) not in op_names:
+                continue
+            method = _text(callee.child_by_field_name("attribute"), content)
+            positional, keywords = arguments(call)
+            line = call.start_point.row + 1
+            first = _string(positional[0], content) if positional else None
+            if first is None:
+                first = _string(keywords.get("table_name"), content)
+            if first is None:
+                continue
+            table = first.lower()
+            schema = _string(keywords.get("schema"), content)
+            if method == _ALEMBIC_CREATE:
+                columns, complete = [], True
+                for item in positional[1:]:
+                    named = column_name(item)
+                    if named is not None:
+                        columns.append((named, file, item.start_point.row + 1))
+                    elif item.type in ("list_splat", "call", "identifier"):
+                        # A column built elsewhere (*timestamps()) or a
+                        # constraint: columns from a call that is no Column
+                        # may be columns.
+                        if item.type != "call" or not _text(
+                            item.child_by_field_name("function"), content
+                        ).endswith("Constraint"):
+                            complete = False
+                node = call.child_by_field_name("arguments")
+                if node is not None and any(
+                    c.type == "list_splat" for c in node.named_children
+                ):
+                    complete = False
+                tables.append(
+                    Ddl(
+                        file,
+                        line,
+                        first,
+                        schema,
+                        "alembic",
+                        tuple(columns),
+                        complete,
+                    )
+                )
+            elif method == "drop_table":
+                changes.append(ForeignKeyDrop(file, line, table))
+            elif method == "rename_table" and len(positional) > 1:
+                new = _string(positional[1], content)
+                if new:
+                    changes.append(TableRename(file, line, table, new.lower()))
+            elif method == "add_column" and len(positional) > 1:
+                named = column_name(positional[1])
+                if named:
+                    changes.append(ColumnChange(file, line, table, "add", named))
+            elif method == "drop_column" and len(positional) > 1:
+                named = _string(positional[1], content)
+                if named:
+                    changes.append(ColumnChange(file, line, table, "drop", named))
+            elif method == "alter_column" and len(positional) > 1:
+                named = _string(positional[1], content)
+                new = _string(keywords.get("new_column_name"), content)
+                if named and new:
+                    changes.append(
+                        ColumnChange(file, line, table, "rename", named, new)
+                    )
+    return AlembicRevision(file, revision, down, tuple(tables), tuple(changes))
+
+
+def alembic_order(revisions):
+    """``revisions`` (AlembicRevisions) in the order Alembic applies them:
+    each after the revisions it revises, ties by file name."""
+    by_id = {r.revision: r for r in revisions}
+    done, ordered = set(), []
+
+    def visit(revision, path=()):
+        if revision.revision in done or revision.revision in path:
+            return
+        for parent in revision.down_revisions:
+            if parent in by_id:
+                visit(by_id[parent], (*path, revision.revision))
+        done.add(revision.revision)
+        ordered.append(revision)
+
+    for revision in sorted(revisions, key=lambda r: r.file):
+        visit(revision)
+    return ordered
