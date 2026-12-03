@@ -723,6 +723,11 @@ import "context"
 
 type CallOption interface{}
 
+type Request struct {
+\tMethod string
+\tNotif  bool
+}
+
 type Conn struct{}
 
 func (c *Conn) Call(ctx context.Context, method string, params, result interface{}, opts ...CallOption) error {

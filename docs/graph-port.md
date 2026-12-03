@@ -2805,6 +2805,14 @@ failure ("stopped for memory"). Run again in no more room it is killed
 again, and the kernel may then stop the analysis too: on grafana's backend
 (a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
 then its rerun, and the analysis with it.
+The programs depend only on the workspace's Go packages (the directories
+of the .go files the analysis reads, outside `testdata`, each in the
+innermost module), so a run starts them in a process of its own first,
+beside its indexers, and waits for them before it ingests the indexes; the
+call graph stage then takes their result when the analysis found the same
+packages, and runs them itself otherwise. Started after the analysis had
+grown, they ran one at a time: coder's 375 packages, each program 4 to 6 GB
+beside an 8 to 12 GB analysis on a 15 GB machine, took 7 hours.
 A program's edges are kept in the cache directory
 (`gocallgraph-results/`), named by a SHA-256 over what decides them: the
 tool binary, the Go version and build settings, and every package the
@@ -6674,14 +6682,21 @@ one namespace per repository:
 |---|---|---|---|
 | code -[:REQUESTS]-> JsonRpcMethod | `service-contracts.jsonrpc-go-call` | resolved | a Go call go/types resolves to `Call`, `Notify` or `DispatchCall` of `github.com/sourcegraph/jsonrpc2` (a `*Conn` or the package's interfaces), the method argument folded by gofacts (`gp.C.Call(ctx, "getWorkspace", params, &res)`); `request`, `function`, `line`, `column` |
 | interface method -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-proxy-interface` | pattern_matched | each method of a TypeScript interface named as the type argument of `JsonRpcProxy`, `JsonRpcProxyFactory`, `RpcProxy` or `RpcProxyFactory` imported from `@theia/core` (or the bound of a type parameter given there: `type P<S extends Server> = JsonRpcProxy<S>`), and of the interfaces it extends: Theia's messaging proxies call the target's methods by name. A repository's own type of one of those names is not read. Interfaces are found by name and read when declared once |
+| declaration -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-go-handler` | pattern_matched | a `switch` on, or an `==` comparison with, the `Method` field of `github.com/sourcegraph/jsonrpc2`'s `Request` (go/types), each case value folded by gofacts (`switch req.Method { case "initialize": ... }`); the innermost declaration around the case; `function` `go`, `line`, `column` |
+| code -[:REQUESTS]-> / declaration -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-script-connection` | pattern_matched | in a script importing `vscode-jsonrpc` (or `vscode-languageserver`, `vscode-languageserver-protocol`, `vscode-languageclient`), a call of `sendRequest` or `sendNotification` (a request) or `onRequest` or `onNotification` (a handler) whose method is a string, a folded string, or a vscode-jsonrpc message type (`new RequestType("m")`, `ProtocolNotificationType`, ...; a `const`, or `namespace X { export const type = ... }` read as `X.type`, its method a string or a string constant of the scope) the file declares or imports from a module the TypeScript compiler resolves (a linked directory read as the file it holds). The receiver is not type-checked; a message type from an unresolved package is not read |
 
-A Go request to a method no interface serves is not linked
-(`jsonrpc_requests_unserved`). An implementation reaches its interface
+A request to a method nothing in the repository serves is not linked
+(`jsonrpc_requests_unserved`): a server or client outside the repository,
+or one the rules do not read. An implementation reaches its interface
 method backwards over DISPATCHES_TO, so `getBlastRadius` from a server
 method walks to the JSON-RPC method and on to every client that requests it
 in any language. On Gitpod, the Go client of `GitpodServer`
 (`components/gitpod-protocol/go`), which supervisor, gitpod-cli and
 local-app call, requests the methods `GitpodServerImpl` implements.
+Checked on two other codebases: mattn/efm-langserver (Go) gets all 18
+methods its `switch req.Method` dispatches; microsoft/vscode-eslint
+(TypeScript) gets 8 handlers and 11 of 12 sends, all paired, the missed
+send using a message type from `vscode-languageclient` itself.
 
 ### Message destinations
 

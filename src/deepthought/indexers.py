@@ -2387,6 +2387,11 @@ def index_for_analysis(
     report = index_workspace(
         workspace, output_directory, languages=chosen, environ=environ, timeout=timeout
     )
+    # A Go call graph started early runs in the room this process leaves
+    # it: it finishes before the ingest below grows the process.
+    from .go_callgraph import wait_early
+
+    wait_early(workspace)
 
     def analyzed(path):
         return any(

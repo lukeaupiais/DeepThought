@@ -346,6 +346,9 @@ class GoFacts:
     table_names: list[GoTableName] = field(default_factory=list)
     config_reads: list[GoConfigRead] = field(default_factory=list)
     metadata: list[GoMetadataUse] = field(default_factory=list)
+    # (file, line, column 0-based, method) of each JSON-RPC method a Go
+    # server dispatches on (gofacts jsonrpcHandles).
+    jsonrpc_handles: list[tuple] = field(default_factory=list)
     # (file, line, address) of each address a program listens on (gofacts
     # listenAddresses: net/http, net and an http.Server literal's Addr).
     listens: list[tuple] = field(default_factory=list)
@@ -1406,6 +1409,15 @@ def _read(text, directory, members, facts):
             seen.add(key)
             facts.config_reads.append(
                 GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
+            )
+        elif kind == "jsonrpc_handle":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "jsonrpc", item["key"])
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.jsonrpc_handles.append(
+                (file, item["line"], item["column"] - 1, item["key"])
             )
         elif kind == "listen":
             file = relative(item["file"])

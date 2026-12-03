@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from .go_facts import (
     _cache_directory,
@@ -615,3 +616,158 @@ def bind_dynamic_calls(result, calls):
             ):
                 targets[site].add(d.id)
     return {site: tuple(sorted(ids)) for site, ids in sorted(targets.items())}
+
+
+# Early start. Each program runs in the room the analysis leaves, and the
+# analysis grows as it parses, indexes and binds: started from its call
+# sites, after all that, the programs of a large Go monorepo ran one at a
+# time beside it (coder: 375 packages, one 4 to 6 GB program at a time beside
+# an 8 to 12 GB analysis on a 15 GB machine, 7 hours). The programs depend
+# only on the workspace's Go packages, so a run starts them in a process of
+# its own before anything else, beside its indexers, and waits for them
+# before it ingests the indexes and grows; the call graph stage takes the
+# result.
+_EARLY = {}  # resolved root: (pid of the starting process, Popen, packages, output)
+
+
+def workspace_packages(root, include=("*",), exclude=()):
+    """{module directory: package directories}, as ``dynamic_calls`` takes
+    them, of the Go files ``analyze_repository`` would read in ``root``
+    (``include``/``exclude`` glob patterns over workspace-relative paths):
+    each go.mod's directory a module, each directory of .go files outside
+    ``testdata`` a package of the innermost module above it."""
+    from fnmatch import fnmatchcase
+
+    from .engine import _SKIPPED_DIRECTORIES
+
+    root = Path(root)
+    modules, directories = [], set()
+    for directory, names, files in os.walk(root, followlinks=False):
+        names[:] = sorted(d for d in names if d not in _SKIPPED_DIRECTORIES)
+        for name in files:
+            if name != "go.mod" and not name.endswith(".go"):
+                continue
+            relative = (Path(directory) / name).relative_to(root).as_posix()
+            if not any(fnmatchcase(relative, p) for p in include) or any(
+                fnmatchcase(relative, p) for p in exclude
+            ):
+                continue
+            parent = os.path.dirname(relative)
+            if name == "go.mod":
+                modules.append(parent)
+            else:
+                directories.add(parent)
+    packages = {module: set() for module in modules}
+    for directory in directories:
+        module = max(
+            (m for m in modules if m == "" or (directory + "/").startswith(m + "/")),
+            key=len,
+            default=None,
+        )
+        if module is not None and "testdata" not in directory.split("/"):
+            packages[module].add(os.path.relpath(directory or ".", module or "."))
+    return {m: sorted(p) for m, p in sorted(packages.items()) if p}
+
+
+def start_early(root, include=("*",), exclude=(), scratch=None):
+    """Start the call graph of ``root``'s Go packages in a process of its
+    own, once per root; nothing without Go modules or the tool."""
+    import tempfile
+
+    root = Path(root).resolve()
+    if str(root) in _EARLY:
+        return
+    packages = workspace_packages(root, include, exclude)
+    if not packages:
+        return
+    try:
+        locate_go_callgraph()
+    except GoCallgraphUnavailable:
+        return
+    handle, output = tempfile.mkstemp(
+        prefix="deepthought-callgraph-", suffix=".json", dir=scratch
+    )
+    os.close(handle)
+    process = subprocess.Popen(
+        [sys.executable, "-m", "deepthought.go_callgraph", str(root), output],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        text=True,
+    )
+    process.stdin.write(json.dumps(packages))
+    process.stdin.close()
+    _EARLY[str(root)] = (os.getpid(), process, packages, output)
+
+
+def wait_early(root):
+    """Wait for the early start of ``root``'s call graph, if one runs: a
+    run that is about to grow (ingesting its indexes) lets the programs
+    finish first, in the room it leaves them now."""
+    import time
+
+    entry = _EARLY.get(str(Path(root).resolve()))
+    if entry is None:
+        return
+    starter, process, _, _ = entry
+    if os.getpid() == starter:
+        process.wait()
+        return
+    while _running(process.pid):
+        time.sleep(1)
+
+
+def early_result(root, packages):
+    """(calls, failures) the early start found for exactly ``packages`` of
+    ``root``, waiting for it to finish; None when none was started for
+    them, or it failed. A process forked from the one that started it
+    waits too."""
+    import time
+
+    entry = _EARLY.get(str(Path(root).resolve()))
+    if entry is None:
+        return None
+    starter, process, started, output = entry
+    try:
+        if os.getpid() == starter:
+            status = process.wait()
+        else:
+            while _running(process.pid):
+                time.sleep(1)
+            status = 0
+        if started != packages:
+            return None
+        text = Path(output).read_text()
+        if status != 0 or not text:
+            return None
+        found = json.loads(text)
+        _EARLY.pop(str(Path(root).resolve()), None)
+        Path(output).unlink(missing_ok=True)
+        return (
+            [DynamicCall(*row) for row in found["calls"]],
+            found["failures"],
+        )
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _running(pid):
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+def _main(argv):
+    root, output = argv
+    packages = json.loads(sys.stdin.read())
+    calls, failures = dynamic_calls(root, packages, locate_go_callgraph())
+    Path(output).write_text(
+        json.dumps(
+            {"calls": [list(vars(c).values()) for c in calls], "failures": failures}
+        )
+    )
+
+
+if __name__ == "__main__":
+    _main(sys.argv[1:])
