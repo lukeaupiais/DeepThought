@@ -187,6 +187,22 @@ class GoServer:
 
 
 @dataclass(frozen=True)
+class GoWireCall:
+    """A call of a method a generated stub sends on the wire: the method
+    as written, and the "/package.Service/Method" names it sends (a call
+    through an interface several stubs implement may send more than
+    one)."""
+
+    file: str
+    line: int
+    column: int
+    method: str
+    wires: tuple[str, ...]
+    name_line: int | None = None
+    name_column: int | None = None
+
+
+@dataclass(frozen=True)
 class GoNew:
     """A call of a library's constructor: a package function whose first
     result is a type of its own package (gin.Default())."""
@@ -364,6 +380,7 @@ class GoFacts:
     models: list[GoModel] = field(default_factory=list)
     objects: list[GoObject] = field(default_factory=list)
     servers: list[GoServer] = field(default_factory=list)
+    wire_calls: list[GoWireCall] = field(default_factory=list)
     implementations: set = field(default_factory=set)  # of GoImplements
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
@@ -1188,6 +1205,23 @@ def _read(text, directory, members, facts):
                     tuple(ref(a.get("literal")) for a in arguments),
                     tuple(ref(a.get("callback")) for a in arguments),
                     item.get("via", ""),
+                )
+            )
+        elif kind == "grpc_wire_call":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "grpc_wire_call")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.wire_calls.append(
+                GoWireCall(
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item["method"],
+                    tuple(item["wires"]),
+                    item.get("name_line"),
+                    item["name_column"] - 1 if item.get("name_column") else None,
                 )
             )
         elif kind == "grpc_server":

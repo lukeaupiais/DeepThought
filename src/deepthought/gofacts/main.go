@@ -36,6 +36,12 @@
 //     (RegisterXServer(s, v)) or Connect handler constructor
 //     (xconnect.NewXHandler(v, ...)), with the static type of v and where
 //     the module declares each method of its method set.
+//   - "grpc_wire_call": every call whose method a generated stub sends on
+//     the wire (see wireContracts), with the "/package.Service/Method"
+//     names it sends.
+//   - "grpc_server" with Declared "generated": every call passing a value
+//     to a generated function's parameter whose interface generated code
+//     dispatches wire methods to (see wireContracts).
 //   - "error": a package that did not type-check completely; its facts are
 //     still printed where go/types could type them.
 //
@@ -600,6 +606,8 @@ type fact struct {
 	Key      string `json:"key,omitempty"`
 	Writes   bool   `json:"writes,omitempty"`
 	Constant string `json:"constant,omitempty"`
+	// grpc_wire_call: the "/package.Service/Method" names the call sends.
+	Wires []string `json:"wires,omitempty"`
 }
 
 // declaredAt is where a type or method is declared, its file relative to
@@ -688,6 +696,12 @@ type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
 
+type checkedPackage struct {
+	pkg   *types.Package
+	info  *types.Info
+	files []*ast.File
+}
+
 func main() {
 	root, err := filepath.Abs(os.Args[1])
 	if err != nil {
@@ -775,11 +789,6 @@ func main() {
 		}
 		parsed[dir] = groups
 		return groups
-	}
-	type checkedPackage struct {
-		pkg   *types.Package
-		info  *types.Info
-		files []*ast.File
 	}
 	checked := map[string]*checkedPackage{}
 	var check func(dir, name string, tests bool) *checkedPackage
@@ -914,7 +923,7 @@ func main() {
 		if c != nil && c.pkg != nil {
 			packages = append(packages, c.pkg)
 			for _, file := range c.files {
-				if ast.IsGenerated(file) {
+				if generatedSource(fset.Position(file.Pos()).Filename) {
 					f, _, _ := where(file.Pos())
 					generatedFiles[f] = true
 				}
@@ -941,6 +950,7 @@ func main() {
 			jsonrpcHandles(file, c.info, emit, where, fixed)
 		}
 	}
+	wireContracts(checked, units, generatedFiles, emit, where, named)
 	implementedServers(packages, func(file string) bool { return generatedFiles[file] }, emit, where)
 	// Every package the module checked, test variants included: a test
 	// variant imports the other packages' non-test variants, as they do, so
@@ -3250,6 +3260,340 @@ func serverRegistration(fn *types.Func, call *ast.CallExpr, info *types.Info, na
 	out.Type = named(t)
 	out.Elements = serverMethods(t, where)
 	return out, true
+}
+
+// generatedMarker is the comment the Go convention puts before the package
+// clause of a generated file (https://go.dev/s/generatedcode).
+var (
+	generatedMarker = regexp.MustCompile(`(?m)^// Code generated .* DO NOT EDIT\.$`)
+	packageClause   = regexp.MustCompile(`(?m)^package\s`)
+)
+
+// generatedSource says whether the file at path is generated. Files are
+// parsed without comments, so the marker is read from the text before the
+// package clause.
+func generatedSource(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	if i := packageClause.FindIndex(data); i != nil {
+		data = data[:i[0]]
+	}
+	return generatedMarker.Match(data)
+}
+
+// wireName is a gRPC-style method name as it travels on the wire.
+var wireName = regexp.MustCompile(`^/([A-Za-z_][\w.]*)/([A-Za-z_]\w*)$`)
+
+// wireStrings are the "/package.Service/Method" constants node's
+// expressions hold, as the type checker evaluates them (a literal or a
+// named constant).
+func wireStrings(node ast.Node, info *types.Info) map[string]bool {
+	found := map[string]bool{}
+	ast.Inspect(node, func(n ast.Node) bool {
+		e, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if tv, ok := info.Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+			if text := constant.StringVal(tv.Value); wireName.MatchString(text) {
+				found[text] = true
+			}
+		}
+		return true
+	})
+	return found
+}
+
+func rpcOf(wire string) string {
+	return wireName.FindStringSubmatch(wire)[2]
+}
+
+// wireContracts reads the module's generated RPC code by what it sends,
+// whatever generator wrote it and whatever it names its types:
+//
+//   - a method of a generated type whose body holds the wire name of an rpc
+//     of its own name ("/pkg.Agent/GetManifest" in GetManifest) is a
+//     client stub of that rpc; a call, outside generated code, of such a
+//     method, or of a method of that name through an interface a stub type
+//     implements and no type the module declares outside tests and
+//     generated code does (other than by a method serving the rpc: a
+//     method of a type implementing a server interface), is a client call
+//     ("grpc_wire_call").
+//   - an interface whose method generated code calls in a function that
+//     holds the wire name of an rpc of the method's name (the dispatch
+//     srv.(AgentServer).GetManifest(...) beside "/pkg.Agent/GetManifest")
+//     is that rpc's server interface; a call, outside generated code, of a
+//     generated function passing a value to a parameter of that interface
+//     registers the value as the service's server ("grpc_server", Declared
+//     "generated"). Calls through a server interface are not client calls.
+func wireContracts(checked map[string]*checkedPackage, units []*checkedPackage, generated map[string]bool, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType) {
+	type stub struct {
+		t     *types.Named
+		wires map[string][]string // method -> wire names
+	}
+	stubs := map[*types.Named]*stub{}
+	served := map[*types.Named]map[string][]string{} // interface -> method -> wires
+	keys := make([]string, 0, len(checked))
+	for k := range checked {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		c := checked[k]
+		if c == nil || c.pkg == nil {
+			continue
+		}
+		for _, file := range c.files {
+			if f, _, _ := where(file.Pos()); !generated[f] {
+				continue
+			}
+			for _, decl := range file.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				wires := wireStrings(fd.Body, c.info)
+				if len(wires) == 0 {
+					continue
+				}
+				byRPC := map[string][]string{}
+				for w := range wires {
+					byRPC[rpcOf(w)] = append(byRPC[rpcOf(w)], w)
+				}
+				if fn, ok := c.info.Defs[fd.Name].(*types.Func); ok && fd.Recv != nil {
+					if recv := fn.Type().(*types.Signature).Recv(); recv != nil {
+						t := recv.Type()
+						if p, ok := t.(*types.Pointer); ok {
+							t = p.Elem()
+						}
+						if n, ok := types.Unalias(t).(*types.Named); ok && !types.IsInterface(n) && len(byRPC[fd.Name.Name]) > 0 {
+							s := stubs[n]
+							if s == nil {
+								s = &stub{n, map[string][]string{}}
+								stubs[n] = s
+							}
+							s.wires[fd.Name.Name] = append(s.wires[fd.Name.Name], byRPC[fd.Name.Name]...)
+						}
+					}
+				}
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					sel, ok := n.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					selection := c.info.Selections[sel]
+					if selection == nil || (selection.Kind() != types.MethodVal && selection.Kind() != types.MethodExpr) {
+						return true
+					}
+					recv := selection.Recv()
+					in, ok := types.Unalias(recv).(*types.Named)
+					if !ok || !types.IsInterface(in) || len(byRPC[sel.Sel.Name]) == 0 {
+						return true
+					}
+					if served[in] == nil {
+						served[in] = map[string][]string{}
+					}
+					served[in][sel.Sel.Name] = append(served[in][sel.Sel.Name], byRPC[sel.Sel.Name]...)
+					return true
+				})
+			}
+		}
+	}
+	if len(stubs) == 0 && len(served) == 0 {
+		return
+	}
+	var stubList []*stub
+	for _, s := range stubs {
+		stubList = append(stubList, s)
+	}
+	sort.Slice(stubList, func(i, j int) bool {
+		return typeKey(stubList[i].t) < typeKey(stubList[j].t)
+	})
+	// Concrete types the module declares outside tests and generated
+	// code: an interface one of them implements may hold a local value
+	// (an in-process implementation), so calls through it are not read as
+	// sent.
+	var local []types.Type
+	localSeen := map[string]bool{}
+	for _, k := range keys {
+		c := checked[k]
+		if c == nil || c.pkg == nil {
+			continue
+		}
+		scope := c.pkg.Scope()
+		for _, name := range scope.Names() {
+			obj, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || obj.IsAlias() {
+				continue
+			}
+			n, ok := obj.Type().(*types.Named)
+			if !ok || types.IsInterface(n) || n.TypeParams().Len() > 0 {
+				continue
+			}
+			file, line, column := where(obj.Pos())
+			at := fmt.Sprintf("%s:%d:%d", file, line, column)
+			if file == "" || strings.HasSuffix(file, "_test.go") || generated[file] || localSeen[at] {
+				continue
+			}
+			localSeen[at] = true
+			local = append(local, n)
+		}
+	}
+	// The methods that serve rpcs: those of the method sets of local types
+	// implementing a server interface (a promoted method by where it is
+	// declared). The server side mirrors the client's signatures, so a
+	// local value whose method serves the rpc is the far end of the
+	// interface, not an in-process stand-in for it.
+	serving := map[token.Pos]bool{}
+	for _, t := range local {
+		p := types.NewPointer(t)
+		for in := range served {
+			iface, ok := in.Underlying().(*types.Interface)
+			if !ok || !types.Implements(p, iface) {
+				continue
+			}
+			set := types.NewMethodSet(p)
+			for i := 0; i < iface.NumMethods(); i++ {
+				if sel := set.Lookup(iface.Method(i).Pkg(), iface.Method(i).Name()); sel != nil {
+					serving[sel.Obj().Pos()] = true
+				}
+			}
+		}
+	}
+	type held struct {
+		iface  *types.Interface
+		method string
+	}
+	heldLocally := map[held]bool{}
+	implementedLocally := func(iface *types.Interface, method string) bool {
+		key := held{iface, method}
+		if v, ok := heldLocally[key]; ok {
+			return v
+		}
+		v := false
+		for _, t := range local {
+			p := types.NewPointer(t)
+			if !types.Implements(t, iface) && !types.Implements(p, iface) {
+				continue
+			}
+			if sel := types.NewMethodSet(p).Lookup(nil, method); sel == nil || !serving[sel.Obj().Pos()] {
+				v = true
+				break
+			}
+		}
+		heldLocally[key] = v
+		return v
+	}
+	isServed := func(t types.Type) bool {
+		n, ok := types.Unalias(t).(*types.Named)
+		return ok && served[n] != nil
+	}
+	sendsOf := func(recv types.Type, method string) []string {
+		t := recv
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if n, ok := types.Unalias(t).(*types.Named); ok {
+			if s := stubs[n]; s != nil {
+				return s.wires[method]
+			}
+		}
+		iface, ok := recv.Underlying().(*types.Interface)
+		if !ok || isServed(recv) || implementedLocally(iface, method) {
+			return nil
+		}
+		var found []string
+		for _, s := range stubList {
+			if len(s.wires[method]) == 0 {
+				continue
+			}
+			if types.Implements(s.t, iface) || types.Implements(types.NewPointer(s.t), iface) {
+				found = append(found, s.wires[method]...)
+			}
+		}
+		return found
+	}
+	for _, c := range units {
+		for _, file := range c.files {
+			if f, _, _ := where(file.Pos()); generated[f] {
+				continue
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+					if selection := c.info.Selections[sel]; selection != nil && selection.Kind() == types.MethodVal {
+						if wires := sendsOf(selection.Recv(), sel.Sel.Name); len(wires) > 0 {
+							sort.Strings(wires)
+							out := fact{Kind: "grpc_wire_call", Method: sel.Sel.Name, Wires: slicesCompact(wires)}
+							out.File, out.Line, out.Column = where(call.Pos())
+							_, out.NameLine, out.NameColumn = where(sel.Sel.Pos())
+							emit(out)
+						}
+					}
+				}
+				fn := calleeFunc(call, c.info)
+				if fn == nil {
+					return true
+				}
+				if f, _, _ := where(fn.Pos()); !generated[f] {
+					return true
+				}
+				sig, ok := fn.Type().(*types.Signature)
+				if !ok {
+					return true
+				}
+				for i := 0; i < sig.Params().Len() && i < len(call.Args); i++ {
+					n, ok := types.Unalias(sig.Params().At(i).Type()).(*types.Named)
+					if !ok || served[n] == nil {
+						continue
+					}
+					services := map[string]bool{}
+					for _, wires := range served[n] {
+						for _, w := range wires {
+							services[wireName.FindStringSubmatch(w)[1]] = true
+						}
+					}
+					names := make([]string, 0, len(services))
+					for s := range services {
+						names = append(names, s)
+					}
+					sort.Strings(names)
+					for _, service := range names {
+						out := fact{Kind: "grpc_server", Method: service, Declared: "generated"}
+						out.File, out.Line, out.Column = where(call.Pos())
+						t := c.info.TypeOf(call.Args[i])
+						if t == nil {
+							emit(out)
+							continue
+						}
+						if types.IsInterface(t) {
+							pendingServers = append(pendingServers, pendingServer{out, t})
+							continue
+						}
+						out.Type = named(t)
+						out.Elements = serverMethods(t, where)
+						emit(out)
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+func slicesCompact(sorted []string) []string {
+	var out []string
+	for i, s := range sorted {
+		if i == 0 || s != sorted[i-1] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // serverMethods are the methods of t's method set (or of *t's) that the
