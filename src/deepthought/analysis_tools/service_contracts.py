@@ -1743,8 +1743,8 @@ JSONRPC_PROXY_RULE = register_rule(
         "pattern_matched",
         "A TypeScript file names the interface (or a type parameter bound by "
         "it) as the type argument of JsonRpcProxy, JsonRpcProxyFactory, "
-        "RpcProxy or RpcProxyFactory, the vscode-jsonrpc proxies that call a "
-        "target's methods by name; this method of it, or of an interface it "
+        "RpcProxy or RpcProxyFactory imported from @theia/core, whose "
+        "messaging proxies call a target's methods by name; this method of it, or of an interface it "
         "extends, serves the JSON-RPC method of its name. The interface is "
         "found by name, declared once in the repository.",
     )

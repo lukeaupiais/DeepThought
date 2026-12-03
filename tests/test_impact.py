@@ -1665,7 +1665,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "func Run(a *API) { _ = a.GetWorkspace(context.Background()) }\n"
             ),
             "protocol/src/service.ts": (
-                "export type JsonRpcProxy<T> = T & { close(): void };\n"
+                "import { JsonRpcProxy } from '@theia/core';\n"
                 "export interface Server {\n"
                 "    getWorkspace(id: string): Promise<string>;\n"
                 "}\n"
