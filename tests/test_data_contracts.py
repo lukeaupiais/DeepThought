@@ -1751,7 +1751,9 @@ TYPEORM_COLUMNS = {
     "  byIds(o: FindOptionsWhere<User>) { return o; }\n"
     "  call() { return this.byIds({ firstName: 'g' }); }\n"
     "}\n"
-    "export interface Own { update(u: Partial<User>): void; }\n",
+    "export interface Own { update(u: Partial<User>): void; }\n"
+    "export class Scoped<T extends object> extends Repository<T> {}\n"
+    "export function scoped(s: Scoped<User>) { return s.findBy({ firstName: 'h' }); }\n",
     "db/migrations/0001_init.sql": "CREATE TABLE users (id int, email_address text, "
     '"firstName" text, "createdAt" timestamp, "roleId" int);\n',
 }
@@ -7210,6 +7212,8 @@ class TypeormColumnTests(unittest.TestCase):
                 (12, "firstName", user + "firstName.", False, 0),
                 (14, "Own", own, True, 0),
                 (14, "update", own + "update().", True, 0),
+                # A generic subclass's receiver gives Repository its User.
+                (16, "findBy", repository + "findBy().", False, 0),
             ],
         }
         index = wire.Index()
@@ -7280,6 +7284,7 @@ class TypeormColumnTests(unittest.TestCase):
                     6,
                     access,
                 ),
+                ("READS_COLUMN", "scoped", users + "firstName", 17, key),
                 ("WRITES_COLUMN", "More.built", users + "firstName", 8, key),
                 # The project's own update takes values.
                 ("WRITES_COLUMN", "More.own", users + "firstName", 10, access),
@@ -7331,6 +7336,7 @@ class TypeormColumnTests(unittest.TestCase):
                 "UserService.change": True,
                 "UserService.dynamic": False,
                 "UserService.keep": True,
+                "scoped": False,
             },
         )
         metrics = output.metadata.custom_metrics["typeorm_columns"]

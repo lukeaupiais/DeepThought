@@ -98,14 +98,19 @@ function classSites(type) {
     .map(site);
 }
 
-function ownerArguments(checker, type, owner, seen) {
+function ownerArguments(checker, type, owner, seen, bound = new Map()) {
   // The type arguments the receiver's type gives the class or interface
   // declaring the method: its own (``Repository<User>``), or those of the
-  // base type it extends (``class UserRepo extends Repository<User>``).
+  // base type it extends (``class UserRepo extends Repository<User>``),
+  // through generic subclasses too: ``Scoped<User>`` of
+  // ``class Scoped<T> extends Repository<T>`` gives Repository ``User``.
+  // ``bound`` maps the type parameters of the types walked so far to the
+  // arguments the receiver gave them.
   if (!type || seen.has(type) || seen.size > 16) return [];
   seen.add(type);
+  const actual = (t) => bound.get(t) || t;
   if (type.isUnion && type.isUnion()) {
-    return type.types.flatMap((t) => ownerArguments(checker, t, owner, seen));
+    return type.types.flatMap((t) => ownerArguments(checker, t, owner, seen, bound));
   }
   const symbol = type.getSymbol();
   if (
@@ -113,14 +118,24 @@ function ownerArguments(checker, type, owner, seen) {
     type.flags & ts.TypeFlags.Object &&
     type.objectFlags & ts.ObjectFlags.Reference
   ) {
-    return checker.getTypeArguments(type);
+    return checker.getTypeArguments(type).map(actual);
   }
   if (!(type.flags & ts.TypeFlags.Object)) return [];
-  const target = type.objectFlags & ts.ObjectFlags.Reference ? type.target : type;
+  const reference = type.objectFlags & ts.ObjectFlags.Reference;
+  const target = reference ? type.target : type;
   if (!(target.objectFlags & (ts.ObjectFlags.Class | ts.ObjectFlags.Interface)))
     return [];
+  let inner = bound;
+  const parameters = target.typeParameters || [];
+  if (reference && parameters.length) {
+    const given = checker.getTypeArguments(type);
+    inner = new Map(bound);
+    parameters.forEach((parameter, i) => {
+      if (given[i] && given[i] !== parameter) inner.set(parameter, actual(given[i]));
+    });
+  }
   return (checker.getBaseTypes(target) || []).flatMap((base) =>
-    ownerArguments(checker, base, owner, seen),
+    ownerArguments(checker, base, owner, seen, inner),
   );
 }
 
