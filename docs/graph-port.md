@@ -6907,6 +6907,22 @@ timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`. Redis Streams are not read.
 
+A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
+(the two store jobs differently, so never share one), named by the queue
+(`service_contracts/script_jobs.py`). These are the libraries' documented
+APIs, read where the file imports them: BullMQ `new Queue(name)` and its
+`add`/`addBulk` publish, `new Worker(name, processor)` consumes; Bull's
+default export `new Queue(name)` and its `add`/`addBulk` publish, its
+`process` consumes; through `@nestjs/bullmq` or `@nestjs/bull`, a class
+decorated `@Processor(name)` (or `{name}`) consumes, and a constructor
+parameter or field decorated `@InjectQueue(name)` is that queue, whose
+`this.<field>.add` publishes. A queue is one constructed in the file or
+injected there; the name folds with the TypeScript compiler's values of
+imported constants. Rules `service-contracts.bull-add`,
+`service-contracts.bull-process` and the `bullmq-` pair. Untuned: ghostfolio
+(`@nestjs/bull`, queue names imported from a shared library) links its 3
+queues, 4 `add` sites to their 3 processors.
+
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
 name typed `Kafka` (a parameter `kafka: Kafka`, say).
