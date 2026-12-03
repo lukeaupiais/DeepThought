@@ -135,6 +135,13 @@ _START_CONTRACTS = (
     "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first "
     "ORDER BY n DESC, owner LIMIT 30"
 )
+# A library matches when a title word starts one of its name's parts
+# ("grpc" matches grpcio and @grpc/grpc-js, "mirror" doesn't match
+# prosemirror-view): the parts a package manager's names are made of.
+_NAME_PARTS = (
+    "split(reduce(s = toLower(p.name), c IN ['@', '/', '.', '_', ':'] | "
+    "replace(s, c, '-')), '-')"
+)
 # How many contracts' names hold each title word: only a rare word names
 # the contracts a change is about (a table's own name, not a word most
 # contract names share).
@@ -144,14 +151,15 @@ _WORD_COUNTS = (
     "WHERE NOT c:ErrorCode AND toLower(c.name) CONTAINS w "
     "WITH w, count(c) AS n "
     "OPTIONAL MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WHERE toLower(p.name) CONTAINS w "
+    "WHERE any(t IN " + _NAME_PARTS + " WHERE t STARTS WITH w) "
     "RETURN w, n, count(p) AS packages"
 )
 _RARE = 25
 _RARE_PACKAGES = 12
 _START_PACKAGES = (
     "MATCH (p:ExternalPackage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-    "WHERE any(w IN $package_words WHERE toLower(p.name) CONTAINS w) "
+    "WITH p, " + _NAME_PARTS + " AS parts "
+    "WHERE any(w IN $package_words WHERE any(t IN parts WHERE t STARTS WITH w)) "
     "MATCH (u)-[:USES_PACKAGE]->(p) "
     "RETURN p.name AS name, count(DISTINCT u) AS users "
     "ORDER BY users DESC, name LIMIT 8"
