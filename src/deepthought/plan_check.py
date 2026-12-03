@@ -163,6 +163,65 @@ _PARTS = (
 )
 
 
+# The library names each dependent uses of an outside package, as the
+# indexers record them on its USES_PACKAGE link (``symbols_total`` when the
+# list was cut).
+_PACKAGE_PARTS = (
+    "UNWIND $roots AS root MATCH (t:ExternalPackage) WHERE elementId(t) = root "
+    "MATCH (d)-[r:USES_PACKAGE]->(t) WHERE elementId(d) IN $dependents "
+    "RETURN elementId(d) AS user, r.symbols AS symbols, "
+    "r.symbols_total AS total"
+)
+
+
+def _names(symbol, part):
+    """Whether the library name ``symbol`` (``Connection.query``,
+    ``status.Error``) is ``part`` or inside it."""
+    return (
+        symbol == part
+        or symbol.startswith(part + ".")
+        or symbol.endswith("." + part)
+        or f".{part}." in symbol
+    )
+
+
+async def _split_package(tx, root, roots, found, parts, repo_url, snapshot_id):
+    rows = await _rows(
+        tx,
+        _PACKAGE_PARTS,
+        roots=roots,
+        dependents=sorted(found),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    used, cut = {}, set()
+    for row in rows:
+        used.setdefault(row["user"], set()).update(row["symbols"] or ())
+        if row["total"]:
+            cut.add(row["user"])
+    every = set().union(*used.values()) if used else set()
+    missing = sorted(p for p in parts if not any(_names(s, p) for s in every))
+    if missing:
+        listed = ", ".join(sorted({s.split(".")[0] for s in every})[:30]) or "none"
+        raise UnknownParts(
+            f"no code uses a {root.get('name')} name {', '.join(missing)}; "
+            f"names it uses: {listed}"
+        )
+    must, retest = {}, {}
+    for node, site in found.items():
+        symbols = used.get(node, set())
+        if (
+            not symbols
+            or node in cut
+            or any(_names(s, p) for s in symbols for p in parts)
+        ):
+            must[node] = site
+            continue
+        for top in sorted({s.split(".")[0] for s in symbols}):
+            retest.setdefault(top, {})[node] = site
+    return must, retest
+
+
 class UnknownParts(ValueError):
     """An edit names parts its target does not have."""
 
@@ -174,7 +233,9 @@ def _part_name(name):
 async def split_by_parts(tx, root, seeds, found, parts, repo_url, snapshot_id):
     """(must, retest): ``found`` (sites by element id) split by the
     ``parts`` of the edit's target that change. A part is a node the
-    target CONTAINS or HAS_COLUMN. A site that uses a changed part, or
+    target CONTAINS or HAS_COLUMN; of an outside package, a name of it the
+    indexers record a dependent using (its USES_PACKAGE ``symbols``), so a
+    dependent whose list was cut must change. A site that uses a changed part, or
     uses none of the target's parts the graph can tell (it uses the target
     itself), must change; a site that uses only parts that stay goes to
     ``retest``, by part. A site that only names the target's type
@@ -186,6 +247,12 @@ async def split_by_parts(tx, root, seeds, found, parts, repo_url, snapshot_id):
         for ident, node in seeds.items()
         if node.get("qualified_name") == root.get("qualified_name")
     ]
+    if root.get("contract_kind") == "ExternalPackage" or any(
+        seeds[r].get("contract_kind") == "ExternalPackage" for r in roots
+    ):
+        return await _split_package(
+            tx, root, roots, found, parts, repo_url, snapshot_id
+        )
     rows = await _rows(
         tx,
         _PARTS,

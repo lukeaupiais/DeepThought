@@ -1094,7 +1094,11 @@ the chat model. The port answers from stored edges only:
   another way no part explains (it calls its constructor, inherits it),
   still must change, so nothing is dropped silently. A
   part name the target does not have makes the plan `invalid_plan` (and
-  addPlanEdit answer `unknown_part`) with the parts it has. Without
+  addPlanEdit answer `unknown_part`) with the parts it has. For an
+  outside package, the parts are the library names its users use, as the
+  indexers record them on each USES_PACKAGE link (`symbols`, up to 200 per
+  link; a user whose list was cut must change): `Connection` matches
+  `Connection`, `Connection.query` and `typeorm.Connection`. Without
   `parts`, every user must change, as before. Why: a plan usually names the
   whole thing it changes, so a change to one method of an interface listed
   the users of every method as must-change.

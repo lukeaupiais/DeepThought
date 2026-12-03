@@ -127,6 +127,54 @@ class ParsePlanTests(unittest.TestCase):
                     parse_plan(plan)
 
 
+class PackagePartsTests(unittest.IsolatedAsyncioTestCase):
+    """An outside package's parts are the library names its users use."""
+
+    async def test_users_of_names_that_stay_are_retested(self):
+        from deepthought.plan_check import UnknownParts, split_by_parts
+
+        rows = [
+            {"user": "a", "symbols": ["grpc.Dial", "grpc.DialOption"], "total": None},
+            {"user": "b", "symbols": ["grpc.NewServer"], "total": None},
+            {"user": "c", "symbols": ["grpc.NewServer"], "total": 40},
+        ]
+
+        class Record:
+            def __init__(self, row):
+                self.row = row
+
+            def data(self):
+                return self.row
+
+        class Result:
+            def __aiter__(self):
+                async def records():
+                    for row in rows:
+                        yield Record(row)
+
+                return records()
+
+        class Tx:
+            async def run(self, query, parameters):
+                return Result()
+
+        root = {
+            "name": "grpc",
+            "qualified_name": "p",
+            "contract_kind": "ExternalPackage",
+        }
+        seeds = {"r": root}
+        found = {n: {"relations": {"USES_PACKAGE"}} for n in ("a", "b", "c", "d")}
+        must, retest = await split_by_parts(
+            Tx(), root, seeds, found, ["Dial"], "x", "s"
+        )
+        # c's names were cut and d's are unknown: they cannot be cleared.
+        self.assertEqual(sorted(must), ["a", "c", "d"])
+        self.assertEqual({k: sorted(v) for k, v in retest.items()}, {"grpc": ["b"]})
+        with self.assertRaisesRegex(UnknownParts, "no code uses a grpc name Listen"):
+            await split_by_parts(Tx(), root, seeds, found, ["Listen"], "x", "s")
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j and the python extra",
