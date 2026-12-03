@@ -16,6 +16,7 @@
 // And, in the same files, each dependency injection provider
 // (``{provide: TOKEN, useClass: C}``, the provider shape NestJS and Angular
 // share) whose token a parameter or property decorated ``@Inject(TOKEN)``
+// (the framework's own Inject, as the checker resolves it)
 // injects: the injected value is a C, so where the declared type is an
 // interface or object type C is assignable to, C's methods pair with its
 // members ("provider"). Tokens match by value: a string, or a const
@@ -37,6 +38,16 @@
 //    "base": {"file": absolute path, "line", "character"} of the member's
 //    name}
 "use strict";
+// The token-injection decorators of the dependency injection frameworks
+// whose providers take the {provide, useClass} shape: the package, and
+// the decorator's exported name. A decorator counts when the checker
+// resolves it to that package's own declaration, whatever it is called
+// where it is used.
+const TOKEN_INJECTORS = [
+  ["@nestjs/common", "Inject"],
+  ["@angular/core", "Inject"],
+];
+
 const fs = require("fs");
 const path = require("path");
 const ts = require(process.argv[2]);
@@ -419,6 +430,17 @@ function tokenOf(checker, expression) {
   return ["d", at.file, at.line, at.character].join(":");
 }
 
+function injectsByToken(symbol) {
+  if (!symbol) return false;
+  return (symbol.declarations || []).some((declaration) => {
+    const file = declaration.getSourceFile().fileName.split("\\").join("/");
+    return TOKEN_INJECTORS.some(
+      ([pkg, name]) =>
+        symbol.name === name && file.includes(`/node_modules/${pkg}/`),
+    );
+  });
+}
+
 function injected(checker, node, providers) {
   // A provider object literal, or an @Inject(TOKEN) parameter or property.
   if (ts.isObjectLiteralExpression(node)) {
@@ -442,8 +464,8 @@ function injected(checker, node, providers) {
   const callee = ts.isPropertyAccessExpression(call.expression)
     ? call.expression.name
     : call.expression;
-  if (!ts.isIdentifier(callee) || callee.text !== "Inject" || call.arguments.length !== 1)
-    return;
+  if (!ts.isIdentifier(callee) || call.arguments.length !== 1) return;
+  if (!injectsByToken(aliased(checker, checker.getSymbolAtLocation(callee)))) return;
   const holder = node.parent;
   if (!holder || !(ts.isParameter(holder) || ts.isPropertyDeclaration(holder)) || !holder.type)
     return;

@@ -193,7 +193,7 @@ class CheckerConversionTests(unittest.TestCase):
 # Providers bound to tokens, and the places that inject them by token. A
 # decorator factory stands in for the framework's.
 INJECTION = """\
-export function Inject(token: unknown): any { return () => undefined; }
+import { Inject } from "@nestjs/common";
 
 export interface Mailer { send(to: string): void; }
 export interface Queue { push(job: string): void; }
@@ -224,6 +224,28 @@ export class Signup {
 }
 """
 
+# A dependency injection framework's Inject, re-exported as frameworks do.
+FRAMEWORK = {
+    "node_modules/@nestjs/common/package.json": (
+        '{"name": "@nestjs/common", "types": "index.d.ts"}'
+    ),
+    "node_modules/@nestjs/common/index.d.ts": 'export * from "./inject";\n',
+    "node_modules/@nestjs/common/inject.d.ts": (
+        "export declare function Inject(token: unknown): any;\n"
+    ),
+    "src/local.ts": (
+        "export function Inject(token: unknown): any { return () => undefined; }\n"
+    ),
+    # A decorator of the project's own, named like the framework's.
+    "src/reader.ts": (
+        'import { Inject } from "./local";\n'
+        'import type { Cache } from "./app";\n'
+        "export class Reader {\n"
+        '  constructor(@Inject("CACHE") private readonly cache: Cache) {}\n'
+        "}\n"
+    ),
+}
+
 
 class DependencyProviderTests(unittest.TestCase):
     def test_an_injected_token_dispatches_to_its_provider_class(self):
@@ -231,6 +253,9 @@ class DependencyProviderTests(unittest.TestCase):
             root = Path(directory)
             (root / "src").mkdir()
             (root / "src/app.ts").write_text(INJECTION)
+            for name, text in FRAMEWORK.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
             (root / "tsconfig.json").write_text(
                 '{"compilerOptions": {"strict": true, "target": "es2020", '
                 '"experimentalDecorators": true}}'
@@ -251,8 +276,9 @@ class DependencyProviderTests(unittest.TestCase):
         )
         rule = "typescript.checker-di-provider"
         # A string token matches the const holding it; a Symbol token its
-        # declaration. CACHE is provided but never injected, and the
-        # mailer injected as a Queue does not fit it.
+        # declaration. CACHE is injected only by a decorator of the
+        # project's own, which is not the framework's Inject, and the mailer
+        # injected as a Queue does not fit it.
         self.assertEqual(
             dispatches,
             [
