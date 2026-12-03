@@ -883,6 +883,38 @@ def drop_missing_file_dependencies(copy):
     return dropped
 
 
+def _entry_points(package):
+    """The package-relative files a package.json names as what importers
+    load: ``main``, ``module``, ``types``, ``typings`` and every ``exports``
+    target."""
+    found = [
+        package[k]
+        for k in ("main", "module", "types", "typings")
+        if isinstance(package.get(k), str)
+    ]
+    pending = [package.get("exports")]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            found.append(value)
+        elif isinstance(value, dict):
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    # A pattern target (``./lib/*.js``) stands for the directory before it.
+    found = [f.split("*", 1)[0] for f in found]
+    return [f for f in found if f and not f.startswith(("/", ".."))]
+
+
+def _through_link(package, out):
+    """Whether a directory between ``package`` and ``out`` is a symbolic
+    link (another config's output already linked to the source)."""
+    for parent in out.relative_to(package).parents:
+        if parent != Path(".") and (package / parent).is_symlink():
+            return True
+    return False
+
+
 def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
     """Point each workspace package's unbuilt TypeScript output at its source,
     in ``copy`` (a scratch copy of ``root``); never in ``root``.
@@ -898,22 +930,41 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
     links resolved) and binds the imports to the declarations there, as it
     does with project references. Nothing is built or run.
 
+    A package whose build runs another config in its directory
+    (``tsconfig.build.json``, ``tsconfig.lib.json``, ``tsconfig.esm.json``:
+    any ``tsconfig.*.json``) is linked the same way through that config's
+    ``outDir``, but only when the package.json names an entry point
+    (``main``, ``module``, ``types``, ``typings`` or an ``exports`` target)
+    inside it: that is the output other packages import. tsconfig.json's
+    own ``outDir`` is linked first.
+
     Returns one ``{"package", "out_dir", "source"}`` (workspace-relative) per
-    link made, and ``{"config", "error"}`` per config the compiler could not
-    read."""
+    link made, and ``{"config", "error"}`` per tsconfig.json the compiler
+    could not read."""
     root, copy = Path(root), Path(copy)
     configs = {}
+    entries = {}
     for directory, names, filenames in os.walk(copy):
         names[:] = sorted(
             n for n in names if n not in _COPY_SKIP and not n.startswith(".")
         )
         here = Path(directory)
-        if (
-            "package.json" in filenames
-            and "tsconfig.json" in filenames
-            and (_package(here) or {}).get("name")
-        ):
-            configs[str((here / "tsconfig.json").resolve())] = here
+        if "package.json" not in filenames:
+            continue
+        package = _package(here) or {}
+        if not package.get("name"):
+            continue
+        builds = sorted(
+            f for f in filenames if f.startswith("tsconfig.") and f.endswith(".json")
+        )
+        if "tsconfig.json" in builds:
+            builds.remove("tsconfig.json")
+            builds.insert(0, "tsconfig.json")
+        for name in builds:
+            configs[str((here / name).resolve())] = here
+        entries[here.resolve()] = [
+            (here / e).resolve(strict=False) for e in _entry_points(package)
+        ]
     if not configs:
         return []
     rows = _outputs(configs, environ, timeout)
@@ -921,18 +972,24 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
         return [{"config": None, "error": rows}]
     copy_root = copy.resolve()
     links = []
+    # tsconfig.json's rows first: its outDir wins over another config's.
+    rows.sort(key=lambda r: (Path(r["config"]).name != "tsconfig.json", r["config"]))
     for row in rows:
         package = configs[row["config"]].resolve()
         relative = package.relative_to(copy_root).as_posix()
-        if row["error"]:
+        primary = Path(row["config"]).name == "tsconfig.json"
+        if row["error"] and primary:
             links.append({"config": f"{relative}/tsconfig.json", "error": row["error"]})
         if not row["outDir"] or not row["rootDir"]:
             continue
         out, source = Path(row["outDir"]), Path(row["rootDir"])
+        if not primary and not any(e.is_relative_to(out) for e in entries[package]):
+            continue
         if (
             out == source
             or not out.is_relative_to(package)
             or not source.is_relative_to(package)
+            or _through_link(package, out)
             or source.is_relative_to(out)
             or out.is_relative_to(source)
             or not source.is_dir()
