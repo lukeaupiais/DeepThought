@@ -5004,6 +5004,17 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  Nitro routes (Nuxt's server engine; `service_contracts/nitro.py`, rule
+  `nitro-route`) are files under `api` (at a literal `apiBaseURL`, else
+  `/api`) or `routes` of a Nuxt server directory (`server`, or a literal
+  `serverDir`) or a Nitro project's `srcDir`: `[x]` is a variable,
+  `[...x]` the rest, `index` its directory, and a `.get`/`.post`/...
+  suffix the method; the default export handles it, so the route belongs
+  to the file. ofetch requests (`$fetch`, `$fetch.raw`, Nuxt's `useFetch`
+  and `useLazyFetch` where no import shadows them, `ofetch` imported from
+  `ofetch`) take the `method` and a literal `baseURL` option. Before,
+  neither was read: nuxt.com 0 -> 100 routes and 40 linked requests;
+  nuxt-todos-edge 6 routes, every `$fetch` linked.
   Next.js API routes (rule `nextjs-route`) are files of a
   package whose `package.json` depends on `next`: `pages/api/**` (or
   `src/pages/api/**`) is one route for any method, handled by the default
