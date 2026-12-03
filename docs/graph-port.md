@@ -1211,8 +1211,8 @@ the chat model. The port answers from stored edges only:
   tests are listed apart by file (`tests`), like generated code.
   `openPlan` with a title and no edits answers `start`: the contracts the
   title names (by protocol, service, or a word that only a few contract
-  names hold) and the libraries whose names hold one of its words (a word
-  shared by many packages, like "core", names none), with `next` replacing
+  names hold) and the libraries with a name part that starts with one of
+  its words (a word shared by many packages, like "core", names none), with `next` replacing
   the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
@@ -1225,6 +1225,10 @@ the chat model. The port answers from stored edges only:
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
   reaches 92.
+  A name part is what a package name splits into at `@ / . _ : -`, so
+  "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
+  match, "mirror" in a twenty plan title listed four prosemirror
+  packages, and the start reminder repeated them.
   With `group`, getPlan's and checkPlan's `paste` holds that group's
   places, every one; without it, every place, one per line up to 300 and
   one line per file past that (`answer_format.paste_by_file`). reviewPlan's

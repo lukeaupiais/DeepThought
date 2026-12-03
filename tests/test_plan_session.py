@@ -210,6 +210,29 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "no edit 'b'"):
             await self.service.drop_plan_edit(plan, "b")
 
+    async def test_a_title_word_starts_a_library_name_part(self):
+        from deepthought.plan_session import _start
+
+        repo, snapshot, names, plan = await self.open()
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "MATCH (f:File {repo_url: $repo, snapshot_id: $snap}) "
+                    "WITH f LIMIT 1 UNWIND $names AS name "
+                    "CREATE (p:ExternalPackage {repo_url: $repo, "
+                    "snapshot_id: $snap, name: name}) "
+                    "CREATE (f)-[:USES_PACKAGE]->(p)",
+                    repo=repo,
+                    snap=snapshot,
+                    names=["grpcio", "@grpc/grpc-js", "prosemirror-view"],
+                )
+            ).consume()
+        start = await _start(self.service, repo, snapshot, "Mirror every grpc call", 30)
+        libs = [line.split(":")[0] for line in start["libraries"]]
+        self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
+
 
 class CodegenTests(unittest.TestCase):
     def test_a_grpc_method_names_its_generated_service_code(self):
