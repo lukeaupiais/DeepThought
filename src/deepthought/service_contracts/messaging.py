@@ -684,8 +684,17 @@ _CONFLUENT = re.compile(r"github\.com/confluentinc/confluent-kafka-go(?:/v\d+)?/
 # go-redis, by its module paths (github.com/redis/go-redis/v9,
 # github.com/go-redis/redis/v8).
 _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?")
+# Job queues: asynq names a job by its type (asynq.NewTask(type, payload)
+# creates one, ServeMux.HandleFunc/Handle(type, handler) processes it);
+# machinery by its task name (a tasks.Signature literal's Name is sent,
+# Server.RegisterTask(name, function) processes it).
+_ASYNQ = "github.com/hibiken/asynq"
+_MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
+_MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
 # Import paths whose files go_facts must check for messaging to be read.
 GO_BROKER_IMPORTS = (
+    _ASYNQ,
+    "RichardKnop/machinery",
     *_GO_AMQP,
     _KAFKA_GO,
     *_SARAMA,
@@ -861,6 +870,21 @@ def extract_go(sites, facts):
                         continue
                     sites.add(node, role, redis_lists.BROKER, key, redis_lists.CLIENT)
             continue
+        if call.declared == _ASYNQ:
+            if method in ("NewTask", "NewTaskWithHeaders"):
+                sites.add(node, "publish", "asynq", value(argument(call, 0)), "asynq")
+            elif method in ("HandleFunc", "Handle") and call.receiver is not None:
+                if call.receiver[1] == "ServeMux":
+                    sites.add(
+                        node, "consume", "asynq", value(argument(call, 0)), "asynq"
+                    )
+            continue
+        if call.declared and _MACHINERY.fullmatch(call.declared):
+            if method == "RegisterTask":
+                sites.add(
+                    node, "consume", "machinery", value(argument(call, 0)), "machinery"
+                )
+            continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
                 offset = 1 if method.endswith("WithContext") else 0
@@ -907,6 +931,17 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        if (
+            node is not None
+            and _MACHINERY_TASKS.fullmatch(literal.type[0])
+            and literal.type[1] == "Signature"
+        ):
+            elements = dict(literal.elements)
+            if "Name" in elements:
+                sites.add(
+                    node, "publish", "machinery", value(elements["Name"]), "machinery"
+                )
+            continue
         client = _go_kafka_client(literal.type[0])
         rule = _GO_KAFKA_LITERALS.get((client, literal.type[1]))
         if node is None or rule is None:

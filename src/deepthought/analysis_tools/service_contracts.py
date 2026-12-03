@@ -990,6 +990,30 @@ MESSAGE_RULES = {
         "by scip-typescript, redis-py by scip-python), and its key argument "
         "folds to this text: this list, used as a queue." + _SAME_NAME,
     ),
+    ("asynq", "publish"): _message_rule(
+        "service-contracts.asynq-new-task",
+        "go/types resolves the call to asynq.NewTask (or NewTaskWithHeaders) "
+        "(github.com/hibiken/asynq), and the type argument folds to this "
+        "text: a job of this type." + _SAME_NAME,
+    ),
+    ("asynq", "consume"): _message_rule(
+        "service-contracts.asynq-handle",
+        "go/types resolves the call to HandleFunc or Handle of asynq's "
+        "ServeMux, and the pattern argument folds to this text: the handler "
+        "of jobs of this type (matched exactly)." + _SAME_NAME,
+    ),
+    ("machinery", "publish"): _message_rule(
+        "service-contracts.machinery-signature",
+        "go/types gives a composite literal the type tasks.Signature of "
+        "machinery (v1 or v2), and its Name folds to this text: a task of "
+        "this name, sent." + _SAME_NAME,
+    ),
+    ("machinery", "consume"): _message_rule(
+        "service-contracts.machinery-register-task",
+        "go/types resolves the call to machinery's Server.RegisterTask(name, "
+        "function), and the name folds to this text: the function the worker "
+        "runs for this task." + _SAME_NAME,
+    ),
     **{
         (library, "publish"): _message_rule(
             f"service-contracts.{library}-enqueue",

@@ -6985,6 +6985,20 @@ timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`. Redis Streams are not read.
 
+Go job queues are read from go/types facts as the brokers above are. asynq
+(`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
+`NewTaskWithHeaders` publish a job of that type (gofacts reports these
+package functions' first argument), and `HandleFunc`/`Handle(type, ...)` on
+its `ServeMux` consume it, matched exactly (the mux also matches by
+prefix, which is not read). machinery (v1 and v2): a `tasks.Signature`
+literal's `Name` publishes, `Server.RegisterTask(name, function)` consumes.
+Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
+`asynq-handle`, `machinery-signature`, `machinery-register-task`. A type
+passed in from a caller of a wrapper is not read: shellhub and convoy wrap
+both sides behind their own queue interface, so theirs stay unread
+(convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
+
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
 A worker runs the function registered under the job's name, and code
