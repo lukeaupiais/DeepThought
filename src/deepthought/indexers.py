@@ -25,6 +25,7 @@ import tempfile
 import time
 
 from . import scratch as scratch_directories
+from .js_dependencies import pnpm_workspace
 from .models import is_relative_file
 
 PROFILE_VERSION = 2
@@ -277,7 +278,7 @@ def _arguments(spec, root, output, project_name):
     if spec.name == "scip-typescript":
         argv = ["index", "--cwd", str(root), "--output", str(output)]
         argv.append("--no-progress-bar")
-        if (root / "pnpm-workspace.yaml").is_file():
+        if pnpm_workspace(root):
             argv.append("--pnpm-workspaces")
         elif _yarn_workspaces(root):
             argv.append("--yarn-workspaces")
@@ -722,7 +723,7 @@ def typescript_projects(workspace):
     directory, so its compiler options (baseUrl, paths) apply. Empty when the
     root indexes pnpm or yarn workspaces itself."""
     root = Path(workspace).resolve(strict=True)
-    if (root / "pnpm-workspace.yaml").is_file() or _yarn_workspaces(root):
+    if pnpm_workspace(root) or _yarn_workspaces(root):
         return []
     found = []
     for directory, names, filenames in os.walk(root, followlinks=False):

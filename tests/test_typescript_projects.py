@@ -44,6 +44,12 @@ class ProjectsTest(unittest.TestCase):
             )
             self.assertEqual(indexers.typescript_projects(scratch), [])
             (Path(scratch) / "package.json").unlink()
+            # A pnpm-workspace.yaml without packages (coder's holds only
+            # overrides) is no workspace: each tsconfig project is indexed.
+            write(scratch, {"pnpm-workspace.yaml": "overrides:\n  ms: 2.1.3\n"})
+            self.assertEqual(
+                indexers.typescript_projects(scratch), ["server", "web/app"]
+            )
             write(scratch, {"pnpm-workspace.yaml": "packages: ['*']\n"})
             self.assertEqual(indexers.typescript_projects(scratch), [])
 

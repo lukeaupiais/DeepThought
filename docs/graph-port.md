@@ -4000,7 +4000,10 @@ are annotated (full-stack-fastapi-template) are unchanged.
 
 scip-go gets
 `--module-version 0`, and scip-typescript gets `--pnpm-workspaces` or
-`--yarn-workspaces` from the workspace's manifests; `--yarn-workspaces` only
+`--yarn-workspaces` from the workspace's manifests; `--pnpm-workspaces` only
+for a `pnpm-workspace.yaml` that lists `packages` (one holding only
+settings, as coder's root does, is no workspace, so each tsconfig project
+is indexed from its own directory), `--yarn-workspaces` only
 for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
@@ -4013,7 +4016,8 @@ switch to the release a package.json's `packageManager` names, downloading
 it; hono pins `pnpm@12.6.0`, and where that download failed all 460 of its
 files were `indexer_failed`. scip-typescript and every package install run
 with `npm_config_manage_package_manager_versions=false`, so the pnpm on PATH
-answers. A workspace with neither
+answers, except the package install described below, which tries the pinned
+pnpm first. A workspace with neither
 and no root `tsconfig.json` (JavaScript) is indexed as a project the engine
 writes in a scratch directory: `allowJs`, every file outside
 `node_modules`, recorded in the receipt as `project`. scip-typescript's own
@@ -4224,9 +4228,22 @@ policy never stops an install: Yarn 2+ runs with
 `YARN_ENABLE_CONSTRAINTS_CHECKS=false` (twenty's `yarn.config.cjs` fails
 post-install validation on any Node but the release its `engines` names),
 Yarn 1 with `--ignore-engines`, and npm and pnpm with
-`npm_config_engine_strict=false`; none of these changes what is installed. A directory inside a
-directory with a lockfile, or inside a workspace root (`workspaces` in its
-package.json, or `pnpm-workspace.yaml`), installs from there; any other
+`npm_config_engine_strict=false`; none of these changes what is installed.
+A pnpm lockfile beside a package.json whose `packageManager` names a pnpm
+release is installed first by that release
+(`--config.manage-package-manager-versions=true`, downloaded from the
+configured registry), then, if that fails, by the pnpm on PATH: pnpm 11 and
+later write a lockfile of two YAML documents that pnpm 10 rejects as
+`ERR_PNPM_BROKEN_LOCKFILE`, and a project's `engines.pnpm` may refuse any
+other release. pnpm 11 and later read only `pnpm_config_*` settings, so each
+`npm_config_*` setting is also given under that prefix. coder (pnpm@12.16.1)
+installed no package before; now its four package directories install (184
+packages). A directory inside a workspace root (`workspaces` in its
+package.json, or a `pnpm-workspace.yaml` with `packages`) installs from
+there, and one inside a directory with a lockfile does too unless it has a
+lockfile of its own; a `pnpm-workspace.yaml` without `packages` (coder's
+holds only `overrides`) configures its own project alone, as pnpm reads it,
+so `site/` with its own lockfile installs where it is. Any other
 directory whose package.json declares packages installs where it is, so a
 repository of separate packages with no lockfile (grpc-node's `packages/*`)
 gets each package's dependencies. Every install also runs with
