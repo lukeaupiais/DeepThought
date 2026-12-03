@@ -346,6 +346,9 @@ class GoFacts:
     table_names: list[GoTableName] = field(default_factory=list)
     config_reads: list[GoConfigRead] = field(default_factory=list)
     metadata: list[GoMetadataUse] = field(default_factory=list)
+    # (file, line, address) of each address a program listens on (gofacts
+    # listenAddresses: net/http, net and an http.Server literal's Addr).
+    listens: list[tuple] = field(default_factory=list)
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
     # (assigned reference, assigned-from reference) of library-typed values
@@ -1404,6 +1407,13 @@ def _read(text, directory, members, facts):
             facts.config_reads.append(
                 GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
             )
+        elif kind == "listen":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "listen", item["key"])
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.listens.append((file, item["line"], item["key"]))
         elif kind == "k8s_metadata":
             file = relative(item["file"])
             key = (

@@ -43,7 +43,7 @@ from ..service_contracts.deployed import (
     deployed_units,
     locust_host,
 )
-from ..service_contracts.folding import compiler_values
+from ..service_contracts.folding import Folder, compiler_values
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 
@@ -75,7 +75,7 @@ from ..service_contracts.graphql import (
 )
 from ..service_contracts.http import ANY_METHOD, PLACEHOLDER
 from ..service_contracts.model import HttpRequest, HttpRoute, Unread
-from ..service_contracts.listeners import kratos_ports
+from ..service_contracts import listeners
 from ..service_contracts.protoc import python_descriptors, route_path
 from ..service_contracts.messaging import (
     MessageEndpoint,
@@ -2415,6 +2415,32 @@ def _projects(root, sources=()):
     return project
 
 
+def _listen_sites(sources, scripts, go_listens):
+    """(file, port) of the listen calls with a fixed port: Go's (gofacts),
+    and scripts' and Python programs' (listeners). Test sources are not
+    programs."""
+    sites = [(file, listeners.address_port(address)) for file, _, address in go_listens]
+    for coverage, content, tree in sources:
+        if coverage.language in ("javascript", "typescript") and b"listen" in content:
+            folder = Folder(
+                coverage.language,
+                tree.root_node,
+                content,
+                None if scripts is None else scripts.externals(coverage.file),
+            )
+
+            def evaluate(node, folder=folder):
+                value = folder.evaluate(node)
+                return None if not value or PLACEHOLDER in value else value
+
+            sites += listeners.script_listens(coverage.file, tree, content, evaluate)
+        elif coverage.language == "python" and (
+            b"port" in content or b"bind" in content
+        ):
+            sites += listeners.python_listens(coverage.file, tree, content)
+    return sites
+
+
 def _node_package(root, file):
     """The nearest directory above ``file`` with a package.json, or None."""
     path = PurePosixPath(file).parent
@@ -3017,6 +3043,15 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and f'"{jsonrpc_contracts.GO_PACKAGE}"'.encode() in content
     ]
+    # Programs listening on an address (net/http, net): the type checker
+    # says which function a call names and folds the address.
+    listening = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and (b"Listen" in content or b"http.Server{" in content)
+    ]
     # Datastore clients (go-redis): every file of a module that requires
     # one, since a client travels through the module's fields and
     # parameters into files that do not import it.
@@ -3065,8 +3100,9 @@ def _go_messaging_facts(root, sources):
         and not environment
         and not datastore_files
         and not jsonrpc
+        and not listening
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], [], []
+        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], [], [], []
     facts = go_facts.collect(
         root,
         sorted(
@@ -3079,6 +3115,7 @@ def _go_messaging_facts(root, sources):
                 *datastore_files,
                 *jsonrpc,
                 *kubernetes_files,
+                *listening,
             }
         ),
         list(_go_modules(root, sources).values()),
@@ -3148,6 +3185,7 @@ def _go_messaging_facts(root, sources):
             c for c in facts.calls if c.file in jsonrpc_files
         ),
         [m for m in facts.metadata if m.file in set(kubernetes_files)],
+        [item for item in facts.listens if item[0] in set(listening)],
     )
 
 
@@ -4328,6 +4366,7 @@ class ServiceContractTool(AnalysisTool):
             go_config_reads,
             go_jsonrpc_requests,
             go_metadata,
+            go_listens,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -4911,7 +4950,14 @@ class ServiceContractTool(AnalysisTool):
             gateways,
             deployments.hosts(),
             _projects(root, sources),
-            ports=kratos_ports(root),
+            ports=listeners.merge_ports(
+                listeners.program_ports(
+                    _listen_sites(sources, scripts, go_listens),
+                    _projects(root, sources),
+                ),
+                # Framework configuration a framework listens from.
+                listeners.kratos_ports(root),
+            ),
             served=served,
         )
         self.last_facts = (result, routes, requests, unread, resolutions)
