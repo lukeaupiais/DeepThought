@@ -4913,7 +4913,10 @@ which only client requests are read:
   `autohooks`), adds the directory path below `dir` (unless
   `dirNameRoutePrefix: false`), a literal `autoPrefix` export in its place,
   and `options.prefix`. A prefix the code does not fix leaves the base
-  unknown; a `dir` other than `path.join(__dirname | import.meta.dirname,
+  unknown; a register call inside a function not (yet) known as a plugin
+  waits until the known prefixes settle, whatever order the files are
+  read in, so a plugin registered with a known prefix gets no unknown one
+  too. A `dir` other than `path.join(__dirname | import.meta.dirname,
   "...")` is `autoload_dir_not_literal`. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
