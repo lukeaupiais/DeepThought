@@ -591,6 +591,8 @@ type fact struct {
 	Implementer *declaredAt `json:"implementer,omitempty"`
 	Interface   *declaredAt `json:"interface,omitempty"`
 	Dispatches  []dispatch  `json:"dispatches,omitempty"`
+	// jsonrpc_handle: Key is the JSON-RPC method a handler dispatches on
+	// (see jsonrpcHandles).
 	// k8s_metadata: an annotation, label or status condition key
 	// ("annotation", "label", "condition"), whether the code writes it,
 	// and the constant it is written as (see metadataUses).
@@ -936,6 +938,7 @@ func main() {
 			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers)
 			configReads(file, c.info, emit, where)
 			metadataUses(file, c.info, emit, where, fixed)
+			jsonrpcHandles(file, c.info, emit, where, fixed)
 		}
 	}
 	implementedServers(packages, func(file string) bool { return generatedFiles[file] }, emit, where)
@@ -4525,6 +4528,66 @@ func metadataUses(file *ast.File, info *types.Info, emit func(fact), where func(
 				if s := info.Selections[sel]; s != nil && s.Kind() == types.FieldVal && conditionType(s.Recv()) {
 					out(n.Pos(), "condition", pair[1], false)
 				}
+			}
+		}
+		return true
+	})
+}
+
+// jsonrpcRequests are the JSON-RPC request types whose Method field names
+// the method a server was asked to run: sourcegraph/jsonrpc2's Request.
+var jsonrpcRequests = map[string]bool{
+	"github.com/sourcegraph/jsonrpc2.Request": true,
+}
+
+// requestMethod reports whether expr reads the Method field of a JSON-RPC
+// request (req.Method).
+func requestMethod(expr ast.Expr, info *types.Info) bool {
+	sel, ok := ast.Unparen(expr).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Method" {
+		return false
+	}
+	s := info.Selections[sel]
+	return s != nil && s.Kind() == types.FieldVal && jsonrpcRequests[typeKey(s.Recv())]
+}
+
+// jsonrpcHandles emits a "jsonrpc_handle" fact for each JSON-RPC method a
+// server dispatches on: a case of a switch on a request's Method field
+// (switch req.Method { case "initialize": ... }), or a comparison of it
+// with the method's name (req.Method == "shutdown"), the name a string
+// constant the type checker folds or an unexported package variable only
+// ever given one string. The fact is at the case or comparison.
+func jsonrpcHandles(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), fixed map[*types.Var]string) {
+	out := func(pos token.Pos, name ast.Expr) {
+		value, _, ok := constantKey(name, info, fixed)
+		if !ok || value == "" {
+			return
+		}
+		f := fact{Kind: "jsonrpc_handle", Key: value}
+		f.File, f.Line, f.Column = where(pos)
+		emit(f)
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.SwitchStmt:
+			if n.Tag == nil || !requestMethod(n.Tag, info) {
+				return true
+			}
+			for _, stmt := range n.Body.List {
+				if clause, ok := stmt.(*ast.CaseClause); ok {
+					for _, value := range clause.List {
+						out(clause.Pos(), value)
+					}
+				}
+			}
+		case *ast.BinaryExpr:
+			if n.Op != token.EQL {
+				return true
+			}
+			if requestMethod(n.X, info) {
+				out(n.Pos(), n.Y)
+			} else if requestMethod(n.Y, info) {
+				out(n.Pos(), n.X)
 			}
 		}
 		return true
