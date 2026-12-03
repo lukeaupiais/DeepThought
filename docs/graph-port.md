@@ -2792,6 +2792,14 @@ failure ("stopped for memory"). Run again in no more room it is killed
 again, and the kernel may then stop the analysis too: on grafana's backend
 (a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
 then its rerun, and the analysis with it.
+The programs depend only on the workspace's Go packages (the directories
+of the .go files the analysis reads, outside `testdata`, each in the
+innermost module), so a run starts them in a process of its own first,
+beside its indexers, and waits for them before it ingests the indexes; the
+call graph stage then takes their result when the analysis found the same
+packages, and runs them itself otherwise. Started after the analysis had
+grown, they ran one at a time: coder's 375 packages, each program 4 to 6 GB
+beside an 8 to 12 GB analysis on a 15 GB machine, took 7 hours.
 A program's edges are kept in the cache directory
 (`gocallgraph-results/`), named by a SHA-256 over what decides them: the
 tool binary, the Go version and build settings, and every package the

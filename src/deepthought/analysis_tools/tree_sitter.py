@@ -1002,10 +1002,14 @@ def _go_dynamic_calls(result, root):
         )
         if module is not None and "testdata" not in directory.split("/"):
             packages[module].add(posixpath.relpath(directory or ".", module or "."))
-    binary = go_callgraph.locate_go_callgraph()
-    calls, failures = go_callgraph.dynamic_calls(
-        root, {m: sorted(p) for m, p in packages.items() if p}, binary
-    )
+    packages = {m: sorted(p) for m, p in packages.items() if p}
+    # The run started these programs before anything else, when it could.
+    early = go_callgraph.early_result(root, packages)
+    if early is not None:
+        calls, failures = early
+    else:
+        binary = go_callgraph.locate_go_callgraph()
+        calls, failures = go_callgraph.dynamic_calls(root, packages, binary)
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
         "failures": failures,
@@ -1208,6 +1212,14 @@ class TreeSitterTool(AnalysisTool):
         self._definitions = {}
         started = time.monotonic()
         self.last_reuse = {}
+        if languages is None or "go" in languages:
+            # The Go call graph needs only the packages: it starts now, while
+            # the analysis is small, and its stage takes the result.
+            go_callgraph.start_early(
+                self.repo_path,
+                ("*",) if file_patterns is None else tuple(file_patterns),
+                () if skip_patterns is None else tuple(skip_patterns),
+            )
         result = analyze_repository(
             self.repo_path,
             repository_id=repo_url,
