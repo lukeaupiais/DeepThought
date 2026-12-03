@@ -76,8 +76,6 @@ RELATIONSHIP_SENTENCES = {
     "DEPLOYS": "deploys",
     "REQUESTS": "sends a request to",
     "HANDLES": "handles",
-    "HOOKS": "runs as a records-API hook of",
-    "DEFINES_OBJECT": "defines the records-API object",
     "PUBLISHES": "publishes to",
     "CONSUMES": "consumes from",
     "USES_CONTRACT_OF": "uses the contract of",

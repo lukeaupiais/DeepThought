@@ -147,7 +147,7 @@ _START_CONTRACTS = (
     "coalesce(c.service, c.table, c.name) AS owner, "
     "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first, "
     "CASE WHEN c:GrpcMethod THEN 0 WHEN c:HttpRoute THEN 1 "
-    "WHEN c:RecordsObject THEN 2 WHEN c:DbTable THEN 3 ELSE 4 END AS rank "
+    "WHEN c:DbTable THEN 2 ELSE 3 END AS rank "
     "ORDER BY rank, n DESC, owner LIMIT 30"
 )
 # How many contracts' names hold each title word: only a rare word names
@@ -173,7 +173,6 @@ _START_PACKAGES = (
 _KIND_WORDS = {
     "GrpcMethod": "gRPC method",
     "HttpRoute": "HTTP route",
-    "RecordsObject": "records object",
     "DbTable": "table",
     "DbColumn": "column",
 }
@@ -961,7 +960,6 @@ _NAMED = {
     "DbTable",
     "DbColumn",
     "ExternalPackage",
-    "RecordsObject",
 }
 
 
@@ -973,7 +971,6 @@ def _kind_words(kind):
         "DbTable": "table",
         "DbColumn": "column",
         "ExternalPackage": "package",
-        "RecordsObject": "records object",
         "TypeAlias": "type",
     }.get(kind, (kind or "declaration").lower())
 

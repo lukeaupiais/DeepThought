@@ -52,8 +52,6 @@ _USES = (
     "CALLS|INHERITS_FROM|IMPLEMENTS|DISPATCHES_TO|USES_FIXTURE|USES_DEPENDENCY"
     "|REQUESTS|CONSUMES|READS|REFERENCES_TABLE|CARRIES|READS_COLUMN|USES_TYPE"
     "|REFERENCES_FUNCTION|READS_FIELD|WRITES_FIELD|USES_PACKAGE"
-    # A records-API hook runs for its object: it changes with the object.
-    "|HOOKS"
 )
 # What serves a contract: a changed contract changes its providers too.
 _PROVIDES = "HANDLES|PUBLISHES|WRITES|WRITES_COLUMN|MAPS_TO|DECLARES"
@@ -65,12 +63,12 @@ _DEPENDENT = (
 _EDGE = (
     "type(r) AS type, r.line AS line, r.evidence_type AS evidence, r.rule_id AS rule"
 )
-# How a method reaches a data store (a table, a records object, the entity
+# How a method reaches a data store (a table, or the entity
 # that maps to one): moving or replacing the store changes the store client
 # the method's class has injected, so the class constructor changes too.
 _STORE_USES = (
     "USES_TYPE|READS|WRITES|READS_FIELD|WRITES_FIELD|READS_COLUMN"
-    "|WRITES_COLUMN|REFERENCES_TABLE|HOOKS"
+    "|WRITES_COLUMN|REFERENCES_TABLE"
 )
 _DIRECT = (
     "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
@@ -82,7 +80,7 @@ _DIRECT = (
     "UNION WITH t "
     "MATCH (m:Method)-[r:" + _STORE_USES + "]->(t) "
     "WHERE $moves AND (t:Contract OR EXISTS { "
-    "MATCH (t)-[:MAPS_TO|DEFINES_OBJECT]->(:Contract) }) "
+    "MATCH (t)-[:MAPS_TO]->(:Contract) }) "
     "MATCH (k)-[:CONTAINS]->(m) MATCH (k)-[:CONTAINS]->(d:Method) "
     "WHERE d.name IN [k.name + '.constructor', k.name + '.__init__'] "
     "AND d <> m "
@@ -105,13 +103,12 @@ _DIRECT = (
 )
 
 
-# A data store's entity: the class that maps to a table or defines a
-# records object holds its schema, so moving the store moves the class, and
+# A data store's entity: the class that maps to a table holds its schema, so moving the store moves the class, and
 # what uses the class must change with it.
-_STORE_KINDS = ("DbTable", "RecordsObject")
+_STORE_KINDS = ("DbTable",)
 _ENTITIES = (
     "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
-    "MATCH (e)-[:MAPS_TO|DEFINES_OBJECT]->(t) "
+    "MATCH (e)-[:MAPS_TO]->(t) "
     "WHERE e.repo_url = $repo_url AND e.snapshot_id = $snapshot_id "
     "OPTIONAL MATCH (e)-[:CONTAINS*1..10]->(m:Symbol) "
     "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
@@ -124,8 +121,7 @@ _ENTITIES = (
 
 async def edit_seeds(tx, target, op, repo_url, snapshot_id):
     """``_seeds`` for one edit's target: removing, moving or replacing a
-    table or records object also changes the entity class that maps to or
-    defines it, with its members."""
+    table also changes the entity class that maps to it, with its members."""
     root, seeds = await _seeds(tx, target, repo_url, snapshot_id)
     stores = [
         ident

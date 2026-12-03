@@ -6490,40 +6490,6 @@ comparison of `x.Type` with `K`. `K` may be `string(K)`. Every
 (`constants`), and a subject resolves by one of them
 (`workspacev1.WorkspaceConditionTimeout` or `WorkspaceConditionTimeout`).
 
-### Records-API hooks
-
-A class a records API runs for one object's operation, registered by
-twenty's `@WorkspaceQueryHook('workflowVersion.destroyOne')` (or `{ key,
-type: WorkspaceQueryHookType.POST_HOOK }`), gets a `HOOKS` edge from its
-`execute()` (else the class) to the workspace entity class of the object:
-the class `@WorkspaceEntity({ nameSingular })` names it with, else the one
-class named `<Object>WorkspaceEntity` (`service_contracts.query_hooks`, rule
-`service-contracts.workspace-query-hook`, pattern_matched). The edge carries
-`object`, `operation` (`createOne`, `updateMany`, `destroyOne`, ...) and
-`phase` (`pre` or `post`). `getBlastRadius` follows HOOKS backwards, so a
-change to the entity reaches the hooks that run on its records; the
-`query_hooks` metric counts linked hooks and those whose object or class is
-not found.
-
-Code that names an object by its name where it could pass the entity class,
-as `getRepository(workspaceId, 'workflow')` beside
-`getRepository(workspaceId, WorkflowWorkspaceEntity)`, gets a `USES_TYPE`
-edge from its declaration to the object's entity class (rule
-`service-contracts.workspace-object-name`, pattern_matched; `object`,
-`callee`, `line`). A string counts only in an argument position where calls
-of the same name elsewhere pass an entity class, so a log line mentioning
-the name does not. `query_hooks` counts `object_name_linked` and
-`object_name_unknown`.
-
-Each object whose entity class is found is a `RecordsObject` contract
-(`qualified_name` `<repo>::records-object::<name>`, `name` the object's
-nameSingular, `entity` the class), with a `DEFINES_OBJECT` edge from the
-entity class (rule `service-contracts.workspace-object`, pattern_matched).
-The startup map lists these objects with the other contracts, and
-`getBlastRadius` follows DEFINES_OBJECT backwards, so passing an object's
-name (`workflowVersion`) reaches its class, its hooks and the code naming
-it. `query_hooks` counts `objects`.
-
 ### JSON-RPC methods
 
 A JSON-RPC method is a `JsonRpcMethod` contract named by the method's name
