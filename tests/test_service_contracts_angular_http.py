@@ -271,6 +271,31 @@ class CompilerValueTests(unittest.TestCase):
             {"Resources.USERS": "users", "ROUTES.health": "/health"},
         )
 
+    def test_a_solution_config_reads_its_referenced_projects(self):
+        # Nx, Angular and Vite write tsconfig.json with no files of its own
+        # and the real project in a referenced tsconfig.app.json, which
+        # holds the paths the imports resolve through.
+        found = _compiled(
+            {
+                "tsconfig.base.json": (
+                    '{"compilerOptions": {"baseUrl": ".", '
+                    '"paths": {"@shop/shared/*": ["libs/shared/*"]}}}'
+                ),
+                "apps/api/tsconfig.json": (
+                    '{"extends": "../../tsconfig.base.json", "files": [], '
+                    '"include": [], "references": [{"path": "./tsconfig.app.json"}]}'
+                ),
+                "apps/api/tsconfig.app.json": (
+                    '{"extends": "./tsconfig.json", "include": ["**/*.ts"]}'
+                ),
+                "libs/shared/config.ts": "export const QUEUE = 'jobs';\n",
+                "apps/api/main.ts": (
+                    "import { QUEUE } from '@shop/shared/config';\nf(QUEUE);"
+                ),
+            }
+        )
+        self.assertEqual(found["apps/api/main.ts"], {"QUEUE": "jobs"})
+
     def test_angular_defines(self):
         workspace = {
             "projects": {

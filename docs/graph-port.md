@@ -4732,7 +4732,12 @@ and `rootDir`, `src` when it names no `rootDir`). When tsconfig.json emits
 nothing there, a build config beside it (`tsconfig.build.json`,
 `tsconfig.lib.json`, any `tsconfig.*.json`) gives the `outDir`, provided the
 package.json's entry points (`main`, `module`, `types`, `typings`,
-`exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
+`exports`) sit inside it; a test config's output is not linked. An
+`outDir` the package's own tsconfig.json searches (no `include`, so the
+whole directory) is not linked: the compiler reads each file once by its
+real path, and the excluded link (`dist/`, read before `src/`) took every
+source with it, so the package's own run indexed no file (immich's server:
+`no files got indexed`; now indexed). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
@@ -4925,7 +4930,10 @@ which only client requests are read:
   `autohooks`), adds the directory path below `dir` (unless
   `dirNameRoutePrefix: false`), a literal `autoPrefix` export in its place,
   and `options.prefix`. A prefix the code does not fix leaves the base
-  unknown; a `dir` other than `path.join(__dirname | import.meta.dirname,
+  unknown; a register call inside a function not (yet) known as a plugin
+  waits until the known prefixes settle, whatever order the files are
+  read in, so a plugin registered with a known prefix gets no unknown one
+  too. A `dir` other than `path.join(__dirname | import.meta.dirname,
   "...")` is `autoload_dir_not_literal`. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
@@ -5067,8 +5075,12 @@ which only client requests are read:
   `self.NAME` in the class), and Locust `self.client` calls in files importing
   `locust`. A literal `base_url` prefixes the path: httpx appends it to the
   base path and aiohttp joins it as a relative reference; an absolute URL, or
-  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`), `axios`, `request` and
-  `superagent` (`.get(url)`, or `request({uri, method})`), and the same
+  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`; options
+  given as a name bound once to an object literal are read the same way,
+  and options that are no object literal leave the method unknown),
+  `axios`, `request` and `superagent` (`.get(url)`, `.del(url)` for DELETE,
+  or `request({uri, method})`; an agent made by `superagent-promise` is
+  superagent), and the same
   verb calls, `request({url, method})` or a call of the instance itself on an
   axios instance: a name bound once to `axios.create(config)`, `this.NAME`
   given that call as its one value in the class (a field initializer or a
@@ -5117,7 +5129,13 @@ a constant another module exports (`deepthought.service_contracts.web`,
   (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses
   `extends`, `paths`, `baseUrl`, `include` and `exclude`) and one inferred
-  program (`allowJs`) for the other files, and asks the checker what each
+  program (`allowJs`) for the other files. A config's project `references`
+  are programs too: a solution-style `tsconfig.json` (`"files": []` and
+  references, as Nx, Angular CLI and Vite write) holds no file itself, and
+  its `tsconfig.app.json` holds the paths imports resolve through. Before,
+  such files fell to the inferred program without those paths (ghostfolio:
+  `@ghostfolio/common/config` unresolved, its queue names unread). It asks
+  the checker what each
   name or member access refers to, through imports, re-exports, aliases,
   namespace imports and path aliases. Its value is the constant of a string
   enum member, the initializer of a `const` (a string, a template or a `+`
@@ -6972,6 +6990,35 @@ timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`. Redis Streams are not read.
 
+A background job of a Python task queue is a destination named by the job,
+of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
+A worker runs the function registered under the job's name, and code
+anywhere, often another service, enqueues it by that name; one model covers
+each library, whose documented API says which decorator declares a job, its
+name, and which calls enqueue it. Celery: `@app.task` and `@shared_task`,
+named by their `name` keyword or `<module>.<function>`, enqueued by
+`delay`, `apply_async` and the signatures `s`, `si`, `signature` on the task,
+or by `app.send_task(name)`. RQ: `@job(queue)`, enqueued by `delay`, and any
+function given to `Queue.enqueue`, `enqueue_call`, `enqueue_in` or
+`enqueue_at` (or its dotted name there), named `<module>.<function>`.
+Dramatiq: `@actor`, named by `actor_name` or the function's name, enqueued by
+`send` and `send_with_options`. Which decorator, method and function a call
+names is the scip-python index's answer (the symbol at the decorator, at the
+method, at the job reference), never the text, and a function's module is
+the one scip-python names it by. The worker's function consumes; the
+enqueueing call publishes. Rules `service-contracts.<library>-job` and
+`service-contracts.<library>-enqueue`. A job name that is not a constant is
+`consume:job_name` or `publish:destination_not_literal`. Class-based Celery
+tasks and a project's own decorator wrapping a library's are not read.
+scip-python names some decorated functions after the type their decorator
+returns (`` `celery.app.task`/f# ``): that symbol still keys the job, and its
+module is the file's own, from the deepest import root holding it. Untuned
+repositories: paperless-ngx (Celery, `@shared_task`) has 26 tasks and 42
+enqueue sites, every one linked to its task (17 task names enqueued, none
+without a worker); fastapi-celery links its one `delay` to
+`@celery.task(name=...)`; redash links `Queue.enqueue(execute_query)` to
+the function, while its own `@job` wrapper around RQ's is not read.
+
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
 name typed `Kafka` (a parameter `kafka: Kafka`, say).
@@ -6987,14 +7034,18 @@ NestJS `ClientProxy`) and every JavaScript/TypeScript HTTP client site
 (fetch, axios, superagent, request, `$http`, Angular `HttpClient` and
 `httpResource`, WebSocket and SockJS handshakes). When the destination, URL
 or method at a site is built from parameters of the module-level function
-around it (a `function` declaration, or a top-level `const` whose value is
-the function) that the function never assigns again, the site takes,
+around it (a `function` declaration, a top-level `const` whose value is
+the function, or a member of an object literal a top-level `const` holds,
+`const requests = { get: url => ... }`) that the function never assigns
+again, the site takes,
 instead, each value a call of that function passes:
 
 - **Calls.** Calls in the function's own module, and in modules that import
   it by name (`import { publishEvent as send } from './broker'`) or as a
   namespace (`ns.publishEvent(...)`), resolved as for constants across
-  modules. A local name that shadows the function is not a call of it. A
+  modules. A member of an object literal takes `holder.key(...)` in its own
+  module and `local.key(...)` where the holder is imported by name. A local
+  name that shadows the function is not a call of it. A
   class method (not static, not an accessor) takes the calls
   `this.method(...)` in its own class body, where `this` is the instance:
   directly in a method or in an arrow function, not in a plain `function`
@@ -7008,7 +7059,14 @@ instead, each value a call of that function passes:
   literal argument with fixed keys gives its properties to `options.key`,
   and `options.key ?? fallback` (or `||`) takes the fallback when the
   literal has no such key (`api(path, { method: 'POST' })`,
-  `options.method ?? 'GET'`).
+  `options.method ?? 'GET'`). A destructured parameter (`send({ method,
+  path })`) takes the literal's property, or the pattern's default. A
+  parameter written without parentheses (`url => ...`) is a parameter too.
+- **Levels.** An argument that is itself built from parameters of one
+  function around the call takes, in turn, what calls of that function pass,
+  up to three levels (`api.get('articles')` → `get(path)` →
+  `send({ method: 'GET', path })` → `fetch`); `argument_from` names the
+  outermost calls.
 - **Edges.** One site is added per distinct value, with `argument_from`
   listing the calls (`file:line`) that give it. A message site takes rule
   `service-contracts.destination-argument` (its own rule is kept as
@@ -7562,7 +7620,7 @@ component roll-up like HTTP routes and message destinations:
 | File -[:DECLARES]-> DbTable | `data-contracts.knex-create-table` | pattern_matched | `K.schema.createTable('t', ...)` or `createTableIfNotExists` (also after `withSchema`) on a Knex instance as `data-contracts.knex-query` defines one; `K.schema.table` (an alter) is not a declaration |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.kysely-scip` | resolved | a scip-typescript index resolves the called method to Kysely's own `selectFrom`, a join (`innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, `crossJoin`, lateral joins), `insertInto`, `replaceInto`, `updateTable`, `deleteFrom` or `mergeInto`; its first argument is a string literal (alias dropped) or an array of them; selects and joins READ, the others WRITE |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.knex-query` | pattern_matched | in a file importing `knex` or below a `package.json` depending on it, a Knex query names the table by a literal, or by a name bound to one by a module-level `const` of the file or imported by name from the one project module that declares it (when no function around the use declares that name again): `K('t')` (type arguments allowed), `K.table('t')`, `K.batchInsert('t', ...)`, or `table`, `from`, `into` and the `*join` methods in a builder chain rooted at a Knex instance outside `K.schema`. An instance is a name `knex` or a `.knex`/`.#knex` property, a name bound to a call of the imported knex factory, a parameter, property or constructor parameter property typed `Knex`, `Knex.Transaction`, `Knex.QueryBuilder`, a type alias the file declares once for one of them, or a union of them (and a name destructured as such a property, or cast `as Knex.Transaction`), or the parameter of a callback passed to an instance's `transaction()`. Alias (`t as x`) and schema are dropped, and names of common table expressions the file defines (`.with('x', ...)`) are not tables. `insert`, `update`, `del`/`delete`, `truncate`, `increment`, `decrement`, `upsert` or `merge` on the chain (or on a variable holding the query, in the same function) gives WRITES, plus READS with `select`, `first`, `pluck` or an aggregate; anything else gives READS, and a joined table is always READS. Query-builder callbacks (`function () { this.from('t') }`, `qb => qb.from('t')`) and builders kept in other object fields (Ghost's seeders' `this.transaction`) are not read. The position is the table argument's |
-| File -[:DECLARES]-> DbTable | `data-contracts.prisma-model` | resolved | a model of a `.prisma` schema as Prisma's own schema engine reads it (`get_dmmf` of the `@prisma/prisma-schema-wasm` build the project's Prisma pins): its `@@map` name, else the model name. A schema with no Prisma version up its tree, a build npm cannot fetch, or a schema the engine rejects is unread and named in a `prisma_schema_unread` warning, and the run is partial |
+| File -[:DECLARES]-> DbTable | `data-contracts.prisma-model` | resolved | a model of a `.prisma` schema as Prisma's own schema engine reads it (`get_dmmf` of the `@prisma/prisma-schema-wasm` build the project's Prisma pins, or, for Prisma 4.16 and earlier, which pin engines no wasm build was published for, the oldest build of the same major version): its `@@map` name, else the model name. A schema with no Prisma version up its tree, a build npm cannot fetch, or a schema the engine rejects is unread and named in a `prisma_schema_unread` warning, and the run is partial |
 | DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.prisma-foreign-key` | resolved | a relation field with `fields` and `references` as Prisma's schema engine reads it (`relationFromFields`, `relationToFields`, `relationOnDelete` of `get_dmmf`): the model's table holds a foreign key to the related model's table. Column names are the `@map` names. Implicit many-to-many join tables (`_AToB`) are not read |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.prisma-client` | pattern_matched | `<client>.<model>.<method>(...)` in TypeScript or JavaScript, `<model>` being a model's client name (first letter lower case) and `<method>` a reading (`findMany`, `findUnique`, `count`, ...) or writing (`create`, `update`, `upsert`, `delete`, ...) method; the model of the caller's own namespace wins, else the one model of the repository with that name |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.prisma-column` | resolved | a scalar field of a Prisma model as Prisma's schema engine lists it in the DMMF, under its `@map` name, for a model table whose migrations give no columns (no Prisma Migrate SQL, `db push` projects). The DMMF leaves out `Unsupported(...)` and `@ignore` fields, so the table is not marked `columns_read`. Where the migrations give the columns, each field maps to the table's column of its `@map` name (exactly, else case-insensitively) and none is declared; a field with no such column is counted `field_not_a_table_column`. Counted in `prisma_columns` |
