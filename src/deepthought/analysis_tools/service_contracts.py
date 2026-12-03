@@ -1550,11 +1550,13 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-script-config",
             "name_matched",
             "SCIP resolves the call to a Redis client constructor (ioredis, "
-            "node-redis) or to a repository function that calls one; an "
-            "argument, or the declared value of a name it uses, reads an "
-            "address from a configuration chain (config.redis.address), "
-            "keyed by the chain after its root object; the key joins the "
-            "deployed configuration files' key of that name.",
+            "node-redis) or to a repository function that passes its "
+            "parameters to one; the option the library takes the address "
+            "from (ioredis's host, port, path or URL argument, node-redis's "
+            "url or socket) is built from a configuration chain "
+            "(config.redis.address), keyed by the chain after its root "
+            "object; the key joins the deployed configuration files' key of "
+            "that name.",
         )
     ),
     "script-env": register_rule(
@@ -1562,9 +1564,9 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-script-env",
             "name_matched",
             "SCIP resolves the call to a Redis client constructor (ioredis, "
-            "node-redis) or to a repository function that calls one; an "
-            "argument, or the declared value of a name it uses, reads an "
-            "address from process.env.NAME.",
+            "node-redis) or to a repository function that passes its "
+            "parameters to one; the option the library takes the address "
+            "from is built from process.env.NAME.",
         )
     ),
     "config": register_rule(
