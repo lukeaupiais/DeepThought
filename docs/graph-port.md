@@ -492,6 +492,9 @@ a reference) becomes a use edge
 | `scip.use-field-read` | READS_FIELD to a Field |
 | `scip.use-field-write` | WRITES_FIELD to a Field: the reference is the target of an assignment, augmented assignment, `++`/`--`, `del`, or the key of a Go composite literal element (`T{Field: v}`) |
 | `scip.field-definition` | type CONTAINS Field |
+| `scip.use-value-read` | READS_VALUE to a Value |
+| `scip.use-value-write` | WRITES_VALUE to a Value: the reference is the target of an assignment, augmented assignment, `++`/`--` or `del` |
+| `scip.value-definition` | File DEFINES Value: a term the index defines directly in a package, module or file namespace (`path/name.`: a TS/JS `const`/`let`/`var`, a Python module assignment, a Go package `var`/`const`), where no parsed declaration is named (a function held in a `const` stays a Function) and no import statement stands |
 | `scip.use-external-symbol` | USES_PACKAGE to an ExternalPackage: a reference, calls included, to a symbol no index of the workspace defines, in a package that is not a standard library (Go's, Python's, TypeScript's own `lib` and `@types/node` are left out) |
 
 USES_PACKAGE is one edge per declaration (or file) and package, with the
@@ -785,7 +788,11 @@ the chat model. The port answers from stored edges only:
   declarations that use it as a parameter, field or return type, and the
   types that implement or extend it. A reached field reaches the code that
   reads or writes it (READS_FIELD, WRITES_FIELD), so a library type held in
-  a field reaches the methods using that field. The subject may also name an external
+  a field reaches the methods using that field. A module-level value (a
+  schema object, a registry, a constant) reaches the code that reads or
+  assigns it (READS_VALUE, WRITES_VALUE), and the uses on a value's own
+  declaration line (its initializer) start at the value, so a function
+  registered in a table reaches the table's readers. The subject may also name an external
   package (`google.golang.org/grpc`): its USES_PACKAGE edges seed the walk,
   so a library replacement reaches exactly the declarations using its
   symbols.

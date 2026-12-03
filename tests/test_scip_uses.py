@@ -86,7 +86,10 @@ def _edges(root, languages):
             "REFERENCES_FUNCTION",
             "READS_FIELD",
             "WRITES_FIELD",
+            "READS_VALUE",
+            "WRITES_VALUE",
             "CONTAINS",
+            "DEFINES",
         }
     }
     return output, edges
@@ -106,7 +109,8 @@ class PythonUsesTest(unittest.TestCase):
             output, edges = _edges(root, ("python",))
             self.assertIn(("USES_TYPE", "update", "Item"), edges)
             # The dict entry passes the function; the call is a CALLS edge.
-            value = edges[("REFERENCES_FUNCTION", "shop.py", "handler")]
+            # The module-level value holding it is the reference's source.
+            value = edges[("REFERENCES_FUNCTION", "HANDLERS", "handler")]
             self.assertEqual((value["line"], value["sites"]), (10, 1))
             self.assertEqual(value["rule_id"], "scip.use-function-value")
             self.assertEqual(value["evidence_type"], "resolved")
@@ -139,12 +143,107 @@ class GoUsesTest(unittest.TestCase):
             _, edges = _edges(root, ("go",))
             self.assertIn(("USES_TYPE", "update", "Item"), edges)
             self.assertIn(("USES_TYPE", "make", "Item"), edges)
-            self.assertIn(("REFERENCES_FUNCTION", "shop.go", "handler"), edges)
+            self.assertIn(("REFERENCES_FUNCTION", "handlers", "handler"), edges)
             self.assertNotIn(("REFERENCES_FUNCTION", "update", "handler"), edges)
             self.assertIn(("WRITES_FIELD", "update", "Item.Price"), edges)
             self.assertEqual(edges[("READS_FIELD", "update", "Item.Price")]["sites"], 2)
             self.assertIn(("WRITES_FIELD", "make", "Item.Price"), edges)
             self.assertIn(("CONTAINS", "Item", "Item.Price"), edges)
+
+
+class ModuleValueUsesTest(unittest.TestCase):
+    """A module-level value (a schema object, a constant, a registry) is a
+    node its readers and writers link to, in every focus language."""
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-typescript"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-typescript and the scip extra",
+    )
+    def test_typescript_consts_and_lets(self):
+        files = {
+            "package.json": '{"name": "app"}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "schema.ts": (
+                "export class Schema { constructor(public d: object) {} }\n"
+                "export const jobSchema = new Schema({ name: 1 });\n"
+                "export let counter = 0;\n"
+                "export const make = () => jobSchema;\n"
+            ),
+            "use.ts": (
+                "import { jobSchema, counter } from './schema';\n"
+                "import * as s from './schema';\n"
+                "export function f() { s.counter; return jobSchema; }\n"
+                "export function g() { return counter; }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            output, edges = _edges(root, ("typescript",))
+        self.assertIn(("DEFINES", "schema.ts", "jobSchema"), edges)
+        self.assertEqual(
+            edges[("DEFINES", "schema.ts", "jobSchema")]["rule_id"],
+            "scip.value-definition",
+        )
+        read = edges[("READS_VALUE", "f", "jobSchema")]
+        self.assertEqual((read["line"], read["rule_id"]), (3, "scip.use-value-read"))
+        self.assertIn(("READS_VALUE", "make", "jobSchema"), edges)
+        self.assertIn(("READS_VALUE", "f", "counter"), edges)
+        self.assertIn(("READS_VALUE", "g", "counter"), edges)
+        # A function held in a const is the parsed Function, not a value.
+        values = sorted(
+            n.properties["name"] for n in output.nodes if n.labels[0] == "Value"
+        )
+        self.assertEqual(values, ["counter", "jobSchema"])
+        self.assertEqual(output.metadata.custom_metrics["scip_values"], 2)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-python"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-python and the scip extra",
+    )
+    def test_python_module_assignments(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "conf.py").write_text(
+                "LIMIT = 10\nNAMES = ['a']\n\n\ndef reset():\n    NAMES.clear()\n"
+            )
+            (root / "use.py").write_text(
+                "from conf import LIMIT\nimport conf\n\n\ndef go():\n"
+                "    conf.NAMES = []\n"
+                "    return LIMIT\n"
+            )
+            _, edges = _edges(root, ("python",))
+        self.assertIn(("DEFINES", "conf.py", "LIMIT"), edges)
+        self.assertIn(("READS_VALUE", "go", "LIMIT"), edges)
+        self.assertIn(("READS_VALUE", "reset", "NAMES"), edges)
+        self.assertIn(("WRITES_VALUE", "go", "NAMES"), edges)
+        # The import names the value; the import edge covers it.
+        self.assertNotIn(("READS_VALUE", "use.py", "LIMIT"), edges)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"])
+        and shutil.which("go")
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-go, Go and the scip extra",
+    )
+    def test_go_package_vars_and_consts(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/v\n\ngo 1.21\n")
+            (root / "v.go").write_text(
+                'package v\n\nconst Max = 3\n\nvar Names = []string{"a"}\n\n'
+                "func F() int { Names = nil; return Max }\n"
+            )
+            _, edges = _edges(root, ("go",))
+        self.assertIn(("READS_VALUE", "F", "Max"), edges)
+        self.assertIn(("WRITES_VALUE", "F", "Names"), edges)
+        self.assertIn(("DEFINES", "v.go", "Names"), edges)
 
 
 @unittest.skipUnless(
@@ -197,7 +296,8 @@ class SkippedFileUsesTest(unittest.TestCase):
             for r in output.relationships
             if r.type in {"USES_TYPE", "REFERENCES_FUNCTION", "READS_FIELD"}
         }
-        self.assertIn("r::src/main.ts::file", sources)
+        # main.ts's module-level values are the sources of its uses.
+        self.assertTrue(any("src/main.ts" in source for source in sources), sources)
         self.assertFalse(any(page in source for source in sources), sources)
 
 

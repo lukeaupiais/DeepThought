@@ -91,7 +91,7 @@ RETURN size(found) AS tests_in_total, x.n AS calls_away, x.t AS test"""
 USES = """\
 MATCH (s:Symbol {file_path: $file}) WHERE s.start_line <= $line <= s.end_line
 WITH s ORDER BY s.end_line - s.start_line LIMIT 1
-MATCH (s)-[r:CALLS|REFERENCES_FUNCTION|USES_TYPE|READS_FIELD|WRITES_FIELD|REQUESTS]->(x)
+MATCH (s)-[r:CALLS|REFERENCES_FUNCTION|USES_TYPE|READS_FIELD|WRITES_FIELD|READS_VALUE|REQUESTS]->(x)
 WITH type(r) AS how, collect(DISTINCT x) AS found
 RETURN how, size(found) AS in_total, found[0..$top] AS what ORDER BY how"""
 
@@ -167,8 +167,7 @@ say why it changes.
 
 Keep replies small: return declarations and links, not source; give $top \
 (e.g. 30) to the queries that take it, which also return the total, so the \
-rest is a count. A cut reply says so; narrow it rather than reading the \
-rest by hand.
+rest is a count. A cut reply says so: narrow it.
 
 What the graph holds:
 - (:Symbol {{name, file_path, start_line, end_line, kind}}) is a declaration; \
@@ -182,12 +181,13 @@ outside any. result_use is what the caller does with the call's value: \
 own parameters passed on as arguments ("0:opts", "key=opts"). Replies say \
 them in words: "(returns its result, passes on its parameter opts)".
 - (interface method)-[:DISPATCHES_TO]->(implementation).
-- (test)-[:USES_FIXTURE]->(fixture): a pytest test or fixture requesting a fixture.
+- (test)-[:USES_FIXTURE]->(fixture): a pytest fixture request.
 - (user)-[:REFERENCES_FUNCTION {{line, sites}}]->(function): named as a value \
 (handler, callback, table entry). -[:USES_TYPE]-> and -[:SIGNATURE_USES]->: \
 a type named in a body or in a signature. -[:READS_FIELD]-> and \
--[:WRITES_FIELD]-> a field Symbol. One link per user and target, at its \
-first line, with the number of sites.
+-[:WRITES_FIELD]-> a field Symbol, -[:READS_VALUE]-> a module value (kind \
+"Value"). One link per user and target, at its first line, with the \
+number of sites.
 - evidence_type "resolved" means a compiler index or type checker linked it; \
 "name_matched" or "pattern_matched" means a name rule did: check it in source.
 - (caller)-[:HAS_UNRESOLVED_CALL]->(:UnresolvedCall {{name, file_path, line, \
