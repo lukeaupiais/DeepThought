@@ -162,3 +162,79 @@ class GoKubernetesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GROUPS = {
+    "groups/go.mod": go_mod("example.test/groups", "k8s.io/api", "k8s.io/apimachinery"),
+    # A custom resource's own API package registers its group as k8s.io/api's
+    # packages do; a TypeMeta struct in a package with no group is no object.
+    "groups/api/v1alpha1/register.go": (
+        'package v1alpha1\n\nconst GroupName = "widgets.example.test"\n'
+    ),
+    "groups/api/v1alpha1/types.go": """package v1alpha1
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+type Widget struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+}
+""",
+    "groups/internal/types.go": """package internal
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+type Envelope struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+}
+""",
+    "groups/main.go": """package main
+
+import (
+\t"fmt"
+
+\twidgets "example.test/groups/api/v1alpha1"
+\t"example.test/groups/internal"
+\tcorev1 "k8s.io/api/core/v1"
+\trbacv1 "k8s.io/api/rbac/v1"
+\tmetav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func main() {
+\tfmt.Println(
+\t\t&rbacv1.ClusterRole{
+\t\t\tObjectMeta: metav1.ObjectMeta{Name: "reader"},
+\t\t\tRules:      []rbacv1.PolicyRule{{Verbs: []string{"get"}}},
+\t\t},
+\t\t&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "settings"}},
+\t\t&widgets.Widget{ObjectMeta: metav1.ObjectMeta{Name: "first"}},
+\t\t&internal.Envelope{ObjectMeta: metav1.ObjectMeta{Name: "not-an-object"}},
+\t)
+}
+""",
+}
+
+
+@needs_go
+class GoKubernetesGroupTests(unittest.TestCase):
+    def test_api_version_is_the_package_registered_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path, text in {**go_stub_files(), **GROUPS}.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            found, diagnostics = deployments.go_kubernetes(root)
+        self.assertEqual(diagnostics, [])
+        versions = sorted(
+            (d["kind"], d["metadata"]["name"], d["apiVersion"])
+            for _, d in found["groups/go.mod"]
+        )
+        self.assertEqual(
+            versions,
+            [
+                ("ClusterRole", "reader", "rbac.authorization.k8s.io/v1"),
+                ("ConfigMap", "settings", "v1"),
+                ("Widget", "first", "widgets.example.test/v1alpha1"),
+            ],
+        )

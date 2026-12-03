@@ -1770,8 +1770,13 @@ often builds its manifests in code (`&appsv1.Deployment{...}`) and renders
 them when it runs, so no YAML of them is in the repository. Each Go module
 whose go.mod requires `k8s.io/api` is type-checked from source by `gofacts`
 (nothing of it is built or run), which evaluates every outermost literal of
-a `k8s.io/api` object type (one that embeds `TypeMeta`) to the JSON it
-serializes to, as far as the source fixes it: constants, nested literals
+a Kubernetes API object type to the JSON it serializes to. An object type
+embeds apimachinery's `TypeMeta` and is declared in an API package that
+registers its group, as every `k8s.io/api` package and a custom resource's
+own API package do: its `apiVersion` is the package's `GroupName` constant
+(read by go/types) and the package name (`rbac.authorization.k8s.io/v1`;
+the core group's is the version alone). The literal is evaluated as far
+as the source fixes it: constants, nested literals
 (fields named by their json tags), local variables (every value assigned
 and every element appended in the function), `append`, `fmt.Sprintf`, and
 calls of the module's own functions and the closures they return, with

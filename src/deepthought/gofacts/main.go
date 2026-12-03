@@ -27,7 +27,8 @@
 //     name, tag, whether it is embedded, and how GORM's schema parser would
 //     take its type (see gormKind).
 //   - "k8s_object": every outermost literal of a Kubernetes API object type
-//     (a k8s.io/api type that embeds TypeMeta: a Deployment, a Service), as
+//     (one that embeds TypeMeta in a package declaring GroupName: a
+//     Deployment, a Service, a custom resource; see kubernetesObject), as
 //     the object serializes to JSON, as far as the source gives it (see
 //     objectEval): how an installer or operator written in Go builds the
 //     manifests it applies.
@@ -3773,7 +3774,12 @@ func (ev *objectEval) results(body *ast.BlockStmt, info *types.Info, slice bool,
 }
 
 // kubernetesObject is the kind and apiVersion of a Kubernetes API object
-// type (a type of a k8s.io/api package that embeds TypeMeta).
+// type: a type that embeds apimachinery's TypeMeta, declared in an API
+// package that registers its group. Every such package (k8s.io/api's and a
+// custom resource's alike) declares a GroupName constant, which go/types
+// reads from the package itself; the version is the package's name (v1,
+// v1beta1). The core group's name is empty, its apiVersion the version
+// alone.
 func kubernetesObject(t types.Type) (string, string, bool) {
 	if p, ok := types.Unalias(t).(*types.Pointer); ok {
 		t = p.Elem()
@@ -3782,33 +3788,43 @@ func kubernetesObject(t types.Type) (string, string, bool) {
 	if !ok || n.Obj().Pkg() == nil {
 		return "", "", false
 	}
-	path := n.Obj().Pkg().Path()
-	if !strings.HasPrefix(path, "k8s.io/api/") {
-		return "", "", false
-	}
+	pkg := n.Obj().Pkg()
 	s, ok := n.Underlying().(*types.Struct)
 	if !ok {
 		return "", "", false
 	}
 	for i := 0; i < s.NumFields(); i++ {
-		if !s.Field(i).Embedded() || s.Field(i).Name() != "TypeMeta" {
+		field := s.Field(i)
+		if !field.Embedded() || !isTypeMeta(field.Type()) {
 			continue
 		}
-		// k8s.io/api/core/v1 is "v1"; apps, batch, autoscaling and policy
-		// are their group's name; the other groups are GROUP.k8s.io.
-		version := strings.TrimPrefix(path, "k8s.io/api/")
-		parts := strings.SplitN(version, "/", 2)
-		switch {
-		case len(parts) != 2:
-		case parts[0] == "core":
-			version = parts[1]
-		case parts[0] == "apps" || parts[0] == "batch" || parts[0] == "autoscaling" || parts[0] == "policy":
-		default:
-			version = parts[0] + ".k8s.io/" + parts[1]
+		group, ok := apiGroup(pkg)
+		if !ok {
+			return "", "", false
+		}
+		version := pkg.Name()
+		if group != "" {
+			version = group + "/" + version
 		}
 		return n.Obj().Name(), version, true
 	}
 	return "", "", false
+}
+
+// isTypeMeta reports whether t is apimachinery's metav1.TypeMeta.
+func isTypeMeta(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Name() == "TypeMeta" && n.Obj().Pkg() != nil &&
+		n.Obj().Pkg().Path() == "k8s.io/apimachinery/pkg/apis/meta/v1"
+}
+
+// apiGroup is the string value of an API package's GroupName constant.
+func apiGroup(pkg *types.Package) (string, bool) {
+	c, ok := pkg.Scope().Lookup("GroupName").(*types.Const)
+	if !ok || c.Val().Kind() != constant.String {
+		return "", false
+	}
+	return constant.StringVal(c.Val()), true
 }
 
 func objectName(object map[string]any) string {
