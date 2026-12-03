@@ -11,6 +11,7 @@ records in a covered file that is not at a call site's name becomes a use:
 | ``USES_TYPE`` | a parsed class, struct, interface, type alias or enum |
 | ``REFERENCES_FUNCTION`` | a parsed function or method, not called there |
 | ``READS_FIELD``, ``WRITES_FIELD`` | a field: a term the index defines on a type (``T#name.``) |
+| ``READS_VALUE``, ``WRITES_VALUE`` | a module-level value: a term the index defines outside any type or function (``path/name.``) |
 
 The source is the innermost parsed declaration around the reference, or its
 file. Targets are read back from the index's definitions as calls are
@@ -19,7 +20,11 @@ the index defines inside a parsed type becomes a ``Field`` of that type.
 Whether a field use writes is read from the syntax around it (the indexers
 mark every reference ``ReadAccess`` or nothing): the target of an assignment,
 augmented assignment, ``++``/``--``, ``del``, or a Go keyed composite literal
-element. Uses of one kind from one source to one target are one edge, with
+element. Module-level values (a TypeScript or JavaScript ``const``, ``let`` or
+``var``, a Python module assignment, a Go package ``var`` or ``const``) are
+not parsed declarations either: each such term the index defines, where no
+parsed declaration (a function held in a ``const``) is named, becomes a
+``Value`` of its file. Uses of one kind from one source to one target are one edge, with
 the first site and the number of sites. References in import statements are
 left to the import edges, the bases a class declaration names to its
 INHERITS_FROM edges, and local variables have no declaration to link.
@@ -38,12 +43,16 @@ USES_TYPE = "USES_TYPE"
 REFERENCES_FUNCTION = "REFERENCES_FUNCTION"
 READS_FIELD = "READS_FIELD"
 WRITES_FIELD = "WRITES_FIELD"
+READS_VALUE = "READS_VALUE"
+WRITES_VALUE = "WRITES_VALUE"
 
 RULES = {
     USES_TYPE: "scip.use-type",
     REFERENCES_FUNCTION: "scip.use-function-value",
     READS_FIELD: "scip.use-field-read",
     WRITES_FIELD: "scip.use-field-write",
+    READS_VALUE: "scip.use-value-read",
+    WRITES_VALUE: "scip.use-value-write",
 }
 FIELD_RULE = "scip.field-definition"
 
@@ -51,9 +60,15 @@ TYPE_KINDS = frozenset(
     {"Class", "Struct", "Interface", "Type", "TypeAlias", "Enum", "Trait"}
 )
 FUNCTION_KINDS = frozenset({"Function", "Method"})
+VALUE_RULE = "scip.value-definition"
 
 # A term defined on a type: ``...Type#name.``, not a method (``name().``).
 _FIELD = re.compile(r"#(`[^`]+`|[^#./()`\s]+)\.$")
+# A term defined in a namespace (a package, module or file) and nothing
+# else: ``...`pkg`/name.``, not a member, method, parameter or type.
+_VALUE = re.compile(
+    r"^(?:(?:`(?:[^`]|``)+`|[^`/#.:()\[\]!\s]+)/)+(`[^`]+`|[^#./()`\s]+)\.$"
+)
 
 
 @dataclass(frozen=True)
@@ -63,6 +78,19 @@ class Field:
     id: str
     file: str
     owner_id: str
+    name: str
+    line: int
+    column: int
+    native_id: str
+    producer: tuple
+
+
+@dataclass(frozen=True)
+class Value:
+    """A module-level value the index defines: a term in a namespace."""
+
+    id: str
+    file: str
     name: str
     line: int
     column: int
@@ -207,7 +235,8 @@ class _Writes:
 
 
 def bind_uses(result: AnalysisResult, indexes, root):
-    """The uses (``Use``) and fields (``Field``) that ``indexes`` (pairs of
+    """The uses (``Use``), fields (``Field``) and module-level values
+    (``Value``) that ``indexes`` (pairs of
     an ingested SCIP index and its receipt digest, as ``bind_calls`` takes
     them) give the declarations of ``result``; ``root`` holds the sources."""
     from pathlib import Path
@@ -291,6 +320,35 @@ def bind_uses(result: AnalysisResult, indexes, root):
             )
         return fields[key]
 
+    values = {}
+
+    def value_of(scip, view):
+        native = scip.native_id or ""
+        parts = native.split(" ", 4)
+        if native.startswith("local ") or len(parts) != 5:
+            return None
+        match = _VALUE.match(parts[4])
+        if match is None:
+            return None
+        if any(start <= scip.line <= end for start, end in imports.get(scip.file, ())):
+            return None  # an imported name, not the value's own declaration
+        if _declaration(scip, view, lines, in_file) is not None:
+            return None  # a parsed declaration (a function held in a const)
+        key = (scip.file, native)
+        if key not in values:
+            text = lines.get(scip.file, scip.line)
+            column = _to_utf8(text, scip.column, view.encoding(scip))
+            values[key] = Value(
+                identifier(None, scip.file, native, "Value", 0),
+                scip.file,
+                match.group(1).strip("`"),
+                scip.line,
+                column,
+                native,
+                (view.tool, view.receipt),
+            )
+        return values[key]
+
     # An index covers its whole project, which can hold files the analysis
     # left out (a skip pattern); a reference there has no File to start from.
     analysed = {c.file for c in result.coverage if c.status in {"analyzed", "partial"}}
@@ -299,6 +357,9 @@ def bind_uses(result: AnalysisResult, indexes, root):
     # `credentials: ChannelCredentials`, `x: Foo`) is the field's use, not
     # its type's.
     field_lines = defaultdict(list)
+    # Every module-level value: what the rest of its line names (its
+    # initializer) is the value's use.
+    value_lines = defaultdict(list)
     for index, view in views:
         for scip in index.definitions:
             if scip.file not in analysed or covering.get(scip.file) is not view:
@@ -306,6 +367,13 @@ def bind_uses(result: AnalysisResult, indexes, root):
             found = field_of(scip, view)
             if found is not None and found not in field_lines[(found.file, found.line)]:
                 field_lines[(found.file, found.line)].append(found)
+            elif found is None:
+                value = value_of(scip, view)
+                if (
+                    value is not None
+                    and value not in value_lines[(value.file, value.line)]
+                ):
+                    value_lines[(value.file, value.line)].append(value)
     writes = _Writes(root)
     grouped = {}
     for index, view in views:
@@ -344,12 +412,17 @@ def bind_uses(result: AnalysisResult, indexes, root):
                     target_kind, target = REFERENCES_FUNCTION, parsed.id
                 elif parsed is None:
                     found = field_of(scip, view)
+                    if found is not None:
+                        read, write = READS_FIELD, WRITES_FIELD
+                    elif scip.file in analysed:
+                        found = value_of(scip, view)
+                        read, write = READS_VALUE, WRITES_VALUE
                     if found is None:
                         continue
                     target_kind = (
-                        WRITES_FIELD
+                        write
                         if writes(reference.file, reference.line, column)
-                        else READS_FIELD
+                        else read
                     )
                     target = found.id
                 else:
@@ -361,6 +434,8 @@ def bind_uses(result: AnalysisResult, indexes, root):
             held = _field_at(field_lines, reference.file, reference.line, column)
             if held is not None and source is not None and held.owner_id == source.id:
                 source = held
+            if source is None:
+                source = _field_at(value_lines, reference.file, reference.line, column)
             if source is not None and source.id == target:
                 # A declaration naming itself (a recursive reference, a
                 # class in its own annotations) adds no coupling.
@@ -403,7 +478,11 @@ def bind_uses(result: AnalysisResult, indexes, root):
         ) in grouped.items()
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))
-    return uses, sorted(fields.values(), key=lambda f: (f.file, f.line, f.column))
+    return (
+        uses,
+        sorted(fields.values(), key=lambda f: (f.file, f.line, f.column)),
+        sorted(values.values(), key=lambda v: (v.file, v.line, v.column)),
+    )
 
 
 def _field_at(field_lines, file, line, column):
@@ -473,7 +552,7 @@ def _short_symbol(manager, descriptor):
     return f"{module}.{rest}" if module and manager != "npm" else rest
 
 
-def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
+def bind_package_uses(result: AnalysisResult, indexes, root, fields=(), values=()):
     """The external packages each declaration uses (``PackageUse``), from the
     references ``indexes`` record in covered files to symbols no index
     defines: calls, types, fields and values of a library alike, so a plan
@@ -506,10 +585,14 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
         imports[item.file].append((item.line, item.end_line))
     analysed = {c.file for c in result.coverage if c.status in {"analyzed", "partial"}}
 
-    # ``fields`` (bind_uses'): a field's declared type is its own use.
+    # ``fields`` and ``values`` (bind_uses'): a field's declared type and a
+    # value's initializer are their own uses.
     field_lines = defaultdict(list)
     for field in fields:
         field_lines[(field.file, field.line)].append(field)
+    value_lines = defaultdict(list)
+    for value in values:
+        value_lines[(value.file, value.line)].append(value)
 
     def innermost(file, line, column):
         point = (line, column)
@@ -553,6 +636,8 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=()):
             held = _field_at(field_lines, reference.file, reference.line, column)
             if held is not None and source is not None and held.owner_id == source.id:
                 source = held
+            if source is None:
+                source = _field_at(value_lines, reference.file, reference.line, column)
             key = (reference.file, source.id if source else None, parts[1], parts[2])
             site = (reference.line, column)
             earlier = grouped.get(key)

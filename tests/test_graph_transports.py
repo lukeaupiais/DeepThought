@@ -51,6 +51,10 @@ class GraphTransportIntegrationTests(unittest.TestCase):
             row
             for row in json.loads(PACK.read_text())["expected"]
             if row["file"] == "cases.py"
+        ] + [
+            # The module-level value the compiler index defines (the labels
+            # list parsed declarations only).
+            {"file": "cases.py", "symbol": "TEXT", "kind": "Value", "line": 24}
         ]
         self.addCleanup(lambda: asyncio.run(self.cleanup_repo()))
         imported = self.command(

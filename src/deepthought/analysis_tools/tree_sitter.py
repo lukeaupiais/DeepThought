@@ -113,6 +113,13 @@ USE_RULES = {
         scip_uses.WRITES_FIELD: "As scip.use-field-read, where the reference "
         "is the target of an assignment, augmented assignment, ++ or --, "
         "del, or the key of a Go composite literal element (T{Field: v}).",
+        scip_uses.READS_VALUE: "As scip.use-field-read, for a module-level "
+        "value (scip.value-definition: a TypeScript or JavaScript const, let "
+        "or var that is not a function, a Python module assignment, a Go "
+        "package var or const), where the syntax around the reference does "
+        "not assign to it.",
+        scip_uses.WRITES_VALUE: "As scip.use-value-read, where the reference "
+        "is the target of an assignment, augmented assignment, ++ or --.",
     }.items()
 }
 ENV_TAG_RULE = register_rule(
@@ -131,6 +138,15 @@ FIELD_RULE = register_rule(
         "A SCIP index covering the file defines a term on a type (T#name.) at a "
         "position inside this parsed class, struct, interface or enum, the "
         "innermost such declaration around it.",
+    )
+)
+VALUE_RULE = register_rule(
+    EvidenceRule(
+        scip_uses.VALUE_RULE,
+        "resolved",
+        "A SCIP index covering the file defines a term directly in a package, "
+        "module or file namespace (path/name.), outside any type or function, "
+        "where no parsed declaration is named and no import statement stands.",
     )
 )
 PACKAGE_RULES = {
@@ -1683,12 +1699,13 @@ class TreeSitterTool(AnalysisTool):
                 )
             )
         use_counts = {}
-        uses, fields = (
+        uses, fields, values = (
             scip_uses.bind_uses(result, scip_indexes, self.repo_path)
             if scip_indexes
-            else ((), ())
+            else ((), (), ())
         )
         field_names = {}
+        value_names = {}
         environment_nodes = {}
         line_cache = {}
         for field in fields:
@@ -1762,18 +1779,55 @@ class TreeSitterTool(AnalysisTool):
                 )
             )
         nodes.extend(environment_nodes[k] for k in sorted(environment_nodes))
+        # Module-level values, defined by their files as declarations are.
+        for value in values:
+            name = f"{repo_url}::{value.file}::{value.name}::{value.id}"
+            value_names[value.id] = name
+            nodes.append(
+                NodeData(
+                    ["Value", "Symbol"],
+                    {
+                        "qualified_name": name,
+                        "repo_url": repo_url,
+                        "definition_id": value.id,
+                        "file_path": value.file,
+                        "name": value.name,
+                        "display_name": value.name,
+                        "kind": "Value",
+                        "start_line": value.line,
+                        "end_line": value.line,
+                        "column": value.column,
+                        "end_column": value.column + len(value.name.encode()),
+                        "coordinate_encoding": "utf-8",
+                        "native_id": value.native_id,
+                        **_produced(value.producer),
+                    },
+                )
+            )
+            relationships.append(
+                RelationshipData(
+                    "DEFINES",
+                    ["File"],
+                    {"qualified_name": files[value.file], "repo_url": repo_url},
+                    ["Value", "Symbol"],
+                    {"qualified_name": name, "repo_url": repo_url},
+                    {"line": value.line, **_evidence(VALUE_RULE)},
+                )
+            )
+
+        def endpoint(identifier, file):
+            if identifier is None:
+                return (["File"], files[file])
+            if identifier in field_names:
+                return (["Field", "Symbol"], field_names[identifier])
+            if identifier in value_names:
+                return (["Value", "Symbol"], value_names[identifier])
+            return ([kinds[identifier], "Symbol"], qualified[identifier])
+
         for use in uses:
             use_counts[use.kind] = use_counts.get(use.kind, 0) + 1
-            if use.source_id is None:
-                source = (["File"], files[use.file])
-            elif use.source_id in field_names:
-                source = (["Field", "Symbol"], field_names[use.source_id])
-            else:
-                source = ([kinds[use.source_id], "Symbol"], qualified[use.source_id])
-            if use.target_id in field_names:
-                target = (["Field", "Symbol"], field_names[use.target_id])
-            else:
-                target = ([kinds[use.target_id], "Symbol"], qualified[use.target_id])
+            source = endpoint(use.source_id, use.file)
+            target = endpoint(use.target_id, use.file)
             relationships.append(
                 RelationshipData(
                     use.kind,
@@ -1797,7 +1851,9 @@ class TreeSitterTool(AnalysisTool):
         # importing it.
         package_names = {(p.ecosystem, p.name): n for n, p in packages.items()}
         package_uses = (
-            scip_uses.bind_package_uses(result, scip_indexes, self.repo_path, fields)
+            scip_uses.bind_package_uses(
+                result, scip_indexes, self.repo_path, fields, values
+            )
             if scip_indexes
             else ()
         )
@@ -1820,12 +1876,7 @@ class TreeSitterTool(AnalysisTool):
                         },
                     )
                 )
-            if use.source_id is None:
-                source = (["File"], files[use.file])
-            elif use.source_id in field_names:
-                source = (["Field", "Symbol"], field_names[use.source_id])
-            else:
-                source = ([kinds[use.source_id], "Symbol"], qualified[use.source_id])
+            source = endpoint(use.source_id, use.file)
             relationships.append(
                 RelationshipData(
                     scip_uses.USES_PACKAGE,
@@ -2310,6 +2361,7 @@ class TreeSitterTool(AnalysisTool):
                 },
                 "scip_uses": dict(sorted(use_counts.items())),
                 "scip_fields": len(fields),
+                "scip_values": len(values),
                 "signature_types": len(named_types),
                 "js_points_to_calls": {
                     "sites": len(points_to["targets"]),

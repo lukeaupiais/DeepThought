@@ -81,9 +81,12 @@ BACKWARD = (
     "USES_TYPE",
     "IMPLEMENTS",
     "INHERITS_FROM",
-    # A field's readers and writers change with its declared type.
+    # A field's readers and writers change with its declared type, and a
+    # module-level value's with the value.
     "READS_FIELD",
     "WRITES_FIELD",
+    "READS_VALUE",
+    "WRITES_VALUE",
     # Code using an external package's symbols (a library replaced).
     "USES_PACKAGE",
 )
@@ -157,7 +160,14 @@ DELIVERS = "DELIVERS"
 # (RECEIVES_VALUE); from there it goes on the same way, and into what they
 # write. A declaration that receives the value changes with it, not its
 # other callers.
-VALUE_READS = ("READS_ENV", "READS_CONFIG", "READS_COLUMN", "READS_FIELD", "READS")
+VALUE_READS = (
+    "READS_ENV",
+    "READS_CONFIG",
+    "READS_COLUMN",
+    "READS_FIELD",
+    "READS_VALUE",
+    "READS",
+)
 # A reader of a changed value that stores it in a field, on a line where it
 # reads it: the field holds the changed value, and its readers read it.
 STORES_VALUE = "STORES_VALUE"
@@ -1002,7 +1012,14 @@ _PACKAGE_LINES = (
 # Hops that keep a value in one process's memory: a call, a value passed
 # as an argument, stored in a field and read from it, an interface method's
 # implementation.
-_IN_PROCESS = ("CALLS", PASSES_VALUE, STORES_VALUE, "READS_FIELD", "DISPATCHES_TO")
+_IN_PROCESS = (
+    "CALLS",
+    PASSES_VALUE,
+    STORES_VALUE,
+    "READS_FIELD",
+    "READS_VALUE",
+    "DISPATCHES_TO",
+)
 
 
 def _home(row, nodes, home, component_of, messages):
@@ -1856,6 +1873,7 @@ DATA_HOPS = (
     "READS",
     "READS_COLUMN",
     "READS_FIELD",
+    "READS_VALUE",
     "READS_METADATA",
     "CONSUMES",
     DELIVERS,
@@ -1875,6 +1893,7 @@ _ACTING_HOPS = (
     # A field that holds the value is not code that acts: its readers are.
     *(hop for hop in VALUE_CHANGES if hop != STORES_VALUE),
     "WRITES_FIELD",
+    "WRITES_VALUE",
     SENDS_VALUE,
     RESPONDS_VALUE,
     RECEIVES_VALUE,

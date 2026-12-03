@@ -115,16 +115,17 @@ class Neo4jEvaluationTests(unittest.TestCase):
         )
 
     def test_real_import_readback_and_observed_query_allow_integration(self):
-        # With 4 EdgeCoverage nodes: CALLS and IMPORTS for 2 languages.
-        self.assertEqual(self.graph["nodes"], 22)
-        # 15 DEFINES, 2 file and 6 declaration CONTAINS edges, and the
+        # With 4 EdgeCoverage nodes: CALLS and IMPORTS for 2 languages, and
+        # the 2 module-level values (TEXT, text) the indexes define.
+        self.assertEqual(self.graph["nodes"], 24)
+        # 17 DEFINES, 2 file and 6 declaration CONTAINS edges, and the
         # REFERENCES_FUNCTION edge of `return parse` in build().
-        self.assertEqual(self.graph["relationships"], 24)
+        self.assertEqual(self.graph["relationships"], 26)
         self.assertNotIn("tool_output", self.prepared["contexts"]["treatment"])
         self.assertEqual(
             self.prepared["contexts"]["treatment"]["tool_access"]["backend"], "neo4j"
         )
-        self.assertEqual(self.response["returned"], 15)
+        self.assertEqual(self.response["returned"], 17)
         event = self.recorder.events[0]
         self.assertEqual(event["content_hash"], self.graph["content_hash"])
         self.assertEqual(event["response_sha256"], _digest(self.response))
@@ -273,7 +274,8 @@ class Neo4jEvaluationTests(unittest.TestCase):
                 timeout=30,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(result.stdout)["returned"], 15)
+            # The 15 declarations and the 2 module-level values.
+            self.assertEqual(json.loads(result.stdout)["returned"], 17)
             if importlib.util.find_spec("mcp") is not None:
 
                 async def mcp_read():

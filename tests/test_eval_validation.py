@@ -262,7 +262,9 @@ class IndependentEvalValidationTests(unittest.TestCase):
                 "line": row["properties"]["start_line"],
             }
             for row in nodes
-            if "Symbol" in row["labels"]
+            # The labels list declarations the parser finds; module-level
+            # values come from a compiler index, as fields do.
+            if "Symbol" in row["labels"] and "Value" not in row["labels"]
         ]
         self.assertTrue(grade(self.scenario, {"claims": claims})["quality_pass"])
 

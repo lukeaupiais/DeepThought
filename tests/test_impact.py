@@ -413,14 +413,14 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             names["Params"], repo, snapshot_id=snapshot
         )
         # The module-level ``ParamsDep = Annotated[Params, ...]`` alias names
-        # the type itself. Each endpoint both injects Params and names it as
+        # the type itself: the Value it defines is the user. Each endpoint both injects Params and names it as
         # a parameter type: both links are resolved and one hop, so which one
         # the row shows is the first by edge identity.
         rows = self.rows(impact)
         self.assertEqual(
             [row[:3] for row in rows],
             [
-                ("app/aliases.py", 1, "resolved"),
+                ("ParamsDep", 1, "resolved"),
                 ("b", 1, "resolved"),
                 ("c", 1, "resolved"),
                 ("d", 1, "resolved"),
