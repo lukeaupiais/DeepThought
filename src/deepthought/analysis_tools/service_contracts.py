@@ -1697,7 +1697,7 @@ JSONRPC_GO_CALL_RULE = register_rule(
 JSONRPC_GO_HANDLER_RULE = register_rule(
     EvidenceRule(
         "service-contracts.jsonrpc-go-handler",
-        "resolved",
+        "pattern_matched",
         "The type checker (go/types) resolves a switch on, or a comparison "
         "with, the Method field of github.com/sourcegraph/jsonrpc2's Request "
         "and folds the case value to this JSON-RPC method: the server "
