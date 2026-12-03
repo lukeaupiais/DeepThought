@@ -273,7 +273,7 @@ def install_directories(root):
             continue
         package = _package(directory) if "package.json" in filenames else None
         workspace = (
-            "pnpm-workspace.yaml" in filenames and _pnpm_members(directory)
+            "pnpm-workspace.yaml" in filenames and pnpm_workspace(directory)
         ) or bool(package and package.get("workspaces"))
         if locked or workspace or _declares(package):
             found.append(relative)
@@ -282,8 +282,9 @@ def install_directories(root):
     return found
 
 
-def _pnpm_members(directory):
-    """Whether a pnpm-workspace.yaml names member packages: without a
+def pnpm_workspace(directory):
+    """Whether ``directory`` is a pnpm workspace root: its
+    pnpm-workspace.yaml names member packages. Without a
     ``packages`` list it configures the root project alone (overrides,
     settings), and a project below it installs where it is."""
     try:

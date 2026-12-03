@@ -3978,7 +3978,10 @@ are annotated (full-stack-fastapi-template) are unchanged.
 
 scip-go gets
 `--module-version 0`, and scip-typescript gets `--pnpm-workspaces` or
-`--yarn-workspaces` from the workspace's manifests; `--yarn-workspaces` only
+`--yarn-workspaces` from the workspace's manifests; `--pnpm-workspaces` only
+for a `pnpm-workspace.yaml` that lists `packages` (one holding only
+settings, as coder's root does, is no workspace, so each tsconfig project
+is indexed from its own directory), `--yarn-workspaces` only
 for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
