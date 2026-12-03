@@ -47,7 +47,6 @@ from ..service_contracts.folding import compiler_values
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 from ..service_contracts import k8s_metadata
-from ..service_contracts import unit_lookups
 
 from ..service_contracts import query_hooks
 from .components import config_key_name, environment_name
@@ -5970,35 +5969,6 @@ class ServiceContractTool(AnalysisTool):
             )
         nodes.extend(metadata_nodes[k] for k in sorted(metadata_nodes))
 
-        # Lookups of a deployed unit by name (a dev tool finding a service's
-        # pods to forward a port): bound to the components they name when
-        # the tool outputs are combined.
-        found_lookups = set()
-        for coverage, content, tree in go_sources:
-            if _is_test_source(coverage.file) or not any(
-                w in content for w in (b"Pod", b"Service", b"orward", b"omponent")
-            ):
-                continue
-            for lookup in unit_lookups.lookups(
-                coverage.file,
-                tree,
-                content,
-                k8s_metadata.key_resolver(go_constants, content),
-            ):
-                point = (lookup.line, lookup.column)
-                around = [
-                    d
-                    for d in enclosing[lookup.file]
-                    if (d.line, d.column) <= point <= (d.end_line, d.end_column)
-                ]
-                if not around:
-                    continue
-                source = symbol_node(max(around, key=lambda d: (d.line, d.column)).id)
-                found_lookups.add(
-                    (source[1], lookup.name, lookup.file, lookup.line, lookup.callee)
-                )
-        unit_lookup_facts = [list(f) for f in sorted(found_lookups)]
-
         # Records-API hooks: a hook's execute() runs for its object's
         # operation, so it depends on the object's entity class.
         found_hooks, entity_names = [], []
@@ -6780,7 +6750,6 @@ class ServiceContractTool(AnalysisTool):
                 "payload_field_types": field_carried,
                 "payload_field_types_unresolved": field_unresolved,
                 "message_endpoints": len(endpoints),
-                **({"unit_lookups": unit_lookup_facts} if unit_lookup_facts else {}),
                 "message_destinations": len(topics),
                 **({"go_gopath_packages": go_gopath} if go_gopath else {}),
                 "test_source_files": test_files,

@@ -62,7 +62,7 @@ _WORDING = {
     "IMPORTS_PACKAGE": ("imports package {t}", 92),
 }
 _HASH = re.compile(r"[0-9a-f]{64}")
-_UNIT_KINDS = ("compose_service", "k8s_workload", "k8s_service", "container_image")
+_UNIT_KINDS = ("compose_service", "k8s_workload", "k8s_service")
 _PACKAGE_KINDS = ("go-package", "npm-package", "python-package", "package")
 # Lines listed per group before the rest becomes a count with its call.
 PER_GROUP = 40

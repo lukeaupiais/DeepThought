@@ -1755,27 +1755,6 @@ Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
 application; mixing them would link every Service to every copy.
 
-Code that ships inside a container image no manifest runs (Gitpod's
-supervisor, IDEs and `gp` CLI, which the workspace and IDE images carry and
-ws-manager starts from references the installer builds) is deployed through
-the image (`deepthought.container_images`). A Leeway `BUILD.yaml` package of
-`type: docker` is a `container_image` component, named by the repository
-path of its `config.image` references without registry, `${...}` parts or
-tag (`${imageRepoBase}/ide/code:${version}` is `ide/code`); it is
-`repo::BUILD.yaml path::container_image::name::component`.
-
-| Edge | Rule | Evidence |
-|------|------|----------|
-| container image -> DEPLOYS -> package component | `components.image-ships`: the docker package's deps name a package of the component's root (`dir:pkg`, or `:pkg` for the same file), whose build output the Dockerfile copies in | resolved |
-| container image -> DEPLOYS -> package component | `components.image-copies`: the package builds the image from sources under the component's root itself: a `srcs` glob's fixed directory, or a Dockerfile (`config.dockerfile`, default `Dockerfile`) COPY or ADD from the build context (not `--from`, not a dep's output such as `components-x--app`) | resolved |
-| package component -> DEPLOYS -> container image | `components.image-named-in-code`: code under the component's nearest root (tests excluded) holds a constant whose name contains `Image` and whose string value is the image's name, or the last segment of exactly one image's name (`SupervisorImage = "supervisor"`) | name_matched |
-
-A package is deployed when a workload or an image DEPLOYS it; an image that
-nothing names (a developer tool image) still ships its packages, so a reader
-that needs "runs in production" follows the edge back to a workload or to the
-code that names the image. A package the image's own build compiles (Caddy
-plugins a Dockerfile copies in and builds) is linked by `image-copies`.
-
 ### Environment variables deployments set
 
 Each environment variable a Compose service or a Kubernetes container sets
@@ -1880,22 +1859,6 @@ image-builder-mk3 to the services their config files address.
 
 `get_component_impact` follows CONNECTS_TO backwards, so a service's impact
 reaches the units whose environment or mounted configuration names it.
-
-Code that looks a deployed unit up by name connects to it too: a developer
-tool finding a service's pods to forward a port, as gpctl's
-`util.FindAnyPodForComponent(clientSet, namespace, "ws-manager-bridge")`.
-The service-contracts tool reads Go calls whose function name looks up
-pods, Services or workloads (`Find`/`Get`/`Lookup`/`WaitFor` with
-`Pod`/`Service`/`Deployment`/`StatefulSet`/`DaemonSet`/`Component`) or
-forwards a port (`PortForward`, `ForwardPort`) and their string arguments
-(literals, or constants declared once; `service_contracts.unit_lookups`).
-When the tool outputs are combined, an argument equal to a deployment
-unit's name, else to a package's directory name, else to a package's
-name without its `@scope`, gives a `CONNECTS_TO` edge from the calling declaration
-to that component (`components.unit-lookup`, pattern matched; a name more
-than two components share links to none). `getBlastRadius` follows
-CONNECTS_TO backwards, so a stopped service reaches the tools that connect
-to it.
 
 **Environment variables code reads.** The service-contracts tool links the
 innermost declaration around each read (else the file) to the
