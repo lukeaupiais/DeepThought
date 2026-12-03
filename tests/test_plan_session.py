@@ -259,11 +259,12 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
         from deepthought.graph_mcp import create_server
 
         manager = AsyncMock()
-        with patch(
-            "deepthought.storage.graph.connection.Neo4jConnectionManager",
-            return_value=manager,
-        ), patch(
-            "deepthought.graph_queries.GraphQueryService.warm", AsyncMock()
+        with (
+            patch(
+                "deepthought.storage.graph.connection.Neo4jConnectionManager",
+                return_value=manager,
+            ),
+            patch("deepthought.graph_queries.GraphQueryService.warm", AsyncMock()),
         ):
             low = create_server()._mcp_server
             async with low.lifespan(low) as first:
