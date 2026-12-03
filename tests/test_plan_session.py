@@ -222,6 +222,11 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             plan, {"id": "same", "op": "change_behaviour", "target": names["Base"]}
         )
         self.assertNotIn("members", answer["says"])
+        # Removing a whole file takes the declarations it defines along.
+        answer = await self.service.add_plan_edit(
+            plan, {"id": "file", "op": "remove", "target": "base.py"}
+        )
+        self.assertIn("with its 3 members (Base, run, helper)", answer["says"])
 
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start

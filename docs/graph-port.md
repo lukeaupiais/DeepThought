@@ -1226,7 +1226,8 @@ the chat model. The port answers from stored edges only:
   of 97 places; the reach walk from the same start, with the libraries,
   reaches 92.
   A remove, replace or move edit whose target holds declarations (a
-  class, interface or module, through CONTAINS) names them on its line:
+  class, interface or module, through CONTAINS, or a file, through
+  DEFINES) names them on its line:
   "remove Listener (…) with its 7 members (handleCreated, …)", up to 12
   and a count past that. Why: on twenty a plan that removed a listener
   class said only "remove" it, and answers written from the plan left

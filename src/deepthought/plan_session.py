@@ -117,11 +117,14 @@ _ALIKE = (
     "ORDER BY n:Contract DESC, file, line LIMIT 4"
 )
 # A declaration's own members (a class's methods and fields, an interface's
-# methods, a module's declarations): removing, replacing or moving it takes
-# them along, in any language, so the edit names them.
+# methods, a module's declarations) or a file's declarations: removing,
+# replacing or moving it takes them along, in any language, so the edit
+# names them.
 _MEMBERS = (
-    "MATCH (t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
-    "qualified_name: $qualified})-[:CONTAINS]->(m:Symbol) "
+    "MATCH (t {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE (t:Symbol AND t.qualified_name = $qualified) "
+    "OR (t:File AND t.path = $path) "
+    "MATCH (t)-[:CONTAINS|DEFINES]->(m:Symbol) "
     "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
     "RETURN m.name AS name, m.start_line AS line "
     "ORDER BY m.start_line, m.name"
@@ -435,11 +438,14 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     **_scope(repo_url, snapshot_id),
                 )
             members = []
-            if edit["op"] in _MOVES_MEMBERS and root.get("qualified_name"):
+            if edit["op"] in _MOVES_MEMBERS and (
+                root.get("qualified_name") or root.get("file_node")
+            ):
                 members = await _rows(
                     tx,
                     _MEMBERS,
-                    qualified=root["qualified_name"],
+                    qualified=root.get("qualified_name") or "",
+                    path=root.get("file") if root.get("file_node") else "",
                     **_scope(repo_url, snapshot_id),
                 )
             found = _sites(rows, edit["id"])
