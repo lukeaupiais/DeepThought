@@ -1225,7 +1225,10 @@ the chat model. The port answers from stored edges only:
   edit at a time and never came back to the libraries listed beside
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
-  reaches 92.
+  reaches 92. `reviewPlan` lists the start items still uncovered every
+  time, as `title_also_names`. Why: a hatchet run was recalled the gRPC
+  libraries once, carried on with the contracts and ended at 72 of 97
+  without ever deciding on them; the review is the answer a plan ends on.
   A remove, replace or move edit whose target holds declarations (a
   class, interface or module, through CONTAINS, or a file, through
   DEFINES) names them on its line:
