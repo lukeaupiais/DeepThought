@@ -3858,10 +3858,12 @@ class GoSqlTests(unittest.TestCase):
             metrics["go_type_facts"]["files_not_checked"], {"not_checked": 2}
         )
 
-    def test_a_nested_package_maps_the_enclosing_packages_tables(self):
-        # A Go module inside a package whose migrations create the tables
-        # (Gitpod's gitpod-db and gitpod-db/go): one table node, so code
-        # writing it in one language reaches code reading it in the other.
+    def test_a_nested_package_resolves_undeclared_tables_upwards(self):
+        # A Go module inside a package whose schema creates the tables uses
+        # them without declaring them: they resolve to the declaring
+        # package, so code writing a table in one language reaches code
+        # reading it in the other. A nested package that creates its own
+        # table of that name keeps it.
         def unchecked(root, files, modules):
             return GoFacts(uncovered=dict.fromkeys(files, "not_checked"))
 
@@ -3870,6 +3872,8 @@ class GoSqlTests(unittest.TestCase):
         files["db/schema.sql"] = (
             "CREATE TABLE accounts (id int);\nCREATE TABLE sessions (id int);\n"
         )
+        files["db/tools/package.json"] = '{"name": "tools"}\n'
+        files["db/tools/schema.sql"] = "CREATE TABLE accounts (id int);\n"
         files["other/package.json"] = '{"name": "other"}\n'
         files["other/schema.sql"] = "CREATE TABLE accounts (id int);\n"
         with (
@@ -3891,6 +3895,7 @@ class GoSqlTests(unittest.TestCase):
             [
                 ("db/package.json", "accounts"),
                 ("db/package.json", "sessions"),
+                ("db/tools/package.json", "accounts"),
                 ("other/package.json", "accounts"),
             ],
         )
@@ -3908,7 +3913,7 @@ class GoSqlTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            output.metadata.custom_metrics["tables_merged_into_enclosing_package"],
+            output.metadata.custom_metrics["tables_resolved_to_enclosing_declaration"],
             2,
         )
 

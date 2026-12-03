@@ -1286,17 +1286,25 @@ def table_name(repo_url, scope, name):
 
 
 def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
-    """Make a table one node with the same-named table of the nearest
-    enclosing package (or the repository's top level) that maps it too: a
-    Go module inside a TypeScript package mapping the same tables (Gitpod's
-    gitpod-db and gitpod-db/go) holds models of the same database. Tables in
-    a Spring datasource or Compose database namespace are left as they are.
-    Rewrites ``tables``, ``columns`` and ``relationships`` in place; returns
-    how many tables were merged."""
+    """Resolve a table a package uses but does not declare to the nearest
+    enclosing package (or the repository's top level) that declares it, the
+    way a name resolves to its nearest enclosing definition: a service using
+    the tables of a schema kept above it meets the other users of that
+    schema. A table is declared by a DECLARES edge (CREATE TABLE, a
+    migration, a schema model or table definition); a package that declares
+    its own table of that name keeps it, and sibling packages never meet.
+    Tables in a Spring datasource or Compose database namespace are left as
+    they are. Rewrites ``tables``, ``columns`` and ``relationships`` in
+    place; returns how many tables were resolved upwards."""
 
     def directory(scope):
         return "" if scope == "" else posixpath.dirname(scope)
 
+    declared = {
+        r.target_match.get("qualified_name")
+        for r in relationships
+        if r.type == "DECLARES"
+    }
     by_name = defaultdict(set)
     for scope, name in tables:
         if scope == "" or scope in manifests:
@@ -1305,25 +1313,17 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
     for name, scopes in by_name.items():
         if len(scopes) < 2:
             continue
-
-        def enclosing(scope):
+        declaring = {s for s in scopes if table_name(repo_url, s, name) in declared}
+        for scope in scopes - declaring:
             inside = directory(scope)
             found = [
                 other
-                for other in scopes
-                if other != scope
-                and (
-                    directory(other) == "" or inside.startswith(directory(other) + "/")
-                )
+                for other in declaring
+                if (directory(other) == "" or inside.startswith(directory(other) + "/"))
                 and directory(other) != inside
             ]
-            return max(found, key=lambda o: len(directory(o)), default=None)
-
-        for scope in scopes:
-            target = scope
-            while (outer := enclosing(target)) is not None:
-                target = outer
-            if target != scope:
+            target = max(found, key=lambda o: len(directory(o)), default=None)
+            if target is not None:
                 renamed[(scope, name)] = (target, name)
     if not renamed:
         return 0
@@ -5554,7 +5554,7 @@ class DataContractTool(AnalysisTool):
                     "model_tokens": 0,
                     "capabilities": ["data-contracts"],
                     "tables": len(tables),
-                    "tables_merged_into_enclosing_package": merged_tables,
+                    "tables_resolved_to_enclosing_declaration": merged_tables,
                     "ddl_statements": len(ddl_read),
                     "ddl_tables_dropped": tables_dropped,
                     "ddl_tables_renamed": tables_renamed,
