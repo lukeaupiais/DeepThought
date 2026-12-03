@@ -33,7 +33,6 @@ from .blast_radius import (
     _is_test,
     _rows,
     _seeds,
-    common_names,
 )
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
@@ -401,9 +400,6 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 qualified=sorted({n["qualified_name"] for n in declared}),
-            )
-            names = sorted(
-                set(names) - await common_names(tx, names, repo_url, snapshot_id)
             )
             unresolved = await _rows(
                 tx,
