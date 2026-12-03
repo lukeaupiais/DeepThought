@@ -421,7 +421,13 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             retest_parts = {}
             if edit.get("parts") and edit["op"] in BREAKING:
                 found, retest_parts = await split_by_parts(
-                    tx, root, seeds, found, edit["parts"], repo_url, snapshot_id
+                    tx,
+                    root,
+                    seeds,
+                    found,
+                    edit["parts"],
+                    repo_url,
+                    snapshot_id,
                 )
         finally:
             await tx.rollback()

@@ -108,8 +108,8 @@ class ParsePlanTests(unittest.TestCase):
             ({"edits": [{"op": "remove", "target": ""}]}, "target must be"),
             ({"edits": [{"op": "remove", "target": "x", "why": 1}]}, "unknown fields"),
             (
-                {"edits": [{"op": "change_behaviour", "target": "x", "parts": ["a"]}]},
-                "only an edit that breaks users",
+                {"edits": [{"op": "move", "target": "x", "parts": ["a"]}]},
+                "only change_signature, remove, rename take parts",
             ),
             ({"edits": [{"op": "remove", "target": "x", "parts": []}]}, "parts must"),
             (
@@ -360,7 +360,7 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         repo, snapshot, names = await self.write(STORE)
 
         async def check(**extra):
-            edit = {"op": "change_signature", "target": names["Store"], **extra}
+            edit = {"op": "change_signature", "target": names["Store"]} | extra
             return await self.service.check_plan(
                 {"edits": [edit]}, repo, snapshot_id=snapshot
             )
@@ -372,7 +372,7 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             ["make", "read", "write"],
         )
         # Naming the part that changes keeps its users and the users the
-        # graph cannot tie to a part (make uses the class itself); the user
+        # graph cannot tie to a part (make calls the class itself); the user
         # of the part that stays is counted to re-test.
         report = await check(parts=["find"])
         self.assertEqual(

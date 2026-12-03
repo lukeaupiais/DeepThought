@@ -39,6 +39,9 @@ from .blast_radius import _CONTRACT_KINDS, _NODE, _rows, _seeds, blast_radius
 # later: they are listed, not forced.
 BREAKING = ("change_signature", "remove", "rename", "move", "replace")
 OPS = BREAKING + ("change_behaviour", "deprecate", "add")
+# Edits that may name the parts of their target that change; a move or a
+# replace takes the whole target with it.
+PART_OPS = ("change_signature", "remove", "rename")
 _EVIDENCE = ("resolved", "pattern_matched", "name_matched")
 _EVIDENCE_WORDS = {
     "resolved": "linked by a compiler or indexer",
@@ -174,8 +177,10 @@ async def split_by_parts(tx, root, seeds, found, parts, repo_url, snapshot_id):
     target CONTAINS or HAS_COLUMN. A site that uses a changed part, or
     uses none of the target's parts the graph can tell (it uses the target
     itself), must change; a site that uses only parts that stay goes to
-    ``retest``, by part. Unknown part names raise with the parts there
-    are."""
+    ``retest``, by part. A site that only names the target's type
+    (USES_TYPE) and uses no changed part goes to ``retest`` too, under the
+    target's name: the type it names stays. Unknown part names raise with the parts
+    there are."""
     roots = [
         ident
         for ident, node in seeds.items()
@@ -205,11 +210,15 @@ async def split_by_parts(tx, root, seeds, found, parts, repo_url, snapshot_id):
     must, retest = {}, {}
     for node, site in found.items():
         used = touched.get(node, set())
-        if not used or used & wanted:
+        if used & wanted:
             must[node] = site
-            continue
-        for part in sorted(used):
-            retest.setdefault(part, {})[node] = site
+        elif used:
+            for part in sorted(used):
+                retest.setdefault(part, {})[node] = site
+        elif site["relations"] == {"USES_TYPE"}:
+            retest.setdefault(root.get("name") or "type", {})[node] = site
+        else:
+            must[node] = site
     return must, retest
 
 
@@ -267,10 +276,10 @@ def parse_plan(plan):
             raise ValueError(f"edit {number}: only replace takes a replacement")
         parts = edit.get("parts")
         if parts is not None:
-            if op not in BREAKING:
+            if op not in PART_OPS:
                 raise ValueError(
-                    f"edit {number}: only an edit that breaks users "
-                    f"({', '.join(BREAKING)}) takes parts"
+                    f"edit {number}: only {', '.join(PART_OPS)} take parts; "
+                    "a moved or replaced target moves under all its users"
                 )
             if (
                 not isinstance(parts, list)
@@ -445,7 +454,13 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     target, root, _ = resolved[edit["id"]]
                     try:
                         found, edit["_retest_parts"] = await split_by_parts(
-                            tx, root, seeds, found, edit["parts"], repo_url, snapshot_id
+                            tx,
+                            root,
+                            seeds,
+                            found,
+                            edit["parts"],
+                            repo_url,
+                            snapshot_id,
                         )
                     except ValueError as error:
                         unknown.append({"edit": edit["id"], "reason": str(error)})
