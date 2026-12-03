@@ -253,6 +253,29 @@ CONNECTS_RULES = {
             "The property config names the ConfigMap, key and path.",
         )
     ),
+    environment.COMPOSE_CODE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.COMPOSE_CODE_DNS,
+            "pattern_matched",
+            "A quoted string literal of a source file (Python, Go, "
+            "JavaScript, TypeScript) under the Compose service's build "
+            "context, the nearest context above the file, is a URL, "
+            "connection URI or host:port whose host is another service of "
+            "the same Compose project, which the project's network resolves "
+            "by service name. The property literal is the file and line.",
+        )
+    ),
+    environment.KUBERNETES_CODE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.KUBERNETES_CODE_DNS,
+            "pattern_matched",
+            "A quoted string literal of a source file under the build "
+            "context of the Skaffold artifact the workload runs is a URL, "
+            "connection URI or host:port that names a Kubernetes Service as "
+            "for kubernetes-service-name. The property literal is the file "
+            "and line.",
+        )
+    ),
 }
 
 
@@ -631,7 +654,9 @@ def _environment(repo_url, scan):
         properties = {
             **_evidence(CONNECTS_RULES[reference.rule]),
             (
-                "config"
+                "literal"
+                if isinstance(setting, environment.CodeAddress)
+                else "config"
                 if isinstance(setting, environment.ConfigSetting)
                 else "environment_variable"
             ): setting.name,
@@ -645,7 +670,10 @@ def _environment(repo_url, scan):
         # The variable or configuration key names the service, so the
         # code that builds a client from it (a Datastore ADDRESSED_BY it)
         # reaches the service.
-        if isinstance(setting, environment.ConfigSetting):
+        if isinstance(setting, environment.CodeAddress):
+            # A literal in code is no variable or key the code reads.
+            key = (None, None, None)
+        elif isinstance(setting, environment.ConfigSetting):
             key = (
                 ["ConfigKey"],
                 config_key_name(repo_url, config_key_path(setting.path))

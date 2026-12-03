@@ -50,6 +50,9 @@ KUBERNETES_DNS = "kubernetes-service-name"
 # carries (ConfigSetting).
 KUBERNETES_CONFIG_DNS = "kubernetes-config-service-name"
 MOUNTED_CONFIG = "kubernetes-mounted-config"
+# A service named by an address literal in the code a unit builds.
+COMPOSE_CODE_DNS = "compose-code-service-name"
+KUBERNETES_CODE_DNS = "kubernetes-code-service-name"
 # The namespace label of a host whose namespace the program that builds the
 # objects does not fix (an installer's ctx.Namespace): the workload's own,
 # as the objects' unfixed namespaces are all dropped alike.
@@ -119,6 +122,115 @@ class ConfigSetting:
     @property
     def name_at(self):
         return self.value_at
+
+
+@dataclass(frozen=True)
+class CodeAddress:
+    """A string literal of the source a deployment unit builds that is an
+    address: a URL or connection URI (``postgres://u:p@db/app``) or
+    ``host:port``."""
+
+    unit: tuple  # (component kind, manifest, component name)
+    file: str
+    line: int
+    value: str
+    namespace: str | None = None
+
+    @property
+    def name(self):
+        return f"{self.file}:{self.line}"
+
+    @property
+    def name_at(self):
+        return (Place(self.file, self.line),)
+
+    @property
+    def value_at(self):
+        return self.name_at
+
+
+# Source files whose string literals are read, and the directories left out
+# (dependencies, build output, hidden folders).
+_CODE_SUFFIXES = (
+    ".py",
+    ".go",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".tsx",
+    ".mts",
+    ".cts",
+)
+_CODE_SKIPPED = frozenset({"node_modules", "vendor", "dist", "build", "__pycache__"})
+# A quoted literal that is a URL or connection URI, or host:port with an
+# optional path.
+_ADDRESS_LITERAL = re.compile(
+    r"""(["'`])((?:[a-z][a-z0-9+.-]*://[^"'`\s$]+)|(?:[a-z0-9][-a-z0-9.]*:\d{1,5}(?:/[^"'`\s$]*)?))\1"""
+)
+
+
+def code_addresses(root, components):
+    """CodeAddresses of the source files each deployment unit builds (its
+    build context: a Compose service's, a workload's Skaffold artifact's),
+    each file read for the units of the nearest context above it; test
+    files (``source_roles``) are left out."""
+    from .source_roles import source_roles
+
+    root = Path(root)
+    contexts = {}
+    for component in components:
+        if component.kind not in ("compose_service", "k8s_workload"):
+            continue
+        if component.context is None:
+            continue
+        contexts.setdefault(component.context, []).append(component)
+    if not contexts:
+        return []
+    found = []
+    for path in sorted(root.rglob("*")):
+        if path.suffix not in _CODE_SUFFIXES or not path.is_file():
+            continue
+        relative = path.relative_to(root)
+        if any(
+            part.startswith(".") or part in _CODE_SKIPPED
+            for part in relative.parts[:-1]
+        ):
+            continue
+        # Tests do not run in the deployed unit.
+        if "test" in source_roles(relative.as_posix()):
+            continue
+        parts = relative.parts[:-1]
+        units = next(
+            (
+                contexts["/".join(parts[:end])]
+                for end in range(len(parts), -1, -1)
+                if "/".join(parts[:end]) in contexts
+            ),
+            None,
+        )
+        if not units:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        if "://" not in text and ":" not in text:
+            continue
+        for match in _ADDRESS_LITERAL.finditer(text):
+            line = text.count("\n", 0, match.start()) + 1
+            for unit in units:
+                found.append(
+                    CodeAddress(
+                        (unit.kind, unit.manifest, unit.name),
+                        relative.as_posix(),
+                        line,
+                        match.group(2),
+                        unit.namespace,
+                    )
+                )
+    return found
 
 
 @dataclass(frozen=True)
@@ -659,11 +771,19 @@ def service_references(settings, services):
         if setting.value is None:
             continue
         kind, manifest, unit = setting.unit
-        for host in hosts(setting.value, isinstance(setting, ConfigSetting)):
+        literal = isinstance(setting, CodeAddress)
+        for host in hosts(setting.value, not isinstance(setting, EnvSetting)):
             if kind == "compose_service":
                 target = compose.get(manifest, {}).get(host)
                 if target is not None and target[2] != unit:
-                    found.append(ServiceReference(setting, target, host, COMPOSE_DNS))
+                    found.append(
+                        ServiceReference(
+                            setting,
+                            target,
+                            host,
+                            COMPOSE_CODE_DNS if literal else COMPOSE_DNS,
+                        )
+                    )
                 continue
             directory = str(PurePosixPath(manifest).parent)
             parts = host.split(".")
@@ -686,7 +806,9 @@ def service_references(settings, services):
                             setting,
                             target,
                             host,
-                            KUBERNETES_CONFIG_DNS
+                            KUBERNETES_CODE_DNS
+                            if literal
+                            else KUBERNETES_CONFIG_DNS
                             if isinstance(setting, ConfigSetting)
                             else KUBERNETES_DNS,
                         )
@@ -808,10 +930,12 @@ def go_configs(objects):
 
 
 __all__ = [
+    "CodeAddress",
     "ConfigSetting",
     "EnvSetting",
     "Place",
     "ServiceReference",
+    "code_addresses",
     "compose_settings",
     "deploy_facts",
     "go_configs",

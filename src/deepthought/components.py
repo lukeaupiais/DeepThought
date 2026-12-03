@@ -470,9 +470,14 @@ def scan_components(
             )
             if s.unit in units
         )
+        literals = tuple(
+            a for a in environment.code_addresses(root, components) if a.unit in units
+        )
         references = tuple(
             r
-            for r in environment.service_references(settings + configs, services)
+            for r in environment.service_references(
+                settings + configs + literals, services
+            )
             if (r.setting.unit, r.target) not in own
         )
     return ManifestScan(
