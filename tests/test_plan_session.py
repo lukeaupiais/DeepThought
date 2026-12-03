@@ -228,6 +228,38 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("with its 3 members (Base, run, helper)", answer["says"])
 
+    async def test_a_retyped_field_changes_the_fields_it_is_copied_into(self):
+        repo, snapshot, names, plan = await self.open()
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "MATCH (f:File {repo_url: $repo, snapshot_id: $snap}) "
+                    "WITH f ORDER BY f.path LIMIT 1 "
+                    "CREATE (a:GraphNode:Symbol {repo_url: $repo, snapshot_id: $snap, "
+                    "name: 'total', qualified_name: 'Row.total', kind: 'field', "
+                    "file_path: f.path, start_line: 90, end_line: 90}) "
+                    "CREATE (b:GraphNode:Symbol {repo_url: $repo, snapshot_id: $snap, "
+                    "name: 'total', qualified_name: 'Dto.total', kind: 'field', "
+                    "file_path: f.path, start_line: 95, end_line: 95}) "
+                    "CREATE (f)-[:DEFINES]->(a) CREATE (f)-[:DEFINES]->(b) "
+                    "CREATE (a)-[:COPIES_FIELD {line: 99}]->(b)",
+                    repo=repo,
+                    snap=snapshot,
+                )
+            ).consume()
+        retyped = await self.service.add_plan_edit(
+            plan, {"id": "t", "op": "change_signature", "target": "Row.total"}
+        )
+        self.assertIn(":95 total: holds a copy of total", str(retyped))
+        await self.service.drop_plan_edit(plan, "t")
+        # Its behaviour can change without the copy changing type.
+        same = await self.service.add_plan_edit(
+            plan, {"id": "b", "op": "change_behaviour", "target": "Row.total"}
+        )
+        self.assertNotIn("holds a copy", str(same))
+
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start
 
