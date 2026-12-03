@@ -84,8 +84,48 @@ func Cache(cfg *CacheConfig) *redis.Client {
 }
 """
 
+# The configuration is decoded from a file's contents; a struct decoded
+# only from a request body is not configuration, whatever its name.
+LOAD = """package events
+
+import (
+\t"bytes"
+\t"encoding/json"
+\t"io"
+\t"os"
+
+\t"github.com/redis/go-redis/v9"
+)
+
+type Settings struct {
+\tMain  Config      `json:"main"`
+\tCache CacheConfig `json:"cache"`
+}
+
+func Load(path string) (*Settings, error) {
+\tdata, err := os.ReadFile(path)
+\tif err != nil {
+\t\treturn nil, err
+\t}
+\tvar s Settings
+\terr = json.NewDecoder(bytes.NewReader(data)).Decode(&s)
+\treturn &s, err
+}
+
+type PeerConfig struct {
+\tAddress string `json:"peerAddr"`
+}
+
+func Peer(body io.Reader) *redis.Client {
+\tvar cfg PeerConfig
+\t_ = json.NewDecoder(body).Decode(&cfg)
+\treturn redis.NewClient(&redis.Options{Addr: cfg.Address})
+}
+"""
+
 FILES = {
     **go_stub_files(),
+    "events/load.go": LOAD,
     "events/clients.go": CLIENTS,
     "events/go.mod": go_mod("events", "github.com/redis/go-redis/v9"),
     "events/events.go": EVENTS,

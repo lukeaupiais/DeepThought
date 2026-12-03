@@ -3323,6 +3323,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "export const ErrorCodes = {\n"
                 "  NOT_FOUND: 404,\n"
                 "  CONFLICT: 409,\n"
+                "  STARTED: 202,\n"
                 "} as const;\n"
                 "export class ApplicationError extends Error {\n"
                 "  constructor(readonly code: number, message: string) {\n"
@@ -3341,6 +3342,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "export function rename(id: string) {\n"
                 "  findProject(id);\n"
                 '  throw new ApplicationError(ErrorCodes.CONFLICT, "taken");\n'
+                "  new Notice(ErrorCodes.STARTED);\n"
                 "}\n"
             ),
             "web/page.tsx": (
@@ -3363,7 +3365,31 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             trees = await TreeSitterTool(directory).analyze(
                 repo, languages={"typescript"}
             )
-            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            from test_fastapi_dependencies import scip_index
+
+            def member(path, line, name):
+                symbol = (
+                    "scip-typescript npm acme 1.0.0 protocol/`errors.ts`/"
+                    f"ErrorCodes.{name}."
+                )
+                return (line, name, 0, symbol, False)
+
+            occurrences = {
+                "server/service.ts": [
+                    member("server/service.ts", 3, "NOT_FOUND"),
+                    member("server/service.ts", 9, "CONFLICT"),
+                    member("server/service.ts", 10, "STARTED"),
+                ],
+                "web/page.tsx": [
+                    member("web/page.tsx", 2, "NOT_FOUND"),
+                    member("web/page.tsx", 6, "CONFLICT"),
+                ],
+            }
+            with tempfile.TemporaryDirectory() as scratch:
+                indexes = (scip_index(files, occurrences, scratch),)
+                contracts = await ServiceContractTool(Path(directory)).analyze(
+                    repo, scip_indexes=indexes
+                )
         snapshot = trees.metadata.custom_metrics["snapshot_id"]
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
@@ -3385,25 +3411,25 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                     "CATCHES",
                     "showError",
                     "ErrorCodes.CONFLICT",
-                    "service-contracts.error-code-catch-written",
+                    "service-contracts.error-code-catch",
                 ),
                 (
                     "CATCHES",
                     "showError",
                     "ErrorCodes.NOT_FOUND",
-                    "service-contracts.error-code-catch-written",
+                    "service-contracts.error-code-catch",
                 ),
                 (
                     "RAISES",
                     "findProject",
                     "ErrorCodes.NOT_FOUND",
-                    "service-contracts.error-code-raise-written",
+                    "service-contracts.error-code-raise",
                 ),
                 (
                     "RAISES",
                     "rename",
                     "ErrorCodes.CONFLICT",
-                    "service-contracts.error-code-raise-written",
+                    "service-contracts.error-code-raise",
                 ),
             ],
         )

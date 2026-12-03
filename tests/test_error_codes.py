@@ -40,7 +40,10 @@ class ErrorCodeSitesTests(unittest.TestCase):
             [(s.line, s.role, s.code) for s in found],
             [
                 (4, "raise", "ErrorCodes.NOT_FOUND"),
+                (4, "raise", "Messages.MISSING"),
                 (5, "raise", "Code.PermissionDenied"),
+                (6, "raise", "err.message"),
+                (7, "raise", "Messages.MISSING"),
                 (8, "catch", "ErrorCodes.CONFLICT"),
                 (11, "catch", "ErrorCodes.USER_BLOCKED"),
             ],
@@ -61,9 +64,9 @@ class ErrorCodeSitesTests(unittest.TestCase):
 
         site = error_codes.ErrorCodeSite("a.ts", 1, 0, "raise", "EC.NOT_FOUND")
         self.assertEqual(
-            error_codes.resolved_code(site, Index()), ("ErrorCodes.NOT_FOUND", True)
+            error_codes.resolved_code(site, Index()), "ErrorCodes.NOT_FOUND"
         )
-        self.assertEqual(error_codes.resolved_code(site, None), ("EC.NOT_FOUND", False))
+        self.assertIsNone(error_codes.resolved_code(site, None))
 
 
 if __name__ == "__main__":
