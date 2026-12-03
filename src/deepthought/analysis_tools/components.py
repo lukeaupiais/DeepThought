@@ -265,10 +265,7 @@ SETS_CONFIG_RULE = register_rule(
         "projected, with its items when they are listed), sets the key path "
         "to a scalar value; the ConfigMap is one of the same rendering, "
         "manifest or Go program, in the workload's namespace. List positions "
-        "are written [] in the key. A key of three or more segments also "
-        "sets the key after its first segment (property under), since a "
-        "program often reads one section of the file as its own "
-        "configuration. file_path and line are where the "
+        "are written [] in the key. file_path and line are where the "
         "ConfigMap is declared (its template, manifest document, or the Go "
         "code that builds it).",
     )
@@ -589,19 +586,10 @@ def _environment(repo_url, scan):
     # The keys of the configuration files the units mount: one node per key
     # path, one SETS_CONFIG edge per unit and key.
     set_config = {}
-    keyed = []
     for setting in scan.configs:
         if not setting.path:
             continue
         path = config_key_path(setting.path)
-        keyed.append((setting, path, None))
-        # A program often decodes the file into a wrapper and reads one
-        # section of it (ws-daemon's {"daemon": {...}} as daemon.Config):
-        # the key under the first segment names that section's key too.
-        head, _, rest = path.partition(".")
-        if "." in rest and not head.endswith("[]"):
-            keyed.append((setting, rest, head))
-    for setting, path, under in keyed:
         qualified = config_key_name(repo_url, path)
         nodes.setdefault(
             qualified,
@@ -629,7 +617,6 @@ def _environment(repo_url, scan):
                 **_evidence(SETS_CONFIG_RULE),
                 "config": f"{setting.config_map}/{setting.key}",
                 "value": setting.value[:200],
-                **({"under": under} if under else {}),
                 **({"file_path": place.file} if place is not None else {}),
                 **(
                     {"line": place.line}

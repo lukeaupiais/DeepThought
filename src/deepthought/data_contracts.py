@@ -4068,7 +4068,6 @@ class ModelUse:
     writes: bool
     line: int
     column: int
-    wrapper: bool = False  # TypeORM: through a project's getRepository
     # TypeORM: where getRepository or InjectRepository is written (byte
     # column).
     callee_line: int = 0
@@ -4167,18 +4166,11 @@ def extract_typeorm(tree, content, file, definitions):
         # same decorator.
         if module in _TYPEORM or module.startswith("typeorm/")
     }
-    # A class name a getRepository argument may name: an imported binding
-    # or a class this file declares, never a local variable or parameter.
-    if not typeorm and b"getRepository" not in content:
+    # A file that does not import typeorm calls none of its API by name: a
+    # project's own getRepository is read only through the TypeScript
+    # checker (data-contracts.typeorm-scip), never by its name.
+    if not typeorm:
         return [], [], []
-    # Without a typeorm import, only a project's own getRepository wrapper
-    # is read, as vendure's ``connection.getRepository(ctx, Product)``.
-    bindings = set(imports) | {
-        _text(c.child_by_field_name("name"), content)
-        for kind in ("class_declaration", "abstract_class_declaration")
-        for c in _descendants(root, kind)
-        if c.child_by_field_name("name") is not None
-    }
     mappings, uses, children = [], [], []
     stack = [root]
     while stack:
@@ -4279,21 +4271,9 @@ def extract_typeorm(tree, content, file, definitions):
                 continue
             # TypeORM's own getRepository takes the entity alone, and
             # @InjectRepository takes it first.
-            if (
-                typeorm
-                and args[0].type == "identifier"
-                and (injected or len(args) == 1)
-            ):
-                written, wrapper = args[0], False
-            else:
-                named = [
-                    a
-                    for a in args
-                    if a.type == "identifier" and _text(a, content) in bindings
-                ]
-                if len(named) != 1 or injected:
-                    continue
-                written, wrapper = named[0], True
+            if args[0].type != "identifier" or not (injected or len(args) == 1):
+                continue
+            written = args[0]
             entity = _text(written, content)
             callee_name = _call_function(node)
             if callee_name is not None and callee_name.type == "member_expression":
@@ -4310,7 +4290,6 @@ def extract_typeorm(tree, content, file, definitions):
                     writes,
                     node.start_point.row + 1,
                     node.start_point.column,
-                    wrapper,
                     callee_name.start_point.row + 1,
                     callee_name.start_point.column,
                 )
