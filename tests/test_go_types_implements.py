@@ -59,10 +59,12 @@ FILES = {
     importlib.util.find_spec("tree_sitter_go"), "Install the languages extra"
 )
 class GoTypesImplementationTest(unittest.TestCase):
+    files = FILES
+
     @classmethod
     def setUpClass(cls):
         with tempfile.TemporaryDirectory() as scratch:
-            for path, text in FILES.items():
+            for path, text in cls.files.items():
                 target = Path(scratch) / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text)
@@ -100,6 +102,20 @@ class GoTypesImplementationTest(unittest.TestCase):
                 ("IMPLEMENTS", "DB", "RuleReader", GO_TYPES_IMPLEMENTATION),
             ],
         )
+
+
+class UnjoinedModulesTest(GoTypesImplementationTest):
+    """The consumer requires the store at a release and nothing joins the two
+    modules (the go.work that would is not committed): the store the
+    repository holds is checked as that release."""
+
+    files = {
+        **FILES,
+        "consumer/go.mod": (
+            "module example.com/consumer\n\ngo 1.22\n\n"
+            "require example.com/store v0.0.0\n"
+        ),
+    }
 
 
 if __name__ == "__main__":

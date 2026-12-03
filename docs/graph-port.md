@@ -277,6 +277,18 @@ File's `external_imports`, not `unresolved_imports`.
   file, or an ambient module a declaration file declares (`declare module
   "node:buffer"` in `@types/node`). Packages read `@types/node 25.9.12`.
 
+A package the workspace itself holds is the workspace's code whatever version
+an index gives it (`indexers.unify_workspace_versions`): the release a
+requiring Go module pins, the `.` a committed `go.work` gives, an npm
+workspace package installed from the registry. Every symbol of a package that
+exactly one version of the workspace's indexes defines takes that version,
+so imports, calls, uses and implementations from one project into another
+bind to the declarations the repository holds. Where nothing joins two Go
+modules of the repository (the `go.work` that would is not committed),
+gofacts type-checks each module with a copy of its go.mod that replaces every
+other module of the repository it does not already replace with that
+module's directory, as the `go.work` would.
+
 | Rule | Evidence | Meaning |
 | --- | --- | --- |
 | `scip.python-import-module` | resolved | IMPORTS: the module is a document of the index, the analyzed file Python would load |
