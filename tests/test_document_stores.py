@@ -3,7 +3,11 @@
 import importlib.util
 import unittest
 
-from deepthought.document_stores import go_collection_uses
+from deepthought.document_stores import (
+    collection_uses,
+    go_calls,
+    python_calls,
+)
 from deepthought.go_facts import GoCall
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -98,8 +102,10 @@ class GoCollectionTests(unittest.TestCase):
             call("Collection", (MONGO, "Database"), None, 3),
             call("DeleteOne", (MONGO, "Collection")),
         ]
-        uses = go_collection_uses(
-            calls, {"store/db.go": (SOURCE.encode(), tree)}, definition_sites
+        uses = collection_uses(
+            go_calls(calls),
+            {"store/db.go": (SOURCE.encode(), tree, "go")},
+            definition_sites,
         )
         self.assertEqual(
             sorted((u.line, u.method, u.collection, u.kind, u.store) for u in uses),
@@ -110,6 +116,91 @@ class GoCollectionTests(unittest.TestCase):
                 # path names its last collection.
                 (15, "Set", "members", "write", "firestore"),
                 (20, "InsertOne", "products", "write", "mongodb"),
+            ],
+        )
+
+
+DATABASE = """from pymongo import MongoClient
+
+client = MongoClient(URL)
+db = client[NAME]
+users = db.users
+"""
+ROUTES = """from shop.database import db, users
+
+def find(id):
+    return users.find_one({"_id": id})
+
+def create(request, book):
+    request.app.database["books"].insert_one(book)
+    db.get_collection("orders").delete_many({})
+    todos = firestore_client.collection("teams/t1/todos")
+    todos.document(id).set(book)
+"""
+FILES = {"shop/database.py": DATABASE, "shop/routes.py": ROUTES}
+PYMONGO = "scip-python python pymongo 4.9 `pymongo.synchronous.{}`/{}#{}()."
+FIRESTORE_PY = "scip-python python google-cloud-firestore 2.1 `google.cloud.firestore_v1.{}`/{}#{}()."
+
+
+def _word(file, line, column):
+    text = FILES[file].split("\n")[line - 1]
+    end = column
+    while end < len(text) and (text[end].isalnum() or text[end] == "_"):
+        end += 1
+    return text[column:end]
+
+
+class FakePythonIndex:
+    METHODS = {
+        "find_one": PYMONGO.format("collection", "Collection", "find_one"),
+        "insert_one": PYMONGO.format("collection", "Collection", "insert_one"),
+        "delete_many": PYMONGO.format("collection", "Collection", "delete_many"),
+        "get_collection": PYMONGO.format("database", "Database", "get_collection"),
+        "collection": FIRESTORE_PY.format("client", "Client", "collection"),
+        "document": FIRESTORE_PY.format(
+            "collection", "CollectionReference", "document"
+        ),
+        "set": FIRESTORE_PY.format("document", "DocumentReference", "set"),
+    }
+
+    def symbols(self, file, line, column):
+        word = _word(file, line, column)
+        return (self.METHODS[word],) if word in self.METHODS else ()
+
+    def definition_sites(self, file, line, column):
+        """``users`` and ``db`` are declared in shop/database.py."""
+        word = _word(file, line, column)
+        if word in ("users", "db") and file == "shop/routes.py":
+            text = DATABASE.split("\n")
+            number = next(i for i, t in enumerate(text, 1) if t.startswith(word + " ="))
+            return (("shop/database.py", number, 0),)
+        return ()
+
+
+READY_PYTHON = importlib.util.find_spec("tree_sitter_python")
+
+
+@unittest.skipUnless(READY and READY_PYTHON, "tree-sitter is not installed")
+class PythonCollectionTests(unittest.TestCase):
+    def test_python_drivers_reach_the_collection_they_start_from(self):
+        from deepthought.syntax import make_parser
+
+        index = FakePythonIndex()
+        trees, calls = {}, []
+        for file, text in FILES.items():
+            tree = make_parser("python", ".py").parse(text.encode())
+            trees[file] = (text.encode(), tree, "python")
+            calls += python_calls(file, tree, text.encode(), index.symbols)
+        uses = collection_uses(calls, trees, index.definition_sites)
+        self.assertEqual(
+            sorted((u.line, u.method, u.collection, u.kind, u.store) for u in uses),
+            [
+                # users = db.users, declared in another module.
+                (4, "find_one", "users", "read", "mongodb"),
+                # Item access on a database.
+                (7, "insert_one", "books", "write", "mongodb"),
+                (8, "delete_many", "orders", "write", "mongodb"),
+                (10, "set", "todos", "write", "firestore"),
             ],
         )
 

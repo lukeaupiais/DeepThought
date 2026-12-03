@@ -22,7 +22,7 @@ import time
 
 from .._version import __version__
 from .. import go_facts as gofacts
-from ..document_stores import go_collection_uses
+from .. import document_stores
 from .. import ts_modules
 from .. import grammar_gaps
 from ..gorm_naming import lookup as gorm_lookup
@@ -1200,21 +1200,27 @@ MONGOOSE_CALL_RULE = register_rule(
     )
 )
 
-GO_DOCUMENT_COLLECTION_RULE = register_rule(
+DOCUMENT_COLLECTION_RULE = register_rule(
     EvidenceRule(
-        "data-contracts.go-document-collection",
+        "data-contracts.document-collection",
         "resolved",
-        "go/types resolves the call to a document database driver's read or "
-        "write (MongoDB's Collection.Find, InsertOne, ...; Firestore's "
-        "DocumentRef.Get, Set, Query.Documents, a Transaction's or batch's "
-        "Get, Set, ...), and the expression it reads or writes starts, in "
-        "its receiver chain or arguments, from a collection opened by its "
-        "constant name (mongo Database.Collection, firestore "
-        "Client.Collection, DocumentRef.Collection, CollectionGroup): "
-        "directly, through a local variable assigned from one before it in "
-        "the function, or through a call of a repository function (as the "
-        "SCIP index resolves it) whose body opens exactly one collection. "
-        "A path name counts by its last collection segment.",
+        "A type system resolves the call to a document database driver's "
+        "read or write (Go: go/types; Python: the scip-python index): "
+        "MongoDB's Collection find, find_one, aggregate, insert_one, "
+        "update_many, delete_one, ... (Go, pymongo, motor); Firestore's "
+        "DocumentRef get, set, update, delete, CollectionRef stream, add, "
+        "Query documents, and a transaction's or batch's get, set, create, "
+        "update, delete. The expression it reads or writes starts, in its "
+        "receiver or arguments, from a collection opened by its constant "
+        "name (MongoDB Database.Collection, get_collection; Firestore "
+        "Client.Collection, DocumentRef.Collection, CollectionGroup; a path "
+        "counts by its last collection segment): directly, through a name "
+        "whose declaration (the SCIP index; else an assignment before it "
+        "in the function) assigns it from one, through a call of a "
+        "repository function whose body opens exactly one collection, or, "
+        "for pymongo, as the attribute or item a collection receiver is "
+        "accessed by on its database (db.users, db['users']) when the "
+        "repository declares no such name.",
     )
 )
 
@@ -2956,14 +2962,22 @@ class DataContractTool(AnalysisTool):
             if facts.requires_module(item.file, GORM_MODULES)
         ]
         named = {(n.file, n.line) for n in go_names}
-        # Document database collections Go code opens by name.
+        # Document database collections the code opens by name.
         document_counts = Counter()
-        for use in go_collection_uses(
-            facts.calls,
-            {file: (content, tree) for file, content, tree in go_trees},
+        store_calls = document_stores.go_calls(facts.calls)
+        for file, content, tree in python_trees:
+            store_calls.extend(
+                document_stores.python_calls(file, tree, content, references.symbols)
+            )
+        for use in document_stores.collection_uses(
+            store_calls,
+            {
+                **{f: (c, t, "go") for f, c, t in go_trees},
+                **{f: (c, t, "python") for f, c, t in python_trees},
+            },
             references.definition_sites,
         ):
-            document_counts[use.store] += 1
+            document_counts[f"{use.language}:{use.store}"] += 1
             link(
                 "READS" if use.kind == "read" else "WRITES",
                 code(
@@ -2971,7 +2985,7 @@ class DataContractTool(AnalysisTool):
                     _owner_at(result.definitions, use.file, use.line, use.column),
                 ),
                 table(use.file, table_key(use.collection)),
-                GO_DOCUMENT_COLLECTION_RULE,
+                DOCUMENT_COLLECTION_RULE,
                 {
                     "collection": use.collection,
                     "store": use.store,
@@ -5763,7 +5777,7 @@ class DataContractTool(AnalysisTool):
                     "typeorm_naming_unread": len(typeorm_naming_unread),
                     "typeorm_child_entities": typeorm_child_counts,
                     "mongodb_collections": mongodb_counts,
-                    "go_document_collections": dict(document_counts),
+                    "document_collections": dict(document_counts),
                     "knex": knex_counts,
                     "kysely": kysely_counts,
                     "orm_access_resolution": orm_counts,
