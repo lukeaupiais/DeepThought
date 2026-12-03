@@ -472,6 +472,25 @@ async def execute(args):
         _remove(scratch)
 
 
+class _Spilled:
+    """A tool's output pickled to an unnamed temporary file until it is
+    written."""
+
+    def __init__(self, output):
+        import pickle
+        import tempfile
+
+        self._file = tempfile.TemporaryFile(prefix="deepthought-output-")
+        pickle.dump(output, self._file, protocol=pickle.HIGHEST_PROTOCOL)
+
+    def load(self):
+        import pickle
+
+        with self._file as stream:
+            stream.seek(0)
+            return pickle.load(stream)
+
+
 def _remove(directory):
     if directory is not None:
         import shutil
@@ -613,7 +632,12 @@ async def _execute(args, scip_report, scip_indexes):
                             # A tool keeps the facts it read (last_facts);
                             # only its output is written.
                             del tool
-                        outputs.append(output)
+                        # A finished output waits on disk while the later
+                        # tools run, so their memory does not stack on it.
+                        outputs.append(
+                            _Spilled(output) if name != names[-1] else output
+                        )
+                        del output
                     except Exception as error:
                         # The source graph (the first tool) is what every other
                         # tool's facts attach to; any other tool that crashes
@@ -634,6 +658,7 @@ async def _execute(args, scip_report, scip_indexes):
             # their outputs, so it reuses that memory.
             scip_indexes.clear()
             gc.collect()
+            outputs = [o.load() if isinstance(o, _Spilled) else o for o in outputs]
             coordinator = WriteCoordinator(
                 driver, args.workspace, database=config["database"]
             )
