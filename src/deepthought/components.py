@@ -41,6 +41,25 @@ SKIPPED_DIRECTORIES = frozenset({".git", ".venv", "node_modules", "__pycache__"}
 _MAVEN_NS = re.compile(r"^\{[^}]*\}")
 
 
+def is_go_vendor(path):
+    """Whether ``path`` is a Go module's vendor directory: one named
+    ``vendor`` holding the ``modules.txt`` that ``go mod vendor`` writes. It
+    holds copies of the module's dependencies, not code of the repository."""
+    path = Path(path)
+    return path.name == "vendor" and (path / "modules.txt").is_file()
+
+
+def kept_directories(directory, dirs):
+    """The subdirectories of ``directory`` a walk of the repository's own
+    files enters, sorted: neither one of ``SKIPPED_DIRECTORIES`` nor a Go
+    vendor directory."""
+    return sorted(
+        d
+        for d in dirs
+        if d not in SKIPPED_DIRECTORIES and not is_go_vendor(Path(directory) / d)
+    )
+
+
 @dataclass(frozen=True)
 class Component:
     kind: str
@@ -278,7 +297,7 @@ def scan_components(
     for directory, dirs, names, directory_fd in os.fwalk(
         root, follow_symlinks=False, onerror=directory_error
     ):
-        dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRECTORIES)
+        dirs[:] = kept_directories(directory, dirs)
         for name in sorted(names):
             other_yaml = (
                 kubernetes

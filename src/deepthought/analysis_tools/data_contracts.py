@@ -31,7 +31,12 @@ from ..django_naming import column_names as django_column_names
 from ..typeorm_naming import column_names as typeorm_column_names
 from ..typeorm_naming import project_strategy as typeorm_project_strategy
 from ..typeorm_naming import table_names as typeorm_table_names
-from ..components import PACKAGE_KINDS, SKIPPED_DIRECTORIES, scan_components
+from ..components import (
+    PACKAGE_KINDS,
+    SKIPPED_DIRECTORIES,
+    kept_directories,
+    scan_components,
+)
 from ..service_contracts.http import PLACEHOLDER
 from ..data_contracts import (
     _owner_at,
@@ -1494,7 +1499,7 @@ def _sql_files(root, include, exclude, suffix=".sql"):
 
     found = []
     for directory, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRECTORIES)
+        dirs[:] = kept_directories(directory, dirs)
         for name in sorted(names):
             if not name.lower().endswith(suffix):
                 continue

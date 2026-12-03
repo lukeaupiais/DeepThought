@@ -561,6 +561,20 @@ def _environment(go, goroot=None, modfile=None):
     return environment
 
 
+def module_environment(environment, directory):
+    """``environment`` for the go command run in the module at ``directory``:
+    a vendored module (see ``components.is_go_vendor``) builds from its
+    vendor directory, which ``-mod=readonly`` would bypass for the module
+    cache, where nothing is downloaded for it."""
+    from .components import is_go_vendor
+
+    if not is_go_vendor(Path(directory) / "vendor"):
+        return environment
+    flags = environment.get("GOFLAGS", "").split()
+    flags = [f for f in flags if not f.startswith("-mod=")] + ["-mod=vendor"]
+    return {**environment, "GOFLAGS": " ".join(flags)}
+
+
 def module_files(directory, scratch, held=None):
     """Copies of a module's go.mod and go.sum in ``scratch``, so that the go
     command records what it resolves there and never writes the analyzed
@@ -939,7 +953,9 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
             toolchain = _info(command)["GOVERSION"]
         except (OSError, subprocess.SubprocessError):
             return _Run("gofacts_build_failed", download=downloaded, resolved=resolved)
-        environment = _environment(command, goroot, modfile)
+        environment = module_environment(
+            _environment(command, goroot, modfile), Path(root) / directory
+        )
         key = None
         if not gopath and downloaded == "downloaded":
             key = facts_key(

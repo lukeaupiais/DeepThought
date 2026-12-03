@@ -12,6 +12,7 @@ from threading import Event
 
 from dataclasses import dataclass
 
+from .components import kept_directories
 from .models import (
     AnalysisResult,
     CallSite,
@@ -113,7 +114,7 @@ def _rust_item_macros(root, include, exclude, max_file_bytes):
     found = {}
     parser = None
     for directory, dirs, names, directory_fd in os.fwalk(root, follow_symlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRECTORIES)
+        dirs[:] = kept_directories(directory, dirs)
         for name in sorted(names):
             relative = (Path(directory) / name).relative_to(root).as_posix()
             if (
@@ -212,14 +213,11 @@ def reusable_files(previous, repository_id):
     return facts, None
 
 
-_SKIPPED_DIRECTORIES = frozenset({".git", ".venv", "node_modules", "__pycache__"})
-
-
 def _components_under(root):
     """Every Vue component under ``root`` that the walk may read."""
     found = []
     for directory, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRECTORIES)
+        dirs[:] = kept_directories(directory, dirs)
         for name in names:
             if name.endswith(VUE_SUFFIX):
                 found.append((Path(directory) / name).relative_to(root).as_posix())
@@ -245,7 +243,7 @@ def source_languages(root, include=("*",), exclude=()):
     languages = tuple(sorted(LANGUAGES))
     counts = {}
     for directory, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRECTORIES)
+        dirs[:] = kept_directories(directory, dirs)
         for name in names:
             relative = (Path(directory) / name).relative_to(root).as_posix()
             if not any(fnmatchcase(relative, pattern) for pattern in include) or any(
@@ -337,9 +335,7 @@ def analyze_repository(
         if cancel_event is not None and cancel_event.is_set():
             cancelled = True
             break
-        dirs[:] = sorted(
-            d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__"}
-        )
+        dirs[:] = kept_directories(directory, dirs)
         for name in sorted(names):
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
