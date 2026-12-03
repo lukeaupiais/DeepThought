@@ -192,6 +192,10 @@ FIXTURE_AUTOUSE_RULE = register_rule(
         "a conftest.py above it, which pytest runs for every test that sees it.",
     )
 )
+# Library names stored on one USES_PACKAGE link: a plan that names the
+# parts of a package it changes reads them, and a cut list cannot clear a use.
+_SYMBOLS = 200
+
 _FIXTURE_RULES = {
     "parameter": FIXTURE_PARAMETER_RULE,
     "usefixtures": FIXTURE_MARK_RULE,
@@ -1820,11 +1824,11 @@ class TreeSitterTool(AnalysisTool):
                         "line": use.line,
                         "column": use.column,
                         "sites": use.sites,
-                        "symbols": list(use.symbols[:20]),
+                        "symbols": list(use.symbols[:_SYMBOLS]),
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
                         **(
                             {"symbols_total": len(use.symbols)}
-                            if len(use.symbols) > 20
+                            if len(use.symbols) > _SYMBOLS
                             else {}
                         ),
                         **_produced(use.producer),

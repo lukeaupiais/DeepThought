@@ -1083,6 +1083,26 @@ the chat model. The port answers from stored edges only:
   also gets its retest scope (dependents, files, entry points by role and
   contracts crossed) and `completeness` from `get_blast_radius`.
 
+  A `change_signature`, `remove` or `rename` edit may name the `parts` of
+  its target that change (a move or replace takes the whole target): the
+  nodes the target CONTAINS (members of a class, interface, struct or
+  module) or HAS_COLUMN (columns of a table). Then a dependent that uses
+  only parts that stay is not a must-change place: it is counted under the
+  edit's `parts.uses_of_parts_that_stay`, by part, and addPlanEdit lists it
+  under `retest`, as is one that only names the target's type (USES_TYPE),
+  which stays. A dependent that uses a changed part, or uses the target in
+  another way no part explains (it calls its constructor, inherits it),
+  still must change, so nothing is dropped silently. A
+  part name the target does not have makes the plan `invalid_plan` (and
+  addPlanEdit answer `unknown_part`) with the parts it has. For an
+  outside package, the parts are the library names its users use, as the
+  indexers record them on each USES_PACKAGE link (`symbols`, up to 200 per
+  link; a user whose list was cut must change): `Connection` matches
+  `Connection`, `Connection.query` and `typeorm.Connection`. Without
+  `parts`, every user must change, as before. Why: a plan usually names the
+  whole thing it changes, so a change to one method of an interface listed
+  the users of every method as must-change.
+
   `verdict` is `gaps`, `not_fully_checked` (no gap found, but a walk was
   cut or calls naming a changed declaration were left unlinked),
   `no_known_gaps` or `invalid_plan` (an edit names nothing in the
