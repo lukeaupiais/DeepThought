@@ -22,6 +22,7 @@ import time
 
 from .._version import __version__
 from .. import go_facts as gofacts
+from ..document_stores import go_collection_uses
 from .. import ts_modules
 from .. import grammar_gaps
 from ..gorm_naming import lookup as gorm_lookup
@@ -1180,6 +1181,24 @@ MONGOOSE_CALL_RULE = register_rule(
         "import that resolves to a file exporting it, mongoose.model(name) "
         "or mongoose.models.name. Instance methods (doc.save()) and query "
         "chains held in variables are not read.",
+    )
+)
+
+GO_DOCUMENT_COLLECTION_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.go-document-collection",
+        "resolved",
+        "go/types resolves the call to a document database driver's read or "
+        "write (MongoDB's Collection.Find, InsertOne, ...; Firestore's "
+        "DocumentRef.Get, Set, Query.Documents, a Transaction's or batch's "
+        "Get, Set, ...), and the expression it reads or writes starts, in "
+        "its receiver chain or arguments, from a collection opened by its "
+        "constant name (mongo Database.Collection, firestore "
+        "Client.Collection, DocumentRef.Collection, CollectionGroup): "
+        "directly, through a local variable assigned from one before it in "
+        "the function, or through a call of a repository function (as the "
+        "SCIP index resolves it) whose body opens exactly one collection. "
+        "A path name counts by its last collection segment.",
     )
 )
 
@@ -2852,6 +2871,30 @@ class DataContractTool(AnalysisTool):
             if facts.requires_module(item.file, GORM_MODULES)
         ]
         named = {(n.file, n.line) for n in go_names}
+        # Document database collections Go code opens by name.
+        document_counts = Counter()
+        for use in go_collection_uses(
+            facts.calls,
+            {file: (content, tree) for file, content, tree in go_trees},
+            references.definition_sites,
+        ):
+            document_counts[use.store] += 1
+            link(
+                "READS" if use.kind == "read" else "WRITES",
+                code(
+                    use.file,
+                    _owner_at(result.definitions, use.file, use.line, use.column),
+                ),
+                table(use.file, table_key(use.collection)),
+                GO_DOCUMENT_COLLECTION_RULE,
+                {
+                    "collection": use.collection,
+                    "store": use.store,
+                    "method": use.method,
+                    "line": use.line,
+                    "column": use.column,
+                },
+            )
         go_uses = go_sql_from_facts(facts.calls, result.definitions)
         for file, content, tree in go_trees:
             found = extract_go_sql(tree, content, file, result.definitions)
@@ -5626,6 +5669,7 @@ class DataContractTool(AnalysisTool):
                     "typeorm_naming_unread": len(typeorm_naming_unread),
                     "typeorm_child_entities": typeorm_child_counts,
                     "mongodb_collections": mongodb_counts,
+                    "go_document_collections": dict(document_counts),
                     "knex": knex_counts,
                     "kysely": kysely_counts,
                     "orm_access_resolution": orm_counts,
