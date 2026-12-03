@@ -6529,7 +6529,7 @@ one namespace per repository:
 | Edge | Rule | Evidence | What it reads |
 |---|---|---|---|
 | code -[:REQUESTS]-> JsonRpcMethod | `service-contracts.jsonrpc-go-call` | resolved | a Go call go/types resolves to `Call`, `Notify` or `DispatchCall` of `github.com/sourcegraph/jsonrpc2` (a `*Conn` or the package's interfaces), the method argument folded by gofacts (`gp.C.Call(ctx, "getWorkspace", params, &res)`); `request`, `function`, `line`, `column` |
-| interface method -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-proxy-interface` | pattern_matched | each method of a TypeScript interface named as the type argument of `JsonRpcProxy`, `JsonRpcProxyFactory`, `RpcProxy` or `RpcProxyFactory` (or the bound of a type parameter given there: `type P<S extends GitpodServer> = JsonRpcProxy<S>`), and of the interfaces it extends: the vscode-jsonrpc proxies Theia and Gitpod use call the target's methods by name. Interfaces are found by name and read when declared once |
+| interface method -[:HANDLES]-> JsonRpcMethod | `service-contracts.jsonrpc-proxy-interface` | pattern_matched | each method of a TypeScript interface named as the type argument of `JsonRpcProxy`, `JsonRpcProxyFactory`, `RpcProxy` or `RpcProxyFactory` imported from `@theia/core` (or the bound of a type parameter given there: `type P<S extends Server> = JsonRpcProxy<S>`), and of the interfaces it extends: Theia's messaging proxies call the target's methods by name. A repository's own type of one of those names is not read. Interfaces are found by name and read when declared once |
 
 A Go request to a method no interface serves is not linked
 (`jsonrpc_requests_unserved`). An implementation reaches its interface
