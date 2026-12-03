@@ -29,6 +29,7 @@ from ..signature_types import signature_types
 from ..scip_calls import ScipReferences, bind_calls
 from .. import scip_bases
 from .. import scip_implements
+from .. import go_types_implements
 from ..edge_coverage import edge_coverage
 from ..fastapi_dependencies import dependency_uses
 from ..pytest_fixtures import FixtureUse
@@ -823,6 +824,19 @@ SCIP_GO_IMPLEMENTATION_RULE = register_rule(
         "promoted methods included, has every interface method), or from a "
         "method to an interface method: the type IMPLEMENTS the interface, "
         "and the interface method DISPATCHES_TO the method.",
+    )
+)
+GO_TYPES_IMPLEMENTATION_RULE = register_rule(
+    EvidenceRule(
+        go_types_implements.GO_TYPES_IMPLEMENTATION,
+        "resolved",
+        "go/types (gofacts, type-checking the module): types.Implements says "
+        "a named type of the repository, or a pointer to it, implements an "
+        "interface the repository declares, in any module of it the type's "
+        "module imports (promoted methods, embedded interfaces and identical "
+        "signatures as the compiler reads them): the type IMPLEMENTS the "
+        "interface, and each interface method DISPATCHES_TO the method the "
+        "type's method set selects for it.",
     )
 )
 SCIP_TYPESCRIPT_IMPLEMENTATION_RULE = register_rule(
@@ -1930,22 +1944,38 @@ class TreeSitterTool(AnalysisTool):
         # scip-go's implementations for the files it covers; the method-set
         # rule only where scip-go records nothing it could.
         recorded = scip_implements.bind_implementations(result, references)
+        # The type checker's own answer over every module; the method-set
+        # rule only for files it could not check, and for interfaces
+        # declared inside a function (gofacts reads package-level types).
+        typed = go_types_implements.collect(self.repo_path, result)
         declared = {d.id: d for d in result.definitions}
         implementations = [
             item
             for item in go_interfaces.resolve_go_implementations(result)
             if (item.type_id, item.interface_id) not in recorded.producers
+            and (
+                declared[item.type_id].file not in typed.checked
+                or "." in declared[item.interface_id].symbol
+            )
             and recorded.method_set_stands(
                 declared[item.type_id], declared[item.interface_id]
             )
         ]
-        implemented = [
-            (pair, GO_INTERFACE_RULE, None)
-            for pair in sorted((i.type_id, i.interface_id) for i in implementations)
-        ] + [
-            (pair, SCIP_GO_IMPLEMENTATION_RULE, recorded.producers[pair])
-            for pair in recorded.implements
-        ]
+        implemented = (
+            [
+                (pair, GO_INTERFACE_RULE, None)
+                for pair in sorted((i.type_id, i.interface_id) for i in implementations)
+            ]
+            + [
+                (pair, SCIP_GO_IMPLEMENTATION_RULE, recorded.producers[pair])
+                for pair in recorded.implements
+            ]
+            + [
+                (pair, GO_TYPES_IMPLEMENTATION_RULE, None)
+                for pair in typed.implements
+                if pair not in recorded.producers
+            ]
+        )
         for (type_id, interface_id), rule, producer in implemented:
             relationships.append(
                 RelationshipData(
@@ -1974,6 +2004,11 @@ class TreeSitterTool(AnalysisTool):
             + [
                 (pair, SCIP_GO_IMPLEMENTATION_RULE, recorded.producers[pair])
                 for pair in recorded.dispatches
+            ]
+            + [
+                (pair, GO_TYPES_IMPLEMENTATION_RULE, None)
+                for pair in typed.dispatches
+                if pair not in recorded.producers
             ]
             + [
                 (pair, SCIP_TYPESCRIPT_IMPLEMENTATION_RULE, recorded.producers[pair])
@@ -2292,6 +2327,9 @@ class TreeSitterTool(AnalysisTool):
                 "go_implementations": {
                     GO_INTERFACE_RULE.rule_id: len(implementations),
                     SCIP_GO_IMPLEMENTATION_RULE.rule_id: len(recorded.implements),
+                    GO_TYPES_IMPLEMENTATION_RULE.rule_id: len(
+                        set(typed.implements) - set(recorded.producers)
+                    ),
                 },
                 "typescript_dispatches": {
                     SCIP_TYPESCRIPT_IMPLEMENTATION_RULE.rule_id: len(

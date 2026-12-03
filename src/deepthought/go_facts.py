@@ -298,6 +298,19 @@ class GoModel:
 
 
 @dataclass(frozen=True)
+class GoImplements:
+    """A named type (or a pointer to it) that implements an interface, as
+    the type checker decides it, both declared in the repository: each
+    declaration is (file, line, name). ``dispatches`` pairs each interface
+    method with the method of the type a call through it runs (promoted
+    methods included), where both are declared in the repository."""
+
+    type: tuple
+    interface: tuple
+    dispatches: tuple
+
+
+@dataclass(frozen=True)
 class GopathPackage:
     """How a package outside every module was checked: as a module of its own
     whose imports resolved to their latest versions when it was analyzed
@@ -331,6 +344,7 @@ class GoFacts:
     models: list[GoModel] = field(default_factory=list)
     objects: list[GoObject] = field(default_factory=list)
     servers: list[GoServer] = field(default_factory=list)
+    implementations: set = field(default_factory=set)  # of GoImplements
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
     partial: dict[str, str] = field(default_factory=dict)  # file -> first error
@@ -866,7 +880,7 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
 
 
 # Bumped when what kept gofacts output means changes.
-FACTS_RESULTS_VERSION = 1
+FACTS_RESULTS_VERSION = 2
 
 
 def facts_key(directory, go, binary, toolchain, modfile, environment):
@@ -1320,6 +1334,30 @@ def _read(text, directory, members, facts):
             seen.add(key)
             facts.config_reads.append(
                 GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
+            )
+        elif kind == "implements":
+            # Declarations of other modules of the repository are written
+            # relative to this one ("../store/db.go"); those outside it are
+            # dropped.
+            def declared(at):
+                path = posixpath.normpath(posixpath.join(directory, at["file"]))
+                if path.startswith("../") or path == ".." or path.startswith("/"):
+                    return None
+                return (path, at["line"], at["name"])
+
+            type_, interface = (
+                declared(item["implementer"]),
+                declared(item["interface"]),
+            )
+            if type_ is None or interface is None:
+                continue
+            pairs = []
+            for pair in item.get("dispatches") or ():
+                ends = declared(pair["from"]), declared(pair["to"])
+                if None not in ends:
+                    pairs.append(ends)
+            facts.implementations.add(
+                GoImplements(type_, interface, tuple(sorted(pairs)))
             )
         elif kind == "table_name":
             file = relative(item["file"])

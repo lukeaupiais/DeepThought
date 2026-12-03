@@ -5,8 +5,9 @@ import importlib.util
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
-from deepthought import analyze_repository
+from deepthought import analyze_repository, go_types_implements
 from deepthought.analysis_tools import TreeSitterTool
 from deepthought.go_interfaces import (
     GO_INTERFACE_METHOD_SET,
@@ -194,12 +195,16 @@ class GoInterfaceTests(unittest.TestCase):
                 path = Path(directory) / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            output = asyncio.run(
-                # Files no SCIP index covers keep the method-set rule.
-                TreeSitterTool(directory).analyze(
-                    "r", languages=("go",), scip_indexes=()
+            # Files neither a SCIP index nor the type checker covers keep
+            # the method-set rule.
+            with mock.patch.object(
+                go_types_implements, "collect", return_value=go_types_implements.NONE
+            ):
+                output = asyncio.run(
+                    TreeSitterTool(directory).analyze(
+                        "r", languages=("go",), scip_indexes=()
+                    )
                 )
-            )
         names = {n.properties["qualified_name"]: n.properties for n in output.nodes}
         edges = sorted(
             (
@@ -225,7 +230,11 @@ class GoInterfaceTests(unittest.TestCase):
         self.assertEqual(rules, {GO_INTERFACE_METHOD_SET})
         self.assertEqual(
             output.metadata.custom_metrics["go_implementations"],
-            {GO_INTERFACE_METHOD_SET: 7, "scip.go-implementation": 0},
+            {
+                GO_INTERFACE_METHOD_SET: 7,
+                "scip.go-implementation": 0,
+                "gofacts.go-types-implementation": 0,
+            },
         )
 
 
