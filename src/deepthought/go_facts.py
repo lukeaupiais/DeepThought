@@ -405,6 +405,30 @@ def installed_version(goversion):
     return version
 
 
+def module_path(text):
+    """The module path a go.mod's module directive names, or None."""
+    return next(
+        (
+            tokens[0].strip('"')
+            for verb, tokens in _go_directives(text)
+            if verb == "module" and tokens
+        ),
+        None,
+    )
+
+
+def held_modules(root, texts):
+    """The module paths of ``texts`` (go.mod texts by workspace-relative
+    directory) that exactly one directory declares, each with its absolute
+    directory."""
+    found = defaultdict(list)
+    for directory, text in texts.items():
+        path = module_path(text)
+        if path:
+            found[path].append(Path(root) / directory)
+    return {path: str(dirs[0]) for path, dirs in found.items() if len(dirs) == 1}
+
+
 def wanted_toolchain(text):
     """The toolchain a go.mod asks for: its toolchain line, else the release
     its go line names (go 1.26.0 is go1.26.0; from Go 1.21, go 1.22 is
@@ -500,12 +524,36 @@ def _environment(go, goroot=None, modfile=None):
     return environment
 
 
-def module_files(directory, scratch):
+def module_files(directory, scratch, held=None):
     """Copies of a module's go.mod and go.sum in ``scratch``, so that the go
     command records what it resolves there and never writes the analyzed
-    repository; the path of the go.mod copy (for -modfile)."""
+    repository; the path of the go.mod copy (for -modfile).
+
+    ``held`` maps the module paths the repository holds to their
+    directories: the copy replaces each one the module does not already
+    replace with the repository's own directory, as the ``go.work`` a
+    developer joins the repository's modules with does. A module requiring
+    another module of the same repository at a release is then checked
+    against the code beside it, and the declarations it uses are the
+    repository's."""
     copy = Path(scratch) / "go.mod"
     shutil.copyfile(Path(directory) / "go.mod", copy)
+    if held:
+        text = copy.read_text("utf-8", "replace")
+        replaced = {
+            tokens[0].strip('"')
+            for verb, tokens in _go_directives(text)
+            if verb == "replace" and tokens
+        }
+        own = module_path(text)
+        lines = [
+            f'replace "{path}" => "{os.path.abspath(target)}"'
+            for path, target in sorted(held.items())
+            if path != own and path not in replaced
+        ]
+        if lines:
+            with copy.open("a", encoding="utf-8") as out:
+                out.write("\n" + "\n".join(lines) + "\n")
     if (Path(directory) / "go.sum").is_file():
         shutil.copyfile(Path(directory) / "go.sum", Path(scratch) / "go.sum")
     return str(copy)
@@ -833,7 +881,11 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
     with scratch_directories.temporary_directory("deepthought-gomod-") as scratch:
         resolved = None
         try:
-            modfile = module_files(Path(root) / directory, scratch)
+            modfile = module_files(
+                Path(root) / directory,
+                scratch,
+                None if gopath else held_modules(root, texts),
+            )
         except OSError:
             modfile = None
             downloaded = "download_failed: no go.mod"

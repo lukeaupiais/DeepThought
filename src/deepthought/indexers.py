@@ -2155,7 +2155,75 @@ def ingest_indexed(report, repository_id, workspace=None):
         for name in left_out_packages(run):
             ingested = with_diagnostic(ingested, Diagnostic(DEPENDENCY_LEFT_OUT, name))
         sources.append((ingested, run["receipt_sha256"]))
-    return sources
+    return unify_workspace_versions(sources)
+
+
+def _package_of(native):
+    """``(scheme, manager, name)`` and the version of a global SCIP symbol,
+    else None (a local symbol, or a malformed one)."""
+    parts = native.split(" ", 4)
+    if len(parts) != 5 or parts[0] == "local":
+        return None
+    return (parts[0], parts[1], parts[2]), parts[3]
+
+
+def unify_workspace_versions(sources):
+    """``sources`` (pairs of an ingested index and its receipt digest) with
+    every symbol of a package the workspace itself defines given the
+    version the workspace's index gives it.
+
+    A package's symbols carry its version, and the indexes see one package
+    under different versions: the version a requirer pins (a Go module
+    another module requires at a release, an npm workspace package installed
+    from the registry), the version a ``go.work`` gives (``.``) and the fixed
+    version the engine indexes the package itself under. The code is the
+    workspace's either way, so a reference from one project into another
+    binds to the declaration the workspace holds. A package two indexes
+    define under different versions is left as it is."""
+    versions = {}
+    for ingested, _ in sources:
+        for definition in ingested.definitions:
+            found = _package_of(definition.native_id or "")
+            if found is not None:
+                versions.setdefault(found[0], set()).add(found[1])
+    own = {key: next(iter(found)) for key, found in versions.items() if len(found) == 1}
+    if not own:
+        return sources
+
+    def unified(native):
+        found = _package_of(native)
+        if found is None or found[0] not in own or found[1] == own[found[0]]:
+            return native
+        return " ".join((*found[0], own[found[0]], native.split(" ", 4)[4]))
+
+    result = []
+    for ingested, receipt in sources:
+        references = tuple(
+            r
+            if (n := unified(r.native_id)) == r.native_id
+            else dataclasses.replace(r, native_id=n)
+            for r in ingested.references
+        )
+        definitions = []
+        for d in ingested.definitions:
+            native = unified(d.native_id) if d.native_id else d.native_id
+            implements = (
+                tuple(unified(i) for i in d.implements)
+                if d.implements
+                else d.implements
+            )
+            if native != d.native_id or implements != d.implements:
+                d = dataclasses.replace(d, native_id=native, implements=implements)
+            definitions.append(d)
+        changed = any(
+            a is not b for a, b in zip(references, ingested.references)
+        ) or any(a is not b for a, b in zip(definitions, ingested.definitions))
+        if changed:
+            ingested = dataclasses.replace(
+                ingested, references=references, definitions=tuple(definitions)
+            )
+        result.append((ingested, receipt))
+    return result
 
 
 # The code of the diagnostic an ingested index carries when its indexer ran
