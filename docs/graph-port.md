@@ -4883,7 +4883,16 @@ which only client requests are read:
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
   `flask-route-imported-router`, `fastapi-route-imported-router`). Without
-  an index those decorators are not read. A JavaScript or TypeScript call
+  an index those decorators are not read. Litestar handlers
+  (`service_contracts/litestar.py`, rule `litestar-route`) are functions
+  decorated with `get`/`post`/`put`/`patch`/`delete`/`head` or
+  `route(path, http_method=...)` imported from `litestar`; a path list is
+  one route per path. A method's class is a Controller (Litestar reads
+  handler methods only there, whatever base it reaches `Controller`
+  through), so its `path` attribute comes first. Handlers, Controllers and
+  Routers listed in `Router(path=..., route_handlers=[...])` take that
+  Router's path, joined through the Routers listing it in turn, across
+  imports; `{name:type}` is the variable `{name}`. A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,
