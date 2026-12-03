@@ -182,6 +182,21 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(failures, {})
         self.assertEqual(calls, [DynamicCall("a.go", 1, 1, "b.go", 3, 3, "M")])
 
+    @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
+    def test_a_killed_program_is_not_run_again_in_no_more_room(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Killed for memory after running a while; run again it would be
+        # killed again, and the kernel could take the analysis with it.
+        binary.write_text(f'#!/bin/sh\necho x >> "{root}/runs"\nsleep 2\nkill -9 $$\n')
+        binary.chmod(0o755)
+        with mock.patch.object(go_callgraph, "available_memory", return_value=10**9):
+            calls, failures = dynamic_calls(root, {"": ["."]}, binary)
+        self.assertEqual(calls, [])
+        self.assertIn("stopped for memory", failures["."])
+        self.assertEqual((Path(root) / "runs").read_text(), "x\n")
+
     @unittest.skipUnless(Path("/proc/self/oom_score_adj").exists(), "Linux only")
     def test_the_kernel_stops_a_program_before_the_analysis(self):
         root = tempfile.mkdtemp()

@@ -346,7 +346,7 @@ def create_server(instructions=None):
         ``subject`` is what changes or fails: a qualified name, a place
         (``file:line``), a file path, a contract (``GET /api/x``, a gRPC
         method, a table) or a shared resource: a datastore (``redis``), a
-        message destination (``chan:prebuilds``), a configuration key
+        message destination (``orders:created``), a configuration key
         (``redis.address``) or a deployed service by name (``api``). A shared
         resource reaches every place that uses it in one call: prefer it to
         one call per file. Walks callers, interface dispatch, function

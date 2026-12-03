@@ -3166,7 +3166,6 @@ class ScriptOrmTests(unittest.TestCase):
                 "prisma_ambiguous": 0,
                 "typeorm_linked": 2,
                 "typeorm_not_an_entity": 1,
-                "typeorm_wrapper_not_an_entity": 0,
                 "typeorm_name_rule_replaced": 0,
                 "typeorm_name_rule_kept": 0,
                 "typeorm_index_unresolved": 0,
@@ -3329,7 +3328,7 @@ class ScriptOrmTests(unittest.TestCase):
     @unittest.skipUnless(
         NODE, "TypeORM's naming strategy is installed with npm from its registry"
     )
-    def test_typeorm_wrappers_and_child_entities(self):
+    def test_typeorm_child_entities_and_project_get_repository(self):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, TYPEORM_WRAPPERS)
             output = asyncio.run(
@@ -3345,7 +3344,8 @@ class ScriptOrmTests(unittest.TestCase):
             for r in output.relationships
             if r.type != "CONTAINS"
         )
-        wrapper = "typeorm-repository-wrapper"
+        # A project's own getRepository(ctx, Entity) is not TypeORM's API:
+        # without a TypeScript index nothing reads it by its name.
         self.assertEqual(
             edges,
             [
@@ -3359,11 +3359,6 @@ class ScriptOrmTests(unittest.TestCase):
                     "typeorm-default-table-name",
                 ),
                 ("READS", "OrderService.count", "order", "typeorm-repository"),
-                ("READS", "OrderService.find", "order", wrapper),
-                ("READS", "OrderService.query", "order", wrapper),
-                ("READS", "OrderService.sales", "stock_movement", wrapper),
-                ("WRITES", "OrderService.query", "order", wrapper),
-                ("WRITES", "OrderService.save", "order", wrapper),
             ],
         )
         metrics = output.metadata.custom_metrics
@@ -3375,9 +3370,8 @@ class ScriptOrmTests(unittest.TestCase):
             {
                 "prisma_linked": 0,
                 "prisma_ambiguous": 0,
-                "typeorm_linked": 5,
+                "typeorm_linked": 1,
                 "typeorm_not_an_entity": 0,
-                "typeorm_wrapper_not_an_entity": 1,
                 "typeorm_name_rule_replaced": 0,
                 "typeorm_name_rule_kept": 0,
                 "typeorm_index_unresolved": 0,
@@ -3600,7 +3594,6 @@ class PrismaSchemaTests(unittest.TestCase):
                 "typeorm_name_rule_replaced": 0,
                 "typeorm_name_rule_kept": 0,
                 "typeorm_not_an_entity": 0,
-                "typeorm_wrapper_not_an_entity": 0,
             },
         )
         # The scratch caller is not linked to the shop's Post.
