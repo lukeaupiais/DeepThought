@@ -129,6 +129,7 @@ from ..service_contracts.web import (
     extract_web,
     nest_settings,
     python_routers,
+    python_router_parameters,
 )
 from ..syntax import identifier, make_parser, script_source
 from .base import AnalysisTool, ToolCapability, ToolMetadata
@@ -2687,7 +2688,18 @@ def _python_mounts(sources):
         for file, (named, _, _) in found.items()
         for name, (framework, own) in named.items()
     }
-    return mounts, routers
+    # Routers reaching a function as an argument (``setup_routes(app)``).
+    parameters = {}
+    if found:
+        trees = {
+            coverage.file: (tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python"
+        }
+        held = python_router_parameters(trees, found, routers)
+        for (file, function, parameter), values in held.items():
+            parameters.setdefault(file, {})[(function, parameter)] = values
+    return mounts, routers, parameters
 
 
 # Registration methods of JavaScript router libraries, by the SCIP symbol
@@ -4539,7 +4551,7 @@ class ServiceContractTool(AnalysisTool):
             return lists[0]
 
         nest = _nest_applications(root, sources)
-        python_mounts, python_routers_found = _python_mounts(sources)
+        python_mounts, python_routers_found, python_parameters = _python_mounts(sources)
         indexed = ScipReferences(result, scip_indexes, root)
         python_router_of = _python_router_resolver(indexed, python_routers_found)
         script_route_of = _script_route_resolver(indexed)
@@ -4778,6 +4790,7 @@ class ServiceContractTool(AnalysisTool):
                     package=packages.get(coverage.file.rpartition("/")[0]),
                     nest=nest.get(_node_package(root, coverage.file)),
                     mounts=python_mounts.get(coverage.file),
+                    parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
                     script_route_of=script_route_of,
                     fastify_route_of=fastify.route_of,
