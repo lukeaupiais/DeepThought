@@ -50,6 +50,9 @@ KUBERNETES_DNS = "kubernetes-service-name"
 # carries (ConfigSetting).
 KUBERNETES_CONFIG_DNS = "kubernetes-config-service-name"
 MOUNTED_CONFIG = "kubernetes-mounted-config"
+# A service named on the command line a unit runs (CommandArgument).
+COMPOSE_ARGUMENT_DNS = "compose-argument-service-name"
+KUBERNETES_ARGUMENT_DNS = "kubernetes-argument-service-name"
 # A service named by an address literal in the code a unit builds.
 COMPOSE_CODE_DNS = "compose-code-service-name"
 KUBERNETES_CODE_DNS = "kubernetes-code-service-name"
@@ -122,6 +125,163 @@ class ConfigSetting:
     @property
     def name_at(self):
         return self.value_at
+
+
+@dataclass(frozen=True)
+class CommandArgument:
+    """An argument of the command line a deployment unit runs that is an
+    address: a Compose service's ``command`` or ``entrypoint``, a Kubernetes
+    container's ``command`` or ``args``. ``option`` is the option it is the
+    value of (``--upstream=URL``, ``--upstream URL``), None for a positional
+    argument."""
+
+    unit: tuple  # (component kind, manifest, component name)
+    container: str | None
+    field: str  # command, args or entrypoint
+    position: int
+    option: str | None
+    value: str
+    value_at: tuple  # Places
+    namespace: str | None = None
+
+    @property
+    def name(self):
+        return f"{self.field}[{self.position}]" + (
+            f" {self.option}" if self.option else ""
+        )
+
+    @property
+    def name_at(self):
+        return self.value_at
+
+
+def _addresses(items, at=None):
+    """(position, option, value) of each command-line argument whose value
+    names an address (a URL, ``host:port`` or a dotted host): the argument,
+    or what follows ``=`` in ``-o=value``; an argument after an option
+    written without ``=`` is that option's value. An argument holding a
+    shell script (``sh -c "..."``) is read word by word, at its own
+    position. A value using a shell variable is left out."""
+    import shlex
+
+    for position, item in enumerate(items):
+        if not isinstance(item, str):
+            continue
+        where = position if at is None else at
+        if at is None and re.search(r"\s", item.strip()):
+            try:
+                words = shlex.split(item, comments=True)
+            except ValueError:
+                words = item.split()
+            yield from _addresses(words, where)
+            continue
+        option, value = None, item
+        if item.startswith("-") and "=" in item:
+            option, _, value = item.partition("=")
+        elif position and str(items[position - 1]).startswith("-"):
+            previous = str(items[position - 1])
+            option = previous if "=" not in previous else None
+        if "$" in value or value.startswith("-"):
+            continue
+        if hosts(value, qualified=True):
+            yield where, option, value
+
+
+def _command_items(value):
+    """A command as a list of arguments: a list as written, a string split
+    as a shell would (None when it cannot be)."""
+    import shlex
+
+    if isinstance(value, list):
+        return [str(v) for v in value if isinstance(v, (str, int, float))]
+    if isinstance(value, str):
+        try:
+            return shlex.split(value)
+        except ValueError:
+            return None
+    return None
+
+
+def compose_arguments(root, project):
+    """CommandArguments of the services of a Compose project: the
+    ``command`` and ``entrypoint`` the last file of the project that writes
+    one gives (a later file replaces them)."""
+    root = Path(root)
+    documents = {
+        file: (_load_nodes(root / file) or [None])[0] for file in project.files
+    }
+    found = []
+    for service in project.services:
+        for field in ("entrypoint", "command"):
+            written = None
+            for file in project.files:
+                node = _child(
+                    _node_path(documents.get(file), ("services", service.name)),
+                    field,
+                )
+                if node is not None:
+                    written = (file, node)
+            if written is None:
+                continue
+            file, node = written
+            import yaml
+
+            try:
+                value = yaml.safe_load(yaml.serialize(node))
+            except yaml.YAMLError:
+                continue
+            items = _command_items(value)
+            if not items:
+                continue
+            lines = [_line(i) for i in _items(node)] if isinstance(value, list) else []
+            for position, option, text in _addresses(items):
+                line = lines[position] if position < len(lines) else _line(node)
+                found.append(
+                    CommandArgument(
+                        ("compose_service", project.file, service.name),
+                        None,
+                        field,
+                        position,
+                        option,
+                        text,
+                        (Place(file, line),),
+                    )
+                )
+    return list(dict.fromkeys(found))
+
+
+def kubernetes_arguments(manifest, documents, place):
+    """CommandArguments of the containers of Kubernetes documents declared
+    under ``manifest``. ``place(index, path)`` gives the Places of the
+    argument at ``path`` of a document."""
+    found = []
+    for index, document, kind, label, namespace, template, prefix in _workloads(
+        documents
+    ):
+        for key, position, container in _containers(template):
+            for field in ("command", "args"):
+                items = container.get(field)
+                if not isinstance(items, list):
+                    continue
+                for offset, option, text in _addresses(
+                    [str(i) if isinstance(i, (int, float)) else i for i in items]
+                ):
+                    path = (*prefix, "spec", key, position, field, offset)
+                    found.append(
+                        CommandArgument(
+                            ("k8s_workload", manifest, label),
+                            container.get("name")
+                            if isinstance(container.get("name"), str)
+                            else None,
+                            field,
+                            offset,
+                            option,
+                            text,
+                            tuple(dict.fromkeys(place(index, path))),
+                            namespace,
+                        )
+                    )
+    return list(dict.fromkeys(found))
 
 
 @dataclass(frozen=True)
@@ -771,6 +931,7 @@ def service_references(settings, services):
         if setting.value is None:
             continue
         kind, manifest, unit = setting.unit
+        argument = isinstance(setting, CommandArgument)
         literal = isinstance(setting, CodeAddress)
         for host in hosts(setting.value, not isinstance(setting, EnvSetting)):
             if kind == "compose_service":
@@ -781,7 +942,11 @@ def service_references(settings, services):
                             setting,
                             target,
                             host,
-                            COMPOSE_CODE_DNS if literal else COMPOSE_DNS,
+                            COMPOSE_CODE_DNS
+                            if literal
+                            else COMPOSE_ARGUMENT_DNS
+                            if argument
+                            else COMPOSE_DNS,
                         )
                     )
                 continue
@@ -808,6 +973,8 @@ def service_references(settings, services):
                             host,
                             KUBERNETES_CODE_DNS
                             if literal
+                            else KUBERNETES_ARGUMENT_DNS
+                            if argument
                             else KUBERNETES_CONFIG_DNS
                             if isinstance(setting, ConfigSetting)
                             else KUBERNETES_DNS,
@@ -896,6 +1063,69 @@ def repository_configs(root, facts, manifests):
     return settings
 
 
+def repository_arguments(root, facts, manifests):
+    """CommandArguments of every Compose project, rendering and plain
+    manifest (see ``repository_settings``): placed at the argument's line
+    in a manifest or Compose file, at the values default a chart's argument
+    holds, else at the template or kustomization."""
+    root = Path(root)
+    found = []
+    for project in sorted(facts.compose, key=lambda p: p.file):
+        found += compose_arguments(root, project)
+    for rendering in sorted(facts.renderings, key=lambda r: r.source):
+
+        def place(index, path, rendering=rendering):
+            if rendering.tool == "helm":
+                origin = rendering.origin(index, path)
+                if origin is not None and origin.values:
+                    return [Place(v.file, v.line) for v in origin.values]
+                template = (
+                    rendering.templates[index]
+                    if index < len(rendering.templates)
+                    else ""
+                )
+                if template and not template.startswith("/"):
+                    return [Place(template)]
+            return [Place(rendering.source)]
+
+        found += kubernetes_arguments(
+            rendering.source, list(rendering.documents), place
+        )
+    import yaml
+
+    for file in sorted(manifests):
+        nodes = _load_nodes(root / file)
+        try:
+            documents = list(
+                yaml.safe_load_all((root / file).read_text(encoding="utf-8"))
+            )
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            continue
+
+        def place(index, path, file=file, nodes=nodes):
+            node = nodes[index] if index < len(nodes) else None
+            node = _node_path_indexed(node, path)
+            return [Place(file, _line(node) if node is not None else None)]
+
+        found += kubernetes_arguments(file, documents, place)
+    return found
+
+
+def go_arguments(objects):
+    """CommandArguments of the Kubernetes objects Go code builds, placed
+    where each object is built."""
+    found = []
+    for manifest, items in sorted(objects.items()):
+
+        def place(index, path, items=items):
+            return [Place(items[index][0].file, items[index][0].line)]
+
+        found += kubernetes_arguments(
+            manifest, [document for _, document in items], place
+        )
+    return found
+
+
 GO_KUBERNETES = "go-kubernetes-env"
 
 
@@ -931,6 +1161,7 @@ def go_configs(objects):
 
 __all__ = [
     "CodeAddress",
+    "CommandArgument",
     "ConfigSetting",
     "EnvSetting",
     "Place",
@@ -938,11 +1169,13 @@ __all__ = [
     "code_addresses",
     "compose_settings",
     "deploy_facts",
+    "go_arguments",
     "go_configs",
     "go_settings",
     "hosts",
     "kubernetes_settings",
     "mounted_settings",
+    "repository_arguments",
     "repository_configs",
     "repository_settings",
     "service_references",

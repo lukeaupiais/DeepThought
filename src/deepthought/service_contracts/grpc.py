@@ -620,6 +620,10 @@ GO_REGISTER_CONSTRUCTOR = "service-contracts.grpc-go-register-constructor"
 GO_REGISTER_TYPED = "service-contracts.grpc-go-register-typed"
 GO_CONNECT_HANDLER = "service-contracts.connect-go-handler"
 GO_SERVER_IMPLEMENTER = "service-contracts.grpc-go-server-implementer"
+# A value passed to a generated function's parameter of an interface that
+# generated code dispatches wire methods to (go_facts.GoServer, protocol
+# "generated"), whatever the generator names its functions.
+GO_GENERATED_REGISTRATION = "service-contracts.grpc-go-generated-registration"
 CONNECT_TS_IMPL = "service-contracts.grpc-ts-service-impl"
 GRPC_JS_SERVER = "service-contracts.grpc-js-server-interface"
 PYTHON_SERVICER = "service-contracts.grpc-python-servicer"
@@ -1089,6 +1093,8 @@ def typed_handlers(servers, definitions, index):
             declared.setdefault(name, []).append((file, line))
         if server.type is None:
             rule = GO_SERVER_IMPLEMENTER
+        elif server.protocol == "generated":
+            rule = GO_GENERATED_REGISTRATION
         elif server.protocol == "connect":
             rule = GO_CONNECT_HANDLER
         else:
@@ -1102,19 +1108,19 @@ def typed_handlers(servers, definitions, index):
                             found.file, found.line, found.id, service, rpc, rule
                         )
                     )
-    # An implementer the type checker also reads as a registered type
-    # serves once, under the typed rule.
-    typed = {
-        (h.handler_id, h.service, h.method)
-        for h in handlers
-        if h.rule != GO_SERVER_IMPLEMENTER
-    }
-    handlers = {
-        h
-        for h in handlers
-        if h.rule != GO_SERVER_IMPLEMENTER
-        or (h.handler_id, h.service, h.method) not in typed
-    }
+    # A handler serves once: under a generator's own registration rule,
+    # else under the generated-registration rule, else as an implementer.
+    for weaker in (GO_GENERATED_REGISTRATION, GO_SERVER_IMPLEMENTER):
+        stronger = {
+            (h.handler_id, h.service, h.method)
+            for h in handlers
+            if h.rule not in (weaker, GO_SERVER_IMPLEMENTER)
+        }
+        handlers = {
+            h
+            for h in handlers
+            if h.rule != weaker or (h.handler_id, h.service, h.method) not in stronger
+        }
     return handlers, unread, sites
 
 
@@ -1227,6 +1233,55 @@ def typed_clients(go_calls, definitions, repository_id, index, tests=frozenset()
     return calls
 
 
+GO_WIRE_CLIENT_RULE = "service-contracts.grpc-go-wire-stub-call"
+
+
+def wire_clients(wire_calls, definitions, repository_id, index, tests=frozenset()):
+    """GrpcCalls of the Go calls of a method a generated stub sends on the
+    wire (go_facts.GoWireCall), one per rpc of the .proto files it may
+    send: the service and rpc are the wire name's, whatever the generator
+    names the stub."""
+    spans = defaultdict(list)
+    for d in definitions:
+        spans[d.file].append(((d.line, d.column), (d.end_line, d.end_column), d.id))
+
+    def caller(file, line, column):
+        around = [
+            (start, ident)
+            for start, end, ident in spans[file]
+            if start <= (line, column) <= end
+        ]
+        return max(around)[1] if around else None
+
+    calls, ordinals = [], {}
+    for call in wire_calls:
+        if is_generated(call.file) or (is_test(call.file) and call.file not in tests):
+            continue
+        line = call.name_line or call.line
+        column = call.name_column if call.name_column is not None else call.column
+        for wire in sorted(set(call.wires)):
+            service, _, rpc = wire.lstrip("/").partition("/")
+            if (service, rpc) not in index.methods:
+                continue
+            key = f"{service}.{rpc}"
+            ordinal = ordinals.get((call.file, key), 0)
+            ordinals[(call.file, key)] = ordinal + 1
+            calls.append(
+                GrpcCall(
+                    id=identifier(repository_id, call.file, key, "GrpcCall", ordinal),
+                    file=call.file,
+                    line=line,
+                    column=column,
+                    caller_id=caller(call.file, call.line, call.column),
+                    service=service,
+                    method=rpc,
+                    test_source=call.file in tests,
+                    rule=GO_WIRE_CLIENT_RULE,
+                )
+            )
+    return calls
+
+
 def collect(
     root,
     sources,
@@ -1236,6 +1291,7 @@ def collect(
     tests=frozenset(),
     servers=(),
     go_calls=(),
+    wire_calls=(),
 ):
     """gRPC facts of a repository.
 
@@ -1247,7 +1303,10 @@ def collect(
     (go_facts.GoServer); the syntax reading of Go registrations covers the
     others. ``go_calls`` are the type checker's Go method calls
     (go_facts.GoCall): those on a generated client type are stub calls
-    wherever the client came from (``typed_clients``).
+    wherever the client came from (``typed_clients``). ``wire_calls``
+    are the calls of methods generated stubs send on the wire
+    (go_facts.GoWireCall, ``wire_clients``), for stubs no generator name
+    rule reads.
     """
     from .protoc import read_protos
 
@@ -1345,6 +1404,11 @@ def collect(
     if go_calls:
         seen = {(c.file, c.line, c.column) for c in calls}
         for call in typed_clients(go_calls, definitions, repository_id, index, tests):
+            if (call.file, call.line, call.column) not in seen:
+                calls.append(call)
+    if wire_calls:
+        seen = {(c.file, c.line, c.column) for c in calls}
+        for call in wire_clients(wire_calls, definitions, repository_id, index, tests):
             if (call.file, call.line, call.column) not in seen:
                 calls.append(call)
     scripts = {

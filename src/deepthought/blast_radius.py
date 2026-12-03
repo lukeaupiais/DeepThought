@@ -62,6 +62,9 @@ BACKWARD = (
     # The store's Datastore at one address, or of unknown address: from the
     # store, every one of them.
     "INSTANCE_OF",
+    # Tables of the same name that packages use with no creator in the
+    # repository: possibly one shared table (name_matched), both ways.
+    "POSSIBLY_SHARED",
     # A datastore client built from a configuration key or an environment
     # variable, whose deployed value names a service.
     "ADDRESSED_BY",
@@ -173,6 +176,14 @@ VALUE_READS = (
 STORES_VALUE = "STORES_VALUE"
 # A generated protobuf accessor's message field in other generated code.
 SAME_FIELD = "SAME_FIELD"
+# One datum in two fields: a field whose value a write copies into the
+# changed field (COPIED_FROM: dto.Name = row.Name reaches row.Name from
+# dto.Name), and a field the changed field's value is copied into
+# (COPIED_TO). The fields' readers read the datum too; a field the walk
+# reaches this way passes it on only to its readers and copies, the same
+# way round: from a copy's source, not to the source's other copies.
+COPIED_FROM = "COPIED_FROM"
+COPIED_TO = "COPIED_TO"
 VALUE_CHANGES = ("WRITES", "WRITES_COLUMN", "SETS_ENV", "SETS_CONFIG", STORES_VALUE)
 PASSES_VALUE = "PASSES_VALUE"
 SENDS_VALUE = "SENDS_VALUE"
@@ -299,6 +310,10 @@ _STEP = (
     "MATCH (t)-[:CALLS]->(w)-[r:WRITES|WRITES_COLUMN]->(d) "
     "WHERE NOT (t)-[:WRITES|WRITES_COLUMN]->(d) "
     "RETURN d, r, '" + WRITES_VIA + "' AS kind "
+    "UNION WITH t "
+    "MATCH (d:Field)-[r:COPIES_FIELD]->(t) RETURN d, r, '" + COPIED_FROM + "' AS kind "
+    "UNION WITH t "
+    "MATCH (t)-[r:COPIES_FIELD]->(d:Field) RETURN d, r, '" + COPIED_TO + "' AS kind "
     "UNION WITH t "
     "MATCH (t:Symbol)-[r:SETS_ENV]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
@@ -1404,6 +1419,21 @@ async def _walk(
             ] not in ("READS_FIELD", SAME_FIELD):
                 # A field that holds the changed value: its readers read it.
                 continue
+            reached = parent.get(target, (None, None))[1]
+            if reached in (COPIED_FROM, COPIED_TO) and row["type"] not in (
+                "READS_FIELD",
+                reached,
+            ):
+                # A field holding the datum: its readers read it, and it
+                # goes on the way it came (a copy's source's own source).
+                continue
+            if row["type"] == COPIED_FROM and reached not in (None, COPIED_FROM):
+                # Only the changed field, or a source reached from it, leads
+                # back to where its value is copied from.
+                continue
+            if row["type"] == COPIED_TO and reached == COPIED_FROM:
+                # A copy's source's other copies do not change with it.
+                continue
             if row["type"] == "RAISES" and depth.get(target) != 0:
                 # Only the changed code's own raises: a caller's other error
                 # codes do not change with it.
@@ -1421,7 +1451,12 @@ async def _walk(
                     # (ADDRESSED_BY); its readers change with the variable
                     # itself, or with the code that sets it.
                     continue
-            if row["type"] in VALUE_HOPS + (STORES_VALUE, SAME_FIELD):
+            if row["type"] in VALUE_HOPS + (
+                STORES_VALUE,
+                SAME_FIELD,
+                COPIED_FROM,
+                COPIED_TO,
+            ):
                 passed_on.add(target)
             elif row["type"] in FORWARD or row["type"] in (
                 RUNS,
@@ -1846,6 +1881,8 @@ def _chain(node, nodes, parent, shown):
         text += (
             " (receives value from) "
             if hop[1] in VALUE_HOPS + (STORES_VALUE,)
+            else " (possibly the same table as) "
+            if hop[1] == "POSSIBLY_SHARED"
             else " > "
         )
         node = hop[0]
@@ -1880,6 +1917,9 @@ DATA_HOPS = (
     *VALUE_HOPS,
     # A field a reader of the changed value stores it in.
     "STORES_VALUE",
+    # A field holding the same datum.
+    COPIED_FROM,
+    COPIED_TO,
 )
 # Hops after which a place acts on the change itself: it reads the value
 # or the data it went into, writes or stores it, sends it in a request or
@@ -1946,6 +1986,8 @@ _PASS_ON = (
 _HOP_WORDS = {
     PASSES_VALUE: ("gets the changed value from {t}", 35),
     STORES_VALUE: ("holds the changed value {t} stores in it", 40),
+    COPIED_FROM: ("is copied into {t}", 40),
+    COPIED_TO: ("holds a copy of {t}", 40),
     SENDS_VALUE: ("sends the changed value to {t}", 23),
     RECEIVES_VALUE: ("receives the changed value from {t}", 24),
     RESPONDS_VALUE: ("answers {t} with the changed value", 23),

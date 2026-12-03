@@ -120,6 +120,12 @@ USE_RULES = {
         "not assign to it.",
         scip_uses.WRITES_VALUE: "As scip.use-value-read, where the reference "
         "is the target of an assignment, augmented assignment, ++ or --.",
+        scip_uses.COPIES_FIELD: "From a field to a field: a scip.use-field-write "
+        "of the target whose assigned value (an assignment's right side, by "
+        "position when both sides are lists, or a Go composite literal "
+        "element's value) is a scip.use-field-read of the source, as a member "
+        "access, possibly in parentheses, awaited or asserted: the target "
+        "holds the source's value (dto.Name = row.Name, T{Name: row.Name}).",
     }.items()
 }
 ENV_TAG_RULE = register_rule(

@@ -502,7 +502,8 @@ a reference) becomes a use edge
 | `scip.use-type` | USES_TYPE to a parsed class, struct, interface, type alias or enum |
 | `scip.use-function-value` | REFERENCES_FUNCTION to a parsed function or method named without being called |
 | `scip.use-field-read` | READS_FIELD to a Field |
-| `scip.use-field-write` | WRITES_FIELD to a Field: the reference is the target of an assignment, augmented assignment, `++`/`--`, `del`, or the key of a Go composite literal element (`T{Field: v}`) |
+| `scip.use-field-write` | WRITES_FIELD to a Field: the reference is the target of an assignment, augmented assignment, `++`/`--`, `del`, or the key of a Go composite literal element (`T{Field: v}`; a bare name, not a map literal's key expression such as `{k.ID: v}`, which reads `k.ID`) |
+| `scip.use-field-copy` | COPIES_FIELD from a Field to a Field: a field write whose assigned value (the right side of an assignment, paired by position when both sides are lists; a Go composite literal element's value) is a field read, as a member access possibly in parentheses, awaited or asserted (`dto.Name = row.Name`, `View{Name: r.Name}`, `a.x, a.y = b.x, 0`). A call's result is never a copy (`Stub(self.channel)` constructs; a conversion cannot be told from a constructor by syntax), nor is a value computed from the field. Both fields hold one datum: blast radius from a field reaches the fields copied into it and their readers (COPIED_FROM, back to a copy's source's own source) and the fields it is copied into and their readers (COPIED_TO), never a copy's source's other copies. Only fields of types the analysis parses are linked, so a copy into a type of another repository or package outside the root is not one. A TypeScript object literal's keys (`{name: row.name}`) are not field writes yet. On Gitpod's public-api-server 5 copies and hatchet's Python SDK 3, all real once calls and map keys are left out (8 false copies before) |
 | `scip.field-definition` | type CONTAINS Field |
 | `scip.use-value-read` | READS_VALUE to a Value |
 | `scip.use-value-write` | WRITES_VALUE to a Value: the reference is the target of an assignment, augmented assignment, `++`/`--` or `del` |
@@ -1933,6 +1934,28 @@ instead of `environment_variable`, placed at the ConfigMap:
 | Edge | Rule | Evidence |
 |------|------|----------|
 | workload -> CONNECTS_TO -> Service | `components.kubernetes-config-service-name`: a string of a file a ConfigMap carries, the ConfigMap being of the same rendering, manifest or Go program and namespace and mounted by a container of the workload (as a volume or a projected source, only its listed items when it lists them), names the Service as for `kubernetes-service-name` | resolved |
+
+The command line a unit runs names services too (a load generator's
+`--target=http://frontend:8080`, an init container's `rpk cluster info
+--brokers redpanda:9092`). Each argument of a Compose service's `command` or
+`entrypoint` (as the last file of the project that writes one gives it) and
+of a Kubernetes container's `command` or `args` (as rendered) is read as a
+configuration string is: a URL, `host:port` or dotted name, not a bare word.
+The value of an option written `--option=value` or `--option value` is that
+value; an argument holding a shell script (`sh -c "..."`) is read word by
+word, comments left out; a value using a shell variable is not read. A host
+that names a service gives a `CONNECTS_TO` edge with `argument` (the field,
+position and option, as `args[1] --backend`) instead of
+`environment_variable`, placed at the argument (a chart's values default
+when it holds the argument, else the template; a kustomization's source):
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| unit -> CONNECTS_TO -> service | `components.compose-argument-service-name`: an argument of the Compose service's command line names another service of the same project | resolved |
+| workload -> CONNECTS_TO -> Service | `components.kubernetes-argument-service-name`: an argument of a container's command or args names the Service as for `kubernetes-service-name` | resolved |
+
+Locust's `--host` stays a framework rule on top: it also gives the host of
+the Locust requests written without one (see the service contracts).
 
 Code names services too, when an address is written in it
 (`new Pool({connectionString: 'postgres://u:p@db/app'})`). Each quoted
@@ -6444,6 +6467,7 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   | `service-contracts.grpc-go-register-constructor` | `pb.RegisterXServer(s, f(...))` (or a name bound once to that call), where `f` is declared in one file of the same package directory and its only result is `T` or `*T` for a struct type `T` of that package; the methods of `T` as above |
   | `service-contracts.grpc-go-register-typed` | `pb.RegisterXServer(s, v)`, read by the Go type checker (gofacts "grpc_server" facts): `v`'s static type `T`, however `v` was made (a constructor of another package, `v, err := ...`, a field); the method of `T`'s method set (with `*T`'s, so promoted from an embedded type too) named as each of X's rpcs, wherever the module declares it. A `v` whose static type is an interface goes to `service-contracts.grpc-go-server-implementer` |
   | `service-contracts.grpc-go-server-implementer` | `pb.RegisterXServer(s, v)` or `xconnect.NewXHandler(v, ...)` where `v`'s static type is an interface `I` (a struct field or option of type `dispatcher.Dispatcher`): every concrete type the module declares, outside tests and generated files and other than generated `Unimplemented...` stubs, whose value or pointer implements `I` (go/types `Implements`, once every package is checked) serves each rpc by its method of that name. Several implementers each serve it; an implementer also read as a registered type serves once, under the typed rule. With no implementer the site is unread as `implementation_interface`. hatchet registers every Connect service from fields of interface type: 0 rpcs had a Go handler before, 41 after (DispatcherImpl.Listen serves Dispatcher/Listen) |
+  | `service-contracts.grpc-go-generated-registration` | a call, outside generated code, of a function declared in a generated file, passing `v` to a parameter of interface `I` that generated code dispatches the rpcs to: a generated function holds an rpc's wire name (`"/pkg.Agent/GetManifest"`, a literal or a constant) and calls `I`'s method of that rpc's name (`srv.(AgentServer).GetManifest(...)`, a method value or expression too). Whatever the generator names `I` or the function (drpc's `DRPCRegisterAgent(mux, impl)`), `v` serves the service of those wire names, read as the typed rule reads it (implementers when `v`'s static type is an interface). A handler a generator's own rule above reads serves once, under that rule |
   | `service-contracts.connect-go-handler` | `xconnect.NewXHandler(v, ...)`, the handler protoc-gen-connect-go generates (a function of a package whose name ends in `connect`, whose first parameter is the interface `XHandler`), read as above; Connect serves the same proto rpcs |
   | `service-contracts.grpc-python-servicer` | methods named as X's rpcs of a class inheriting `XServicer`, or of a class of the same file inheriting such a class |
   | `service-contracts.grpc-java-impl-base` | methods named `lowerCamel(rpc)` of a class extending `XGrpc.XImplBase` |
@@ -6482,6 +6506,25 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   files, else those of modules whose go.mod requires gRPC or Connect. On
   Gitpod's usage, public-api-server and their API modules this takes the
   Go-requested rpcs from 35 to 130 (135 more calls).
+
+  Go stubs are also read by what they send, whatever the generator names
+  them (`service-contracts.grpc-go-wire-stub-call`, pattern_matched): a
+  method of a type declared in a generated file (a `// Code generated ...
+  DO NOT EDIT.` header) whose body holds the wire name of the rpc of its
+  own name (`"/pkg.Agent/GetManifest"` in `GetManifest`, a literal or a
+  constant, as the type checker evaluates it) is that rpc's client stub. A
+  call outside generated code of such a method, or of a method of that
+  name through an interface a stub type implements (a hand-written subset
+  of the client), sends the rpc the wire name gives, service and all, so no
+  simple-name lookup is involved. A call through an interface generated
+  code dispatches the server's rpcs to (see the generated registration
+  rule) is a local call, not a client. A call another rule already reads
+  stays that rule's. Every Go file is also checked when a generated Go file
+  holds a wire name. Only generated code of the module being checked is
+  read (a separate module of the repository that a `replace` reaches is
+  typed from source, without its bodies). coder generates drpc stubs
+  (`NewDRPCAgentClient`, `DRPCRegisterAgent`) that no name rule reads: its
+  59 rpcs had no Go client or server before.
 
   C# stubs are values of the generated client type `X.XClient` (with or
   without its namespace, or through a `using A = ...;` alias):
@@ -7442,14 +7485,29 @@ project's `.env`; a value holding text no variable sets is not read, nor are
 `env_file` entries, host/port/name variables split
 across several keys and URLs fixed in code are not read. Otherwise the
 namespace is the nearest package. One service's private
-`owners` is therefore not another's. A table a package nested inside
-another maps too, where the enclosing package (or the repository's top
-level) maps the same name, is the enclosing package's table: Gitpod's
-`components/gitpod-db/go` module and the TypeScript `components/gitpod-db`
-package both map `d_b_workspace_instance`, and the Go readers and the
-TypeORM writers now meet on one node and its columns
-(`tables_merged_into_enclosing_package` counts them). Sibling packages
-stay apart. URLs written with `${...}`, profiles and
+`owners` is therefore not another's. A table a package uses but does not
+declare (no CREATE TABLE, migration, schema model or table definition of
+its own) resolves to the nearest enclosing package, or the repository's top
+level, that declares it, the way a name resolves to its nearest enclosing
+definition: services below a shared schema meet on its tables, in any
+language (`tables_resolved_to_enclosing_declaration` counts them). When no
+enclosing package declares it (its migrations run in another repository,
+or in code the rules do not read), the nested users share the outermost enclosing user's table,
+marked `creator_unresolved`, rather than being split without evidence of
+different databases (`tables_merged_without_declaration`). A nested package
+that declares its own table of the name keeps it. A table a package still
+uses without a declaration, where other packages use or declare one of the
+same name, is linked with `POSSIBLY_SHARED` (both ways, rule
+`data-contracts.possibly-shared-table`, name_matched) to a
+`<repo>::?::db-table::<name>` node (`possibly_shared`, and
+`creator_unresolved` when nothing declares it) that also links those
+packages' tables and the repository's one declared table of the name, when
+exactly one package declares it (`tables_possibly_shared` counts the
+nodes). Each package keeps its own table node, so a datasource URL or
+Compose database that tells two databases apart is not overridden;
+`get_impact` crosses the link both ways and shows the hop as `(possibly
+the same table as)`, so a change to one service's table reaches its
+siblings' readers as a possible, not a proven, effect. URLs written with `${...}`, profiles and
 environment variables are not resolved, and migrations kept in a separate
 package from their entities meet them only through a shared datasource URL.
 SQL and JPQL text is read where the code fixes it: literals, text blocks,

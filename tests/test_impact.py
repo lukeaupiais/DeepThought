@@ -2054,6 +2054,68 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertTrue(any(c.startswith("phase ") for c in chains), chains)
 
+    async def test_a_field_copied_into_another_holds_one_datum(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # to_view copies a record's title into a view's; from_draft copies
+        # another source's title into it too.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/models.py": "class Row:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class Draft:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class View:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n",
+            "shop/convert.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def to_view(row: Row) -> View:\n"
+            "    view = View()\n"
+            "    view.title = row.title\n"
+            "    return view\n\n\n"
+            "def from_draft(draft: Draft) -> View:\n"
+            "    view = View()\n"
+            "    view.title = draft.title\n"
+            "    return view\n",
+            "shop/show.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def row_title(row: Row):\n"
+            "    return row.title\n\n\n"
+            "def draft_title(draft: Draft):\n"
+            "    return draft.title\n\n\n"
+            "def view_title(view: View):\n"
+            "    return view.title\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+
+        async def reached(subject):
+            radius = await self.service.get_blast_radius(
+                subject, repo, snapshot_id=snapshot, failure=False
+            )
+            return str(radius)
+
+        # Changing the view's title reaches where its value comes from, and
+        # their readers.
+        found = await reached("View.title")
+        self.assertIn("row_title", found)
+        self.assertIn("draft_title", found)
+        # Changing the record's title reaches the copy's readers, not the
+        # copy's other source.
+        found = await reached("Row.title")
+        self.assertIn("view_title", found)
+        self.assertNotIn("draft_title", found)
+
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
     ):
@@ -2228,6 +2290,66 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
         self.assertIn("page > running > [DbTable instances]", chains)
+
+    async def test_a_table_no_package_creates_reaches_a_siblings_readers_as_possible(
+        self,
+    ):
+        from deepthought.analysis_tools.components import ComponentsTool
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "bridge/pyproject.toml": '[project]\nname = "bridge"\n',
+            "bridge/sync.py": "import sqlite3\n"
+            "\n"
+            "def sync(conn):\n"
+            '    conn.execute("UPDATE instances SET phase = 1")\n'
+            "\n"
+            "def main():\n"
+            '    sync(sqlite3.connect("x"))\n',
+            "dashboard/pyproject.toml": '[project]\nname = "dashboard"\n',
+            "dashboard/list.py": "import sqlite3\n"
+            "\n"
+            "def running(conn):\n"
+            '    return conn.execute("SELECT id FROM instances WHERE phase = 1")\n'
+            "\n"
+            "def page(conn):\n"
+            "    return running(conn)\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+            components = await ComponentsTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, tables, components], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        (bridge,) = [
+            n.properties["qualified_name"]
+            for n in components.nodes
+            if "Component" in n.labels and n.properties.get("name") == "bridge"
+        ]
+        radius = await self.service.get_blast_radius(
+            bridge, repo, snapshot_id=snapshot, view="entry_points"
+        )
+        # No package creates the table and nothing tells the databases
+        # apart: the dashboard's readers are reached through the possibly
+        # shared table, on name_matched evidence.
+        chains = sorted(
+            e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
+        )
+        self.assertIn(
+            "page > running > [DbTable instances] (possibly the same table as) "
+            "[DbTable instances] (possibly the same table as) [DbTable instances]",
+            chains,
+        )
 
     @needs_typescript
     async def test_receivers_that_only_log_a_value_or_are_mocks_are_counted(self):

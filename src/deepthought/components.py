@@ -473,10 +473,18 @@ def scan_components(
         literals = tuple(
             a for a in environment.code_addresses(root, components) if a.unit in units
         )
+        arguments = tuple(
+            a
+            for a in (
+                *environment.repository_arguments(root, facts, plain_manifests),
+                *environment.go_arguments(go_objects),
+            )
+            if a.unit in units
+        )
         references = tuple(
             r
             for r in environment.service_references(
-                settings + configs + literals, services
+                settings + configs + arguments + literals, services
             )
             if (r.setting.unit, r.target) not in own
         )
