@@ -6592,7 +6592,7 @@ A program often hands a value to another through an object's metadata: a
 controller sets an annotation on a pod and an agent on the node reads it
 back. Each key is a `MetadataKey` node (`kind` `annotation` or `label`,
 qualified name `<repo>::k8s-<kind>::<key>`; rule
-`service-contracts.k8s-metadata-key`, resolved), read from the Go type
+`service-contracts.k8s-metadata-key`, pattern_matched), read from the Go type
 checker (gofacts `metadataUses`) in every module whose go.mod requires
 `k8s.io/apimachinery`. A metadata map is:
 
@@ -6618,7 +6618,7 @@ Status conditions pass state the same way: a controller sets
 `metav1.Condition{Type: string(v1.ConditionReady)}` on a resource's status,
 and other code reads it with `meta.IsStatusConditionTrue(obj.Status.Conditions,
 ...)`. Each condition type is a `MetadataKey` of kind `condition` (rule
-`service-contracts.k8s-status-condition`, resolved). A condition type is
+`service-contracts.k8s-status-condition`, pattern_matched). A condition type is
 apimachinery's `metav1.Condition`, or a struct with a string `Type` field
 and a `Status` field (the required condition fields of the Kubernetes API
 conventions) that is declared in a package that also declares a Kubernetes

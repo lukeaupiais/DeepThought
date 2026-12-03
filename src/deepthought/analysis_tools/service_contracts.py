@@ -1658,7 +1658,7 @@ ENV_READ_RULES = {
 CONDITION_RULE = register_rule(
     EvidenceRule(
         "service-contracts.k8s-status-condition",
-        "resolved",
+        "pattern_matched",
         "Go code sets a Kubernetes status condition type K (a literal of a "
         "condition type with Type: K) or reads one that code sets (a call "
         "of apimachinery's pkg/api/meta condition helpers, or of any "
@@ -1673,7 +1673,7 @@ CONDITION_RULE = register_rule(
 METADATA_RULE = register_rule(
     EvidenceRule(
         "service-contracts.k8s-metadata-key",
-        "resolved",
+        "pattern_matched",
         "Go code writes (m[K] = v, or a key of a map literal given as an "
         "ObjectMeta's Annotations/Labels, stored into one, passed to "
         "SetAnnotations/SetLabels or initializing a variable that is) or "
