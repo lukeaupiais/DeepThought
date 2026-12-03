@@ -60,15 +60,17 @@ _AMBIGUOUS = (
     "AND any(c IN u.candidates WHERE c IN $qualified) "
     "RETURN count(u) AS n"
 )
-# The code a gRPC code generator writes for a service: its client and server
-# types, their constructors and registration, and one method's stream types.
-# Replacing or re-shaping the method regenerates them, so their users change.
+# The code a code generator writes for a service: the declarations in
+# generated files whose names carry the service's name (its client and
+# server types, their constructors and registration, whatever the
+# generator calls them) and one method's stream types. Replacing or
+# re-shaping the method regenerates them, so their users change.
 _CODEGEN = (
     "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
     "WHERE f.generated_by IS NOT NULL "
     "MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
     "file_path: f.path}) WHERE NOT s:Field AND NOT s:Method "
-    "AND (s.name IN $names OR s.name STARTS WITH $stream) "
+    "AND (s.name CONTAINS $service OR s.name STARTS WITH $stream) "
     "RETURN elementId(s) AS id, s " + _NODE + " AS node"
 )
 
@@ -90,29 +92,13 @@ _RUNTIME = (
 
 
 def _codegen_names(contract):
-    """``Dispatcher/Listen`` -> the generated names of its service."""
+    """``Dispatcher/Listen`` -> the service name its generated code
+    carries, and the method's stream prefix."""
     service, _, method = (contract.get("name") or "").rpartition("/")
     service = service.rsplit(".", 1)[-1]
     if not (service.isidentifier() and method.isidentifier()):
         return None
-    names = [
-        service + suffix
-        for suffix in (
-            "Client",
-            "Server",
-            "Stub",
-            "Servicer",
-            "Definition",
-            "ServiceImplementation",
-        )
-    ] + [
-        f"Unimplemented{service}Server",
-        f"Unsafe{service}Server",
-        f"Register{service}Server",
-        f"New{service}Client",
-        f"add_{service}Servicer_to_server",
-    ]
-    return {"names": names, "stream": f"{service}_{method}"}
+    return {"service": service, "stream": f"{service}_{method}"}
 
 
 _GENERATED = (
@@ -133,6 +119,23 @@ _CANDIDATES = (
 )
 
 
+# Other declarations or contracts named like an edit's target in any case: a
+# table, the object stored in it and the class that holds its records often
+# share a name, and an edit that picks the wrong one reaches little.
+_ALIKE = (
+    "MATCH (n {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE (n:Symbol OR n:Contract) AND n.name IS NOT NULL "
+    "AND toLower(n.name) = toLower($name) AND n.qualified_name <> $qualified "
+    "AND NOT n:DbColumn "
+    "RETURN n.name AS name, coalesce(n.file_path, '') AS file, "
+    "n.start_line AS line, "
+    "[l IN labels(n) WHERE NOT l IN ['GraphNode', 'Symbol', 'Contract']][0] AS kind "
+    "ORDER BY n:Contract DESC, file, line LIMIT 4"
+)
+# Ops where picking the wrong one of several same-named targets matters.
+_PICKS = ("remove", "move", "replace", "rename")
+
+
 # Where a top-down plan starts: the contracts a title names (by protocol,
 # service, or a long word in the contract's name) and the libraries whose
 # names hold one of its words, with how much code uses each.
@@ -147,7 +150,7 @@ _START_CONTRACTS = (
     "coalesce(c.service, c.table, c.name) AS owner, "
     "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first, "
     "CASE WHEN c:GrpcMethod THEN 0 WHEN c:HttpRoute THEN 1 "
-    "WHEN c:RecordsObject THEN 2 WHEN c:DbTable THEN 3 ELSE 4 END AS rank "
+    "WHEN c:DbTable THEN 2 ELSE 3 END AS rank "
     "ORDER BY rank, n DESC, owner LIMIT 30"
 )
 # How many contracts' names hold each title word: only a rare word names
@@ -173,7 +176,6 @@ _START_PACKAGES = (
 _KIND_WORDS = {
     "GrpcMethod": "gRPC method",
     "HttpRoute": "HTTP route",
-    "RecordsObject": "records object",
     "DbTable": "table",
     "DbColumn": "column",
 }
@@ -415,6 +417,15 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             generated = await _rows(
                 tx, _GENERATED, files=files, **_scope(repo_url, snapshot_id)
             )
+            alike = []
+            if edit["op"] in _PICKS and root.get("name"):
+                alike = await _rows(
+                    tx,
+                    _ALIKE,
+                    name=root["name"],
+                    qualified=root.get("qualified_name") or "",
+                    **_scope(repo_url, snapshot_id),
+                )
         finally:
             await tx.rollback()
     found = _sites(rows, edit["id"])
@@ -434,6 +445,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "forced": found if edit["op"] in BREAKING else {},
         "retest": {} if edit["op"] in BREAKING else found,
         "replacement": replacement,
+        "alike": [dict(r) for r in alike],
         "unmapped_store": edit["op"] in ("remove", "move", "replace")
         and root.get("contract_kind") in _STORE_KINDS
         and all(n.get("contract") or n.get("file_node") for n in seeds.values()),
@@ -640,11 +652,26 @@ def _edit_line(ident, state):
             " (no class in the code maps to this store, so none moves with it;"
             " if a class or object holds its records, target that)"
         )
+    if state.get("alike"):
+        named = ", ".join(_alike_text(a) for a in state["alike"])
+        text += (
+            f" (also named alike: {named}; target one of these if it is what changes)"
+        )
     if state["forced"]:
         text += f": breaks {fmt.counted(_places(state['forced'].values()))}"
     elif state["retest"]:
         text += f": {fmt.counted(_places(state['retest'].values()))} to re-test"
     return text
+
+
+def _alike_text(alike):
+    kind = alike.get("kind") or ""
+    text = f"{alike['name']} ({_KIND_WORDS.get(kind, kind.lower() or 'declaration')}"
+    if alike.get("file"):
+        text += f", {alike['file']}"
+        if alike.get("line"):
+            text += f":{alike['line']}"
+    return text + ")"
 
 
 def _call(site):
@@ -961,7 +988,6 @@ _NAMED = {
     "DbTable",
     "DbColumn",
     "ExternalPackage",
-    "RecordsObject",
 }
 
 
@@ -973,7 +999,6 @@ def _kind_words(kind):
         "DbTable": "table",
         "DbColumn": "column",
         "ExternalPackage": "package",
-        "RecordsObject": "records object",
         "TypeAlias": "type",
     }.get(kind, (kind or "declaration").lower())
 

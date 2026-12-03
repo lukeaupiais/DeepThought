@@ -48,7 +48,6 @@ from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 from ..service_contracts import k8s_metadata
 
-from ..service_contracts import query_hooks
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import datastores, error_codes, redis_pubsub
@@ -1694,37 +1693,6 @@ METADATA_RULE = register_rule(
         "GetAnnotations()[K], GetLabels()[K]) the Kubernetes annotation or "
         "label key K, where x ends in annotations or labels; K is a string "
         "literal or a constant declared once in the repository's Go code.",
-    )
-)
-QUERY_HOOK_RULE = register_rule(
-    EvidenceRule(
-        "service-contracts.workspace-query-hook",
-        "pattern_matched",
-        "The class carries @WorkspaceQueryHook('object.operation') (or "
-        "{ key, type }), which registers its execute() to run before (pre) "
-        "or after (post) that records-API operation on the object; the "
-        "object is the class @WorkspaceEntity({ nameSingular }) declares it "
-        "with, else the one class named <Object>WorkspaceEntity.",
-    )
-)
-RECORDS_OBJECT_RULE = register_rule(
-    EvidenceRule(
-        "service-contracts.workspace-object",
-        "pattern_matched",
-        "A records-API object: the nameSingular an @WorkspaceEntity "
-        "declares, else <Object> of the one class named "
-        "<Object>WorkspaceEntity. The entity class DEFINES_OBJECT it.",
-    )
-)
-OBJECT_NAME_RULE = register_rule(
-    EvidenceRule(
-        "service-contracts.workspace-object-name",
-        "pattern_matched",
-        "A call passes a string naming a workspace object (the nameSingular "
-        "an @WorkspaceEntity declares, else <Object> of the one class named "
-        "<Object>WorkspaceEntity) in an argument position where calls of the "
-        "same name elsewhere pass an entity class: the calling declaration "
-        "uses that object's entity class.",
     )
 )
 JSONRPC_GO_CALL_RULE = register_rule(
@@ -5969,166 +5937,6 @@ class ServiceContractTool(AnalysisTool):
             )
         nodes.extend(metadata_nodes[k] for k in sorted(metadata_nodes))
 
-        # Records-API hooks: a hook's execute() runs for its object's
-        # operation, so it depends on the object's entity class.
-        found_hooks, entity_names = [], []
-        for coverage, content, tree in sources:
-            if coverage.language == "typescript" and (
-                b"WorkspaceQueryHook" in content or b"WorkspaceEntity" in content
-            ):
-                more, named = query_hooks.hooks(coverage.file, tree, content)
-                found_hooks += more
-                entity_names += named
-        hook_counts = {}
-        if found_hooks:
-            classes = defaultdict(list)
-            members = {}
-            for d in result.definitions:
-                if d.kind == "Class" and "." not in d.symbol:
-                    classes[d.symbol].append(d)
-                elif d.symbol.endswith(".execute"):
-                    members[(d.file, d.symbol)] = d
-            class_counts = {name: len(found) for name, found in classes.items()}
-            for hook in found_hooks:
-                entity = query_hooks.entity_class(
-                    hook.object, entity_names, class_counts
-                )
-                owner = [
-                    d for d in classes.get(hook.class_name, ()) if d.file == hook.file
-                ]
-                if entity is None or len(owner) != 1:
-                    key = "entity_unknown" if entity is None else "class_unknown"
-                    hook_counts[key] = hook_counts.get(key, 0) + 1
-                    continue
-                hook_counts["linked"] = hook_counts.get("linked", 0) + 1
-                execute = members.get((hook.file, f"{hook.class_name}.execute"))
-                labels, source = symbol_node((execute or owner[0]).id)
-                target_labels, target = symbol_node(classes[entity][0].id)
-                relationships.append(
-                    RelationshipData(
-                        "HOOKS",
-                        labels,
-                        {"qualified_name": source, "repo_url": repo_url},
-                        target_labels,
-                        {"qualified_name": target, "repo_url": repo_url},
-                        {
-                            "object": hook.object,
-                            "operation": hook.operation,
-                            "phase": hook.phase,
-                            "line": hook.line,
-                            "file_path": hook.file,
-                            **_evidence(QUERY_HOOK_RULE),
-                        },
-                    )
-                )
-
-        # Code that names a workspace object by its name where it could pass
-        # the entity class (``getRepository(workspaceId, 'workflow')``)
-        # uses the object as code passing the class does.
-        suffixed = {
-            d.symbol
-            for d in result.definitions
-            if d.kind == "Class"
-            and "." not in d.symbol
-            and d.symbol.endswith(query_hooks.ENTITY_SUFFIX)
-            and d.symbol != query_hooks.ENTITY_SUFFIX
-        }
-        if entity_names or suffixed:
-            class_counts = defaultdict(int)
-            entity_classes = {}
-            for d in result.definitions:
-                if d.kind == "Class" and "." not in d.symbol:
-                    class_counts[d.symbol] += 1
-                    entity_classes.setdefault(d.symbol, d)
-            objects = {e.object for e in entity_names} | {
-                name[:1].lower() + name[1 : -len(query_hooks.ENTITY_SUFFIX)]
-                for name in suffixed
-            }
-            arguments = []
-            for coverage, content, tree in sources:
-                if coverage.language == "typescript" and not _is_test_source(
-                    coverage.file
-                ):
-                    arguments += query_hooks.object_arguments(
-                        coverage.file,
-                        tree,
-                        content,
-                        suffixed | {e.class_name for e in entity_names},
-                        objects,
-                    )
-            linked = set()
-            for use in query_hooks.object_uses(arguments):
-                entity = query_hooks.entity_class(use.value, entity_names, class_counts)
-                point = (use.line, use.column)
-                around = [
-                    d
-                    for d in enclosing[use.file]
-                    if (d.line, d.column) <= point <= (d.end_line, d.end_column)
-                ]
-                if entity is None or not around:
-                    hook_counts["object_name_unknown"] = (
-                        hook_counts.get("object_name_unknown", 0) + 1
-                    )
-                    continue
-                labels, source = symbol_node(
-                    max(around, key=lambda d: (d.line, d.column)).id
-                )
-                if (source, entity) in linked:
-                    continue
-                linked.add((source, entity))
-                hook_counts["object_name_linked"] = (
-                    hook_counts.get("object_name_linked", 0) + 1
-                )
-                target_labels, target = symbol_node(entity_classes[entity].id)
-                relationships.append(
-                    RelationshipData(
-                        "USES_TYPE",
-                        labels,
-                        {"qualified_name": source, "repo_url": repo_url},
-                        target_labels,
-                        {"qualified_name": target, "repo_url": repo_url},
-                        {
-                            "object": use.value,
-                            "callee": use.callee,
-                            "line": use.line,
-                            "file_path": use.file,
-                            **_evidence(OBJECT_NAME_RULE),
-                        },
-                    )
-                )
-            # Each object is a contract of the records API: its entity class
-            # defines it, and what uses the class (its hooks, the code
-            # naming it) is reached from it.
-            for name in sorted(objects):
-                entity = query_hooks.entity_class(name, entity_names, class_counts)
-                if entity is None:
-                    continue
-                labels, source = symbol_node(entity_classes[entity].id)
-                qualified_object = f"{repo_url}::records-object::{name}"
-                nodes.append(
-                    NodeData(
-                        ["RecordsObject", "Contract"],
-                        {
-                            "qualified_name": qualified_object,
-                            "repo_url": repo_url,
-                            "name": name,
-                            "display_name": name,
-                            "entity": entity,
-                        },
-                    )
-                )
-                relationships.append(
-                    RelationshipData(
-                        "DEFINES_OBJECT",
-                        labels,
-                        {"qualified_name": source, "repo_url": repo_url},
-                        ["RecordsObject", "Contract"],
-                        {"qualified_name": qualified_object, "repo_url": repo_url},
-                        _evidence(RECORDS_OBJECT_RULE),
-                    )
-                )
-                hook_counts["objects"] = hook_counts.get("objects", 0) + 1
-
         # JSON-RPC methods: Go clients calling one by name, and the methods
         # of interfaces a TypeScript JSON-RPC proxy serves.
         proxied = set()
@@ -6759,7 +6567,6 @@ class ServiceContractTool(AnalysisTool):
                 "grpc_handlers": len(grpc.handlers),
                 "grpc_calls": len(grpc.calls),
                 "grpc_call_resolution": dict(sorted(grpc_counts.items())),
-                "query_hooks": dict(sorted(hook_counts.items())),
                 "jsonrpc_methods_served": len(served_names),
                 "jsonrpc_requests": len(set(go_jsonrpc_requests)),
                 "jsonrpc_requests_unserved": jsonrpc_unserved,

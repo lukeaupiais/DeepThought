@@ -152,6 +152,20 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("calls named helper", status["next"])
         self.assertTrue(status["complete"].startswith("Not complete:"))
 
+    async def test_a_target_named_like_another_says_so(self):
+        repo, snapshot, names = await self.write(
+            {
+                "entity.ts": "export class Task {\n  title = '';\n}\n",
+                "migrations/001_task.sql": "CREATE TABLE task (id integer);\n",
+            },
+            data=True,
+        )
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "remove", "target": f"{repo}::.::db-table::task"}
+        )
+        self.assertIn("also named alike: Task (class, entity.ts:1", answer["says"])
+
     async def test_bad_targets_and_sessions(self):
         _, _, names, plan = await self.open()
         answer = await self.service.add_plan_edit(
@@ -186,9 +200,7 @@ class CodegenTests(unittest.TestCase):
         from deepthought.plan_session import _codegen_names
 
         names = _codegen_names({"name": "v1.V1Dispatcher/DurableTask"})
-        self.assertIn("V1DispatcherClient", names["names"])
-        self.assertIn("UnimplementedV1DispatcherServer", names["names"])
-        self.assertIn("add_V1DispatcherServicer_to_server", names["names"])
+        self.assertEqual(names["service"], "V1Dispatcher")
         self.assertEqual(names["stream"], "V1Dispatcher_DurableTask")
         self.assertIsNone(_codegen_names({"name": "GET /x"}))
 

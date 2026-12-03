@@ -164,79 +164,32 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
     def places(items):
         return [(item["name"], item["file"], item.get("lines")) for item in items]
 
-    async def test_replacing_an_object_forces_its_records_api_hooks(self):
-        # A hook names its object only in a decorator string; nothing else
-        # references it, yet it must move with the object.
-        repo, snapshot, names = await self.write(
-            {
-                "decorators.ts": (
-                    "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
-                    "  return () => undefined;\n"
-                    "}\n"
-                ),
-                "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
-                "hook.ts": (
-                    "import { WorkspaceQueryHook } from './decorators';\n"
-                    "@WorkspaceQueryHook('task.destroyOne')\n"
-                    "export class TaskDestroyOnePreQueryHook {\n"
-                    "  async execute(): Promise<void> {}\n"
-                    "}\n"
-                ),
-            },
-            contracts=True,
-        )
-        report = await self.service.check_plan(
-            {
-                "edits": [
-                    {
-                        "op": "replace",
-                        "target": names["TaskWorkspaceEntity"],
-                        "replacement": "TaskEntity",
-                    }
-                ]
-            },
-            repo,
-            snapshot_id=snapshot,
-        )
-        self.assertEqual(
-            [i["name"] for i in report["scope_gap"]["items"]],
-            ["TaskDestroyOnePreQueryHook.execute"],
-        )
-
     async def test_moving_a_store_changes_the_constructors_that_wire_it(self):
         # A method reaches the table through its entity; the store client it
         # uses comes in through its class constructor, which changes too.
         files = {
-            "decorators.ts": (
-                "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
-                "  return () => undefined;\n"
-                "}\n"
+            "models.py": (
+                "from sqlalchemy.orm import declarative_base\n"
+                "Base = declarative_base()\n"
+                "class Task(Base):\n"
+                '    __tablename__ = "task"\n'
             ),
-            "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
-            "hook.ts": (
-                "import { WorkspaceQueryHook } from './decorators';\n"
-                "@WorkspaceQueryHook('task.destroyOne')\n"
-                "export class TaskDestroyOnePreQueryHook {\n"
-                "  async execute(): Promise<void> {}\n"
-                "}\n"
-            ),
-            "service.ts": (
-                "import { TaskWorkspaceEntity } from './entity';\n"
-                "export class TaskService {\n"
-                "  constructor(private readonly manager: object) {}\n"
-                "  find(): TaskWorkspaceEntity {\n"
-                "    const task: TaskWorkspaceEntity = new TaskWorkspaceEntity();\n"
-                "    return task;\n"
-                "  }\n"
-                "}\n"
+            "service.py": (
+                "from models import Task\n"
+                "class TaskService:\n"
+                "    def __init__(self, session):\n"
+                "        self.session = session\n"
+                "    def find(self) -> Task:\n"
+                "        task: Task = Task()\n"
+                "        return task\n"
             ),
         }
-        repo, snapshot, names = await self.write(files, contracts=True)
+        repo, snapshot, names = await self.write(files, data=True)
 
         async def gap(op):
-            edit = {"op": op, "target": names["TaskWorkspaceEntity"]}
+            edit = {"op": op, "target": names["Task"]}
             if op == "replace":
-                edit["replacement"] = "TaskEntity"
+                edit["replacement"] = "TaskRecord"
             report = await self.service.check_plan(
                 {"edits": [edit]}, repo, snapshot_id=snapshot
             )
@@ -244,72 +197,19 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
 
         moved = await gap("replace")
         self.assertIn("TaskService.find", moved)
-        self.assertIn("TaskService.constructor", moved)
-        self.assertEqual(moved["TaskService.constructor"]["relations"], ["WIRES"])
+        self.assertIn("TaskService.__init__", moved)
+        self.assertEqual(moved["TaskService.__init__"]["relations"], ["WIRES"])
         self.assertEqual(
-            moved["TaskService.constructor"]["evidence_type"], "pattern_matched"
+            moved["TaskService.__init__"]["evidence_type"], "pattern_matched"
         )
-        self.assertNotIn("TaskService.constructor", await gap("change_signature"))
-
-    async def test_replacing_a_records_object_moves_its_entity_class(self):
-        # The object alone has no code users: they use its entity class,
-        # which moves with it.
-        repo, snapshot, names = await self.write(
-            {
-                "decorators.ts": (
-                    "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
-                    "  return () => undefined;\n"
-                    "}\n"
-                ),
-                "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
-                "hook.ts": (
-                    "import { WorkspaceQueryHook } from './decorators';\n"
-                    "@WorkspaceQueryHook('task.destroyOne')\n"
-                    "export class TaskDestroyOnePreQueryHook {\n"
-                    "  async execute(): Promise<void> {}\n"
-                    "}\n"
-                ),
-                "service.ts": (
-                    "import { TaskWorkspaceEntity } from './entity';\n"
-                    "export function find(): TaskWorkspaceEntity {\n"
-                    "  return new TaskWorkspaceEntity();\n"
-                    "}\n"
-                ),
-            },
-            contracts=True,
-        )
-        report = await self.service.check_plan(
-            {
-                "edits": [
-                    {"op": "replace", "target": "task", "replacement": "core.task"}
-                ]
-            },
-            repo,
-            snapshot_id=snapshot,
-        )
-        self.assertEqual(
-            sorted(i["name"] for i in report["scope_gap"]["items"]),
-            ["TaskDestroyOnePreQueryHook.execute", "find"],
-        )
+        self.assertNotIn("TaskService.__init__", await gap("change_signature"))
 
     async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
-        # A records object named like a table is not taken to be its store:
-        # without a link from the code, no entity class moves with the table.
+        # A class named like a table is not taken to be its store: without
+        # a link from the code, no entity class moves with the table.
         repo, snapshot, names = await self.write(
             {
-                "decorators.ts": (
-                    "export function WorkspaceQueryHook(k: string): ClassDecorator {\n"
-                    "  return () => undefined;\n"
-                    "}\n"
-                ),
                 "entity.ts": "export class TaskWorkspaceEntity {\n  title = '';\n}\n",
-                "hook.ts": (
-                    "import { WorkspaceQueryHook } from './decorators';\n"
-                    "@WorkspaceQueryHook('task.destroyOne')\n"
-                    "export class TaskDestroyOnePreQueryHook {\n"
-                    "  async execute(): Promise<void> {}\n"
-                    "}\n"
-                ),
                 "service.ts": (
                     "import { TaskWorkspaceEntity } from './entity';\n"
                     "export function find(): TaskWorkspaceEntity {\n"

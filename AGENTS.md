@@ -2,6 +2,27 @@
 
 Guidance for coding agents and contributors working in this repository.
 
+## The first rule: never overfit
+
+Every change to the engine, the planner, the answers or the tools must be
+general. It must never be written for one task, benchmark, codebase,
+language, framework, library or use case. This rule comes before every
+other rule in this file.
+
+- Engine code holds no names that belong to one codebase or one library:
+  no decorator names, class-name suffixes, repository paths or package
+  names chosen because one codebase uses them.
+- A rule earns its place only if it works the same on codebases nobody
+  tuned it on. Before building one, check it on at least one codebase
+  outside the benchmark set, and drop it if it links wrong things there.
+- Matching by naming convention (a string that looks like a class name, a
+  suffix that marks a kind of class) is not general: it links unrelated
+  code in other codebases.
+- Describe a change as one rule across every kind of target it covers,
+  never as a fix for one task. Fixing one benchmark task is not a goal.
+- When code turns out to be tailored to one codebase, delete it and report
+  the honest score. Never keep it to protect a benchmark result.
+
 ## Graph and planning tool answers
 
 Every tool that answers from the graph, planning tools included, follows one

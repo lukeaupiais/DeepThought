@@ -1150,9 +1150,11 @@ the chat model. The port answers from stored edges only:
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
   lists one component in full. A breaking edit on a gRPC method also
   changes the code a gRPC generator writes for its service (in generated
-  files: the service's client, server, stub, servicer and definition types,
-  their constructors and registration, and that method's stream types), so
-  their users must change too. Replacing such a method points `next` at
+  files: every declaration whose name carries the service's name, such as
+  its client and server types, constructors and registration, whatever the
+  generator calls them, and that method's stream types), so their users
+  must change too. Why no list of suffixes: a fixed list of what each
+  protoc plugin names its types fits only the plugins it lists. Replacing such a method points `next` at
   the libraries that generated code imports, with their hand-written
   users, until an edit replaces them: moving a transport replaces its
   library. `next` never points at generated code, which is regenerated. Places in
@@ -1191,13 +1193,21 @@ the chat model. The port answers from stored edges only:
   once; `added` lists each, `must_change` and `paste` hold every new
   place), and `next` says so when an edit adds more than one new place.
   Why: on Sol twenty runs made 80 to 106 addPlanEdit calls, one per place.
-  Removing, moving or replacing a table or records object that no class
+  Removing, moving or replacing a table that no class
   in the code maps to says so on the edit line ("no class in the code
-  maps to this store ... if a class or object holds its records, target
+  maps to this store ... if a class holds its records, target
   that"); no class is guessed by name. Why: a table was briefly taken to
   be the records object of the same name, which only one framework's
   objects (twenty's workspace entities) could ever match; a name match is
   a guess tied to one framework, while the note holds for any store.
+  Removing, moving, replacing or renaming a target also lists up to four
+  other declarations or contracts with the same name in any case ("also
+  named alike: Task (class, entity.ts:1); target one of these if it is
+  what changes"). Why: on Sol, twenty runs that replaced the table
+  `workflowversion` broke 4 places and found 40 to 49 of 98; runs that
+  replaced the same-named records object broke 114 and found 60 to 61.
+  The store note alone did not turn them; a table, the object stored in
+  it and the class holding its records often share a name in any ORM.
   The grep-the-unlinked-calls step and the "list every place" step also
   say to add the found edits in one addPlanEdit call with `targets=[...]`.
   Why: four Sol twenty runs still made no batched call; `next` there
@@ -1215,14 +1225,14 @@ the chat model. The port answers from stored edges only:
   `constructor`. Why: on twenty a change to a service's constructor and
   an entity's `id` field set `next` to "Grep for calls named constructor,
   id" for the rest of the plan, over calls that could not be theirs.
-  Removing, moving or replacing a table or records object also changes the
-  entity class that maps to or defines it, with its members, so what uses
+  Removing, moving or replacing a table also changes the
+  entity class that maps to it, with its members, so what uses
   that class is forced too. Why: on twenty "replace workflowVersion" (the
   records object `openPlan` starts at) forced nothing, since code uses the
   object only through `WorkflowVersionWorkspaceEntity`; one run took that
   as the whole plan and listed 2 of 98 places.
-  Removing, moving or replacing a data store (a table, a records object,
-  or the entity class that maps to or defines one) also forces the
+  Removing, moving or replacing a data store (a table,
+  or the entity class that maps to one) also forces the
   constructor (`constructor`, `__init__`) of each class whose methods use
   it, as "wires in the store client for" the store, `pattern_matched`:
   the class gets its client for the store injected there. Why: on twenty's
@@ -6452,40 +6462,6 @@ comparison of `x.Type` with `K`. `K` may be `string(K)`. Every
 `MetadataKey` lists the Go constants declared with its value
 (`constants`), and a subject resolves by one of them
 (`workspacev1.WorkspaceConditionTimeout` or `WorkspaceConditionTimeout`).
-
-### Records-API hooks
-
-A class a records API runs for one object's operation, registered by
-twenty's `@WorkspaceQueryHook('workflowVersion.destroyOne')` (or `{ key,
-type: WorkspaceQueryHookType.POST_HOOK }`), gets a `HOOKS` edge from its
-`execute()` (else the class) to the workspace entity class of the object:
-the class `@WorkspaceEntity({ nameSingular })` names it with, else the one
-class named `<Object>WorkspaceEntity` (`service_contracts.query_hooks`, rule
-`service-contracts.workspace-query-hook`, pattern_matched). The edge carries
-`object`, `operation` (`createOne`, `updateMany`, `destroyOne`, ...) and
-`phase` (`pre` or `post`). `getBlastRadius` follows HOOKS backwards, so a
-change to the entity reaches the hooks that run on its records; the
-`query_hooks` metric counts linked hooks and those whose object or class is
-not found.
-
-Code that names an object by its name where it could pass the entity class,
-as `getRepository(workspaceId, 'workflow')` beside
-`getRepository(workspaceId, WorkflowWorkspaceEntity)`, gets a `USES_TYPE`
-edge from its declaration to the object's entity class (rule
-`service-contracts.workspace-object-name`, pattern_matched; `object`,
-`callee`, `line`). A string counts only in an argument position where calls
-of the same name elsewhere pass an entity class, so a log line mentioning
-the name does not. `query_hooks` counts `object_name_linked` and
-`object_name_unknown`.
-
-Each object whose entity class is found is a `RecordsObject` contract
-(`qualified_name` `<repo>::records-object::<name>`, `name` the object's
-nameSingular, `entity` the class), with a `DEFINES_OBJECT` edge from the
-entity class (rule `service-contracts.workspace-object`, pattern_matched).
-The startup map lists these objects with the other contracts, and
-`getBlastRadius` follows DEFINES_OBJECT backwards, so passing an object's
-name (`workflowVersion`) reaches its class, its hooks and the code naming
-it. `query_hooks` counts `objects`.
 
 ### JSON-RPC methods
 

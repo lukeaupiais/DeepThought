@@ -30,8 +30,6 @@ _WORDING = {
     "PUBLISHES": ("publishes to {t}", 12),
     "CONSUMES": ("consumes from {t}", 13),
     "HANDLES": ("serves {t}", 20),
-    "HOOKS": ("runs on {t} records", 21),
-    "DEFINES_OBJECT": ("defines the records object {t}", 21),
     "REQUESTS": ("calls {t} over the network", 22),
     "IMPLEMENTS": ("implements {t}", 30),
     "INHERITS_FROM": ("extends {t}", 31),
