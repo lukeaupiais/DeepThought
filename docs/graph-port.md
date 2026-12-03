@@ -1226,6 +1226,13 @@ the chat model. The port answers from stored edges only:
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
   reaches 92.
+  An edit's re-test list (a behaviour change's users, or the users of a
+  target's other parts) comes with `retest_paste`: every one of those
+  places, one per line, and a cut list points at it. Why: the cut list
+  pointed at getPlan's group, which lists the plan's open places, not an
+  edit's re-test places; on twenty a behaviour change of the workflow
+  version entity showed 40 of 79 users, and runs left out the 9 records
+  hooks behind the cut.
   A remove, replace or move edit whose target holds declarations (a
   class, interface or module, through CONTAINS, or a file, through
   DEFINES) names them on its line:
