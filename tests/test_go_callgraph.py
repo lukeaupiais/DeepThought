@@ -401,18 +401,26 @@ class CallgraphToolTests(unittest.TestCase):
     def test_graph_edges_carry_the_rule_and_the_producer(self):
         import deepthought.go_callgraph as go_callgraph
 
+        returned = []
+        early = go_callgraph.early_result
+
+        def recorded(*args):
+            returned.append(early(*args))
+            return returned[-1]
+
         with mock.patch.object(
-            go_callgraph, "dynamic_calls", wraps=go_callgraph.dynamic_calls
+            go_callgraph, "early_result", side_effect=recorded
         ) as spy:
             output = asyncio.run(
                 TreeSitterTool(self.root).analyze("r", languages={"go"})
             )
         # The tool would print its usage and succeed for a module with no
-        # packages; it is not run for one.
-        self.assertEqual(
-            spy.call_args.args[1],
-            {"": [".", "_examples/ex", "lib"], "broken": ["."], "sub": ["."]},
-        )
+        # packages; it is not run for one. The programs started before the
+        # parse, for the packages the analysis then found.
+        packages = {"": [".", "_examples/ex", "lib"], "broken": ["."], "sub": ["."]}
+        self.assertEqual(spy.call_args.args[1], packages)
+        self.assertEqual(go_callgraph.workspace_packages(self.root), packages)
+        self.assertIsNotNone(returned[0])
         edges = sorted(
             (r.properties["callee"], r.target_match["qualified_name"])
             for r in output.relationships
