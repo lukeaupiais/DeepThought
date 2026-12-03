@@ -4299,9 +4299,16 @@ installs once more without a frozen lockfile. The registry's package of the
 same name is not put in its place, since it is not the pinned commit or
 tarball. Each one left out is recorded under `unreachable_dependencies`
 (`package`, `name`, `spec`, `location`) and in the run's `reason`, and the
-run is `partial`, so its index is not kept for reuse and imports of that
-package carry `dependencies_unavailable`; the rest of the project's packages
-install. Before, a git dependency whose tarball host answered 403 failed the
+run is `partial`, so its index is not kept for reuse; the rest of the
+project's packages install. When those packages are all the install missed
+(every directory installed, with its declarations), the ingested index also
+carries one `dependency_left_out` diagnostic per package, and only a file
+that writes a module specifier of one of them (`'pkg'`, `"pkg/sub"`) gets
+the `dependencies_unavailable` coverage warning, or has its calls without an
+occurrence put down to `scip_dependencies_unavailable`; elsewhere such a
+call is `scip_no_occurrence`, as in a complete install. novu left out two
+editor packages and had 9,607 call sites in every project marked as missing
+dependencies. Before, a git dependency whose tarball host answered 403 failed the
 whole install, and every file of the project went without its packages.
 A tsconfig may extend a package (ky's extends `@sindresorhus/tsconfig`), which
 exists only once installed: without the install, scip-typescript stops with

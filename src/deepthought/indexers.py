@@ -26,7 +26,7 @@ import time
 
 from . import scratch as scratch_directories
 from .js_dependencies import pnpm_workspace
-from .models import is_relative_file
+from .models import Diagnostic, is_relative_file
 
 PROFILE_VERSION = 2
 
@@ -1994,7 +1994,7 @@ def _index_workspace(
                 "status": "covered",
                 "indexer": run.indexer,
                 # Covered, but library calls may bind nowhere: say so.
-                **_dependency_warning(run),
+                **_dependency_warning(run, root / path),
             }
         elif path in passes:
             coverage[path] = {
@@ -2036,13 +2036,32 @@ def _index_workspace(
     }
 
 
-def _dependency_warning(run):
+def _dependency_warning(run, file=None):
     if run.dependencies is not None and run.dependencies["status"] in {
         "partial",
         "failed",
     }:
+        left_out = left_out_packages({"dependencies": run.dependencies})
+        if left_out and file is not None and not names_module(file, left_out):
+            # Everything installed but packages this file does not import.
+            return {}
         return {"warning": "dependencies_unavailable"}
     return {}
+
+
+def names_module(file, packages):
+    """Whether the source file writes a module specifier of one of
+    ``packages`` (``'pkg'``, ``"pkg/sub"``): it imports from it."""
+    try:
+        text = Path(file).read_bytes()
+    except OSError:
+        return True
+    return any(
+        q + p.encode("utf-8") + end in text
+        for p in packages
+        for q in (b"'", b'"', b"`")
+        for end in (q, b"/")
+    )
 
 
 # Reasons a file has no index because an indexer did not do its job: the run
@@ -2133,6 +2152,8 @@ def ingest_indexed(report, repository_id, workspace=None):
         missing = missing_dependencies(run)
         if missing is not None:
             ingested = with_diagnostic(ingested, missing)
+        for name in left_out_packages(run):
+            ingested = with_diagnostic(ingested, Diagnostic(DEPENDENCY_LEFT_OUT, name))
         sources.append((ingested, run["receipt_sha256"]))
     return sources
 
@@ -2150,6 +2171,32 @@ def with_diagnostic(ingested, diagnostic):
         ingested,
         status="partial" if ingested.status == "succeeded" else ingested.status,
         diagnostics=(*ingested.diagnostics, diagnostic),
+    )
+
+
+# The code of a diagnostic naming one package an install left out (its host
+# refused it) while everything else installed: only calls in files that
+# import it went untyped for want of dependencies (``scip_calls``).
+DEPENDENCY_LEFT_OUT = "dependency_left_out"
+
+
+def left_out_packages(run):
+    """The packages the run's install left out, when they are all it is
+    missing: every directory installed, with its declarations. Empty when
+    anything else is missing, so the whole run counts as without its
+    dependencies."""
+    dependencies = run.get("dependencies") or {}
+    if dependencies.get("status") != "partial" or dependencies.get("failed"):
+        return ()
+    installs = dependencies.get("installs") or ()
+    if any(
+        i.get("status") != "installed"
+        or (i.get("types") or {}).get("status") == "failed"
+        for i in installs
+    ):
+        return ()
+    return tuple(
+        sorted({d["name"] for d in dependencies.get("unreachable_dependencies") or ()})
     )
 
 
