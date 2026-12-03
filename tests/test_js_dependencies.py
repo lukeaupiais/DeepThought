@@ -365,6 +365,44 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertIn('"sdk"', (self.root / "package.json").read_text())
 
+    def test_a_lockfile_behind_its_package_json_still_installs(self):
+        # A dependency added to package.json without relocking: npm ci
+        # refuses a lockfile out of sync with it, and nothing installed.
+        write(
+            self.root,
+            {
+                "vendor/other/package.json": json.dumps(
+                    {"name": "other", "version": "1.0.0"}
+                ),
+                "package-lock.json": json.dumps(
+                    {
+                        "name": "app",
+                        "lockfileVersion": 3,
+                        "requires": True,
+                        "packages": {
+                            "": {
+                                "name": "app",
+                                "dependencies": {"tinylib": "file:./vendor/tinylib"},
+                            },
+                            "node_modules/tinylib": {
+                                "resolved": "vendor/tinylib",
+                                "link": True,
+                            },
+                            "vendor/tinylib": {"version": "1.0.0"},
+                        },
+                    }
+                ),
+            },
+        )
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "other": "file:./vendor/other"}
+        )
+        install = run["dependencies"]["installs"][0]
+        self.assertEqual(run["dependencies"]["status"], "installed", install)
+        self.assertEqual(install["command"][:2], ["npm", "install"])
+        self.assertTrue(install["failed_attempts"])
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
     def test_a_link_dependency_installs_with_npm(self):
         # Hatchet's cloudflare-workers example has no lockfile and depends
         # on "link:../sdk": npm, the manager without a lockfile, stops on

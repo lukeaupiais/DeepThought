@@ -4415,6 +4415,13 @@ install record names the lockfile used and the `failed_attempts` before it.
 pinned tarball comes from the configured registry and is still checked
 against the lockfile's integrity hash; if that fails, it runs again with the
 hosts the lockfile names, for packages only a private host serves.
+When every frozen install fails and none timed out, the directory's first
+manager installs once more without a frozen lockfile, keeping each version
+the lockfile still pins: a lockfile behind its package.json (a dependency
+added without relocking) makes `npm ci` stop with EUSAGE before installing
+anything. nestjs-boilerplate (brocoders, `Missing: gcp-metadata@7.0.1 from
+lock file`) installed nothing and its TypeORM entities were untyped; now it
+installs.
 nestjs-realworld-example-app (c1c2cc4) pins 194 tarballs to a third-party
 mirror (`npm.styque.de`) the test environment cannot reach; npm retried it until the install timed out
 after 15 minutes, and all 35 files were covered with
