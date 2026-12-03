@@ -36,6 +36,7 @@ from .blast_radius import (
 )
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
+    _COPIES,
     _DIRECT,
     BREAKING,
     _is_place,
@@ -443,6 +444,21 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     **_scope(repo_url, snapshot_id),
                 )
             found = _sites(rows, edit["id"])
+            copies = {}
+            if edit["op"] != "add":
+                copies = _sites(
+                    await _rows(
+                        tx,
+                        _COPIES,
+                        ids=sorted(seeds),
+                        parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
+                        repo_url=repo_url,
+                        snapshot_id=snapshot_id,
+                        contract_kinds=_CONTRACT_KINDS,
+                    ),
+                    edit["id"],
+                )
+                copies = {n: s for n, s in copies.items() if n not in found}
             retest_parts = {}
             if edit.get("parts") and edit["op"] in BREAKING:
                 found, retest_parts = await split_by_parts(
@@ -458,7 +474,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             await tx.rollback()
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
-    for site in found.values():
+    for site in [*found.values(), *copies.values()]:
         site["changed"] = {named.get(q) or q for q in site["depends_on"]}
         site["component"] = component.get(site["file"])
         site["generated"] = site["file"] in made
@@ -473,6 +489,9 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest": {} if edit["op"] in BREAKING else found,
         # Users of the parts of the target that stay: re-tested, not forced.
         "retest_parts": retest_parts,
+        # Fields holding the same datum as a changed field (copied into or
+        # from it): re-tested, not forced.
+        "copies": copies,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
         "members": [(r["name"] or "").rsplit(".", 1)[-1] for r in members if r["name"]],
@@ -742,6 +761,13 @@ def _edit_line(ident, state):
         )
     elif state["retest"]:
         text += f": {fmt.counted(_places(state['retest'].values()))} to re-test"
+    if state.get("copies"):
+        text += (
+            f"; {len(state['copies'])} "
+            + ("field holds" if len(state["copies"]) == 1 else "fields hold")
+            + " the same value (copied into or from it): check whether "
+            + ("it changes" if len(state["copies"]) == 1 else "they change")
+        )
     return text
 
 
@@ -1126,6 +1152,8 @@ async def add_edit(service, session_id, edit):
         for users in state["retest_parts"].values():
             stay.update(users)
         answer["retest"] = fmt.grouped(_places(stay.values()), ask=ask)
+    if state.get("copies"):
+        answer["same_value"] = fmt.grouped(_places(state["copies"].values()), ask=ask)
     answer["complete"] = _complete(session)
     answer["next"] = _session_next(
         session, [s for s in places.values() if not s["covered_by"]], new_gaps

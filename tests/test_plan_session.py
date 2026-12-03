@@ -168,6 +168,61 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(answer["status"], "unknown_part")
 
+    async def test_fields_holding_the_same_value_are_listed_to_check(self):
+        # to_view copies a row's title into a view's, and from_draft a
+        # draft's: one value in three fields.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/models.py": "class Row:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n"
+            "        self.size = 0\n\n\n"
+            "class Draft:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class View:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n",
+            "shop/convert.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def to_view(row: Row) -> View:\n"
+            "    view = View()\n"
+            "    view.title = row.title\n"
+            "    return view\n\n\n"
+            "def from_draft(draft: Draft) -> View:\n"
+            "    view = View()\n"
+            "    view.title = draft.title\n"
+            "    return view\n",
+        }
+        repo, snapshot, names = await self.write(files)
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Row"], "parts": ["title"]},
+        )
+        self.assertIn("1 field holds the same value", answer["says"])
+        self.assertEqual(names_in(answer["same_value"]), ["View.title"])
+        self.assertEqual(
+            lines(answer["same_value"]),
+            ["shop/models.py:14 View.title: holds a copy of Row.title"],
+        )
+        # Copies are not chained: the draft's title only meets the row's in
+        # the view.
+        answer = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["View"], "parts": ["title"]},
+        )
+        self.assertEqual(names_in(answer["same_value"]), ["Row.title", "Draft.title"])
+        self.assertTrue(
+            all("is copied into View.title" in x for x in lines(answer["same_value"]))
+        )
+        # A part with no copies lists none.
+        answer = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Row"], "parts": ["size"]},
+        )
+        self.assertNotIn("same_value", answer)
+
     async def test_a_target_named_like_another_says_so(self):
         repo, snapshot, names = await self.write(
             {

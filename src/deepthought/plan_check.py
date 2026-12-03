@@ -143,6 +143,33 @@ _PARTS = (
 )
 
 
+# The fields that hold the same datum as a changed field: one whose value
+# is copied into it, or that it is copied into (COPIES_FIELD, either way).
+# The changed fields are the edit's own targets that are fields (of the
+# parts' names when the edit names parts) and the fields of those names
+# its targets contain. The
+# copy's own line is in another file (the converter, which already uses the
+# field), so the place is the field's declaration.
+_COPIES = (
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
+    "CALL { WITH t MATCH (t:Field) "
+    "WHERE $parts = [] OR last(split(t.name, '.')) IN $parts RETURN t AS f "
+    "UNION WITH t MATCH (t)-[:CONTAINS]->(f:Field) "
+    "WHERE f.repo_url = $repo_url AND f.snapshot_id = $snapshot_id "
+    "AND last(split(f.name, '.')) IN $parts RETURN f } "
+    "WITH DISTINCT f MATCH (f)-[r:COPIES_FIELD]-(d:Field) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND NOT elementId(d) IN $ids "
+    "RETURN elementId(f) AS target, f.qualified_name AS changed, "
+    "elementId(d) AS dependent, "
+    "CASE WHEN startNode(r) = d THEN 'COPIES_FIELD' ELSE 'COPY_OF_FIELD' END "
+    "AS type, null AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via, "
+    + _DEPENDENT
+    + " AS node ORDER BY dependent"
+)
+
+
 # The library names each dependent uses of an outside package, as the
 # indexers record them on its USES_PACKAGE link (``symbols_total`` when the
 # list was cut).
