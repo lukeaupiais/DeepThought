@@ -594,7 +594,7 @@ def _session_next(session, gap, new_gaps, dropped=False):
     """``_next`` after an edit is added or dropped, without repeating a
     blind-spot step it has already given: each grep names the next unlinked
     names, and once all were named (or the ambiguous calls were pointed out)
-    the step moves on. getPlan and reviewPlan still give every blind spot,
+    the step moves on. reviewPlan still gives every blind spot,
     and completeness still counts them."""
     asked = session.setdefault("asked", {"names": set(), "ambiguous": False})
     merged = _merged(session)["unseen"]
@@ -794,7 +794,7 @@ def _paste(places, session_id, *, group=None, per_group=fmt.PER_GROUP):
 
 
 def _ask(session_id):
-    return lambda group: f'getPlan(session_id="{session_id}", group="{group}")'
+    return lambda group: f'reviewPlan(session_id="{session_id}", group="{group}")'
 
 
 def _complete(session):
@@ -881,7 +881,7 @@ def _next(gap, new_gaps, state, dropped=False, key=_order):
             f"covers them; {first['name']} is first."
         )
     return (
-        "Nothing open. Add the next change, or run checkPlan for everything to "
+        "Nothing open. Add the next change, or run reviewPlan for everything to "
         "re-test before moving on."
         if not dropped
         else "Nothing open after the drop."
@@ -1340,7 +1340,7 @@ def _retest_words(retest):
 async def check(
     service, plan, repo_url, *, snapshot_id, group=None, max_items=50, timeout=30
 ):
-    """checkPlan as an agent reads it: whether the plan misses anything, each
+    """reviewPlan of a list of edits, short form, as an agent reads it: whether the plan misses anything, each
     edit in one line with its re-test scope, the missed places by component,
     whether that is complete, the next edit to add and the places to copy.
 
@@ -1370,7 +1370,7 @@ async def check(
         _sessions(service).pop(ident, None)
 
     def ask(name):
-        return f'checkPlan(the same edits, group="{name}")'
+        return f'reviewPlan(the same edits, group="{name}")'
 
     report = None
     if kept:
@@ -1440,7 +1440,7 @@ async def check(
             + "} to the edits and check again"
         ),
         nxt,
-    ).replace("run checkPlan for", "read the re-test scope above for")
+    ).replace("run reviewPlan for", "read the re-test scope above for")
     if gap:
         out["paste"] = _paste(_places(gap), None, group=group, per_group=max_items)
     return json.loads(json.dumps(out))

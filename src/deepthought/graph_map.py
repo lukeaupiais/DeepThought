@@ -621,7 +621,9 @@ def guidance(*, query_tool=False):
         "still uncovered and what to do next. Go down the layers: first the "
         "contracts and services that change (routes, RPCs, topics, tables), "
         "then the files and components, then the declarations, closing each "
-        "layer's open items before the next. Finish with reviewPlan."
+        "layer's open items before the next. reviewPlan shows the whole plan "
+        'at any point (format "status" for the short form) and is the '
+        "review to finish with."
     )
     if query_tool:
         text += " queryGraph runs read-only Cypher; its description holds the schema."

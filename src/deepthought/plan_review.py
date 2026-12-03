@@ -430,7 +430,7 @@ def _cut(open_places, cap):
             rest = len(group["places"]) - cap
             group["places"] = group["places"][:cap] + [
                 f"and {rest} more in {group['component']}: every one is in "
-                f'paste, or getPlan(session_id, group="{group["component"]}")'
+                f'paste, or reviewPlan(session_id, group="{group["component"]}")'
             ]
         groups.append(group)
     if "by_component" in out:
@@ -487,7 +487,7 @@ def _markdown(review, status, cap):
         if len(group["places"]) > cap:
             lines.append(
                 f"- and {len(group['places']) - cap} more in {group['component']}: "
-                f'getPlan(session_id, group="{group["component"]}")'
+                f'reviewPlan(session_id, group="{group["component"]}")'
             )
         lines.append("")
     made = status["open"].get("generated")
