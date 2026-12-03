@@ -232,3 +232,266 @@ def served_methods(names, definitions, header_of):
                 found.append((d, member))
         pending.extend(_bases(header_of(interface)))
     return found
+
+
+# vscode-jsonrpc and the language server packages built on it, which
+# re-export its connection and message types.
+SCRIPT_PACKAGES = (
+    "vscode-jsonrpc",
+    "vscode-languageserver",
+    "vscode-languageserver-protocol",
+    "vscode-languageclient",
+)
+# vscode-jsonrpc's message types: new RequestType<P, R, E>("method").
+_MESSAGE_TYPE = re.compile(r"(?:Protocol)?(?:Request|Notification)Type\d?")
+# Connection methods: a client sends a method, a server registers its
+# handler.
+SCRIPT_SENDS = frozenset({"sendRequest", "sendNotification"})
+SCRIPT_HANDLES = frozenset({"onRequest", "onNotification"})
+
+
+@dataclass(frozen=True)
+class JsonRpcScriptUse:
+    file: str
+    line: int
+    column: int  # 0-based
+    name: str
+    handles: bool
+    function: str  # "sendRequest", "onNotification", ...
+
+
+def _script_package(module):
+    return any(module == p or module.startswith(p + "/") for p in SCRIPT_PACKAGES)
+
+
+def script_imports(root, content):
+    """({local: (module, imported name)}, {namespace local: module}) of a
+    script's import statements and ``require`` destructurings."""
+    named, spaces = {}, {}
+    for statement in root.named_children:
+        if statement.type != "import_statement":
+            continue
+        source = statement.child_by_field_name("source")
+        if source is None:
+            continue
+        module = _text(source, content).strip("'\"`")
+        stack = list(statement.named_children)
+        while stack:
+            node = stack.pop()
+            if node.type == "import_specifier":
+                imported = node.child_by_field_name("name")
+                alias = node.child_by_field_name("alias") or imported
+                if imported is not None:
+                    named[_text(alias, content)] = (module, _text(imported, content))
+            elif node.type == "namespace_import":
+                for c in node.named_children:
+                    if c.type == "identifier":
+                        spaces[_text(c, content)] = module
+            else:
+                stack.extend(node.named_children)
+    # const { RequestType } = require("vscode-jsonrpc")
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type != "variable_declarator":
+            continue
+        value = node.child_by_field_name("value")
+        name = node.child_by_field_name("name")
+        if value is None or name is None or value.type != "call_expression":
+            continue
+        function = value.child_by_field_name("function")
+        arguments = value.child_by_field_name("arguments")
+        if function is None or _text(function, content) != "require":
+            continue
+        first = next(iter(arguments.named_children), None) if arguments else None
+        if first is None or first.type != "string":
+            continue
+        module = _text(first, content).strip("'\"`")
+        if name.type == "identifier":
+            spaces[_text(name, content)] = module
+        elif name.type == "object_pattern":
+            for item in name.named_children:
+                if item.type == "shorthand_property_identifier_pattern":
+                    local = _text(item, content)
+                    named[local] = (module, local)
+                elif item.type == "pair_pattern":
+                    key = item.child_by_field_name("key")
+                    target = item.child_by_field_name("value")
+                    if key is not None and target is not None:
+                        named[_text(target, content)] = (module, _text(key, content))
+    return named, spaces
+
+
+def _string_value(node, content):
+    if node is not None and node.type == "string":
+        text = _text(node, content)[1:-1]
+        return text if "\\" not in text else None
+    return None
+
+
+def _message_type(node, content, named, spaces, strings):
+    """The method a ``new RequestType("method")`` (a vscode-jsonrpc message
+    type) gives, else None. The method is a string, or a constant
+    ``strings`` gives (the declaring scope's string constants)."""
+    if node is None or node.type != "new_expression":
+        return None
+    constructor = node.child_by_field_name("constructor")
+    arguments = node.child_by_field_name("arguments")
+    if constructor is None or arguments is None:
+        return None
+    if constructor.type == "identifier":
+        module, imported = named.get(_text(constructor, content), (None, None))
+    elif constructor.type == "member_expression":
+        space = constructor.child_by_field_name("object")
+        prop = constructor.child_by_field_name("property")
+        module = spaces.get(_text(space, content)) if space is not None else None
+        imported = _text(prop, content) if prop is not None else None
+    else:
+        return None
+    if module is None or not _script_package(module):
+        return None
+    if not imported or not _MESSAGE_TYPE.fullmatch(imported):
+        return None
+    first = next(iter(arguments.named_children), None)
+    if first is not None and first.type == "identifier":
+        return strings.get(_text(first, content))
+    return _string_value(first, content)
+
+
+def message_types(tree, content):
+    """{name: method} of the vscode-jsonrpc message types a script declares
+    at its top level: ``const X = new RequestType("m")`` as ``X``, and
+    ``namespace X { export const type = new RequestType("m") }`` (the
+    language server protocol's own style) as ``X.type``."""
+    named, spaces = script_imports(tree.root_node, content)
+    found = {}
+
+    def constants(body):
+        # const declarations in this scope, in order: (name, value node, const)
+        for statement in body.named_children:
+            if statement.type == "export_statement":
+                inner = statement.child_by_field_name("declaration")
+                statement = inner if inner is not None else statement
+            if statement.type in ("lexical_declaration", "variable_declaration"):
+                const = statement.type == "lexical_declaration" and (
+                    statement.child(0) is not None
+                    and statement.child(0).type == "const"
+                )
+                for declarator in statement.named_children:
+                    if declarator.type != "variable_declarator":
+                        continue
+                    name = declarator.child_by_field_name("name")
+                    value = declarator.child_by_field_name("value")
+                    if name is not None and name.type == "identifier":
+                        yield _text(name, content), value, const
+
+    def namespaces(body):
+        for statement in body.named_children:
+            if statement.type in ("export_statement", "expression_statement"):
+                inner = statement.child_by_field_name("declaration")
+                if inner is None and statement.named_children:
+                    inner = statement.named_children[0]
+                statement = inner if inner is not None else statement
+            if statement.type in ("internal_module", "module"):
+                name = statement.child_by_field_name("name")
+                inner = statement.child_by_field_name("body")
+                if name is not None and inner is not None:
+                    yield _text(name, content), inner
+
+    def declarators(body, prefix, outer):
+        # The scope's string constants shadow the enclosing scope's.
+        strings = dict(outer)
+        for name, value, const in constants(body):
+            text = _string_value(value, content) if const else None
+            if text:
+                strings[name] = text
+            else:
+                strings.pop(name, None)
+        for name, value, _ in constants(body):
+            method = _message_type(value, content, named, spaces, strings)
+            if method:
+                found[prefix + name] = method
+        if not prefix:
+            for name, inner in namespaces(body):
+                declarators(inner, name + ".", strings)
+
+    declarators(tree.root_node, "", {})
+    return found
+
+
+def script_uses(file, tree, content, types_of, evaluate):
+    """The JSON-RPC methods a script that imports vscode-jsonrpc (or a
+    package built on it) sends (``x.sendRequest(m, ...)``,
+    ``x.sendNotification``) or registers a handler for (``x.onRequest(m,
+    handler)``, ``x.onNotification``). ``m`` is a string, a message type
+    the file declares (``message_types``) or imports from a repository
+    module (``types_of(file, module)`` gives that module's), or a string
+    ``evaluate(node)`` folds (None when it cannot)."""
+    root = tree.root_node
+    named, spaces = script_imports(root, content)
+    if not any(_script_package(m) for m, _ in named.values()) and not any(
+        _script_package(m) for m in spaces.values()
+    ):
+        return []
+    own = message_types(tree, content)
+
+    def method(node):
+        value = _string_value(node, content)
+        if value:
+            return value
+        key, local = None, None
+        if node.type == "identifier":
+            key = local = _text(node, content)
+        elif node.type == "member_expression":
+            head = node.child_by_field_name("object")
+            prop = node.child_by_field_name("property")
+            if head is None or prop is None:
+                return None
+            if head.type == "identifier":
+                key = _text(node, content)
+                local = _text(head, content)
+                if local in spaces:
+                    # ns.X: the module's X.
+                    found = types_of(file, spaces[local]) or {}
+                    return found.get(_text(prop, content))
+        if key is not None and key in own:
+            return own[key]
+        if local in named:
+            module, imported = named[local]
+            found = types_of(file, module) or {}
+            return found.get(imported + key[len(local) :])
+        return evaluate(node)
+
+    found = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type != "call_expression":
+            continue
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if function is None or arguments is None:
+            continue
+        if function.type != "member_expression":
+            continue
+        prop = function.child_by_field_name("property")
+        called = _text(prop, content) if prop is not None else ""
+        if called not in SCRIPT_SENDS and called not in SCRIPT_HANDLES:
+            continue
+        first = next(iter(arguments.named_children), None)
+        name = method(first) if first is not None else None
+        if not name or _PLACEHOLDER in name:
+            continue
+        found.append(
+            JsonRpcScriptUse(
+                file,
+                node.start_point[0] + 1,
+                node.start_point[1],
+                name,
+                called in SCRIPT_HANDLES,
+                called,
+            )
+        )
+    return found
