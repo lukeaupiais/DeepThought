@@ -33,6 +33,7 @@ from ..engine import analyze_repository, source_languages
 from .. import go_facts, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
+from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -1173,6 +1174,25 @@ HEY_API_REQUEST_RULES = {
             f"service-contracts.hey-api-client-{rule.rpartition('.http-')[2]}",
             "pattern_matched",
             _HEY_API + REQUEST_RULES[rule].description,
+        )
+    )
+    for rule in REQUEST_RULES
+}
+_OPENAPI_SPEC = (
+    "A string literal of the file is the path template of an operation of "
+    "an OpenAPI document the repository keeps, in a function that also "
+    "writes one of that path's HTTP methods as a string literal: the code a "
+    "generator wrote from the document to send the operation, whichever "
+    "generator and style. The path is the document's, each {parameter} "
+    "filled in at run time, under a base URL set at run time, which is not "
+    "read. "
+)
+OPENAPI_SPEC_REQUEST_RULES = {
+    rule: register_rule(
+        EvidenceRule(
+            f"service-contracts.openapi-spec-client-{rule.rpartition('.http-')[2]}",
+            "pattern_matched",
+            _OPENAPI_SPEC + REQUEST_RULES[rule].description,
         )
     )
     for rule in REQUEST_RULES
@@ -4268,6 +4288,15 @@ class ServiceContractTool(AnalysisTool):
         # Test files give only client calls, marked test_source, and no
         # repository-wide facts (constants, mounts, prefixes).
         test_sources = []
+
+        # The operations of the repository's OpenAPI documents, read when a
+        # file first needs them.
+        @functools.cache
+        def spec_operations():
+            return openapi_specs.operations(
+                root, _config_paths(root, openapi_specs.is_candidate)
+            )
+
         for coverage in result.coverage:
             if coverage.status != "analyzed":
                 if (
@@ -4657,6 +4686,7 @@ class ServiceContractTool(AnalysisTool):
                         if coverage.language in ("javascript", "typescript")
                         else None
                     ),
+                    spec_operations=spec_operations(),
                 )
             if coverage.file in tests:
                 requests.extend(
@@ -5531,6 +5561,7 @@ class ServiceContractTool(AnalysisTool):
                                     "oapi-codegen": OAPI_CODEGEN_REQUEST_RULES,
                                     "orval": ORVAL_REQUEST_RULES,
                                     "hey-api": HEY_API_REQUEST_RULES,
+                                    "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
                                 }.get(request.client, REQUEST_RULES)
                             )[resolution.rule_id]
                         ),
