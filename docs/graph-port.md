@@ -6901,6 +6901,19 @@ timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`. Redis Streams are not read.
 
+Go job queues are read from go/types facts as the brokers above are. asynq
+(`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
+`NewTaskWithHeaders` publish a job of that type (gofacts reports these
+package functions' first argument), and `HandleFunc`/`Handle(type, ...)` on
+its `ServeMux` consume it, matched exactly (the mux also matches by
+prefix, which is not read). machinery (v1 and v2): a `tasks.Signature`
+literal's `Name` publishes, `Server.RegisterTask(name, function)` consumes.
+Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
+`asynq-handle`, `machinery-signature`, `machinery-register-task`. A type
+passed in from a caller of a wrapper is not read: shellhub and convoy wrap
+both sides behind their own queue interface, so theirs stay unread
+(convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
 name typed `Kafka` (a parameter `kafka: Kafka`, say).
