@@ -500,13 +500,42 @@ type TypeMeta struct {
 \tAPIVersion string `json:"apiVersion,omitempty"`
 }
 type ObjectMeta struct {
-\tName      string            `json:"name,omitempty"`
-\tNamespace string            `json:"namespace,omitempty"`
-\tLabels    map[string]string `json:"labels,omitempty"`
+\tName        string            `json:"name,omitempty"`
+\tNamespace   string            `json:"namespace,omitempty"`
+\tLabels      map[string]string `json:"labels,omitempty"`
+\tAnnotations map[string]string `json:"annotations,omitempty"`
+}
+
+func (m *ObjectMeta) GetAnnotations() map[string]string  { return m.Annotations }
+func (m *ObjectMeta) SetAnnotations(a map[string]string) { m.Annotations = a }
+func (m *ObjectMeta) GetLabels() map[string]string       { return m.Labels }
+func (m *ObjectMeta) SetLabels(l map[string]string)      { m.Labels = l }
+
+type Object interface {
+\tGetAnnotations() map[string]string
+\tGetLabels() map[string]string
+}
+
+type ConditionStatus string
+
+type Condition struct {
+\tType    string          `json:"type"`
+\tStatus  ConditionStatus `json:"status"`
+\tReason  string          `json:"reason"`
+\tMessage string          `json:"message"`
 }
 type LabelSelector struct {
 \tMatchLabels map[string]string `json:"matchLabels,omitempty"`
 }
+""",
+    "pkg/api/meta/conditions.go": """package meta
+
+import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+func IsStatusConditionTrue(conditions []metav1.Condition, conditionType string) bool {
+\treturn false
+}
+func SetStatusCondition(conditions *[]metav1.Condition, condition metav1.Condition) {}
 """,
 }
 STUBS["k8s.io/api"] = {
@@ -567,6 +596,11 @@ type ServicePort struct {
 type ServiceSpec struct {
 \tSelector map[string]string `json:"selector,omitempty"`
 \tPorts    []ServicePort     `json:"ports,omitempty"`
+}
+type Pod struct {
+\tmetav1.TypeMeta   `json:",inline"`
+\tmetav1.ObjectMeta `json:"metadata,omitempty"`
+\tSpec              PodSpec `json:"spec,omitempty"`
 }
 type Service struct {
 \tmetav1.TypeMeta   `json:",inline"`

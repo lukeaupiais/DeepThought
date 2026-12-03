@@ -250,6 +250,22 @@ class GoSignature:
 
 
 @dataclass(frozen=True)
+class GoMetadataUse:
+    """A Kubernetes annotation or label key, or status condition type
+    (``kind``), that Go code writes or reads, as the type checker resolves
+    it (gofacts metadataUses); ``constant`` is ``pkg.Name`` of the constant
+    it is written as, "" for a literal; ``column`` 0-based."""
+
+    file: str
+    line: int
+    column: int
+    kind: str
+    key: str
+    writes: bool
+    constant: str
+
+
+@dataclass(frozen=True)
 class GoConfigRead:
     """A chain of struct fields, one of them json- or yaml-tagged, that
     reads a configuration key path (``cfg.Redis.Address``:
@@ -329,6 +345,7 @@ class GoFacts:
     calls: list[GoCall] = field(default_factory=list)
     table_names: list[GoTableName] = field(default_factory=list)
     config_reads: list[GoConfigRead] = field(default_factory=list)
+    metadata: list[GoMetadataUse] = field(default_factory=list)
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
     # (assigned reference, assigned-from reference) of library-typed values
@@ -1386,6 +1403,30 @@ def _read(text, directory, members, facts):
             seen.add(key)
             facts.config_reads.append(
                 GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
+            )
+        elif kind == "k8s_metadata":
+            file = relative(item["file"])
+            key = (
+                file,
+                item["line"],
+                item["column"],
+                item["meta_kind"],
+                item["key"],
+                bool(item.get("writes")),
+            )
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.metadata.append(
+                GoMetadataUse(
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item["meta_kind"],
+                    item["key"],
+                    bool(item.get("writes")),
+                    item.get("constant") or "",
+                )
             )
         elif kind == "implements":
             # Declarations of other modules of the repository are written

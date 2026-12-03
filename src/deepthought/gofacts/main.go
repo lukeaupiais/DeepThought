@@ -591,6 +591,13 @@ type fact struct {
 	Implementer *declaredAt `json:"implementer,omitempty"`
 	Interface   *declaredAt `json:"interface,omitempty"`
 	Dispatches  []dispatch  `json:"dispatches,omitempty"`
+	// k8s_metadata: an annotation, label or status condition key
+	// ("annotation", "label", "condition"), whether the code writes it,
+	// and the constant it is written as (see metadataUses).
+	MetaKind string `json:"meta_kind,omitempty"`
+	Key      string `json:"key,omitempty"`
+	Writes   bool   `json:"writes,omitempty"`
+	Constant string `json:"constant,omitempty"`
 }
 
 // declaredAt is where a type or method is declared, its file relative to
@@ -928,6 +935,7 @@ func main() {
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
 			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers)
 			configReads(file, c.info, emit, where)
+			metadataUses(file, c.info, emit, where, fixed)
 		}
 	}
 	implementedServers(packages, func(file string) bool { return generatedFiles[file] }, emit, where)
@@ -4152,4 +4160,373 @@ func implementations(roots []*types.Package, root string, fset *token.FileSet, e
 			}
 		}
 	}
+}
+
+// metaPackage is apimachinery's meta/v1, which declares ObjectMeta, the
+// Object interface and Condition; its unstructured subpackage declares the
+// same accessors.
+const metaPackage = "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+// metaHelpers is apimachinery's package of status condition helpers
+// (meta.IsStatusConditionTrue, meta.FindStatusCondition, ...).
+const metaHelpers = "k8s.io/apimachinery/pkg/api/meta"
+
+func inMetaPackage(obj types.Object) bool {
+	if obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	path := obj.Pkg().Path()
+	return path == metaPackage || strings.HasPrefix(path, metaPackage+"/")
+}
+
+// metadataField is the kind of an ObjectMeta field (its Annotations or
+// Labels), "" for any other field.
+func metadataField(obj types.Object) string {
+	v, ok := obj.(*types.Var)
+	if !ok || !v.IsField() || !inMetaPackage(v) {
+		return ""
+	}
+	switch v.Name() {
+	case "Annotations":
+		return "annotation"
+	case "Labels":
+		return "label"
+	}
+	return ""
+}
+
+// metadataMethod is the kind of the metadata map an apimachinery accessor
+// gets ("get") or sets ("set"): GetAnnotations, SetLabels and the like, of
+// ObjectMeta, the Object interface or an Unstructured object.
+func metadataMethod(obj types.Object) (string, string) {
+	f, ok := obj.(*types.Func)
+	if !ok || !inMetaPackage(f) {
+		return "", ""
+	}
+	switch f.Name() {
+	case "GetAnnotations":
+		return "annotation", "get"
+	case "GetLabels":
+		return "label", "get"
+	case "SetAnnotations":
+		return "annotation", "set"
+	case "SetLabels":
+		return "label", "set"
+	}
+	return "", ""
+}
+
+// calledFunc is the function or method a call names, nil for any other.
+func calledFunc(call *ast.CallExpr, info *types.Info) types.Object {
+	switch fn := ast.Unparen(call.Fun).(type) {
+	case *ast.SelectorExpr:
+		return info.Uses[fn.Sel]
+	case *ast.Ident:
+		return info.Uses[fn]
+	}
+	return nil
+}
+
+// conditionType reports whether t (through a pointer) is a Kubernetes
+// status condition: apimachinery's metav1.Condition, or a struct with a
+// string Type field and a Status field (the API conventions' required
+// condition fields) declared in a package that declares a Kubernetes
+// object type (a custom resource's API package).
+func conditionType(t types.Type) bool {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	n, ok := types.Unalias(t).(*types.Named)
+	if !ok || n.Obj().Pkg() == nil {
+		return false
+	}
+	if n.Obj().Pkg().Path() == metaPackage && n.Obj().Name() == "Condition" {
+		return true
+	}
+	s, ok := n.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	typed, status := false, false
+	for i := 0; i < s.NumFields(); i++ {
+		f := s.Field(i)
+		switch f.Name() {
+		case "Type":
+			b, ok := f.Type().Underlying().(*types.Basic)
+			typed = ok && b.Info()&types.IsString != 0
+		case "Status":
+			status = true
+		}
+	}
+	return typed && status && declaresObject(n.Obj().Pkg())
+}
+
+// declaresObject reports whether a package declares a type that embeds
+// apimachinery's TypeMeta.
+func declaresObject(pkg *types.Package) bool {
+	scope := pkg.Scope()
+	for _, name := range scope.Names() {
+		tn, ok := scope.Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		s, ok := tn.Type().Underlying().(*types.Struct)
+		if !ok {
+			continue
+		}
+		for i := 0; i < s.NumFields(); i++ {
+			if s.Field(i).Embedded() && isTypeMeta(s.Field(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// conditionSlice reports whether t (through a pointer) is a slice of a
+// condition type.
+func conditionSlice(t types.Type) bool {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	s, ok := t.Underlying().(*types.Slice)
+	return ok && conditionType(s.Elem())
+}
+
+// constantKey is the string constant an expression evaluates to (or the
+// one string a package variable is only ever given), and the name of the
+// declared constant or variable it names ("" when it is a literal); ok is
+// false when the expression is not a string constant.
+func constantKey(expr ast.Expr, info *types.Info, fixed map[*types.Var]string) (string, string, bool) {
+	tv, ok := info.Types[expr]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		// A package variable only ever given one string (packageValues).
+		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok {
+				if value, ok := fixed[v]; ok {
+					return value, v.Pkg().Name() + "." + v.Name(), true
+				}
+			}
+		}
+		return "", "", false
+	}
+	name := ""
+	e := ast.Unparen(expr)
+	// A conversion string(K) or Kind(K) names K.
+	if call, ok := e.(*ast.CallExpr); ok && len(call.Args) == 1 {
+		if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
+			e = ast.Unparen(call.Args[0])
+		}
+	}
+	var id *ast.Ident
+	switch x := e.(type) {
+	case *ast.Ident:
+		id = x
+	case *ast.SelectorExpr:
+		id = x.Sel
+	}
+	if id != nil {
+		if c, ok := info.Uses[id].(*types.Const); ok && c.Pkg() != nil {
+			name = c.Pkg().Name() + "." + c.Name()
+		}
+	}
+	return constant.StringVal(tv.Value), name, true
+}
+
+// metadataUses emits a "k8s_metadata" fact for each Kubernetes annotation
+// or label key and status condition type a file writes or reads, as the
+// type checker resolves them:
+//
+//   - a metadata map is an ObjectMeta's Annotations or Labels field (also
+//     promoted, as pod.Annotations), the result of an apimachinery
+//     GetAnnotations/GetLabels accessor, or a local variable the file
+//     stores into one of those fields or passes to SetAnnotations/SetLabels;
+//   - writes: m[K] = v on a metadata map, and the keys of a map literal
+//     that is the value of an ObjectMeta's Annotations/Labels field, stored
+//     into one, passed to a setter or that initializes such a variable;
+//     reads: m[K] anywhere else;
+//   - a condition type K is written by a literal of a condition type
+//     (conditionType) with Type: K, and read by a call of apimachinery's
+//     condition helpers, or any call that passes a slice of conditions,
+//     with K as an argument, or by comparing a condition's Type with K.
+//
+// K is a string constant the type checker folds (a literal, a constant of
+// any package, string(K)); other keys are not read.
+func metadataUses(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), fixed map[*types.Var]string) {
+	out := func(pos token.Pos, kind string, key ast.Expr, writes bool) {
+		value, name, ok := constantKey(key, info, fixed)
+		if !ok || value == "" {
+			return
+		}
+		f := fact{Kind: "k8s_metadata", MetaKind: kind, Key: value, Writes: writes, Constant: name}
+		f.File, f.Line, f.Column = where(pos)
+		emit(f)
+	}
+	// Local variables that hold a metadata map.
+	held := map[*types.Var]string{}
+	hold := func(expr ast.Expr, kind string) {
+		if id, ok := ast.Unparen(expr).(*ast.Ident); ok {
+			if v, ok := info.Uses[id].(*types.Var); ok && !v.IsField() {
+				held[v] = kind
+			} else if v, ok := info.Defs[id].(*types.Var); ok && !v.IsField() {
+				held[v] = kind
+			}
+		}
+	}
+	// What kind of metadata map an expression is, "" when it is none.
+	var mapKind func(expr ast.Expr) string
+	mapKind = func(expr ast.Expr) string {
+		switch e := ast.Unparen(expr).(type) {
+		case *ast.SelectorExpr:
+			if s := info.Selections[e]; s != nil && s.Kind() == types.FieldVal {
+				return metadataField(s.Obj())
+			}
+		case *ast.CallExpr:
+			if kind, how := metadataMethod(calledFunc(e, info)); how == "get" {
+				return kind
+			}
+		case *ast.Ident:
+			if v, ok := info.Uses[e].(*types.Var); ok {
+				return held[v]
+			}
+		}
+		return ""
+	}
+	// Map literals whose keys are written, by the kind they are.
+	literals := map[*ast.CompositeLit]string{}
+	literal := func(expr ast.Expr, kind string) {
+		if lit, ok := ast.Unparen(expr).(*ast.CompositeLit); ok && kind != "" {
+			literals[lit] = kind
+		}
+	}
+	// First pass: the variables stored into metadata and the literals
+	// given as metadata.
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			if len(n.Lhs) != len(n.Rhs) {
+				return true
+			}
+			for i, lhs := range n.Lhs {
+				if kind := mapKind(lhs); kind != "" {
+					hold(n.Rhs[i], kind)
+					literal(n.Rhs[i], kind)
+				}
+			}
+		case *ast.KeyValueExpr:
+			id, ok := n.Key.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if kind := metadataField(info.Uses[id]); kind != "" {
+				hold(n.Value, kind)
+				literal(n.Value, kind)
+			}
+		case *ast.CallExpr:
+			if kind, how := metadataMethod(calledFunc(n, info)); how == "set" && len(n.Args) == 1 {
+				hold(n.Args[0], kind)
+				literal(n.Args[0], kind)
+			}
+		}
+		return true
+	})
+	// A variable's initializer is given as metadata too.
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			if len(n.Lhs) != len(n.Rhs) {
+				return true
+			}
+			for i, lhs := range n.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					v, _ := info.Defs[id].(*types.Var)
+					if v == nil {
+						v, _ = info.Uses[id].(*types.Var)
+					}
+					if kind := held[v]; v != nil && kind != "" {
+						literal(n.Rhs[i], kind)
+					}
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				if v, ok := info.Defs[id].(*types.Var); ok && held[v] != "" && i < len(n.Values) {
+					literal(n.Values[i], held[v])
+				}
+			}
+		}
+		return true
+	})
+	written := map[*ast.IndexExpr]bool{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if ix, ok := ast.Unparen(lhs).(*ast.IndexExpr); ok {
+					written[ix] = true
+					if kind := mapKind(ix.X); kind != "" {
+						out(ix.Pos(), kind, ix.Index, true)
+					}
+				}
+			}
+		case *ast.IndexExpr:
+			if !written[n] {
+				if kind := mapKind(n.X); kind != "" {
+					out(n.Pos(), kind, n.Index, false)
+				}
+			}
+		case *ast.CompositeLit:
+			if kind := literals[n]; kind != "" {
+				for _, element := range n.Elts {
+					if kv, ok := element.(*ast.KeyValueExpr); ok {
+						out(kv.Pos(), kind, kv.Key, true)
+					}
+				}
+			}
+			if tv, ok := info.Types[n]; ok && conditionType(tv.Type) {
+				for _, element := range n.Elts {
+					kv, ok := element.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Type" {
+						out(kv.Pos(), "condition", kv.Value, true)
+					}
+				}
+			}
+		case *ast.CallExpr:
+			callee := calledFunc(n, info)
+			if _, ok := callee.(*types.Builtin); ok {
+				return true
+			}
+			helper := callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == metaHelpers
+			passes := false
+			for _, arg := range n.Args {
+				if tv, ok := info.Types[arg]; ok && conditionSlice(tv.Type) {
+					passes = true
+				}
+			}
+			if helper || passes {
+				for _, arg := range n.Args {
+					if _, _, ok := constantKey(arg, info, fixed); ok {
+						out(n.Pos(), "condition", arg, false)
+					}
+				}
+			}
+		case *ast.BinaryExpr:
+			if n.Op != token.EQL && n.Op != token.NEQ {
+				return true
+			}
+			for _, pair := range [][2]ast.Expr{{n.X, n.Y}, {n.Y, n.X}} {
+				sel, ok := ast.Unparen(pair[0]).(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Type" {
+					continue
+				}
+				if s := info.Selections[sel]; s != nil && s.Kind() == types.FieldVal && conditionType(s.Recv()) {
+					out(n.Pos(), "condition", pair[1], false)
+				}
+			}
+		}
+		return true
+	})
 }

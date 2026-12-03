@@ -24,7 +24,7 @@ from deepthought.storage.graph import (
 )
 
 from evidence_fixtures import FIXTURE_EVIDENCE
-from go_stubs import needs_go
+from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -1803,36 +1803,41 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             any(w in c for c in chains for w in ("log_start", "repair")), chains
         )
 
+    @needs_go
     async def test_blast_radius_crosses_kubernetes_annotations(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
         files = {
-            "go.mod": "module example.test/ws\n\ngo 1.22\n",
-            "keys/keys.go": (
+            **go_stub_files(),
+            "ws/go.mod": go_mod("example.test/ws", "k8s.io/api", "k8s.io/apimachinery"),
+            "ws/keys/keys.go": (
                 'package keys\n\nconst LimitAnnotation = "example.io/limit"\n'
             ),
-            "manager/manager.go": (
+            "ws/manager/manager.go": (
                 "package manager\n\n"
-                'import "example.test/ws/keys"\n\n'
-                "func Annotate(limit bool) map[string]string {\n"
-                "\tannotations := map[string]string{}\n"
+                "import (\n"
+                '\t"example.test/ws/keys"\n'
+                '\tcorev1 "k8s.io/api/core/v1"\n'
+                ")\n\n"
+                "func Annotate(pod *corev1.Pod, limit bool) {\n"
                 "\tif limit {\n"
-                '\t\tannotations[keys.LimitAnnotation] = "true"\n'
+                '\t\tpod.Annotations[keys.LimitAnnotation] = "true"\n'
                 "\t}\n"
-                "\treturn annotations\n"
                 "}\n"
             ),
-            "daemon/daemon.go": (
+            "ws/daemon/daemon.go": (
                 "package daemon\n\n"
-                'import "example.test/ws/keys"\n\n'
-                "type Pod struct{ Annotations map[string]string }\n\n"
-                "func limited(pod Pod) bool {\n"
+                "import (\n"
+                '\t"example.test/ws/keys"\n'
+                '\tcorev1 "k8s.io/api/core/v1"\n'
+                ")\n\n"
+                "func limited(pod corev1.Pod) bool {\n"
                 "\t_, ok := pod.Annotations[keys.LimitAnnotation]\n"
                 "\treturn ok\n"
                 "}\n\n"
-                "func Apply(pod Pod) bool { return limited(pod) }\n"
+                "func Apply(pod corev1.Pod) bool { return limited(pod) }\n"
             ),
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -1866,6 +1871,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Apply > limited > [MetadataKey example.io/limit] > Annotate"],
         )
 
+    @needs_go
     async def test_blast_radius_crosses_status_conditions(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
@@ -1874,11 +1880,16 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         # A controller sets a condition through a constructor in the API
         # package; the status extraction reads it by its type.
         files = {
-            "go.mod": "module example.test/ws\n\ngo 1.22\n",
-            "api/types.go": (
+            **go_stub_files(),
+            "ws/go.mod": go_mod("example.test/ws", "k8s.io/apimachinery"),
+            "ws/api/types.go": (
                 "package api\n\n"
+                'import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"\n\n'
                 "type WorkspaceCondition string\n\n"
-                "type Condition struct {\n\tType    string\n\tMessage string\n}\n\n"
+                "type Condition struct {\n"
+                "\tType    string\n\tStatus  string\n\tMessage string\n}\n\n"
+                "type Workspace struct {\n"
+                "\tmetav1.TypeMeta\n\tmetav1.ObjectMeta\n}\n\n"
                 "const (\n"
                 '\tWorkspaceConditionTimeout WorkspaceCondition = "Timeout"\n'
                 '\tWorkspaceConditionFailed  WorkspaceCondition = "Failed"\n'
@@ -1887,7 +1898,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 "\treturn Condition{Type: string(WorkspaceConditionTimeout), "
                 "Message: m}\n}\n"
             ),
-            "controller/timeout.go": (
+            "ws/controller/timeout.go": (
                 "package controller\n\n"
                 'import "example.test/ws/api"\n\n'
                 "type Status struct{ Conditions []api.Condition }\n\n"
@@ -1895,7 +1906,7 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
                 '\ts.Conditions = append(s.Conditions, api.NewTimeout("idle"))\n'
                 "}\n"
             ),
-            "service/status.go": (
+            "ws/service/status.go": (
                 "package service\n\n"
                 'import "example.test/ws/api"\n\n'
                 "func message(conditions []api.Condition, kind string) string {\n"
