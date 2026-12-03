@@ -218,8 +218,13 @@ def _python_path(path, framework):
 
 
 def _express_path(path):
-    """Express ``:id`` (optionally ``:id?`` or ``:id(\\d+)``) as ``{id}``."""
-    return re.sub(r"(?<=/):[A-Za-z0-9_]+(?:\([^)]*\))?\??", "{var}", path)
+    """Express ``:id`` (optionally ``:id?``, ``:id(\\d+)``, or Hono's
+    ``:id{[0-9]+}``) as ``{id}``."""
+    return re.sub(
+        r"(?<=/):[A-Za-z0-9_]+(?:\([^)]*\)|\{(?:[^{}]|\{[^{}]*\})*\})?\??",
+        "{var}",
+        path,
+    )
 
 
 # -- Python -----------------------------------------------------------------
