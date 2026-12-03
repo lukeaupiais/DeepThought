@@ -1,13 +1,22 @@
-"""Ports that programs of the repository listen on, from their configuration.
+"""Ports that programs of the repository listen on.
 
 A request to a loopback host (``localhost``, ``127.0.0.1``) with a literal
 port reaches whichever program listens on that port. When the repository
 declares that program, only the routes it serves are candidates.
 
-Read so far: Kratos service configuration, ``configs/*.yaml`` whose
-``server.http.addr`` is ``host:port`` (the layout ``kratos new`` creates and
-the ``conf.Server`` message reads). The program is the directory holding
-``configs``.
+The general reading is the program's own listen call, with a fixed port:
+Go's net/http ``ListenAndServe``, ``net.Listen`` and an ``http.Server``'s
+``Addr`` (gofacts, as the type checker resolves them); a JavaScript or
+TypeScript server's ``listen(port)`` (Node's http, https, http2 and net
+servers, and Express, Koa and Fastify apps, which take the same call); and
+Python's ``socket.bind((host, port))``, ``uvicorn.run(port=)``, Flask's
+``app.run(port=)`` and aiohttp's ``web.run_app(port=)``. The program is the
+project (nearest build manifest) holding the call.
+
+On top of that, framework configuration that a framework reads to listen:
+Kratos service configuration, ``configs/*.yaml`` whose ``server.http.addr``
+is ``host:port`` (the layout ``kratos new`` creates and the ``conf.Server``
+message reads). The program is the directory holding ``configs``.
 """
 
 import re
@@ -47,3 +56,178 @@ def kratos_ports(root):
 
 def under(file, directory):
     return directory == "" or file == directory or file.startswith(directory + "/")
+
+
+def address_port(address):
+    """The port of a listen address (``:8080``, ``0.0.0.0:8000``,
+    ``[::]:9000``, ``8080``), or None."""
+    if isinstance(address, int):
+        return address if 0 < address < 65536 else None
+    text = str(address).strip()
+    match = re.fullmatch(r"(?:(?:\[[^\]]*\]|[^:\s\[\]]*):)?(\d{1,5})", text)
+    if match is None:
+        return None
+    port = int(match.group(1))
+    return port if 0 < port < 65536 else None
+
+
+def program_ports(listens, project):
+    """{port: {program directory ("" for the root)}} of ``(file, port)``
+    listen sites, by the project holding each (None: not known)."""
+    found = {}
+    for file, port in listens:
+        program = project(file)
+        if port is None or program is None:
+            continue
+        found.setdefault(port, set()).add("" if program == "." else program)
+    return found
+
+
+def merge_ports(*maps):
+    merged = {}
+    for ports in maps:
+        for port, programs in ports.items():
+            merged.setdefault(port, set()).update(programs)
+    return merged
+
+
+# Modules whose servers listen with ``listen(port)`` or ``listen({port})``.
+SCRIPT_SERVERS = frozenset(
+    {"http", "https", "http2", "net", "express", "koa", "fastify"}
+)
+
+
+def _text(node, content):
+    return content[node.start_byte : node.end_byte].decode("utf-8", "replace")
+
+
+def _walk(node):
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield current
+        stack.extend(current.named_children)
+
+
+def _script_modules(root, content):
+    """The modules a script imports or requires."""
+    found = set()
+    for node in _walk(root):
+        if node.type == "import_statement":
+            source = node.child_by_field_name("source")
+            if source is not None:
+                found.add(_text(source, content).strip("'\"`"))
+        elif node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            if (
+                function is not None
+                and _text(function, content) == "require"
+                and arguments is not None
+                and arguments.named_children
+                and arguments.named_children[0].type == "string"
+            ):
+                found.add(_text(arguments.named_children[0], content).strip("'\"`"))
+    return {m.removeprefix("node:") for m in found}
+
+
+def script_listens(file, tree, content, evaluate):
+    """(file, port) of each ``x.listen(port)`` / ``x.listen({port})`` call in
+    a script that imports a server module (``SCRIPT_SERVERS``), the port a
+    number or a value ``evaluate(node)`` folds to a number."""
+    root = tree.root_node
+    if not _script_modules(root, content) & SCRIPT_SERVERS:
+        return []
+    found = []
+    for node in _walk(root):
+        if node.type != "call_expression":
+            continue
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if (
+            function is None
+            or arguments is None
+            or function.type != "member_expression"
+        ):
+            continue
+        prop = function.child_by_field_name("property")
+        if prop is None or _text(prop, content) != "listen":
+            continue
+        first = next(iter(arguments.named_children), None)
+        if first is not None and first.type == "object":
+            first = next(
+                (
+                    item.child_by_field_name("value")
+                    for item in first.named_children
+                    if item.type == "pair"
+                    and _text(item.child_by_field_name("key"), content) == "port"
+                ),
+                None,
+            )
+        if first is None:
+            continue
+        if first.type == "number":
+            value = _text(first, content)
+        else:
+            value = evaluate(first)
+        port = address_port(value) if value and value.isdigit() else None
+        if port is not None:
+            found.append((file, port))
+    return found
+
+
+# Python calls that listen, by the module the file imports: the keyword
+# that holds the port.
+_PYTHON_RUNS = {"uvicorn": "run", "flask": "run", "aiohttp": "run_app"}
+
+
+def python_listens(file, tree, content):
+    """(file, port) of a Python program's listen calls with a literal port:
+    ``socket``'s ``s.bind((host, port))``, ``uvicorn.run(..., port=)``,
+    Flask's ``app.run(port=)`` and aiohttp's ``web.run_app(..., port=)``, in
+    a file importing that module."""
+    root = tree.root_node
+    modules = set()
+    for node in _walk(root):
+        if node.type == "import_statement":
+            for name in node.named_children:
+                text = _text(name, content).split(" as ")[0]
+                modules.add(text.split(".")[0])
+        elif node.type == "import_from_statement":
+            name = node.child_by_field_name("module_name")
+            if name is not None:
+                modules.add(_text(name, content).split(".")[0])
+    runs = {_PYTHON_RUNS[m] for m in modules if m in _PYTHON_RUNS}
+    found = []
+    for node in _walk(root):
+        if node.type != "call":
+            continue
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if function is None or arguments is None:
+            continue
+        called = _text(function, content).rsplit(".", 1)[-1]
+        if called == "bind" and "socket" in modules:
+            first = next(iter(arguments.named_children), None)
+            if (
+                first is not None
+                and first.type == "tuple"
+                and len(first.named_children) == 2
+            ):
+                port = first.named_children[1]
+                if port.type == "integer":
+                    found.append((file, address_port(int(_text(port, content)))))
+        elif called in runs:
+            for item in arguments.named_children:
+                if item.type != "keyword_argument":
+                    continue
+                name = item.child_by_field_name("name")
+                value = item.child_by_field_name("value")
+                if (
+                    name is not None
+                    and _text(name, content) == "port"
+                    and value is not None
+                    and value.type == "integer"
+                ):
+                    found.append((file, address_port(int(_text(value, content)))))
+    return [item for item in found if item[1] is not None]
