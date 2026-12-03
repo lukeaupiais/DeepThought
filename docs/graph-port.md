@@ -287,7 +287,11 @@ bind to the declarations the repository holds. Where nothing joins two Go
 modules of the repository (the `go.work` that would is not committed),
 gofacts type-checks each module with a copy of its go.mod that replaces every
 other module of the repository it does not already replace with that
-module's directory, as the `go.work` would.
+module's directory, as the `go.work` would. Every go.mod directory is a
+module of its own even when several declare the same path (example
+programs each named `main`): before, the service-contract reader kept one
+directory per path, and gofiber/recipes lost the routes of 14 of its 15
+`main` modules (186 of 225 route calls read, now 224).
 
 | Rule | Evidence | Meaning |
 | --- | --- | --- |

@@ -520,6 +520,19 @@ class FiberRouterTests(unittest.TestCase):
             ],
         )
 
+    def test_modules_declaring_the_same_path_are_each_read(self):
+        # Example programs are often each a module named ``main``.
+        found = self.routes(
+            {
+                "shop/go.mod": go_mod("main", "github.com/gofiber/fiber/v3"),
+                "shop/main.go": FIBER_V3,
+                "store/go.mod": go_mod("main", "github.com/gofiber/fiber/v3"),
+                "store/main.go": FIBER_V3,
+            }
+        )
+        self.assertEqual(len(found), 10)
+        self.assertEqual(found[0::2], found[1::2])
+
     def test_a_path_the_flow_cannot_value_is_folded(self):
         # oapi-codegen's chi server: the router and the base URL are
         # parameters no call passes, so the path's base is one unknown. A
