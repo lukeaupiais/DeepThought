@@ -18,6 +18,7 @@ import re
 from ..syntax import identifier
 from .folding import Folder, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
+from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
 from .script_constants import fold_through_calls
 from .stomp_clients import stomp_names, value_kind
@@ -2573,6 +2574,91 @@ def extract_go(context, package, go_routes):
             )
 
 
+_SCRIPT_FUNCTIONS = frozenset(
+    {
+        "function_declaration",
+        "function_expression",
+        "function",
+        "arrow_function",
+        "method_definition",
+        "generator_function_declaration",
+        "generator_function",
+    }
+)
+
+
+def spec_requests(context, operations):
+    """Requests of a JavaScript/TypeScript file that a client generated from
+    one of the repository's OpenAPI documents sends: a string literal that
+    is an operation's path template (``openapi_specs.path_keys``), in a
+    function that also writes, as a string literal, one of that path's
+    HTTP methods. Generators differ in how they send (a ``callApi(path,
+    method)`` helper, a ``{path, method}`` options object, a path variable
+    beside the options), but each writes both into the operation's
+    function. Some leave out GET, the default of every HTTP client: in a
+    file with such a request, a path literal of a GET operation in a
+    function that writes no method is that GET. A function where another
+    reader already found a request or a route is left to it."""
+    if not operations:
+        return
+    content = context.content
+    taken = [r.line for r in context.requests] + [r.line for r in context.routes]
+    methods_of = {}
+    found, unwritten = False, []
+
+    def methods(function):
+        key = (function.start_byte, function.end_byte)
+        if key not in methods_of:
+            written = set()
+            for node in _walk(function):
+                if node.type not in ("string", "template_string"):
+                    continue
+                value = context.folder.evaluate(node)
+                if isinstance(value, str) and value.lower() in _SPEC_METHODS:
+                    written.add(value.upper())
+            methods_of[key] = written
+        return methods_of[key]
+
+    for node in _walk(context.root):
+        if node.type not in ("string", "template_string"):
+            continue
+        if not text(node, content)[1:2] == "/":
+            continue
+        value = context.folder.evaluate(node)
+        if not isinstance(value, str) or not value.startswith("/"):
+            continue
+        declared = next(
+            (operations[k] for k in openapi_specs.path_keys(value) if k in operations),
+            None,
+        )
+        if not declared:
+            continue
+        function = node.parent
+        while function is not None and function.type not in _SCRIPT_FUNCTIONS:
+            function = function.parent
+        if function is None:
+            continue
+        rows = (function.start_point.row + 1, function.end_point.row + 1)
+        if any(rows[0] <= line <= rows[1] for line in taken):
+            continue
+        written = methods(function)
+        if not written:
+            if "GET" in declared:
+                unwritten.append((node, declared["GET"][0]))
+            continue
+        for method in sorted(written & set(declared)):
+            found = True
+            context.request(
+                node, method, openapi_fetch_url("", declared[method][0]), "openapi-spec"
+            )
+    if found:
+        for node, path in unwritten:
+            context.request(node, "GET", openapi_fetch_url("", path), "openapi-spec")
+
+
+_SPEC_METHODS = frozenset(openapi_specs.HTTP_METHODS)
+
+
 def extract_web(
     tree,
     content,
@@ -2592,6 +2678,7 @@ def extract_web(
     script_route_of=None,
     fastify_route_of=None,
     client_of=None,
+    spec_operations=None,
 ):
     """Routes, requests and unread facts of one non-Java source file.
 
@@ -2616,7 +2703,10 @@ def extract_web(
     Fastify route call (``fastify.FastifyPlugins.route_of``), or None;
     ``client_of(file, name node)`` the HTTP client library (``requests``,
     ``httpx``, ``aiohttp``, ``axios``) whose request method the index
-    resolves a called name to (``_client_resolver``), or None."""
+    resolves a called name to (``_client_resolver``), or None;
+    ``spec_operations`` the operations of the repository's OpenAPI
+    documents (``openapi_specs.operations``), for clients generated from
+    them (``spec_requests``)."""
     context = _Context(
         tree, content, repository_id, file, definitions, language, externals
     )
@@ -2630,6 +2720,7 @@ def extract_web(
         extract_python(context)
     elif language in ("javascript", "typescript"):
         extract_javascript(context, nest, axios_imported)
+        spec_requests(context, spec_operations)
     elif language == "go":
         extract_go(context, package or ({}, {}), go_routes or {})
     return context.routes, context.requests, context.unread

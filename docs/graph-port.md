@@ -6278,6 +6278,58 @@ clawdi's 520 `api.METHOD(` calls, most of the rest go through the
 clients through an object of clients, and databasus through a function that
 returns one (`getApiClient().GET(...)`); neither is read.
 
+### OpenAPI clients of any generator, from the repository's document
+
+The generator-specific readers above read a client from the shape its
+generator writes. Generators are many (openapi-generator's `javascript`,
+`typescript-fetch` and `typescript-axios`, swagger-typescript-api, oazapfts,
+NSwag and more) and each sends differently, but every one writes each
+operation's path template and HTTP method into the code it generates for
+that operation. When the repository keeps the OpenAPI document (an OpenAPI 3
+or Swagger 2 file, YAML or JSON, with `openapi` or `swagger` at its top and
+`paths`), that is enough to read the client whichever generator wrote it
+(`service_contracts.openapi_specs`, `web.spec_requests`):
+
+- A string literal of a JavaScript/TypeScript file that is an operation's
+  path template, compared segment by segment with each `{parameter}`, or a
+  segment interpolated at run time (`` `/pets/${id}` ``), as any one
+  segment, and a query string appended at run time ignored;
+- in a function that also writes one of that path's HTTP methods as a string
+  literal (`callApi('/pets', 'GET', ...)`, `{path: '/pets/{id}', method:
+  'DELETE'}`, `localVarPath = '/store/order'` beside `{method: 'POST'}`),
+- is an `HttpRequest` with client `openapi-spec`, that method, and the
+  document's path under its base path: Swagger 2's `basePath`, or the path
+  of the URL every entry of `servers` gives (`https://{host}/api` gives
+  `/api`; a path with a variable is no base).
+
+GET is the default of every HTTP client, and some generators (oazapfts) leave
+it out: in a file with at least one request read this way, a GET operation's
+path in a function that writes no method is that GET. A function where
+another reader already found a request or a route is left to that reader,
+so a hand-written `fetch` is not read twice. Links carry the
+`service-contracts.openapi-spec-client-*` rules (pattern_matched).
+
+Not read: a client generated from a document the repository does not keep
+(see the generator-specific readers), and an operation whose path has no
+literal segment (`/{id}`).
+
+| Repository | Generator | Requests before | After | Linked before | After |
+| --- | --- | --- | --- | --- | --- |
+| ThreeDotsLabs/wild-workouts-go-ddd-example (`8ecfcdf`) | openapi-generator `javascript` | 13 | 24 | 0 | 11 |
+| immich-app/immich (`d7d96d4`) | oazapfts | 23 | 314 | 5 | 5 |
+| KubaJastrz/openapi-generator-example (`4f8ffcc`) | openapi-generator `typescript-fetch` | 2 | 7 | 0 | 0 |
+| goharbor/harbor (`6e7c5c2`) | not committed | 328 | 330 | 10 | 10 |
+| fastapi/full-stack-fastapi-template (`c2a128a`) | @hey-api, no document kept | 23 | 23 | 23 | 23 |
+
+All 11 wild-workouts operations link from the web client to the Go handlers
+oapi-codegen generated (under their run-time base URL). All 291 new immich
+requests are in its generated SDK, one per operation the client sends; its
+NestJS routes were not read in this run, which had no TypeScript compiler
+facts, so none link here. The example repository keeps no server. Harbor
+generates its portal's client at build time; its two new requests are test
+expectations (`httpMock.expectOne(base + '/systeminfo')` beside `'GET'`),
+marked as test sources. No other request changed.
+
 ### gRPC
 
 The same tool reads gRPC contracts from `.proto` files and from Go, Python,
