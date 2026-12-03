@@ -408,6 +408,13 @@ def _go_cache_environment(prepared):
 # indexer_failed. The pnpm on PATH lists the workspaces instead.
 PNPM_ENVIRONMENT = {"npm_config_manage_package_manager_versions": "false"}
 
+# scip-typescript --yarn-workspaces runs `yarn workspaces info`. Yarn 1
+# refuses to run at all in a project whose package.json packageManager
+# names another manager or Yarn 2+ ("npm@10.0.0"), and every file was
+# indexer_failed. Listing the workspaces reads only package.json, the same
+# for any manager, so the check is skipped.
+YARN_ENVIRONMENT = {"SKIP_YARN_COREPACK_CHECK": "1"}
+
 
 # The platform a Go module is compiled for unless a file builds only elsewhere;
 # pinned so that the files indexed do not depend on the machine. Without cgo,
@@ -1019,10 +1026,7 @@ def run_indexer(
                 run.wall_seconds = time.monotonic() - started
                 return run
             env["PATH"] = str(yarn.parent) + os.pathsep + env.get("PATH", "")
-            # Yarn 1 refuses a project whose packageManager names another
-            # manager (documenso's npm workspaces); listing them changes
-            # nothing.
-            env["SKIP_YARN_COREPACK_CHECK"] = "1"
+            env.update(YARN_ENVIRONMENT)
         if "--pnpm-workspaces" in argv:
             # pnpm refuses a project whose engines.pnpm its release does not
             # meet, `pnpm ls` too: the exact release named there lists the
@@ -1285,6 +1289,26 @@ def _probe_fixtures(
 _KEPT_INDEXERS = {"scip-go", "scip-typescript"}
 
 
+# The engine's code that installs or fetches what each indexer's runs read
+# beside the workspace (``deepthought.js_dependencies`` and so on).
+_DEPENDENCY_STEPS = {
+    "scip-typescript": ("js_dependencies.py",),
+    "scip-go": ("go_dependencies.py",),
+    "scip-python": ("python_dependencies.py",),
+}
+
+
+def _dependency_steps(spec):
+    """A digest of the engine code that prepares an indexer's dependencies:
+    an index kept by an engine that installed them another way (a directory
+    it left out) is not this engine's index, though the workspace and the
+    indexer are the same."""
+    digest = sha256()
+    for name in _DEPENDENCY_STEPS.get(spec.name, ()):
+        digest.update((Path(__file__).with_name(name)).read_bytes())
+    return digest.hexdigest()
+
+
 def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name):
     if spec.name not in _KEPT_INDEXERS:
         return None
@@ -1299,6 +1323,7 @@ def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name)
             "files": sorted(files) if files is not None else None,
             "exclude_dirs": sorted(exclude_dirs),
             "project_name": project_name,
+            "dependency_steps": _dependency_steps(spec),
         }
     )
     return _cache_directory() / "scip-indexes" / name

@@ -383,6 +383,20 @@ class YarnWorkspaceSiblingPackageTest(UnbuiltSiblingPackageTest):
     }
 
 
+class YarnWorkspaceOtherPackageManagerTest(YarnWorkspaceSiblingPackageTest):
+    """A Yarn workspace whose packageManager names another manager: Yarn 1
+    refuses to run there unless its Corepack check is skipped, and the
+    workspaces are still listed and indexed."""
+
+    files = {
+        **MONOREPO_FILES,
+        "package.json": (
+            '{"name": "mono", "private": true, "workspaces": ["packages/*"], '
+            '"packageManager": "npm@10.0.0"}\n'
+        ),
+    }
+
+
 # The same monorepo, where packages/a's build runs tsconfig.build.json (its
 # tsconfig.json emits nothing) and a test config emits elsewhere.
 BUILD_CONFIG_FILES = {

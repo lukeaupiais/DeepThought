@@ -170,11 +170,29 @@ def engines_build(npm, version, environ):
         except RuntimeError:
             continue
         if isinstance(listed, dict) and listed.get("@prisma/engines-version"):
-            return listed["@prisma/engines-version"]
+            return published_build(npm, listed["@prisma/engines-version"], environ)
     raise RuntimeError(
         f"@prisma/engines@{release} names no engines-version (Prisma {release} "
         "does not read schemas with prisma-schema-wasm)"
     )
+
+
+def published_build(npm, build, environ):
+    """``build``, or when prisma-schema-wasm was not published for it (it
+    first was for Prisma 4.17; earlier releases ship the engine natively),
+    the oldest build published for the same major version, whose parser
+    reads that version's schema language."""
+    try:
+        _npm_view(npm, f"{_PACKAGE}@{build}", "version", environ=environ)
+        return build
+    except RuntimeError:
+        pass
+    versions = _npm_view(npm, _PACKAGE, "versions", environ=environ)
+    major = build.split(".", 1)[0]
+    for version in versions if isinstance(versions, list) else [versions]:
+        if isinstance(version, str) and version.split(".", 1)[0] == major:
+            return version
+    raise RuntimeError(f"{_PACKAGE} has no build for Prisma {major}")
 
 
 def install(npm, build, environ):
@@ -286,7 +304,9 @@ def read_schemas(root, texts, environ=None):
         try:
             if version not in builds:
                 builds[version] = (
-                    value if kind == "engines" else engines_build(npm, value, environ)
+                    published_build(npm, value, environ)
+                    if kind == "engines"
+                    else engines_build(npm, value, environ)
                 )
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
             builds[version] = error

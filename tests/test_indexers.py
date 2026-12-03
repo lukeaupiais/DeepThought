@@ -498,6 +498,12 @@ class IndexersTest(unittest.TestCase):
             )
         )
         self.assertTrue(index(self.out / "5", "installed"))
+        self.assertFalse(index(self.out / "6", "installed"))
+        # Nor one kept by an engine that installed the packages another way.
+        with mock.patch.object(
+            indexers, "_dependency_steps", return_value="another install step"
+        ):
+            self.assertTrue(index(self.out / "7", "installed"))
 
     def test_go_files_for_another_platform_get_a_pass_for_it(self):
         (self.root / "go.mod").write_text("module example.com/m\n")

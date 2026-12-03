@@ -744,3 +744,54 @@ type JSONRPC2 interface {
 }
 """,
 }
+
+
+STUBS["github.com/hibiken/asynq"] = {
+    "asynq.go": """package asynq
+
+import "context"
+
+type Task struct{}
+
+func NewTask(typename string, payload []byte, opts ...interface{}) *Task { return &Task{} }
+
+type Client struct{}
+
+func (c *Client) Enqueue(task *Task, opts ...interface{}) (interface{}, error) {
+\treturn nil, nil
+}
+
+type Handler interface {
+\tProcessTask(context.Context, *Task) error
+}
+
+type ServeMux struct{}
+
+func NewServeMux() *ServeMux { return &ServeMux{} }
+func (mux *ServeMux) Handle(pattern string, handler Handler) {}
+func (mux *ServeMux) HandleFunc(pattern string, handler func(context.Context, *Task) error) {
+}
+""",
+}
+
+
+STUBS["github.com/RichardKnop/machinery/v2"] = {
+    "server.go": """package machinery
+
+type Server struct{}
+
+func (s *Server) RegisterTask(name string, taskFunc interface{}) error { return nil }
+""",
+    "tasks/signature.go": """package tasks
+
+type Arg struct {
+\tType  string
+\tValue interface{}
+}
+
+type Signature struct {
+\tName string
+\tArgs []Arg
+}
+""",
+}
