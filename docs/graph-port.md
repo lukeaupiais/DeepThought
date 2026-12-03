@@ -6848,6 +6848,35 @@ timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`. Redis Streams are not read.
 
+A background job of a Python task queue is a destination named by the job,
+of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
+A worker runs the function registered under the job's name, and code
+anywhere, often another service, enqueues it by that name; one model covers
+each library, whose documented API says which decorator declares a job, its
+name, and which calls enqueue it. Celery: `@app.task` and `@shared_task`,
+named by their `name` keyword or `<module>.<function>`, enqueued by
+`delay`, `apply_async` and the signatures `s`, `si`, `signature` on the task,
+or by `app.send_task(name)`. RQ: `@job(queue)`, enqueued by `delay`, and any
+function given to `Queue.enqueue`, `enqueue_call`, `enqueue_in` or
+`enqueue_at` (or its dotted name there), named `<module>.<function>`.
+Dramatiq: `@actor`, named by `actor_name` or the function's name, enqueued by
+`send` and `send_with_options`. Which decorator, method and function a call
+names is the scip-python index's answer (the symbol at the decorator, at the
+method, at the job reference), never the text, and a function's module is
+the one scip-python names it by. The worker's function consumes; the
+enqueueing call publishes. Rules `service-contracts.<library>-job` and
+`service-contracts.<library>-enqueue`. A job name that is not a constant is
+`consume:job_name` or `publish:destination_not_literal`. Class-based Celery
+tasks and a project's own decorator wrapping a library's are not read.
+scip-python names some decorated functions after the type their decorator
+returns (`` `celery.app.task`/f# ``): that symbol still keys the job, and its
+module is the file's own, from the deepest import root holding it. Untuned
+repositories: paperless-ngx (Celery, `@shared_task`) has 26 tasks and 42
+enqueue sites, every one linked to its task (17 task names enqueued, none
+without a worker); fastapi-celery links its one `delay` to
+`@celery.task(name=...)`; redash links `Queue.enqueue(execute_query)` to
+the function, while its own `@job` wrapper around RQ's is not read.
+
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
 name typed `Kafka` (a parameter `kafka: Kafka`, say).

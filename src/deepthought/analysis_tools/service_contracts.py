@@ -49,7 +49,13 @@ from ..service_contracts import environment_reads
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
-from ..service_contracts import datastores, error_codes, redis_lists, redis_pubsub
+from ..service_contracts import (
+    datastores,
+    error_codes,
+    python_jobs,
+    redis_lists,
+    redis_pubsub,
+)
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
@@ -983,6 +989,37 @@ MESSAGE_RULES = {
         "by scip-typescript, redis-py by scip-python), and its key argument "
         "folds to this text: this list, used as a queue." + _SAME_NAME,
     ),
+    **{
+        (library, "publish"): _message_rule(
+            f"service-contracts.{library}-enqueue",
+            f"scip-python resolves the call to {library}'s enqueue API "
+            f"({enqueue}) on a job, or on a function or name it is given, and "
+            "the job's name is this text: this background job." + _SAME_NAME,
+        )
+        for library, enqueue in (
+            ("celery", "delay, apply_async, s, si, signature, send_task"),
+            ("rq", "delay, Queue.enqueue, enqueue_call, enqueue_in, enqueue_at"),
+            ("dramatiq", "send, send_with_options"),
+        )
+    },
+    **{
+        (library, "consume"): _message_rule(
+            f"service-contracts.{library}-job",
+            f"scip-python resolves the function's decorator to {library}'s "
+            f"job declaration ({declares}), or the function is given to "
+            f"{library} to enqueue, and its job name ({named}) is this text: "
+            "the worker runs this function for this background job." + _SAME_NAME,
+        )
+        for library, declares, named in (
+            (
+                "celery",
+                "@app.task, @shared_task",
+                "the name keyword, else <module>.<function>",
+            ),
+            ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
+            ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
+        )
+    },
     ("go-redis", "publish"): _message_rule(
         "service-contracts.go-redis-publish",
         "go/types resolves Publish(ctx, channel, message) (or SPublish) to "
@@ -4913,6 +4950,38 @@ class ServiceContractTool(AnalysisTool):
             ):
                 found = redis_lists.python_endpoints(
                     c.file, tree, content, indexed.symbols, repo_url, result.definitions
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # Background jobs of Python task queues (scip-python): every file's
+        # job declarations first, then each file's enqueue calls.
+        job_sources = [
+            (c, content, tree)
+            for c, content, tree in sources
+            if c.language == "python"
+            and c.file not in tests
+            and any(library.encode() in content for library in python_jobs.JOB_METHODS)
+        ]
+        jobs = {}
+        from ..indexers import python_source_roots
+
+        job_roots = python_source_roots(Path(root)) if job_sources else ()
+        for c, content, tree in job_sources:
+            jobs.update(
+                python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
+            )
+        if jobs or job_sources:
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                found = python_jobs.endpoints(
+                    c.file,
+                    tree,
+                    content,
+                    indexed,
+                    jobs,
+                    repo_url,
+                    result.definitions,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
