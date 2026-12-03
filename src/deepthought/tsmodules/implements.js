@@ -1,7 +1,7 @@
 // The TypeScript checker's view of what a class implements
-// (deepthought.ts_implements): for each class method, the interface or type
-// members of the same name that the types in its ``implements`` clause give
-// it, through type aliases and mapped types (``implements
+// (deepthought.ts_implements): for each class method (its own, or one it
+// inherits from a base class), the interface or type members of the same
+// name that the types in its ``implements`` clause give it, through type aliases and mapped types (``implements
 // WithContext<Server>``, ``Partial<Server>``), which scip-typescript does
 // not record. Nothing is emitted.
 //
@@ -13,6 +13,16 @@
 // naming it, and each of its methods (its own or inherited) pairs with the
 // type's member of the same name, as an implements clause would.
 //
+// And, in the same files, each dependency injection provider
+// (``{provide: TOKEN, useClass: C}``, the provider shape NestJS and Angular
+// share) whose token a parameter or property decorated ``@Inject(TOKEN)``
+// (the framework's own Inject, as the checker resolves it)
+// injects: the injected value is a C, so where the declared type is an
+// interface or object type C is assignable to, C's methods pair with its
+// members ("provider"). Tokens match by value: a string, or a const
+// initialized with one, by its text; anything else (a Symbol, a class) by
+// its declaration.
+//
 // argv: path of the pinned typescript package's lib/typescript.js.
 // stdin: {"root": absolute workspace, "files": [workspace-relative files],
 //   "conversions": [workspace-relative files read for conversions],
@@ -22,12 +32,22 @@
 //   because the package is not installed or not built (``@scope/pkg/lib/x``
 //   is ``src/x.ts`` of the package).
 // stdout: one JSON object per (class method, implemented member):
-//   {"kind": "implements" or "conversion",
+//   {"kind": "implements", "conversion" or "provider",
 //    "file", "line", "character": where the class method's name is
 //    written (workspace-relative, 0-based, UTF-16), "name",
 //    "base": {"file": absolute path, "line", "character"} of the member's
 //    name}
 "use strict";
+// The token-injection decorators of the dependency injection frameworks
+// whose providers take the {provide, useClass} shape: the package, and
+// the decorator's exported name. A decorator counts when the checker
+// resolves it to that package's own declaration, whatever it is called
+// where it is used.
+const TOKEN_INJECTORS = [
+  ["@nestjs/common", "Inject"],
+  ["@angular/core", "Inject"],
+];
+
 const fs = require("fs");
 const path = require("path");
 const ts = require(process.argv[2]);
@@ -249,6 +269,11 @@ function hostFor(options) {
 const out = [];
 const conversions = [];
 const seen = new Set();
+// Injections of every project: (token, the declaration of the interface
+// or object type the injected value is declared with), and the programs
+// holding providers.
+const injections = [];
+const providing = [];
 for (const key of [...groups.keys()].sort()) {
   const { project, files } = groups.get(key);
   const options = project ? project.options : INFERRED;
@@ -258,13 +283,17 @@ for (const key of [...groups.keys()].sort()) {
     host: hostFor(options),
   });
   const checker = program.getTypeChecker();
+  const providers = [];
   for (const { relative, absolute } of files) {
     const source = program.getSourceFile(absolute);
     if (!source) continue;
     const readsImplements = implementing.has(relative);
     const readsConversions = converting.has(relative);
     (function visit(node) {
-      if (readsConversions) convert(checker, node);
+      if (readsConversions) {
+        convert(checker, node);
+        injected(checker, node, providers);
+      }
       if (readsImplements && ts.isClassLike(node) && node.heritageClauses) {
         const methods = new Map();
         for (const member of node.members) {
@@ -279,7 +308,12 @@ for (const key of [...groups.keys()].sort()) {
             const type = checker.getTypeAtLocation(expression);
             for (const property of type.getProperties()) {
               const method = methods.get(property.getName());
-              if (!method) continue;
+              if (!method) {
+                // A method the class inherits from a base class implements
+                // the member too: a call through the member runs it.
+                inherited(checker, node, property);
+                continue;
+              }
               for (const declaration of property.declarations || []) {
                 if (
                   !ts.isMethodSignature(declaration) &&
@@ -309,6 +343,20 @@ for (const key of [...groups.keys()].sort()) {
       ts.forEachChild(node, visit);
     })(source);
   }
+  // A module that provides a token may lie in another project than the
+  // code injecting it (an application wiring a library's interface): the
+  // providers' programs are kept to read the injected types in, once every
+  // project's injections are known.
+  if (providers.length) providing.push({ program, checker, providers });
+}
+for (const { program, checker, providers } of providing) {
+  for (const injection of injections) {
+    const wanted = providers.filter((p) => p.token === injection.token);
+    if (!wanted.length) continue;
+    const target = declaredType(program, checker, injection.declared);
+    if (!target) continue;
+    for (const provider of wanted) pair(checker, provider.actual, target, "provider");
+  }
 }
 out.push(...conversions);
 process.stdout.write(out.join("\n") + (out.length ? "\n" : ""));
@@ -327,37 +375,172 @@ function convert(checker, node) {
   const actual = checker.getTypeAtLocation(node);
   const classes = classInstance(checker, actual);
   if (!classes || !classes.length) return;
-  for (const target of expectedTypes(checker, checker.getNonNullableType(expected))) {
-    if (target === actual) continue;
-    if (checker.isTypeAssignableTo && !checker.isTypeAssignableTo(actual, target))
-      continue;
-    for (const property of target.getProperties()) {
-      const members = memberDeclarations(property);
-      if (!members.length) continue;
-      const own = actual.getProperty(property.getName());
-      if (!own) continue;
-      for (const method of own.declarations || []) {
-        if (!ts.isMethodDeclaration(method) || !ts.isClassLike(method.parent))
-          continue;
-        const from = relativeSite(method);
-        if (!from) continue;
-        for (const member of members) {
-          if (member === method) continue;
-          const key = [from.file, from.line, from.character, site(member).file,
-            site(member).line, site(member).character].join("\t");
-          if (seen.has(key)) continue;
-          seen.add(key);
-          conversions.push(
-            JSON.stringify({
-              kind: "conversion",
-              file: from.file,
-              line: from.line,
-              character: from.character,
-              name: property.getName(),
-              base: site(member),
-            }),
-          );
-        }
+  for (const target of expectedTypes(checker, checker.getNonNullableType(expected)))
+    pair(checker, actual, target, "conversion");
+}
+
+function inherited(checker, node, property) {
+  const members = memberDeclarations(property);
+  if (!members.length || !node.name) return;
+  const symbol = checker.getSymbolAtLocation(node.name);
+  if (!symbol) return;
+  const own = checker.getDeclaredTypeOfSymbol(symbol).getProperty(property.getName());
+  for (const method of (own && own.declarations) || []) {
+    if (!ts.isMethodDeclaration(method) || !ts.isClassLike(method.parent)) continue;
+    if (method.parent === node) continue;
+    const from = relativeSite(method);
+    if (!from) continue;
+    for (const member of members) {
+      if (member === method) continue;
+      out.push(
+        JSON.stringify({
+          kind: "implements",
+          file: from.file,
+          line: from.line,
+          character: from.character,
+          name: property.getName(),
+          base: site(member),
+        }),
+      );
+    }
+  }
+}
+
+function aliased(checker, symbol) {
+  return symbol && symbol.flags & ts.SymbolFlags.Alias
+    ? checker.getAliasedSymbol(symbol)
+    : symbol;
+}
+
+function tokenOf(checker, expression) {
+  // A dependency injection token's identity: a string by its text (a
+  // const initialized with one too), anything else by its declaration.
+  while (ts.isParenthesizedExpression(expression)) expression = expression.expression;
+  if (ts.isStringLiteralLike(expression)) return "s:" + expression.text;
+  const symbol = aliased(checker, checker.getSymbolAtLocation(expression));
+  const declarations = (symbol && symbol.declarations) || [];
+  for (const d of declarations) {
+    let value = ts.isVariableDeclaration(d) ? d.initializer : null;
+    while (value && (ts.isAsExpression(value) || ts.isParenthesizedExpression(value)))
+      value = value.expression;
+    if (value && ts.isStringLiteralLike(value)) return "s:" + value.text;
+  }
+  if (!declarations.length) return null;
+  const at = site(declarations[0]);
+  return ["d", at.file, at.line, at.character].join(":");
+}
+
+function injectsByToken(symbol) {
+  if (!symbol) return false;
+  return (symbol.declarations || []).some((declaration) => {
+    const file = declaration.getSourceFile().fileName.split("\\").join("/");
+    return TOKEN_INJECTORS.some(
+      ([pkg, name]) =>
+        symbol.name === name && file.includes(`/node_modules/${pkg}/`),
+    );
+  });
+}
+
+function injected(checker, node, providers) {
+  // A provider object literal, or an @Inject(TOKEN) parameter or property.
+  if (ts.isObjectLiteralExpression(node)) {
+    let token = null;
+    let use = null;
+    for (const property of node.properties) {
+      if (!ts.isPropertyAssignment(property) || !property.name) continue;
+      const name = property.name.getText();
+      if (name === "provide") token = property.initializer;
+      else if (name === "useClass") use = property.initializer;
+    }
+    if (!token || !use) return;
+    const key = tokenOf(checker, token);
+    const symbol = aliased(checker, checker.getSymbolAtLocation(use));
+    if (!key || !symbol || !(symbol.flags & ts.SymbolFlags.Class)) return;
+    providers.push({ token: key, actual: checker.getDeclaredTypeOfSymbol(symbol) });
+    return;
+  }
+  if (!ts.isDecorator(node) || !ts.isCallExpression(node.expression)) return;
+  const call = node.expression;
+  const callee = ts.isPropertyAccessExpression(call.expression)
+    ? call.expression.name
+    : call.expression;
+  if (!ts.isIdentifier(callee) || call.arguments.length !== 1) return;
+  if (!injectsByToken(aliased(checker, checker.getSymbolAtLocation(callee)))) return;
+  const holder = node.parent;
+  if (!holder || !(ts.isParameter(holder) || ts.isPropertyDeclaration(holder)) || !holder.type)
+    return;
+  const key = tokenOf(checker, call.arguments[0]);
+  if (!key) return;
+  const expected = checker.getNonNullableType(checker.getTypeFromTypeNode(holder.type));
+  for (const part of expectedTypes(checker, expected)) {
+    const symbol = part.aliasSymbol || part.getSymbol();
+    for (const declaration of (symbol && symbol.declarations) || []) {
+      if (!declaration.name) continue;
+      injections.push({
+        token: key,
+        declared: {
+          file: canonical(declaration.getSourceFile().fileName),
+          position: declaration.name.getStart(),
+        },
+      });
+    }
+  }
+}
+
+function declaredType(program, checker, declared) {
+  // The type a declaration (an interface or a type alias, by its name's
+  // position) declares, read in ``program``; null outside it.
+  const source = program.getSourceFile(declared.file);
+  if (!source) return null;
+  let found = null;
+  (function visit(node) {
+    if (found) return;
+    if (
+      (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) &&
+      node.name.getStart(source) === declared.position
+    ) {
+      found = node;
+      return;
+    }
+    ts.forEachChild(node, visit);
+  })(source);
+  if (!found) return null;
+  const symbol = checker.getSymbolAtLocation(found.name);
+  return symbol ? checker.getDeclaredTypeOfSymbol(symbol) : null;
+}
+
+function pair(checker, actual, target, kind) {
+  // The class methods of ``actual`` paired with ``target``'s members of
+  // their names, when the class is assignable to the type.
+  if (target === actual) return;
+  if (checker.isTypeAssignableTo && !checker.isTypeAssignableTo(actual, target))
+    return;
+  for (const property of target.getProperties()) {
+    const members = memberDeclarations(property);
+    if (!members.length) continue;
+    const own = actual.getProperty(property.getName());
+    if (!own) continue;
+    for (const method of own.declarations || []) {
+      if (!ts.isMethodDeclaration(method) || !ts.isClassLike(method.parent))
+        continue;
+      const from = relativeSite(method);
+      if (!from) continue;
+      for (const member of members) {
+        if (member === method) continue;
+        const key = [from.file, from.line, from.character, site(member).file,
+          site(member).line, site(member).character].join("\t");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        conversions.push(
+          JSON.stringify({
+            kind,
+            file: from.file,
+            line: from.line,
+            character: from.character,
+            name: property.getName(),
+            base: site(member),
+          }),
+        );
       }
     }
   }

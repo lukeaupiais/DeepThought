@@ -33,6 +33,7 @@ from ..engine import analyze_repository, source_languages
 from .. import go_facts, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
+from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -49,7 +50,13 @@ from ..service_contracts import environment_reads
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
-from ..service_contracts import datastores, error_codes, redis_lists, redis_pubsub
+from ..service_contracts import (
+    datastores,
+    error_codes,
+    python_jobs,
+    redis_lists,
+    redis_pubsub,
+)
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
@@ -75,7 +82,7 @@ from ..service_contracts.graphql import (
 )
 from ..service_contracts.http import ANY_METHOD, PLACEHOLDER
 from ..service_contracts.model import HttpRequest, HttpRoute, Unread
-from ..service_contracts.listeners import kratos_ports
+from ..service_contracts import listeners
 from ..service_contracts.protoc import python_descriptors, route_path
 from ..service_contracts.messaging import (
     MessageEndpoint,
@@ -983,6 +990,37 @@ MESSAGE_RULES = {
         "by scip-typescript, redis-py by scip-python), and its key argument "
         "folds to this text: this list, used as a queue." + _SAME_NAME,
     ),
+    **{
+        (library, "publish"): _message_rule(
+            f"service-contracts.{library}-enqueue",
+            f"scip-python resolves the call to {library}'s enqueue API "
+            f"({enqueue}) on a job, or on a function or name it is given, and "
+            "the job's name is this text: this background job." + _SAME_NAME,
+        )
+        for library, enqueue in (
+            ("celery", "delay, apply_async, s, si, signature, send_task"),
+            ("rq", "delay, Queue.enqueue, enqueue_call, enqueue_in, enqueue_at"),
+            ("dramatiq", "send, send_with_options"),
+        )
+    },
+    **{
+        (library, "consume"): _message_rule(
+            f"service-contracts.{library}-job",
+            f"scip-python resolves the function's decorator to {library}'s "
+            f"job declaration ({declares}), or the function is given to "
+            f"{library} to enqueue, and its job name ({named}) is this text: "
+            "the worker runs this function for this background job." + _SAME_NAME,
+        )
+        for library, declares, named in (
+            (
+                "celery",
+                "@app.task, @shared_task",
+                "the name keyword, else <module>.<function>",
+            ),
+            ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
+            ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
+        )
+    },
     ("go-redis", "publish"): _message_rule(
         "service-contracts.go-redis-publish",
         "go/types resolves Publish(ctx, channel, message) (or SPublish) to "
@@ -1173,6 +1211,25 @@ HEY_API_REQUEST_RULES = {
             f"service-contracts.hey-api-client-{rule.rpartition('.http-')[2]}",
             "pattern_matched",
             _HEY_API + REQUEST_RULES[rule].description,
+        )
+    )
+    for rule in REQUEST_RULES
+}
+_OPENAPI_SPEC = (
+    "A string literal of the file is the path template of an operation of "
+    "an OpenAPI document the repository keeps, in a function that also "
+    "writes one of that path's HTTP methods as a string literal: the code a "
+    "generator wrote from the document to send the operation, whichever "
+    "generator and style. The path is the document's, each {parameter} "
+    "filled in at run time, under a base URL set at run time, which is not "
+    "read. "
+)
+OPENAPI_SPEC_REQUEST_RULES = {
+    rule: register_rule(
+        EvidenceRule(
+            f"service-contracts.openapi-spec-client-{rule.rpartition('.http-')[2]}",
+            "pattern_matched",
+            _OPENAPI_SPEC + REQUEST_RULES[rule].description,
         )
     )
     for rule in REQUEST_RULES
@@ -2486,6 +2543,32 @@ def _projects(root, sources=()):
     return project
 
 
+def _listen_sites(sources, scripts, go_listens):
+    """(file, port) of the listen calls with a fixed port: Go's (gofacts),
+    and scripts' and Python programs' (listeners). Test sources are not
+    programs."""
+    sites = [(file, listeners.address_port(address)) for file, _, address in go_listens]
+    for coverage, content, tree in sources:
+        if coverage.language in ("javascript", "typescript") and b"listen" in content:
+            folder = Folder(
+                coverage.language,
+                tree.root_node,
+                content,
+                None if scripts is None else scripts.externals(coverage.file),
+            )
+
+            def evaluate(node, folder=folder):
+                value = folder.evaluate(node)
+                return None if not value or PLACEHOLDER in value else value
+
+            sites += listeners.script_listens(coverage.file, tree, content, evaluate)
+        elif coverage.language == "python" and (
+            b"port" in content or b"bind" in content
+        ):
+            sites += listeners.python_listens(coverage.file, tree, content)
+    return sites
+
+
 def _node_package(root, file):
     """The nearest directory above ``file`` with a package.json, or None."""
     path = PurePosixPath(file).parent
@@ -3090,6 +3173,15 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and f'"{jsonrpc_contracts.GO_PACKAGE}"'.encode() in content
     ]
+    # Programs listening on an address (net/http, net): the type checker
+    # says which function a call names and folds the address.
+    listening = [
+        c.file
+        for c, content, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and (b"Listen" in content or b"http.Server{" in content)
+    ]
     # Datastore clients (go-redis): every file of a module that requires
     # one, since a client travels through the module's fields and
     # parameters into files that do not import it.
@@ -3138,8 +3230,24 @@ def _go_messaging_facts(root, sources):
         and not environment
         and not datastore_files
         and not jsonrpc
+        and not listening
     ):
-        return {}, {}, {}, ([], []), {}, set(), (), (), [], ([], []), [], ([], []), []
+        return (
+            {},
+            {},
+            {},
+            ([], []),
+            {},
+            set(),
+            (),
+            (),
+            [],
+            ([], []),
+            [],
+            ([], []),
+            [],
+            [],
+        )
     facts = go_facts.collect(
         root,
         sorted(
@@ -3152,6 +3260,7 @@ def _go_messaging_facts(root, sources):
                 *datastore_files,
                 *jsonrpc,
                 *kubernetes_files,
+                *listening,
             }
         ),
         list(_go_modules(root, sources).values()),
@@ -3224,6 +3333,7 @@ def _go_messaging_facts(root, sources):
             [h for h in facts.jsonrpc_handles if h[0] in jsonrpc_files],
         ),
         [m for m in facts.metadata if m.file in set(kubernetes_files)],
+        [item for item in facts.listens if item[0] in set(listening)],
     )
 
 
@@ -4268,6 +4378,15 @@ class ServiceContractTool(AnalysisTool):
         # Test files give only client calls, marked test_source, and no
         # repository-wide facts (constants, mounts, prefixes).
         test_sources = []
+
+        # The operations of the repository's OpenAPI documents, read when a
+        # file first needs them.
+        @functools.cache
+        def spec_operations():
+            return openapi_specs.operations(
+                root, _config_paths(root, openapi_specs.is_candidate)
+            )
+
         for coverage in result.coverage:
             if coverage.status != "analyzed":
                 if (
@@ -4422,6 +4541,7 @@ class ServiceContractTool(AnalysisTool):
             go_config_reads,
             (go_jsonrpc_requests, go_jsonrpc_handles),
             go_metadata,
+            go_listens,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -4657,6 +4777,7 @@ class ServiceContractTool(AnalysisTool):
                         if coverage.language in ("javascript", "typescript")
                         else None
                     ),
+                    spec_operations=spec_operations(),
                 )
             if coverage.file in tests:
                 requests.extend(
@@ -4918,6 +5039,38 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # Background jobs of Python task queues (scip-python): every file's
+        # job declarations first, then each file's enqueue calls.
+        job_sources = [
+            (c, content, tree)
+            for c, content, tree in sources
+            if c.language == "python"
+            and c.file not in tests
+            and any(library.encode() in content for library in python_jobs.JOB_METHODS)
+        ]
+        jobs = {}
+        from ..indexers import python_source_roots
+
+        job_roots = python_source_roots(Path(root)) if job_sources else ()
+        for c, content, tree in job_sources:
+            jobs.update(
+                python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
+            )
+        if jobs or job_sources:
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                found = python_jobs.endpoints(
+                    c.file,
+                    tree,
+                    content,
+                    indexed,
+                    jobs,
+                    repo_url,
+                    result.definitions,
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         if redis_candidates:
             found = redis_pubsub.endpoints(
                 root,
@@ -5036,7 +5189,14 @@ class ServiceContractTool(AnalysisTool):
             gateways,
             deployments.hosts(),
             _projects(root, sources),
-            ports=kratos_ports(root),
+            ports=listeners.merge_ports(
+                listeners.program_ports(
+                    _listen_sites(sources, scripts, go_listens),
+                    _projects(root, sources),
+                ),
+                # Framework configuration a framework listens from.
+                listeners.kratos_ports(root),
+            ),
             served=served,
         )
         self.last_facts = (result, routes, requests, unread, resolutions)
@@ -5531,6 +5691,7 @@ class ServiceContractTool(AnalysisTool):
                                     "oapi-codegen": OAPI_CODEGEN_REQUEST_RULES,
                                     "orval": ORVAL_REQUEST_RULES,
                                     "hey-api": HEY_API_REQUEST_RULES,
+                                    "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
                                 }.get(request.client, REQUEST_RULES)
                             )[resolution.rule_id]
                         ),

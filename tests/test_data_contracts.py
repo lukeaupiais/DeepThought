@@ -29,6 +29,7 @@ from deepthought.data_contracts import (
     extract_ddl,
     extract_schema_changes,
     extract_foreign_keys,
+    is_rollback_migration,
     migration_set,
     mongoose_majors,
     mongoose_pluralize,
@@ -602,6 +603,40 @@ RENAME TABLE m TO n;
             ),
             (1, 3, 1, 1),
         )
+
+    def test_rollback_migrations(self):
+        for path in (
+            "db/migrations/0001_init.down.sql",
+            "migrations/0001_init/down.sql",
+            "database/migrations/down/2022.10.07.users.sql",
+            "db/migrate/rollback/0001.sql",
+        ):
+            self.assertTrue(is_rollback_migration(path), path)
+        for path in (
+            "database/migrations/2022.10.07.users.sql",
+            # A folder named down outside a migrations folder is not one.
+            "scripts/down/reset.sql",
+            "db/migrations/0002_countdown.sql",
+        ):
+            self.assertFalse(is_rollback_migration(path), path)
+
+    def test_a_rollback_folder_drops_no_table(self):
+        files = {
+            "package.json": '{"name": "app"}',
+            "database/migrations/2022.users.sql": "CREATE TABLE users (id int);\n",
+            "database/migrations/down/2022.users.sql": "DROP TABLE users;\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        tables = [
+            n.properties["qualified_name"].rsplit("::", 1)[-1]
+            for n in output.nodes
+            if "DbTable" in n.labels
+        ]
+        self.assertEqual(tables, ["users"])
 
     def test_column_changes(self):
         text = b"""ALTER TABLE users ADD COLUMN email text, ADD age int;
@@ -1730,7 +1765,9 @@ TYPEORM_COLUMNS = {
     "  byIds(o: FindOptionsWhere<User>) { return o; }\n"
     "  call() { return this.byIds({ firstName: 'g' }); }\n"
     "}\n"
-    "export interface Own { update(u: Partial<User>): void; }\n",
+    "export interface Own { update(u: Partial<User>): void; }\n"
+    "export class Scoped<T extends object> extends Repository<T> {}\n"
+    "export function scoped(s: Scoped<User>) { return s.findBy({ firstName: 'h' }); }\n",
     "db/migrations/0001_init.sql": "CREATE TABLE users (id int, email_address text, "
     '"firstName" text, "createdAt" timestamp, "roleId" int);\n',
 }
@@ -3779,6 +3816,22 @@ function notSql(cache) {
   return cache.get('select the cached value');
 }
 """,
+    # Tagged templates: the template is the statement, whatever the tag.
+    "users/package.json": "{}",
+    "users/repo.ts": """import { sql } from 'slonik';
+
+export class Users {
+  async byEmail(email: string) {
+    return this.pool.one(sql.type(schema)`SELECT * FROM "users" WHERE email = ${email}`);
+  }
+  async remove(id: string) {
+    return this.pool.query(sql`DELETE FROM wallets WHERE id = ${id}`);
+  }
+  fragment() {
+    return sql`, `;
+  }
+}
+""",
     "other/package.json": "{}",
     "other/map.js": """// No SQL driver: a query method here is not read.
 export const run = (db) => db.query('SELECT * FROM votes');
@@ -3792,7 +3845,9 @@ class ScriptSqlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SCRIPT_SQL)
             output = asyncio.run(
-                DataContractTool(directory).analyze("r", languages=["javascript"])
+                DataContractTool(directory).analyze(
+                    "r", languages=["javascript", "typescript"]
+                )
             )
         rows = sorted(
             (
@@ -3808,7 +3863,9 @@ class ScriptSqlTests(unittest.TestCase):
         self.assertEqual(
             rows,
             [
+                ("READS", "Users.byEmail", "users", rule),
                 ("READS", "getVotes", "votes", rule),
+                ("WRITES", "Users.remove", "wallets", rule),
                 ("WRITES", "record", "audit", rule),
                 ("WRITES", "record", "votes", rule),
                 ("WRITES", "record", "votes", rule),
@@ -7169,6 +7226,8 @@ class TypeormColumnTests(unittest.TestCase):
                 (12, "firstName", user + "firstName.", False, 0),
                 (14, "Own", own, True, 0),
                 (14, "update", own + "update().", True, 0),
+                # A generic subclass's receiver gives Repository its User.
+                (16, "findBy", repository + "findBy().", False, 0),
             ],
         }
         index = wire.Index()
@@ -7239,6 +7298,7 @@ class TypeormColumnTests(unittest.TestCase):
                     6,
                     access,
                 ),
+                ("READS_COLUMN", "scoped", users + "firstName", 17, key),
                 ("WRITES_COLUMN", "More.built", users + "firstName", 8, key),
                 # The project's own update takes values.
                 ("WRITES_COLUMN", "More.own", users + "firstName", 10, access),
@@ -7290,6 +7350,7 @@ class TypeormColumnTests(unittest.TestCase):
                 "UserService.change": True,
                 "UserService.dynamic": False,
                 "UserService.keep": True,
+                "scoped": False,
             },
         )
         metrics = output.metadata.custom_metrics["typeorm_columns"]
@@ -7825,4 +7886,95 @@ delete from sessions where created < now();
                     "data-contracts.sql-file-query",
                 ),
             ],
+        )
+
+
+ALEMBIC = {
+    "migrations/env.py": "from alembic import context\n",
+    # The second revision sorts first by name: the chain orders them.
+    "migrations/versions/a1_more.py": """from alembic import op
+import sqlalchemy as sa
+
+revision = "b2"
+down_revision = "a1"
+
+
+def upgrade():
+    op.add_column("users", sa.Column("bio", sa.Text))
+    op.rename_table("posts", "articles")
+    op.alter_column("articles", "title", new_column_name="headline")
+    op.drop_table("drafts")
+
+
+def downgrade():
+    op.drop_table("users")
+""",
+    "migrations/versions/z9_init.py": """from alembic import op
+import sqlalchemy as sa
+
+revision = "a1"
+down_revision = None
+
+
+def create_users():
+    op.create_table(
+        "users",
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("email", sa.Text),
+    )
+
+
+def upgrade():
+    create_users()
+    op.create_table("posts", sa.Column("id", sa.Integer), sa.Column("title", sa.Text))
+    op.create_table("drafts", sa.Column("id", sa.Integer), *timestamps())
+
+
+def downgrade():
+    op.drop_table("posts")
+""",
+}
+
+
+class AlembicTests(unittest.TestCase):
+    def test_revisions_replay_in_chain_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, ALEMBIC)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        tables = {
+            n.properties["name"]: n.properties.get("columns_read")
+            for n in output.nodes
+            if "DbTable" in n.labels
+        }
+        self.assertEqual(tables, {"articles": True, "users": True})
+        columns = sorted(
+            n.properties["name"] for n in output.nodes if "DbColumn" in n.labels
+        )
+        self.assertEqual(
+            columns,
+            [
+                "articles.headline",
+                "articles.id",
+                "users.bio",
+                "users.email",
+                "users.id",
+            ],
+        )
+        rules = {
+            r.properties["rule_id"]
+            for r in output.relationships
+            if r.type == "DECLARES"
+        }
+        self.assertEqual(
+            rules,
+            {"data-contracts.alembic-create-table", "data-contracts.alembic-column"},
+        )
+        # Python files keep the File node their own reader gives them.
+        self.assertFalse(
+            any(
+                "File" in n.labels and n.properties.get("language") == "sql"
+                for n in output.nodes
+            )
         )

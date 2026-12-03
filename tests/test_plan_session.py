@@ -222,6 +222,58 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             plan, {"id": "same", "op": "change_behaviour", "target": names["Base"]}
         )
         self.assertNotIn("members", answer["says"])
+        # Removing a whole file takes the declarations it defines along.
+        answer = await self.service.add_plan_edit(
+            plan, {"id": "file", "op": "remove", "target": "base.py"}
+        )
+        self.assertIn("with its 3 members (Base, run, helper)", answer["says"])
+
+    async def test_a_retyped_field_changes_the_fields_it_is_copied_into(self):
+        # to_view copies a row's title into a view's, and from_draft a
+        # draft's: one value in three fields.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/models.py": "class Row:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n"
+            "        self.size = 0\n\n\n"
+            "class Draft:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class View:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n",
+            "shop/convert.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def to_view(row: Row) -> View:\n"
+            "    view = View()\n"
+            "    view.title = row.title\n"
+            "    return view\n\n\n"
+            "def from_draft(draft: Draft) -> View:\n"
+            "    view = View()\n"
+            "    view.title = draft.title\n"
+            "    return view\n",
+        }
+        repo, snapshot, names = await self.write(files)
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
+        retyped = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Row"], "parts": ["title"]},
+        )
+        self.assertIn("View.title: holds a copy of", str(retyped))
+        self.assertNotIn("Draft.title", str(retyped))
+        # A part with no copies lists none.
+        other = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Row"], "parts": ["size"]},
+        )
+        self.assertNotIn("holds a copy", str(other))
+        # Its behaviour can change without the copy changing type.
+        same = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_behaviour", "target": names["Row"]},
+        )
+        self.assertNotIn("holds a copy", str(same))
 
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start
@@ -245,6 +297,33 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         start = await _start(self.service, repo, snapshot, "Mirror every grpc call", 30)
         libs = [line.split(":")[0] for line in start["libraries"]]
         self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
+
+
+class ServerTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("mcp"), "Provision the mcp extra"
+    )
+    async def test_a_plan_outlives_the_client_connection(self):
+        # The server opens a fresh service for every client connection; a
+        # client that reconnects mid-plan must still find its plan.
+        from unittest.mock import AsyncMock, patch
+
+        from deepthought.graph_mcp import create_server
+
+        manager = AsyncMock()
+        with (
+            patch(
+                "deepthought.storage.graph.connection.Neo4jConnectionManager",
+                return_value=manager,
+            ),
+            patch("deepthought.graph_queries.GraphQueryService.warm", AsyncMock()),
+        ):
+            low = create_server()._mcp_server
+            async with low.lifespan(low) as first:
+                first._plan_sessions["plan-1"] = {"id": "plan-1"}
+            async with low.lifespan(low) as second:
+                self.assertIsNot(second, first)
+                self.assertIn("plan-1", second._plan_sessions)
 
 
 class CodegenTests(unittest.TestCase):

@@ -31,6 +31,29 @@ class EngineTests(unittest.TestCase):
         self.assertIn("total_byte_limit", {d.code for d in result.diagnostics})
         self.assertEqual([c.file for c in result.coverage], ["a.py", "b.py"])
 
+    def test_a_go_vendor_directory_is_not_repository_source(self):
+        # vendor/ beside a go.mod with modules.txt holds dependency copies; a
+        # directory merely named vendor is the repository's own code.
+        with tempfile.TemporaryDirectory() as workspace:
+            files = {
+                "go.mod": "module example.com/app\n\ngo 1.21\n",
+                "main.go": "package main\n\nfunc main() {}\n",
+                "vendor/modules.txt": "# example.com/dep v1.0.0\nexample.com/dep\n",
+                "vendor/example.com/dep/dep.go": "package dep\n\nfunc Hello() {}\n",
+                "web/vendor/lib.go": "package vendor\n\nfunc Own() {}\n",
+            }
+            for name, text in files.items():
+                path = Path(workspace) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            result = analyze_repository(
+                workspace, repository_id="fixture", languages=("go",)
+            )
+        self.assertEqual(
+            sorted(c.file for c in result.coverage),
+            ["go.mod", "main.go", "web/vendor/lib.go"],
+        )
+
     def test_snapshot_distinguishes_complete_and_cancelled_empty_analysis(self):
         with tempfile.TemporaryDirectory() as workspace:
             complete = analyze_repository(

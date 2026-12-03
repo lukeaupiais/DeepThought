@@ -365,6 +365,9 @@ class GoFacts:
     # (file, line, column 0-based, method) of each JSON-RPC method a Go
     # server dispatches on (gofacts jsonrpcHandles).
     jsonrpc_handles: list[tuple] = field(default_factory=list)
+    # (file, line, address) of each address a program listens on (gofacts
+    # listenAddresses: net/http, net and an http.Server literal's Addr).
+    listens: list[tuple] = field(default_factory=list)
     literals: list[GoLiteral] = field(default_factory=list)
     passes: list[GoPass] = field(default_factory=list)
     # (assigned reference, assigned-from reference) of library-typed values
@@ -559,6 +562,20 @@ def _environment(go, goroot=None, modfile=None):
         GOTELEMETRY="off",
     )
     return environment
+
+
+def module_environment(environment, directory):
+    """``environment`` for the go command run in the module at ``directory``:
+    a vendored module (see ``components.is_go_vendor``) builds from its
+    vendor directory, which ``-mod=readonly`` would bypass for the module
+    cache, where nothing is downloaded for it."""
+    from .components import is_go_vendor
+
+    if not is_go_vendor(Path(directory) / "vendor"):
+        return environment
+    flags = environment.get("GOFLAGS", "").split()
+    flags = [f for f in flags if not f.startswith("-mod=")] + ["-mod=vendor"]
+    return {**environment, "GOFLAGS": " ".join(flags)}
 
 
 def module_files(directory, scratch, held=None):
@@ -939,7 +956,9 @@ def _check_module(root, directory, go, texts, built, lock, timeout, gopath=False
             toolchain = _info(command)["GOVERSION"]
         except (OSError, subprocess.SubprocessError):
             return _Run("gofacts_build_failed", download=downloaded, resolved=resolved)
-        environment = _environment(command, goroot, modfile)
+        environment = module_environment(
+            _environment(command, goroot, modfile), Path(root) / directory
+        )
         key = None
         if not gopath and downloaded == "downloaded":
             key = facts_key(
@@ -1450,6 +1469,13 @@ def _read(text, directory, members, facts):
             facts.jsonrpc_handles.append(
                 (file, item["line"], item["column"] - 1, item["key"])
             )
+        elif kind == "listen":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "listen", item["key"])
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.listens.append((file, item["line"], item["key"]))
         elif kind == "k8s_metadata":
             file = relative(item["file"])
             key = (

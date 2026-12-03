@@ -253,6 +253,29 @@ CONNECTS_RULES = {
             "The property config names the ConfigMap, key and path.",
         )
     ),
+    environment.COMPOSE_CODE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.COMPOSE_CODE_DNS,
+            "pattern_matched",
+            "A quoted string literal of a source file (Python, Go, "
+            "JavaScript, TypeScript) under the Compose service's build "
+            "context, the nearest context above the file, is a URL, "
+            "connection URI or host:port whose host is another service of "
+            "the same Compose project, which the project's network resolves "
+            "by service name. The property literal is the file and line.",
+        )
+    ),
+    environment.KUBERNETES_CODE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.KUBERNETES_CODE_DNS,
+            "pattern_matched",
+            "A quoted string literal of a source file under the build "
+            "context of the Skaffold artifact the workload runs is a URL, "
+            "connection URI or host:port that names a Kubernetes Service as "
+            "for kubernetes-service-name. The property literal is the file "
+            "and line.",
+        )
+    ),
     environment.COMPOSE_ARGUMENT_DNS: register_rule(
         EvidenceRule(
             "components." + environment.COMPOSE_ARGUMENT_DNS,
@@ -657,7 +680,9 @@ def _environment(repo_url, scan):
         properties = {
             **_evidence(CONNECTS_RULES[reference.rule]),
             (
-                "argument"
+                "literal"
+                if isinstance(setting, environment.CodeAddress)
+                else "argument"
                 if isinstance(setting, environment.CommandArgument)
                 else "config"
                 if isinstance(setting, environment.ConfigSetting)
@@ -673,8 +698,9 @@ def _environment(repo_url, scan):
         # The variable or configuration key names the service, so the
         # code that builds a client from it (a Datastore ADDRESSED_BY it)
         # reaches the service.
-        if isinstance(setting, environment.CommandArgument):
-            # A command-line argument is no variable or key code reads.
+        if isinstance(setting, (environment.CodeAddress, environment.CommandArgument)):
+            # A literal in code or a command-line argument is no variable
+            # or key code reads.
             key = (None, None, None)
         elif isinstance(setting, environment.ConfigSetting):
             key = (

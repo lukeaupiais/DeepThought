@@ -117,11 +117,14 @@ _ALIKE = (
     "ORDER BY n:Contract DESC, file, line LIMIT 4"
 )
 # A declaration's own members (a class's methods and fields, an interface's
-# methods, a module's declarations): removing, replacing or moving it takes
-# them along, in any language, so the edit names them.
+# methods, a module's declarations) or a file's declarations: removing,
+# replacing or moving it takes them along, in any language, so the edit
+# names them.
 _MEMBERS = (
-    "MATCH (t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
-    "qualified_name: $qualified})-[:CONTAINS]->(m:Symbol) "
+    "MATCH (t {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE (t:Symbol AND t.qualified_name = $qualified) "
+    "OR (t:File AND t.path = $path) "
+    "MATCH (t)-[:CONTAINS|DEFINES]->(m:Symbol) "
     "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
     "RETURN m.name AS name, m.start_line AS line "
     "ORDER BY m.start_line, m.name"
@@ -360,6 +363,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     ids=sorted(seeds),
                     removes=edit["op"] == "remove",
                     moves=edit["op"] in ("remove", "move", "replace"),
+                    retypes=edit["op"] == "change_signature",
+                    parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
                     repo_url=repo_url,
                     snapshot_id=snapshot_id,
                     contract_kinds=_CONTRACT_KINDS,
@@ -386,6 +391,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                         ids=sorted(seeds),
                         removes=edit["op"] == "remove",
                         moves=edit["op"] in ("remove", "move", "replace"),
+                        retypes=edit["op"] == "change_signature",
+                        parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
                         repo_url=repo_url,
                         snapshot_id=snapshot_id,
                         contract_kinds=_CONTRACT_KINDS,
@@ -435,11 +442,14 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     **_scope(repo_url, snapshot_id),
                 )
             members = []
-            if edit["op"] in _MOVES_MEMBERS and root.get("qualified_name"):
+            if edit["op"] in _MOVES_MEMBERS and (
+                root.get("qualified_name") or root.get("file_node")
+            ):
                 members = await _rows(
                     tx,
                     _MEMBERS,
-                    qualified=root["qualified_name"],
+                    qualified=root.get("qualified_name") or "",
+                    path=root.get("file") if root.get("file_node") else "",
                     **_scope(repo_url, snapshot_id),
                 )
             found = _sites(rows, edit["id"])
@@ -629,14 +639,21 @@ def _covers(root, item):
 _START_LEFT = "The plan title also names "
 
 
+def _start_uncovered(session):
+    """The start items (contract groups and libraries the plan title names)
+    that no edit covers yet."""
+    roots = [s["root"] for s in session["edits"].values()]
+    return [
+        i for i in session.get("start") or [] if not any(_covers(r, i) for r in roots)
+    ]
+
+
 def _start_left(session, said):
     """Once the plan has an edit for every contract group its title named
     (or has nothing open), name once the start items no edit covers yet:
     a plan that works through the contracts one by one forgets the
     libraries listed beside them."""
-    items = session.get("start") or []
-    roots = [s["root"] for s in session["edits"].values()]
-    left = [i for i in items if not any(_covers(r, i) for r in roots)]
+    left = _start_uncovered(session)
     asked = session["asked"].setdefault("start", set())
     pending = [i for i in left if i["says"] not in asked]
     groups_open = any("owner" in i for i in left)
