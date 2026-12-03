@@ -1182,7 +1182,11 @@ the chat model. The port answers from stored edges only:
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
-  snapshot. `add_edit` resolves that edit, reads its direct dependents and
+  snapshot. The MCP server keeps sessions for the life of its process, not
+  of one client connection, since it opens a fresh service per connection.
+  Why: a client that dropped its connection mid-plan (a hatchet plan run)
+  reconnected to "no open plan session" and lost its plan before the final
+  review. `add_edit` resolves that edit, reads its direct dependents and
   the calls naming it that no rule linked, and caches them; coverage is then
   recomputed from the cache, so an edit costs one bounded read and no walk.
   Answers follow the shared answer format (below): `says` (the edit as
