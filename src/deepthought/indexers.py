@@ -1019,6 +1019,27 @@ def run_indexer(
                 run.wall_seconds = time.monotonic() - started
                 return run
             env["PATH"] = str(yarn.parent) + os.pathsep + env.get("PATH", "")
+            # Yarn 1 refuses a project whose packageManager names another
+            # manager (documenso's npm workspaces); listing them changes
+            # nothing.
+            env["SKIP_YARN_COREPACK_CHECK"] = "1"
+        if "--pnpm-workspaces" in argv:
+            # pnpm refuses a project whose engines.pnpm its release does not
+            # meet, `pnpm ls` too: the exact release named there lists the
+            # workspaces, through corepack, as it installed them.
+            from .js_dependencies import _corepack_environment, _engines_release
+
+            release = _engines_release(cwd, "pnpm")
+            corepack = shutil.which("corepack", path=env.get("PATH"))
+            if release and corepack:
+                shim = Path(scratch) / "pnpm-release"
+                shim.mkdir(exist_ok=True)
+                (shim / "pnpm").write_text(
+                    f'#!/bin/sh\nexec "{corepack}" "pnpm@{release}" "$@"\n'
+                )
+                (shim / "pnpm").chmod(0o755)
+                env.update(_corepack_environment(env))
+                env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         while True:
             try:
                 result = subprocess.run(

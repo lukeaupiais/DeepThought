@@ -4139,7 +4139,9 @@ for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
 installed by the engine into its cache, as is the Yarn that installs a
-Yarn 1 `yarn.lock`. An npm
+Yarn 1 `yarn.lock`, with `SKIP_YARN_COREPACK_CHECK=1`: Yarn 1 refuses a
+project whose `packageManager` names another manager (documenso's npm
+workspaces, `npm@11.19.1`, were all `indexer_failed`; now indexed). An npm
 workspace root that is not private (apollographql/spotify-showcase, 417
 files that used to be `indexer_failed`) is indexed one tsconfig project at a
 time. `--pnpm-workspaces` runs `pnpm ls`, and pnpm 9.7 and later first
@@ -4148,7 +4150,10 @@ it; hono pins `pnpm@12.6.0`, and where that download failed all 460 of its
 files were `indexer_failed`. scip-typescript and every package install run
 with `npm_config_manage_package_manager_versions=false`, so the pnpm on PATH
 answers, except the package install described below, which tries the pinned
-pnpm first. A workspace with neither
+pnpm first. When the root's `engines.pnpm` names an exact release, `pnpm ls`
+runs that release through corepack, as the install does, since any other
+release refuses the project (umami: `ERR_PNPM_UNSUPPORTED_ENGINE`, every
+file `indexer_failed`; now indexed). A workspace with neither
 and no root `tsconfig.json` (JavaScript) is indexed as a project the engine
 writes in a scratch directory: `allowJs`, every file outside
 `node_modules`, recorded in the receipt as `project`. scip-typescript's own
