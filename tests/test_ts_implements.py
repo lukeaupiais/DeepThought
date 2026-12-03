@@ -37,6 +37,18 @@ export class ServerImpl implements Traced {
 export class Partly implements Partial<Server> {
   ping(): void {}
 }
+
+class Pinger {
+  ping(): void {}
+}
+
+// getUser is its own; ping it inherits, and a call through Server.ping
+// runs it too.
+export class Inheriting extends Pinger implements Server {
+  async getUser(id: string): Promise<string> {
+    return id;
+  }
+}
 """
 
 CLIENT = """import { Server } from "./api";
@@ -86,12 +98,15 @@ class CheckerImplementationTests(unittest.TestCase):
             if r.type == "DISPATCHES_TO"
         )
         rule = "typescript.checker-implementation"
-        # helper is no member of Server; Partial<Server> gives ping.
+        # helper is no member of Server; Partial<Server> gives ping; the
+        # ping Inheriting inherits from Pinger implements Server's.
         self.assertEqual(
             dispatches,
             [
+                ("Server.getUser", "Inheriting.getUser", rule, "resolved"),
                 ("Server.getUser", "ServerImpl.getUser", rule, "resolved"),
                 ("Server.ping", "Partly.ping", rule, "resolved"),
+                ("Server.ping", "Pinger.ping", rule, "resolved"),
                 ("Server.ping", "ServerImpl.ping", rule, "resolved"),
             ],
         )
@@ -171,6 +186,78 @@ class CheckerConversionTests(unittest.TestCase):
                 ("Clock.now", "SystemClock.now", rule),
                 ("Store.get", "MemoryStore.get", rule),
                 ("Store.put", "Base.put", rule),
+            ],
+        )
+
+
+# Providers bound to tokens, and the places that inject them by token. A
+# decorator factory stands in for the framework's.
+INJECTION = """\
+export function Inject(token: unknown): any { return () => undefined; }
+
+export interface Mailer { send(to: string): void; }
+export interface Queue { push(job: string): void; }
+export interface Cache { get(key: string): string; }
+
+export const QUEUE = Symbol("QUEUE");
+export const MAILER = "MAILER";
+
+export class SmtpMailer { send(to: string): void {} }
+export class RedisQueue { push(job: string): void {} }
+export class DiskCache { get(key: string): string { return key; } }
+export class Other { send(to: string): void {} }
+
+export const providers = [
+  { provide: MAILER, useClass: SmtpMailer },
+  { provide: QUEUE, useClass: RedisQueue },
+  { provide: "CACHE", useClass: DiskCache },
+  { provide: "UNUSED", useClass: Other },
+];
+
+export class Signup {
+  constructor(
+    @Inject("MAILER") private readonly mailer: Mailer,
+    @Inject(QUEUE) private readonly queue: Queue,
+  ) {}
+
+  @Inject(MAILER) other!: Queue;
+}
+"""
+
+
+class DependencyProviderTests(unittest.TestCase):
+    def test_an_injected_token_dispatches_to_its_provider_class(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/app.ts").write_text(INJECTION)
+            (root / "tsconfig.json").write_text(
+                '{"compilerOptions": {"strict": true, "target": "es2020", '
+                '"experimentalDecorators": true}}'
+            )
+            output = asyncio.run(
+                TreeSitterTool(directory).analyze(
+                    "r", languages={"typescript"}, scip_indexes=()
+                )
+            )
+        dispatches = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DISPATCHES_TO"
+        )
+        rule = "typescript.checker-di-provider"
+        # A string token matches the const holding it; a Symbol token its
+        # declaration. CACHE is provided but never injected, and the
+        # mailer injected as a Queue does not fit it.
+        self.assertEqual(
+            dispatches,
+            [
+                ("Mailer.send", "SmtpMailer.send", rule),
+                ("Queue.push", "RedisQueue.push", rule),
             ],
         )
 
