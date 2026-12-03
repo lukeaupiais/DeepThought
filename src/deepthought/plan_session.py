@@ -135,6 +135,23 @@ _CANDIDATES = (
 )
 
 
+# Other declarations or contracts named like an edit's target in any case: a
+# table, the object stored in it and the class that holds its records often
+# share a name, and an edit that picks the wrong one reaches little.
+_ALIKE = (
+    "MATCH (n {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+    "WHERE (n:Symbol OR n:Contract) AND n.name IS NOT NULL "
+    "AND toLower(n.name) = toLower($name) AND n.qualified_name <> $qualified "
+    "AND NOT n:DbColumn "
+    "RETURN n.name AS name, coalesce(n.file_path, '') AS file, "
+    "n.start_line AS line, "
+    "[l IN labels(n) WHERE NOT l IN ['GraphNode', 'Symbol', 'Contract']][0] AS kind "
+    "ORDER BY n:Contract DESC, file, line LIMIT 4"
+)
+# Ops where picking the wrong one of several same-named targets matters.
+_PICKS = ("remove", "move", "replace", "rename")
+
+
 # Where a top-down plan starts: the contracts a title names (by protocol,
 # service, or a long word in the contract's name) and the libraries whose
 # names hold one of its words, with how much code uses each.
@@ -417,6 +434,15 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             generated = await _rows(
                 tx, _GENERATED, files=files, **_scope(repo_url, snapshot_id)
             )
+            alike = []
+            if edit["op"] in _PICKS and root.get("name"):
+                alike = await _rows(
+                    tx,
+                    _ALIKE,
+                    name=root["name"],
+                    qualified=root.get("qualified_name") or "",
+                    **_scope(repo_url, snapshot_id),
+                )
             found = _sites(rows, edit["id"])
             retest_parts = {}
             if edit.get("parts") and edit["op"] in BREAKING:
@@ -449,6 +475,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # Users of the parts of the target that stay: re-tested, not forced.
         "retest_parts": retest_parts,
         "replacement": replacement,
+        "alike": [dict(r) for r in alike],
         "unmapped_store": edit["op"] in ("remove", "move", "replace")
         and root.get("contract_kind") in _STORE_KINDS
         and all(n.get("contract") or n.get("file_node") for n in seeds.values()),
@@ -657,6 +684,11 @@ def _edit_line(ident, state):
         )
     if state["edit"].get("parts"):
         text += f" (changing {', '.join(state['edit']['parts'])} only)"
+    if state.get("alike"):
+        named = ", ".join(_alike_text(a) for a in state["alike"])
+        text += (
+            f" (also named alike: {named}; target one of these if it is what changes)"
+        )
     if state["forced"]:
         text += f": breaks {fmt.counted(_places(state['forced'].values()))}"
     if state.get("retest_parts"):
@@ -673,6 +705,16 @@ def _edit_line(ident, state):
     elif state["retest"]:
         text += f": {fmt.counted(_places(state['retest'].values()))} to re-test"
     return text
+
+
+def _alike_text(alike):
+    kind = alike.get("kind") or ""
+    text = f"{alike['name']} ({_KIND_WORDS.get(kind, kind.lower() or 'declaration')}"
+    if alike.get("file"):
+        text += f", {alike['file']}"
+        if alike.get("line"):
+            text += f":{alike['line']}"
+    return text + ")"
 
 
 def _call(site):
