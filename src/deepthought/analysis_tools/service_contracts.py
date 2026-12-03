@@ -519,7 +519,12 @@ ROUTE_RULES = {
             "A URLconf entry the scip-python index resolves to Django's path, "
             "re_path or url names a view the index resolves to a function or "
             "class of the repository; the patterns of the includes that reach "
-            "its URLconf are joined, and every method is dispatched to the view.",
+            "its URLconf are joined. A function view takes every method; a "
+            "class-based view (as_view) has one route per HTTP method handler: "
+            "methods named get, post, ... of the class or its repository "
+            "bases, and the handlers of Django's and DRF's generic views "
+            "among its bases (a DRF generic handler goes to the action the "
+            "class overrides, such as retrieve).",
         )
     ),
     "express-indexed": register_rule(

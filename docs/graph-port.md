@@ -4920,7 +4920,17 @@ which only client requests are read:
   `+` and the module's own lists), a call the scip-python index resolves
   to Django's `path`, `re_path` or `url` whose view the index resolves to
   a function or class of the repository (`View.as_view()` names its
-  class) is a route for any method, and an `include` of a dotted module
+  class) is a route. A function view takes any method. A class-based
+  view has one route per handler, as `View.dispatch` sends each method to
+  the handler named after it: `get`, `post`, ... methods of the class or
+  its repository bases, the methods of Django's generic views
+  (`TemplateView` GET, `FormView` GET and POST, ...) and of DRF's generic
+  views among its bases, whose handler is the action the class overrides
+  (`RetrieveAPIView` GET goes to `retrieve`, PATCH to `partial_update` or
+  else `update`), else the class. A class with a base that is none of
+  these keeps one route for any method (django-realworld-example-app: 10
+  any-method routes on classes became 14 routes, each to its handler
+  method). An `include` of a dotted module
   or of a list joins its pattern before the included entries. `path`
   converters are parameters; a regex is read with Python's own regex
   parser the way Django reverses it (groups are parameters, anchors and
