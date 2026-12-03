@@ -44,6 +44,7 @@ _WORDING = {
     "WRITES_VALUE": ("assigns {t}", 52),
     "COPIES_FIELD": ("is copied into {t}", 52),
     "HOLDS_COPY": ("holds a copy of {t}", 52),
+    "READS_SOURCE": ("reads {t}, the stored value it is copied from", 53),
     "READS_VALUE": ("reads {t}", 53),
     "WRITES": ("writes {t}", 54),
     "READS": ("reads {t}", 55),

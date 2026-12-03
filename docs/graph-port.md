@@ -1248,6 +1248,12 @@ the chat model. The port answers from stored edges only:
   total". Other edits don't, since the copy site already reads the field.
   Why: a copy holds the same datum, so its declared type changes with the
   source's, in any language the copy rule parses.
+  A change_signature or change_behaviour edit on a field whose value is
+  copied from another field re-tests that source's own readers ("reads
+  Row.title, the stored value it is copied from"), one hop, leaving out
+  the code that does the copy. Why: a change to what an API or DTO field
+  means is a change to the stored value; jobs, other endpoints and auth
+  flows read the source directly and name nothing of the API type.
   A name part is what a package name splits into at `@ / . _ : -`, so
   "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
   match, "mirror" in a twenty plan title listed four prosemirror

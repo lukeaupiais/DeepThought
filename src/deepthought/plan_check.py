@@ -98,6 +98,25 @@ _DIRECT = (
 )
 
 
+# A field whose value is copied from another (``dto.Name = row.Name``)
+# holds the stored value of that source: a change to what the copy means
+# is a change to the datum, so the source's own readers (one hop, not the
+# code that does the copy) are re-tested.
+_SOURCE_READERS = (
+    "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
+    "AND ($parts = [] OR last(split(t.name, '.')) IN $parts) "
+    "MATCH (s)-[:COPIES_FIELD]->(t) "
+    "MATCH (d)-[r:READS_FIELD]->(s) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND NOT elementId(d) IN $ids AND NOT (d)-[:WRITES_FIELD]->(t) "
+    "RETURN elementId(t) AS target, s.qualified_name AS changed, "
+    "elementId(d) AS dependent, 'READS_SOURCE' AS type, r.line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via, "
+    + _DEPENDENT
+    + " AS node ORDER BY dependent, line"
+)
+
+
 # A data store's entity: the class that maps to a table holds its schema, so moving the store moves the class, and
 # what uses the class must change with it.
 _STORE_KINDS = ("DbTable",)

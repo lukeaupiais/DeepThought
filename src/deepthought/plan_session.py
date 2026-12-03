@@ -37,6 +37,7 @@ from .blast_radius import (
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
+    _SOURCE_READERS,
     BREAKING,
     _is_place,
     _order,
@@ -427,7 +428,20 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 names=names,
                 external=sorted(EXTERNAL_REASONS),
             )
-            files = sorted({r["node"]["file"] for r in rows if r["node"].get("file")})
+            source_rows = []
+            if edit["op"] in ("change_signature", "change_behaviour"):
+                source_rows = await _rows(
+                    tx,
+                    _SOURCE_READERS,
+                    ids=sorted(seeds),
+                    parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    contract_kinds=_CONTRACT_KINDS,
+                )
+            files = sorted(
+                {r["node"]["file"] for r in rows + source_rows if r["node"].get("file")}
+            )
             component = await _components(tx, files, repo_url, snapshot_id)
             generated = await _rows(
                 tx, _GENERATED, files=files, **_scope(repo_url, snapshot_id)
@@ -468,7 +482,10 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             await tx.rollback()
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
-    for site in found.values():
+    source = {
+        n: site for n, site in _sites(source_rows, edit["id"]).items() if n not in found
+    }
+    for site in [*found.values(), *source.values()]:
         site["changed"] = {named.get(q) or q for q in site["depends_on"]}
         site["component"] = component.get(site["file"])
         site["generated"] = site["file"] in made
@@ -483,6 +500,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest": {} if edit["op"] in BREAKING else found,
         # Users of the parts of the target that stay: re-tested, not forced.
         "retest_parts": retest_parts,
+        # Readers of the field a changed field's value is copied from.
+        "retest_source": source,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
         "members": [(r["name"] or "").rsplit(".", 1)[-1] for r in members if r["name"]],
@@ -1151,6 +1170,9 @@ async def add_edit(service, session_id, edit):
         for users in state["retest_parts"].values():
             stay.update(users)
         retest = _places(stay.values())
+        answer["retest"] = fmt.grouped(retest, ask=ask_retest)
+    if state.get("retest_source"):
+        retest = (retest or []) + _places(state["retest_source"].values())
         answer["retest"] = fmt.grouped(retest, ask=ask_retest)
     if retest:
         answer["retest_paste"] = _paste(retest, session["id"])

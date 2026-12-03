@@ -258,6 +258,9 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             "    view = View()\n"
             "    view.title = draft.title\n"
             "    return view\n",
+            "shop/report.py": "from shop.models import Row\n\n\n"
+            "def label(row: Row) -> str:\n"
+            "    return row.title\n",
         }
         repo, snapshot, names = await self.write(files)
         plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
@@ -279,6 +282,18 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             {"op": "change_behaviour", "target": names["Row"]},
         )
         self.assertNotIn("holds a copy", str(same))
+        # Changing what the view's title means changes the stored value it
+        # is copied from: that value's own readers are re-tested, not the
+        # code that does the copy.
+        meaning = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["View"], "parts": ["title"]},
+        )
+        retest = lines(meaning["retest"])
+        self.assertTrue(
+            any("label: reads" in x and "copied from" in x for x in retest), retest
+        )
+        self.assertFalse(any("to_view" in x for x in retest), retest)
 
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start
