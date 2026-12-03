@@ -1286,19 +1286,28 @@ def table_name(repo_url, scope, name):
 
 
 def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
-    """Resolve a table a package uses but does not declare to the nearest
-    enclosing package (or the repository's top level) that declares it, the
-    way a name resolves to its nearest enclosing definition: a service using
-    the tables of a schema kept above it meets the other users of that
-    schema. A table is declared by a DECLARES edge (CREATE TABLE, a
-    migration, a schema model or table definition); a package that declares
-    its own table of that name keeps it, and sibling packages never meet.
-    Tables in a Spring datasource or Compose database namespace are left as
-    they are. Rewrites ``tables``, ``columns`` and ``relationships`` in
-    place; returns how many tables were resolved upwards."""
+    """Make a table a nested package uses one node with the same-named table
+    of an enclosing package (or the repository's top level), the way a name
+    resolves to its nearest enclosing definition. A table is declared by a
+    DECLARES edge (CREATE TABLE, a migration, a schema model or table
+    definition). A table the package declares itself stays its own. One it
+    uses without declaring resolves to the nearest enclosing package that
+    declares it, else to the one package of the repository that declares
+    it. When none does (the tables are created in another repository, or
+    by code the rules do not read), the users share the outermost
+    enclosing user's table, marked
+    ``creator_unresolved``, rather than being split without evidence of
+    different databases. Sibling packages stay apart, as do tables in a
+    Spring datasource or Compose database namespace. Rewrites ``tables``,
+    ``columns`` and ``relationships`` in place; returns (tables resolved to
+    a declaration, tables merged with no declaration found)."""
 
     def directory(scope):
         return "" if scope == "" else posixpath.dirname(scope)
+
+    def encloses(outer, scope):
+        inside, around = directory(scope), directory(outer)
+        return around != inside and (around == "" or inside.startswith(around + "/"))
 
     declared = {
         r.target_match.get("qualified_name")
@@ -1309,24 +1318,29 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
     for scope, name in tables:
         if scope == "" or scope in manifests:
             by_name[name].add(scope)
-    renamed = {}
+    renamed, unresolved = {}, set()
     for name, scopes in by_name.items():
         if len(scopes) < 2:
             continue
         declaring = {s for s in scopes if table_name(repo_url, s, name) in declared}
         for scope in scopes - declaring:
-            inside = directory(scope)
-            found = [
-                other
-                for other in declaring
-                if (directory(other) == "" or inside.startswith(directory(other) + "/"))
-                and directory(other) != inside
-            ]
-            target = max(found, key=lambda o: len(directory(o)), default=None)
-            if target is not None:
+            found = [o for o in declaring if encloses(o, scope)]
+            if found:
+                target = max(found, key=lambda o: len(directory(o)))
                 renamed[(scope, name)] = (target, name)
+                continue
+            if len(declaring) == 1:
+                # The one package of the repository that creates it (a
+                # schema or migrations package beside the services).
+                renamed[(scope, name)] = (next(iter(declaring)), name)
+                continue
+            users = [o for o in scopes - declaring if encloses(o, scope)]
+            if users:
+                target = min(users, key=lambda o: len(directory(o)))
+                renamed[(scope, name)] = (target, name)
+                unresolved.add((target, name))
     if not renamed:
-        return 0
+        return 0, 0
     names = {
         table_name(repo_url, *old): table_name(repo_url, *new)
         for old, new in renamed.items()
@@ -1376,7 +1390,10 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
             seen.add(key)
             kept.append(relationship)
     relationships[:] = kept
-    return len(renamed)
+    for key in unresolved:
+        tables[key].properties["creator_unresolved"] = True
+    without = sum(1 for new in renamed.values() if new in unresolved)
+    return len(renamed) - without, without
 
 
 def _sql_files(root, include, exclude, suffix=".sql"):
@@ -5434,7 +5451,7 @@ class DataContractTool(AnalysisTool):
                         },
                     )
         files.extend(file_nodes[f] for f in sorted(file_nodes))
-        merged_tables = _merge_nested_tables(
+        merged_tables, merged_unresolved = _merge_nested_tables(
             tables,
             column_nodes,
             relationships,
@@ -5555,6 +5572,7 @@ class DataContractTool(AnalysisTool):
                     "capabilities": ["data-contracts"],
                     "tables": len(tables),
                     "tables_resolved_to_enclosing_declaration": merged_tables,
+                    "tables_merged_without_declaration": merged_unresolved,
                     "ddl_statements": len(ddl_read),
                     "ddl_tables_dropped": tables_dropped,
                     "ddl_tables_renamed": tables_renamed,

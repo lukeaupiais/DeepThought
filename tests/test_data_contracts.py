@@ -3917,6 +3917,98 @@ class GoSqlTests(unittest.TestCase):
             2,
         )
 
+    def test_nested_users_of_an_undeclared_table_share_it(self):
+        # No package declares the table (its migrations live elsewhere):
+        # the nested user shares the enclosing user's table, marked as
+        # having no known creator; a sibling stays apart.
+        files = {
+            "svc/pyproject.toml": '[project]\nname = "svc"\n',
+            "svc/api.py": (
+                "import sqlite3\n\n"
+                "def main():\n"
+                '    running(sqlite3.connect("x"))\n\n'
+                "def running(conn):\n"
+                '    return conn.execute("SELECT id FROM jobs")\n'
+            ),
+            "svc/worker/pyproject.toml": '[project]\nname = "worker"\n',
+            "svc/worker/run.py": (
+                "import sqlite3\n\n"
+                "def main():\n"
+                '    finish(sqlite3.connect("x"))\n\n'
+                "def finish(conn):\n"
+                '    conn.execute("UPDATE jobs SET done = 1")\n'
+            ),
+            "other/pyproject.toml": '[project]\nname = "other"\n',
+            "other/run.py": (
+                "import sqlite3\n\n"
+                "def main():\n"
+                '    finish(sqlite3.connect("x"))\n\n'
+                "def finish(conn):\n"
+                '    conn.execute("UPDATE jobs SET done = 1")\n'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        tables = sorted(
+            (
+                n.properties["scope"],
+                n.properties["name"],
+                n.properties.get("creator_unresolved", False),
+            )
+            for n in output.nodes
+            if "DbTable" in n.labels
+        )
+        self.assertEqual(
+            tables,
+            [
+                ("other/pyproject.toml", "jobs", False),
+                ("svc/pyproject.toml", "jobs", True),
+            ],
+        )
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(
+            (
+                metrics["tables_resolved_to_enclosing_declaration"],
+                metrics["tables_merged_without_declaration"],
+            ),
+            (0, 1),
+        )
+
+    def test_a_use_resolves_to_the_one_package_declaring_the_table(self):
+        # A schema package beside the services creates the table: both
+        # services' uses meet on its table.
+        use = (
+            "import sqlite3\n\n"
+            "def main():\n"
+            '    run(sqlite3.connect("x"))\n\n'
+            "def run(conn):\n"
+            '    conn.execute("UPDATE orders SET paid = 1")\n'
+        )
+        files = {
+            "schema/pyproject.toml": '[project]\nname = "schema"\n',
+            "schema/orders.sql": "CREATE TABLE orders (id int, paid int);\n",
+            "api/pyproject.toml": '[project]\nname = "api"\n',
+            "api/run.py": use,
+            "billing/pyproject.toml": '[project]\nname = "billing"\n',
+            "billing/run.py": use,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        self.assertEqual(
+            [n.properties["scope"] for n in output.nodes if "DbTable" in n.labels],
+            ["schema/pyproject.toml"],
+        )
+        self.assertEqual(
+            output.metadata.custom_metrics["tables_resolved_to_enclosing_declaration"],
+            2,
+        )
+
 
 GO_TYPED = {
     "go.mod": "module example.com/shop\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",

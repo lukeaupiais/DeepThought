@@ -7374,9 +7374,15 @@ declare (no CREATE TABLE, migration, schema model or table definition of
 its own) resolves to the nearest enclosing package, or the repository's top
 level, that declares it, the way a name resolves to its nearest enclosing
 definition: services below a shared schema meet on its tables, in any
-language (`tables_resolved_to_enclosing_declaration` counts them). A nested
-package that declares its own table of the name keeps it, and sibling
-packages stay apart. URLs written with `${...}`, profiles and
+language. With no enclosing declaration it resolves to the one package of
+the repository that declares it, such as a schema or migrations package
+beside the services (`tables_resolved_to_enclosing_declaration` counts
+both). When no package declares it (its migrations run in another
+repository, or in code the rules do not read), the nested users share the outermost enclosing user's table,
+marked `creator_unresolved`, rather than being split without evidence of
+different databases (`tables_merged_without_declaration`). A nested package
+that declares its own table of the name keeps it, and sibling packages
+stay apart. URLs written with `${...}`, profiles and
 environment variables are not resolved, and migrations kept in a separate
 package from their entities meet them only through a shared datasource URL.
 SQL and JPQL text is read where the code fixes it: literals, text blocks,
