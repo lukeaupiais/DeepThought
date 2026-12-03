@@ -237,9 +237,9 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
     def places(items):
         return [(item["name"], item["file"], item.get("lines")) for item in items]
 
-    async def test_moving_a_store_changes_the_constructors_that_wire_it(self):
-        # A method reaches the table through its entity; the store client it
-        # uses comes in through its class constructor, which changes too.
+    async def test_moving_a_store_changes_only_what_uses_it(self):
+        # A method reaches the table through its entity; a constructor that
+        # never names the entity is not guessed to change with it.
         files = {
             "models.py": (
                 "from sqlalchemy.orm import declarative_base\n"
@@ -270,12 +270,7 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
 
         moved = await gap("replace")
         self.assertIn("TaskService.find", moved)
-        self.assertIn("TaskService.__init__", moved)
-        self.assertEqual(moved["TaskService.__init__"]["relations"], ["WIRES"])
-        self.assertEqual(
-            moved["TaskService.__init__"]["evidence_type"], "pattern_matched"
-        )
-        self.assertNotIn("TaskService.__init__", await gap("change_signature"))
+        self.assertNotIn("TaskService.__init__", moved)
 
     async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
         # A class named like a table is not taken to be its store: without

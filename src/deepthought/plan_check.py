@@ -66,13 +66,6 @@ _DEPENDENT = (
 _EDGE = (
     "type(r) AS type, r.line AS line, r.evidence_type AS evidence, r.rule_id AS rule"
 )
-# How a method reaches a data store (a table, or the entity
-# that maps to one): moving or replacing the store changes the store client
-# the method's class has injected, so the class constructor changes too.
-_STORE_USES = (
-    "USES_TYPE|READS|WRITES|READS_FIELD|WRITES_FIELD|READS_COLUMN"
-    "|WRITES_COLUMN|REFERENCES_TABLE"
-)
 _DIRECT = (
     "UNWIND $ids AS id MATCH (t) WHERE elementId(t) = id "
     "CALL { WITH t "
@@ -80,16 +73,6 @@ _DIRECT = (
     "UNION WITH t "
     "MATCH (d)-[r:" + _PROVIDES + "]->(t:Contract) "
     "RETURN d, " + _EDGE + ", null AS via "
-    "UNION WITH t "
-    "MATCH (m:Method)-[r:" + _STORE_USES + "]->(t) "
-    "WHERE $moves AND (t:Contract OR EXISTS { "
-    "MATCH (t)-[:MAPS_TO]->(:Contract) }) "
-    "MATCH (k)-[:CONTAINS]->(m) MATCH (k)-[:CONTAINS]->(d:Method) "
-    "WHERE d.name IN [k.name + '.constructor', k.name + '.__init__'] "
-    "AND d <> m "
-    "RETURN DISTINCT d, 'WIRES' AS type, null AS line, "
-    "'pattern_matched' AS evidence, 'store-client-wiring' AS rule, "
-    "null AS via "
     "UNION WITH t "
     # A removed handler takes its route or RPC with it, unless something
     # else the plan keeps also serves it.

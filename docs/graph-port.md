@@ -1174,10 +1174,8 @@ the chat model. The port answers from stored edges only:
   its client and server types, constructors and registration, whatever the
   generator calls them, and that method's stream types), so their users
   must change too. Why no list of suffixes: a fixed list of what each
-  protoc plugin names its types fits only the plugins it lists. Replacing such a method points `next` at
-  the libraries that generated code imports, with their hand-written
-  users, until an edit replaces them: moving a transport replaces its
-  library. `next` never points at generated code, which is regenerated. Places in
+  protoc plugin names its types fits only the plugins it lists. `next`
+  never points at generated code, which is regenerated. Places in
   tests are listed apart by file (`tests`), like generated code.
   `openPlan` with a title and no edits answers `start`: the contracts the
   title names (by protocol, service, or a word that only a few contract
@@ -1210,21 +1208,14 @@ the chat model. The port answers from stored edges only:
   once; `added` lists each, `must_change` and `paste` hold every new
   place), and `next` says so when an edit adds more than one new place.
   Why: on Sol twenty runs made 80 to 106 addPlanEdit calls, one per place.
-  Removing, moving or replacing a table that no class
-  in the code maps to says so on the edit line ("no class in the code
-  maps to this store ... if a class holds its records, target
-  that"); no class is guessed by name. Why: a table was briefly taken to
-  be the records object of the same name, which only one framework's
-  objects (twenty's workspace entities) could ever match; a name match is
-  a guess tied to one framework, while the note holds for any store.
   Removing, moving, replacing or renaming a target also lists up to four
   other declarations or contracts with the same name in any case ("also
   named alike: Task (class, entity.ts:1); target one of these if it is
   what changes"). Why: on Sol, twenty runs that replaced the table
   `workflowversion` broke 4 places and found 40 to 49 of 98; runs that
-  replaced the same-named records object broke 114 and found 60 to 61.
-  The store note alone did not turn them; a table, the object stored in
-  it and the class holding its records often share a name in any ORM.
+  replaced the same-named object broke 114 and found 60 to 61. A table,
+  the object stored in it and the class holding its records often share
+  a name in any ORM.
   The grep-the-unlinked-calls step and the "list every place" step also
   say to add the found edits in one addPlanEdit call with `targets=[...]`.
   Why: four Sol twenty runs still made no batched call; `next` there
@@ -1248,15 +1239,15 @@ the chat model. The port answers from stored edges only:
   records object `openPlan` starts at) forced nothing, since code uses the
   object only through `WorkflowVersionWorkspaceEntity`; one run took that
   as the whole plan and listed 2 of 98 places.
-  Removing, moving or replacing a data store (a table,
-  or the entity class that maps to one) also forces the
-  constructor (`constructor`, `__init__`) of each class whose methods use
-  it, as "wires in the store client for" the store, `pattern_matched`:
-  the class gets its client for the store injected there. Why: on twenty's
-  workflowVersion move every hook and service reading the workspace object
-  was reached but their constructors were not, though the fix rewired each
-  one; a full plan reached 57 of the 98 places, and about 20 of the
-  misses were such constructors.
+  The planner holds no rule fitted to one repository or framework: it
+  follows the graph's links (who uses, who serves, a table and the class
+  mapped to it, generated code named for a service) and nothing else.
+  Removed as special cases fitted to single examples: forcing the
+  constructors of classes that use a moved store (from twenty), pointing
+  `next` at "rpc" libraries when a gRPC method is replaced (from hatchet),
+  and a note on tables no class maps to (the same-name list below covers
+  it). Why: a rule built from one example scores on that example and
+  nowhere else; the benchmark must measure the graph, not the rules.
   The places an edit forces are part of the plan, not a fault in it: the
   answers say how many the edits name and how many more must change with
   them, each listed, and the review's section is "Places the edits force

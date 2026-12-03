@@ -43,7 +43,6 @@ from .plan_check import (
     _short,
     _sites,
     check_plan,
-    _STORE_KINDS,
     edit_seeds,
     split_by_parts,
     UnknownParts,
@@ -73,22 +72,6 @@ _CODEGEN = (
     "file_path: f.path}) WHERE NOT s:Field AND NOT s:Method "
     "AND (s.name CONTAINS $service OR s.name STARTS WITH $stream) "
     "RETURN elementId(s) AS id, s " + _NODE + " AS node"
-)
-
-
-# The RPC libraries that generated code runs on (its transport, not its
-# message encoding), with how many hand-written declarations use each:
-# moving the contract's transport replaces them too.
-_RUNTIME = (
-    "UNWIND $files AS path "
-    "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: path})"
-    "-[:IMPORTS_PACKAGE]->(p:ExternalPackage) "
-    "WHERE toLower(p.name) CONTAINS 'rpc' "
-    "WITH DISTINCT p "
-    "RETURN p.name AS name, COUNT { MATCH (u)-[:USES_PACKAGE]->(p) "
-    "WHERE NOT EXISTS { MATCH (g:File {repo_url: $repo_url, "
-    "snapshot_id: $snapshot_id, path: u.file_path}) "
-    "WHERE g.generated_by IS NOT NULL } } AS users ORDER BY users DESC, name"
 )
 
 
@@ -346,7 +329,6 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     snapshot_id=snapshot_id,
                     contract_kinds=_CONTRACT_KINDS,
                 )
-            runtime = []
             codegen = (
                 _codegen_names(root)
                 if edit["op"] in BREAKING and root.get("contract_kind") == "GrpcMethod"
@@ -362,13 +344,6 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     **codegen,
                 )
                 if made:
-                    runtime = await _rows(
-                        tx,
-                        _RUNTIME,
-                        files=sorted({row["node"]["file"] for row in made}),
-                        repo_url=repo_url,
-                        snapshot_id=snapshot_id,
-                    )
                     seeds = {**seeds, **{row["id"]: row["node"] for row in made}}
                     rows = await _rows(
                         tx,
@@ -457,10 +432,6 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest_parts": retest_parts,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
-        "unmapped_store": edit["op"] in ("remove", "move", "replace")
-        and root.get("contract_kind") in _STORE_KINDS
-        and all(n.get("contract") or n.get("file_node") for n in seeds.values()),
-        "runtime": [r for r in runtime if r["users"]],
         "unseen": {
             "ambiguous_calls_naming_it": ambiguous[0]["n"] if ambiguous else 0,
             "unlinked_calls_by_name": {r["name"]: r["n"] for r in unresolved[:8]},
@@ -656,13 +627,6 @@ def _edit_line(ident, state):
         text += f" with {replacement['name']}"
         if replacement.get("status") == "new":
             text += " (new)"
-    if state.get("unmapped_store"):
-        # Nothing in the code is linked to this store: say so rather than
-        # guess which class or object holds its records.
-        text += (
-            " (no class in the code maps to this store, so none moves with it;"
-            " if a class or object holds its records, target that)"
-        )
     if state["edit"].get("parts"):
         text += f" (changing {', '.join(state['edit']['parts'])} only)"
     if state.get("alike"):
@@ -755,39 +719,6 @@ def _step(session, places):
     return (
         f"Work top down: close the {_LAYER_WORDS[layers['now']]} first. "
         f"Open places by layer: {', '.join(open_)}."
-    )
-
-
-def _transport(session):
-    """The libraries the plan's replaced contracts run on that no edit
-    replaces yet, with their hand-written users: ``[(name, users)]``."""
-    edited = {
-        state["root"].get("name")
-        for state in session["edits"].values()
-        if state["edit"]["op"] in ("replace", "remove")
-    }
-    pending = {}
-    for state in session["edits"].values():
-        if state["edit"]["op"] != "replace":
-            continue
-        for row in state.get("runtime", ()):
-            if row["name"] not in edited:
-                pending[row["name"]] = max(pending.get(row["name"], 0), row["users"])
-    return sorted(pending.items(), key=lambda kv: (-kv[1], kv[0]))
-
-
-def _transport_next(pending):
-    name, users = pending[0]
-    rest = (
-        f" ({len(pending) - 1} more: {', '.join(n for n, _ in pending[1:4])})"
-        if len(pending) > 1
-        else ""
-    )
-    return (
-        f'addPlanEdit(op="replace", target="{name}", replacement="..."): the '
-        f"replaced contracts' generated code runs on {name}, used by "
-        f"{fmt._plural(users, 'declaration')} outside generated code; moving "
-        f"the transport replaces it too{rest}."
     )
 
 
@@ -1105,9 +1036,6 @@ async def add_edit(service, session_id, edit):
     answer["next"] = _session_next(
         session, [s for s in places.values() if not s["covered_by"]], new_gaps
     )
-    pending = _transport(session)
-    if pending:
-        answer["next"] = _transport_next(pending)
     if new_gaps:
         answer["paste"] = _paste(_places(new_gaps), session["id"])
     return json.loads(json.dumps(answer))
@@ -1229,9 +1157,6 @@ def plan_status(service, session_id, *, max_items=50, group=None):
         out["step"] = _step(session, places)
     out["complete"] = _complete(session)
     out["next"] = _next(gap, [], _merged(session), key=_gap_key(session))
-    pending = _transport(session)
-    if pending:
-        out["next"] = _transport_next(pending)
     if gap:
         out["paste"] = _paste(
             _places(gap), session["id"], group=group, per_group=max_items
@@ -1336,9 +1261,6 @@ async def check(
         complete = _complete(session)
         step = _step(session, places) if gap else None
         nxt = _next(gap, [], merged, key=key)
-        pending = _transport(session)
-        if pending:
-            nxt = _transport_next(pending)
         kept = [state["edit"] for state in session["edits"].values()]
     finally:
         _sessions(service).pop(ident, None)
