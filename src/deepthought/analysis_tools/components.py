@@ -253,6 +253,32 @@ CONNECTS_RULES = {
             "The property config names the ConfigMap, key and path.",
         )
     ),
+    environment.COMPOSE_ARGUMENT_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.COMPOSE_ARGUMENT_DNS,
+            "resolved",
+            "An argument of the command line the Compose service runs (its "
+            "command or entrypoint, as the last file of the project that "
+            "writes one gives it), or the value of an option written as "
+            "--option=value or --option value, is a URL, host:port or "
+            "dotted host whose host is another service of the same Compose "
+            "project, which the project's network resolves by service "
+            "name. A value using a shell variable is not read. The property "
+            "argument names the field, position and option.",
+        )
+    ),
+    environment.KUBERNETES_ARGUMENT_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.KUBERNETES_ARGUMENT_DNS,
+            "resolved",
+            "An argument of a container's command or args (or the value of "
+            "an option written as --option=value or --option value), as "
+            "rendered, is a URL, host:port or dotted host that names a "
+            "Kubernetes Service as for kubernetes-service-name. A value "
+            "using a shell variable is not read. The property argument "
+            "names the field, position and option.",
+        )
+    ),
 }
 
 
@@ -631,7 +657,9 @@ def _environment(repo_url, scan):
         properties = {
             **_evidence(CONNECTS_RULES[reference.rule]),
             (
-                "config"
+                "argument"
+                if isinstance(setting, environment.CommandArgument)
+                else "config"
                 if isinstance(setting, environment.ConfigSetting)
                 else "environment_variable"
             ): setting.name,
@@ -645,7 +673,10 @@ def _environment(repo_url, scan):
         # The variable or configuration key names the service, so the
         # code that builds a client from it (a Datastore ADDRESSED_BY it)
         # reaches the service.
-        if isinstance(setting, environment.ConfigSetting):
+        if isinstance(setting, environment.CommandArgument):
+            # A command-line argument is no variable or key code reads.
+            key = (None, None, None)
+        elif isinstance(setting, environment.ConfigSetting):
             key = (
                 ["ConfigKey"],
                 config_key_name(repo_url, config_key_path(setting.path))
