@@ -13696,3 +13696,66 @@ def imports_kysely(content):
     return bool(
         re.search(rb"""(?:from|require\()\s*['"]kysely(?:/[^'"]*)?['"]""", content)
     )
+
+
+# The comment naming the query that follows it in a SQL file of named
+# queries: "-- name: get_user" (aiosql, sqlc, yesql), "-- :name get-user"
+# (HugSQL, PugSQL); the rest of the line (:one, :many, :? :*) is the
+# library's result mode.
+_QUERY_NAME = re.compile(r"^[ \t]*--[ \t]*:?name:?[ \t]+([A-Za-z_][\w.\-]*)", re.M)
+_QUERY_VERBS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "MERGE"})
+
+
+@dataclass(frozen=True)
+class SqlFileQuery:
+    """A statement of a SQL file that reads or writes data, with the name the
+    file gives it (None in a file of unnamed statements)."""
+
+    file: str
+    name: str | None
+    line: int
+    statement: Statement
+
+
+def extract_sql_queries(file, content: bytes):
+    """The queries of a SQL file: each SELECT, INSERT, UPDATE, DELETE, MERGE
+    or WITH statement and the tables ``statement_tables`` reads it to use.
+    In a file of named queries (a ``-- name:`` comment before each), each
+    statement carries the name of the comment above it; a query library
+    loads such a file and gives code one function per name. None when the
+    file is not UTF-8 or no dialect tokenizes it."""
+    split = _ddl_statements(content)
+    if split is None:
+        return None
+    text, statements = split
+    names = [(m.start(), m.group(1)) for m in _QUERY_NAME.finditer(text)]
+    # Query libraries split a file at its name comments, so a query needs
+    # no semicolon: a statement is cut where a name comment falls in it.
+    parts = []
+    for statement in statements:
+        part = []
+        for token in statement:
+            if part and any(part[-1].end < at < token.start for at, _ in names):
+                parts.append(part)
+                part = []
+            part.append(token)
+        parts.append(part)
+    found = []
+    for statement in parts:
+        if not statement or statement[0].text.upper() not in _QUERY_VERBS:
+            continue
+        start, end = statement[0].start, statement[-1].end + 1
+        name = None
+        for at, written in names:
+            if at > start:
+                break
+            name = written
+        found.append(
+            SqlFileQuery(
+                file,
+                name,
+                text.count("\n", 0, start) + 1,
+                statement_tables(text[start:end]),
+            )
+        )
+    return found

@@ -21,6 +21,7 @@ from deepthought.analysis_tools import (
 from deepthought.analysis_tools.evidence import get_rule
 from deepthought.go_facts import GoFacts, GoMissing
 from deepthought.data_contracts import (
+    extract_sql_queries,
     statement_columns,
     UNKNOWN,
     default_table_name,
@@ -1065,6 +1066,13 @@ class ToolTests(unittest.TestCase):
                     store + "orders",
                     "data-contracts.spring-data-repository",
                 ),
+                (
+                    # The schema file's own INSERT.
+                    "WRITES",
+                    "store/src/main/resources/schema.sql",
+                    store + "orders",
+                    "data-contracts.sql-file-query",
+                ),
             ],
         )
         for r in output.relationships:
@@ -1148,7 +1156,13 @@ class ToolTests(unittest.TestCase):
             for r in outputs[2].relationships
             if r.type in ("MAPS_TO", "READS", "WRITES")
         }
-        self.assertTrue(sources <= symbols)
+        # Code is a symbol; a SQL file's own statements belong to its File.
+        files = {
+            n.properties["qualified_name"]
+            for n in outputs[2].nodes
+            if "File" in n.labels
+        }
+        self.assertTrue(sources <= symbols | files)
         declared = [
             r
             for r in merged.relationships
@@ -7720,3 +7734,95 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
         metrics = output.metadata.custom_metrics
         self.assertEqual(metrics["typeorm_scip"]["receiver_packages"], "installed")
         self.assertEqual(metrics["typeorm_scip"]["entity_unknown"], 0)
+
+
+class SqlFileQueryTests(unittest.TestCase):
+    def test_named_queries(self):
+        found = extract_sql_queries(
+            "queries/users.sql",
+            b"""-- name: get-users
+-- All users.
+select * from users where id = :id
+
+-- name: add-user!
+insert into users (name) values (:name)
+
+-- name: GetAuthor :one
+SELECT a.* FROM authors a JOIN books b ON b.author_id = a.id WHERE b.id = $1;
+
+-- :name purge :! :n
+delete from sessions where created < now();
+""",
+        )
+        self.assertEqual(
+            [(q.name, q.line, q.statement.reads, q.statement.writes) for q in found],
+            [
+                ("get-users", 3, ("users",), ()),
+                ("add-user", 6, (), ("users",)),
+                ("GetAuthor", 9, ("authors", "books"), ()),
+                ("purge", 12, (), ("sessions",)),
+            ],
+        )
+
+    def test_unnamed_statements_and_ddl(self):
+        found = extract_sql_queries(
+            "seed.sql",
+            b"CREATE TABLE t (id int);\nINSERT INTO t VALUES (1);\n"
+            b"INSERT INTO t VALUES (2);\n",
+        )
+        self.assertEqual(
+            [(q.name, q.line, q.statement.writes) for q in found],
+            [(None, 2, ("t",)), (None, 3, ("t",))],
+        )
+
+    def test_the_file_reads_and_writes_its_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(
+                directory,
+                {
+                    "schema.sql": "CREATE TABLE users (id int, name text);\n",
+                    "queries/users.sql": (
+                        "-- name: get-user\nselect name from users where id = :id;\n"
+                        "-- name: rename\nupdate users set name = :n where id = :id;\n"
+                        "-- name: rename-again\nupdate users set name = :n;\n"
+                    ),
+                },
+            )
+            output = asyncio.run(DataContractTool(directory).analyze("r"))
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties.get("statement"),
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "READS",
+                    "queries/users.sql",
+                    "users",
+                    "get-user",
+                    "data-contracts.sql-file-query",
+                ),
+                (
+                    "WRITES",
+                    "queries/users.sql",
+                    "users",
+                    "rename",
+                    "data-contracts.sql-file-query",
+                ),
+                (
+                    "WRITES",
+                    "queries/users.sql",
+                    "users",
+                    "rename-again",
+                    "data-contracts.sql-file-query",
+                ),
+            ],
+        )
