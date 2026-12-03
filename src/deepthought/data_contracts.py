@@ -13746,7 +13746,9 @@ def imports_kysely(content):
 # queries: "-- name: get_user" (aiosql, sqlc, yesql), "-- :name get-user"
 # (HugSQL, PugSQL); the rest of the line (:one, :many, :? :*) is the
 # library's result mode.
-_QUERY_NAME = re.compile(r"^[ \t]*--[ \t]*:?name:?[ \t]+([A-Za-z_][\w.\-]*)", re.M)
+_QUERY_NAME = re.compile(
+    r"^[ \t]*--[ \t]*:?name(?:[ \t]*:[ \t]*|[ \t]+)([A-Za-z_][\w.\-]*)", re.M
+)
 _QUERY_VERBS = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "MERGE"})
 
 
@@ -13802,6 +13804,336 @@ def extract_sql_queries(file, content: bytes):
                 statement_tables(text[start:end]),
             )
         )
+    return found
+
+
+# Query libraries ---------------------------------------------------------------
+# aiosql and PugSQL load SQL files of named queries and give code one
+# attribute per name: ``queries = aiosql.from_path(path, "asyncpg")`` then
+# ``queries.get_user(conn, ...)`` runs the query named get-user (aiosql
+# turns hyphens into underscores; a subdirectory of a loaded directory is a
+# namespace, ``queries.users.get_user``). PugSQL: ``pugsql.module(path)``.
+# The loader's first argument (or its keyword) is the path, evaluated from
+# ``__file__``, string literals, Path(), .parent, the / operator, os.path
+# calls and the module constants (own or imported) these name.
+QUERY_LOADERS = {"aiosql.from_path": "sql_path", "pugsql.module": "sqlpath"}
+_PATH_IDENTITY = frozenset(
+    {"os.path.abspath", "os.path.realpath", "os.path.normpath", "str", "os.fspath"}
+)
+_PATH_METHODS = frozenset({"resolve", "absolute"})
+_PATH_JOINS = frozenset({"os.path.join", "pathlib.Path", "pathlib.PurePath"})
+
+
+def _dotted(node, content, imports, aliases):
+    """The dotted origin a name or attribute chain names through a module's
+    imports (``aiosql.from_path`` for ``from aiosql import from_path``)."""
+    parts = []
+    while node is not None and node.type == "attribute":
+        parts.append(_text(node.child_by_field_name("attribute"), content))
+        node = node.child_by_field_name("object")
+    if node is None or node.type != "identifier":
+        return None
+    head = _text(node, content)
+    head = imports.get(head) or aliases.get(head) or head
+    return ".".join([head, *reversed(parts)])
+
+
+@dataclass(frozen=True)
+class _PythonModule:
+    file: str
+    content: bytes
+    imports: dict
+    aliases: dict
+    constants: dict  # module-level name -> value node
+
+
+def python_module(file, content, tree):
+    root = tree.root_node
+    return _PythonModule(
+        file,
+        content,
+        _python_imports(root, content),
+        _module_aliases(root, content),
+        dict(_assignments(root, content)),
+    )
+
+
+def _path_value(node, module, resolve, depth=0):
+    """("file" | "relative", path) of an expression building a path: from
+    ``__file__`` (relative to the repository) or from a literal (relative to
+    the working directory); None when the expression is not one of these.
+    ``resolve(module, name)`` is the (module, value node) of a name
+    imported from another analysed module, else None."""
+    if node is None or depth > 16:
+        return None
+    content = module.content
+
+    def again(child, where=module):
+        return _path_value(child, where, resolve, depth + 1)
+
+    def join(values):
+        if not values or any(v is None for v in values):
+            return None
+        if any(v[0] == "file" for v in values[1:]):
+            return None
+        kind, path = values[0]
+        for _, more in values[1:]:
+            path = posixpath.join(path, more) if path else more
+        return kind, path
+
+    if node.type == "parenthesized_expression" and node.named_children:
+        return again(node.named_children[0])
+    if node.type == "identifier":
+        name = _text(node, content)
+        if name == "__file__":
+            return "file", module.file
+        if name in module.constants:
+            return again(module.constants[name])
+        found = resolve(module, name)
+        return again(found[1], found[0]) if found else None
+    text = _string(node, content)
+    if text is not None:
+        return "relative", text
+    if node.type == "binary_operator":
+        if _text(node.child_by_field_name("operator"), content) != "/":
+            return None
+        return join(
+            [
+                again(node.child_by_field_name("left")),
+                again(node.child_by_field_name("right")),
+            ]
+        )
+    if node.type == "attribute":
+        if _text(node.child_by_field_name("attribute"), content) != "parent":
+            return None
+        found = again(node.child_by_field_name("object"))
+        return found and (found[0], posixpath.dirname(found[1]))
+    if node.type != "call":
+        return None
+    function = node.child_by_field_name("function")
+    arguments = node.child_by_field_name("arguments")
+    given = [
+        c
+        for c in (arguments.named_children if arguments is not None else ())
+        if c.type != "comment"
+    ]
+    if any(
+        a.type in ("keyword_argument", "list_splat", "dictionary_splat") for a in given
+    ):
+        return None
+    if function.type == "attribute" and (
+        _text(function.child_by_field_name("attribute"), content) in _PATH_METHODS
+    ):
+        return again(function.child_by_field_name("object"))
+    name = _dotted(function, content, module.imports, module.aliases)
+    if name in _PATH_IDENTITY and len(given) == 1:
+        return again(given[0])
+    if name == "os.path.dirname" and len(given) == 1:
+        found = again(given[0])
+        return found and (found[0], posixpath.dirname(found[1]))
+    if name in _PATH_JOINS:
+        return join([again(a) for a in given])
+    return None
+
+
+@dataclass(frozen=True)
+class QueryLoader:
+    """``target = aiosql.from_path(path)`` (or a PugSQL module): the name or
+    ``self.name`` it is assigned to, the byte span it is visible in (the
+    function for a local, the class for ``self.name``, None for a module
+    name), and its path: ("file" | "relative", repository-relative path)."""
+
+    file: str
+    target: str
+    scope: tuple | None
+    path: tuple
+
+
+def _enclosing(node, kinds):
+    node = node.parent
+    while node is not None and node.type not in kinds:
+        node = node.parent
+    return node
+
+
+def _local_constants(function, content):
+    """{name: value node} of the names a function assigns exactly once (in
+    its own body, not in nested functions or classes)."""
+    values, counts = {}, Counter()
+    stack = [function.child_by_field_name("body")]
+    while stack:
+        node = stack.pop()
+        if node is None or node.type in ("function_definition", "class_definition"):
+            continue
+        stack.extend(node.named_children)
+        if node.type == "assignment":
+            left = node.child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                name = _text(left, content)
+                counts[name] += 1
+                values[name] = node.child_by_field_name("right")
+    return {n: v for n, v in values.items() if counts[n] == 1 and v is not None}
+
+
+def extract_query_loaders(tree, content, module, resolve):
+    """The query loaders one Python module assigns (``module``: its
+    ``python_module``; ``resolve`` as for ``_path_value``)."""
+    found = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        stack.extend(node.named_children)
+        if node.type != "assignment":
+            continue
+        left, value = (
+            node.child_by_field_name("left"),
+            node.child_by_field_name("right"),
+        )
+        if value is None or value.type != "call":
+            continue
+        loader = _dotted(
+            value.child_by_field_name("function"),
+            content,
+            module.imports,
+            module.aliases,
+        )
+        if loader not in QUERY_LOADERS:
+            continue
+        function = _enclosing(node, ("function_definition", "class_definition"))
+        visible = module
+        if function is not None and function.type == "function_definition":
+            visible = replace(
+                module,
+                constants={**module.constants, **_local_constants(function, content)},
+            )
+        if left.type == "identifier":
+            if function is not None and function.type == "class_definition":
+                continue  # a class attribute
+            scope = function
+        elif (
+            left.type == "attribute"
+            and left.child_by_field_name("object").type == "identifier"
+            and function is not None
+            and function.type == "function_definition"
+        ):
+            scope = _enclosing(function, ("class_definition",))
+            if scope is None:
+                continue
+        else:
+            continue
+        arguments = [
+            c
+            for c in value.child_by_field_name("arguments").named_children
+            if c.type != "comment"
+        ]
+        given = _keyword_arguments(value, content).get(QUERY_LOADERS[loader])
+        if given is None and arguments and arguments[0].type != "keyword_argument":
+            given = arguments[0]
+        path = _path_value(given, visible, resolve)
+        if path is None or posixpath.isabs(path[1]):
+            continue
+        normal = posixpath.normpath(path[1])
+        if normal == ".." or normal.startswith("../"):
+            continue
+        found.append(
+            QueryLoader(
+                module.file,
+                _text(left, content),
+                None if scope is None else (scope.start_byte, scope.end_byte),
+                (path[0], "" if normal == "." else normal),
+            )
+        )
+    return found
+
+
+def loaded_queries(loader, queries):
+    """{dotted attribute name: SqlFileQuery} a loader gives code, from the
+    named queries of the SQL files (``queries``) its path holds."""
+    kind, path = loader.path
+    if kind == "file":
+        bases = [path]
+    else:
+        # A literal path is relative to the working directory: the loading
+        # module's directory or one of its ancestors.
+        directory, bases = posixpath.dirname(loader.file), []
+        while True:
+            bases.append(posixpath.join(directory, path) if directory else path)
+            if not directory:
+                break
+            directory = posixpath.dirname(directory)
+    for base in bases:
+        base = posixpath.normpath(base) if base else ""
+        base = "" if base == "." else base
+        found = {}
+        for query in queries:
+            if query.name is None:
+                continue
+            if query.file == base:
+                namespace = []
+            elif base == "" or query.file.startswith(base + "/"):
+                inside = query.file[len(base) + 1 :] if base else query.file
+                namespace = inside.split("/")[:-1]
+            else:
+                continue
+            found[".".join([*namespace, query.name.replace("-", "_")])] = query
+        if found:
+            return found
+    return {}
+
+
+def extract_query_library_calls(tree, content, file, definitions, loaders, files):
+    """SqlUse (how "query-library-call") of each ``x.name`` (called or not)
+    of one Python module whose ``x`` is a query loader visible there:
+    ``loaders`` is {file: [(QueryLoader, {name: SqlFileQuery})]}; a module
+    name is visible in modules importing it from its module (``files``: the
+    analysed Python files)."""
+    from .service_contracts.web import _python_module_file
+
+    root = tree.root_node
+    visible = list(loaders.get(file, ()))
+    for name, origin in _python_imports(root, content).items():
+        module, _, imported = origin.rpartition(".")
+        defining = _python_module_file(file, module, files) if module else None
+        for loader, methods in loaders.get(defining, ()):
+            if loader.scope is None and loader.target == imported:
+                visible.append((replace(loader, target=name, scope=None), methods))
+    if not visible:
+        return []
+    found = []
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        stack.extend(reversed(node.named_children))
+        if node.type != "attribute":
+            continue
+        parts, head = [], node
+        while head.type == "attribute":
+            parts.append(_text(head.child_by_field_name("attribute"), content))
+            head = head.child_by_field_name("object")
+        if head.type != "identifier":
+            continue
+        chain = [_text(head, content), *reversed(parts)]
+        for loader, methods in visible:
+            target = loader.target.split(".")
+            if chain[: len(target)] != target or (
+                loader.scope is not None
+                and not loader.scope[0] <= node.start_byte < loader.scope[1]
+            ):
+                continue
+            query = methods.get(".".join(chain[len(target) :]))
+            if query is not None:
+                found.append(
+                    SqlUse(
+                        file,
+                        _innermost(definitions, file, node),
+                        "query-library-call",
+                        False,
+                        query.statement,
+                        node.start_point.row + 1,
+                        node.start_point.column,
+                    )
+                )
+                break
     return found
 
 
