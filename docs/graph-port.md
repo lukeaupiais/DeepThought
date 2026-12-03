@@ -1226,6 +1226,11 @@ the chat model. The port answers from stored edges only:
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
   reaches 92.
+  A change_signature edit on a field (its type changes) lists the fields
+  its value is copied into (COPIES_FIELD) as places: "holds a copy of
+  total". Other edits don't, since the copy site already reads the field.
+  Why: a copy holds the same datum, so its declared type changes with the
+  source's, in any language the copy rule parses.
   A remove, replace or move edit whose target holds declarations (a
   class, interface or module, through CONTAINS) names them on its line:
   "remove Listener (…) with its 7 members (handleCreated, …)", up to 12

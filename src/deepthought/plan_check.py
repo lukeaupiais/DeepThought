@@ -80,7 +80,13 @@ _DIRECT = (
     "MATCH (t)-[:HANDLES]->(c:Contract)<-[r:REQUESTS]-(d) "
     "WHERE $removes AND NOT EXISTS { MATCH (o)-[:HANDLES]->(c) "
     "WHERE NOT elementId(o) IN $ids } "
-    "RETURN d, " + _EDGE + ", c.name AS via } "
+    "RETURN d, " + _EDGE + ", c.name AS via "
+    "UNION WITH t "
+    # A field whose type changes changes the type of every field its value
+    # is copied into: the copy holds the same datum.
+    "MATCH (t)-[r:COPIES_FIELD]->(d) WHERE $retypes "
+    "RETURN d, 'HOLDS_COPY' AS type, d.start_line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via } "
     "WITH t, d, type, line, evidence, rule, via WHERE d.repo_url = $repo_url "
     "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
     "RETURN elementId(t) AS target, t.qualified_name AS changed, "
@@ -492,6 +498,7 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     ids=sorted(seeds),
                     removes=edit["op"] == "remove",
                     moves=edit["op"] in ("remove", "move", "replace"),
+                    retypes=edit["op"] == "change_signature",
                     repo_url=repo_url,
                     snapshot_id=snapshot_id,
                     contract_kinds=_CONTRACT_KINDS,
