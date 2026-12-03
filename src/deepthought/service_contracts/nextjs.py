@@ -150,7 +150,14 @@ def _exports(root, content):
                 for declarator in declaration.named_children:
                     name = declarator.child_by_field_name("name")
                     if declarator.type == "variable_declarator" and name is not None:
-                        names[_text(name, content)] = _text(name, content)
+                        # ``export const GET = handler`` exports ``handler``.
+                        bound = declarator.child_by_field_name("value")
+                        names[_text(name, content)] = _text(
+                            bound
+                            if bound is not None and bound.type == "identifier"
+                            else name,
+                            content,
+                        )
         elif is_default and value is not None and value.type == "identifier":
             default = _text(value, content)
         for clause in node.named_children:

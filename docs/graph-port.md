@@ -5026,12 +5026,22 @@ which only client requests are read:
   `src/pages/api/**`) is one route for any method, handled by the default
   export, with `index` naming its directory; `app/**/route.{js,ts}` (or under
   `src/app`) is one route per HTTP verb the module exports (a function, a
-  `const`, or `export { local as VERB }`), handled by that definition. Route
+  `const`, or `export { local as VERB }`), handled by that definition (a
+  `const` bound to a function's name, `export const GET = handler`, is
+  handled by that function). Route
   groups `(name)` and parallel slots `@name` add no segment; `_private`
   directories and intercepting routes `(.)name` are not routes; `[x]` is a
   route variable and `[...x]`/`[[...x]]` match the rest of the path. A
   single literal `basePath` in `next.config.{js,mjs,cjs,ts}` prefixes every
-  route; rewrites and middleware are not read. Flask `<id>`, Express
+  route; rewrites and middleware are not read. SvelteKit endpoints (rule
+  `sveltekit-route`) are `src/routes/**/+server.{js,ts}` files of a package
+  depending on `@sveltejs/kit`: one route per exported HTTP verb, and an
+  exported `fallback` handles any method. Groups `(name)` add no segment;
+  `[x]` and `[x=matcher]` are variables, also inside a segment
+  (`[id].json`), `[...x]` matches the rest of the path, and an optional
+  `[[x]]` gives the route with and without that segment. A single literal
+  `paths.base` in `svelte.config.{js,mjs,cjs,ts}` prefixes every route; page
+  loads and form actions are not routes. Flask `<id>`, Express
   `:id` and Go `{id}` are route variables; Flask `<path:x>`, FastAPI
   `{x:path}` and Go `{x...}` match the rest of the path. A Go path after a base
   path variable (`baseUrl + "/cart"`) is matched as if the base added no
