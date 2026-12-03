@@ -371,6 +371,12 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             and manager in _UNFROZEN
             and not (lockfile == "yarn.lock" and _yarn_berry(root / relative))
         ]
+        if managers[-1][0] == "npm":
+            # npm 7 and later stop on a peer dependency range no installed
+            # release meets (ERESOLVE) before installing anything; npm 6
+            # warned and installed, as --legacy-peer-deps does.
+            manager, arguments, lockfile = managers[-1]
+            managers.append((manager, [*arguments, "--legacy-peer-deps"], lockfile))
         for tried, (manager, arguments, lockfile) in enumerate(managers):
             if tried >= frozen and any(a.get("timed_out") for a in attempts):
                 # An install that timed out fetching would time out again.

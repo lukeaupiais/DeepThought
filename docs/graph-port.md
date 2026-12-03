@@ -4422,6 +4422,11 @@ added without relocking) makes `npm ci` stop with EUSAGE before installing
 anything. nestjs-boilerplate (brocoders, `Missing: gcp-metadata@7.0.1 from
 lock file`) installed nothing and its TypeORM entities were untyped; now it
 installs.
+An npm directory's last try adds `--legacy-peer-deps`: npm 7 and later stop
+with ERESOLVE, before installing anything, on a peer dependency range no
+installed release meets, where npm 6 warned and installed.
+domain-driven-hexagon (no lockfile; ERESOLVE) installed nothing; now its
+880 packages install.
 nestjs-realworld-example-app (c1c2cc4) pins 194 tarballs to a third-party
 mirror (`npm.styque.de`) the test environment cannot reach; npm retried it until the install timed out
 after 15 minutes, and all 35 files were covered with

@@ -403,6 +403,35 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(install["failed_attempts"])
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
 
+    def test_a_peer_range_no_release_meets_still_installs(self):
+        # npm 7 and later stop with ERESOLVE before installing anything.
+        write(
+            self.root,
+            {
+                "vendor/other/package.json": json.dumps(
+                    {"name": "other", "version": "1.0.0"}
+                ),
+                "vendor/tinylib/package.json": json.dumps(
+                    {
+                        "name": "tinylib",
+                        "version": "1.0.0",
+                        "types": "index.d.ts",
+                        "peerDependencies": {"other": "^2.0.0"},
+                    }
+                ),
+            },
+        )
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "other": "file:./vendor/other"}
+        )
+        # The root's install; vendor/tinylib, declaring a peer, is a
+        # directory of its own.
+        install = run["dependencies"]["installs"][0]
+        self.assertEqual(install["directory"], ".")
+        self.assertEqual(install["status"], "installed", install)
+        self.assertIn("--legacy-peer-deps", install["command"])
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
     def test_a_link_dependency_installs_with_npm(self):
         # Hatchet's cloudflare-workers example has no lockfile and depends
         # on "link:../sdk": npm, the manager without a lockfile, stops on
