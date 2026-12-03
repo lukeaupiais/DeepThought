@@ -4704,7 +4704,13 @@ package.json's entry points (`main`, `module`, `types`, `typings`,
 `exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
-server, 150 pairs, 116 of them `GitpodServer` methods.
+server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
+inherits from a base class rather than declaring itself implements the
+member too (`class UserRepo extends BaseRepository implements IUserRepo`:
+`IUserRepo.findOne` DISPATCHES_TO `BaseRepository.findOne`), which scip
+records only for the class's own members: on novuhq/novu 46 such pairs
+(the repositories' base-class methods); immich and domain-driven-hexagon,
+whose base classes name the interface themselves, gain none.
 
 A class also implements an interface it never names: TypeScript's types are
 structural, so a class value put where the checker expects an interface or
@@ -4719,6 +4725,21 @@ pair. On novuhq/novu this links 94 pairs (the SMS, mail, chat and push
 provider handlers behind their handler interfaces, and a repository behind
 its interface) in 34 seconds; on hatchet's TypeScript SDK, 4 (a runs client
 passed as the run-reference interface it fits).
+
+A dependency injection provider binds a class to a token, and the code that
+receives it names only the token and an interface: `{provide: TOKEN,
+useClass: C}` (the provider shape NestJS and Angular share) and a parameter
+or property decorated `@Inject(TOKEN)` declared with an interface or object
+type `T`. The same helper reads both in every analyzed file, across
+TypeScript projects (an application module provides a library's token), and
+when the tokens are the same and the checker finds `C` assignable to `T`,
+`T`'s members DISPATCH_TO `C`'s methods of their names
+(`typescript.checker-di-provider`, resolved). Tokens match by value: a
+string, or a const initialized with one, by its text; a Symbol or a class by
+its declaration. A pair an implements clause also gives stays the clause's.
+On novu, immich and domain-driven-hexagon every injected provider class also
+names its interface, so all pairs are the clause's; the rule links providers
+that do not.
 
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:

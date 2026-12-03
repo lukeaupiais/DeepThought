@@ -901,6 +901,27 @@ TYPESCRIPT_CHECKER_CONVERSION_RULE = register_rule(
 )
 
 
+TYPESCRIPT_CHECKER_PROVIDER_RULE = register_rule(
+    EvidenceRule(
+        "typescript.checker-di-provider",
+        "resolved",
+        "A dependency injection provider of the analyzed files, "
+        "{provide: TOKEN, useClass: C} (the provider shape NestJS and Angular "
+        "share), and a parameter or property declared with an interface or "
+        "object type T and decorated @Inject(TOKEN), the same token (a string, "
+        "or a const initialized with one, by its text; else the TypeScript "
+        "checker's declaration of it): the value injected there is a C, and "
+        "where the checker finds C assignable to T, T's member DISPATCHES_TO "
+        "C's method (its own or inherited) of the member's name.",
+    )
+)
+_CHECKER_RULES = {
+    "implements": TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE,
+    "conversion": TYPESCRIPT_CHECKER_CONVERSION_RULE,
+    "provider": TYPESCRIPT_CHECKER_PROVIDER_RULE,
+}
+
+
 def _checker_dispatches(root, result):
     """(member id, class method id) pairs of ``ts_implements``, for the
     JavaScript and TypeScript files whose classes have implements clauses;
@@ -2127,9 +2148,7 @@ class TreeSitterTool(AnalysisTool):
         dispatched += [
             (
                 pair,
-                TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE
-                if kind == "implements"
-                else TYPESCRIPT_CHECKER_CONVERSION_RULE,
+                _CHECKER_RULES[kind],
                 ts_modules.TYPESCRIPT_TOOL,
             )
             for pair, kind in _checker_dispatches(self.repo_path, result)
