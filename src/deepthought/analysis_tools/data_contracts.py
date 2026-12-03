@@ -1045,19 +1045,6 @@ TYPEORM_REPOSITORY_RULE = register_rule(
         "repository reads and writes.",
     )
 )
-TYPEORM_WRAPPER_RULE = register_rule(
-    EvidenceRule(
-        "data-contracts.typeorm-repository-wrapper",
-        "pattern_matched",
-        "The code calls a project's own getRepository with more arguments "
-        "than TypeORM's, or in a file that does not import typeorm, and "
-        "exactly one argument is an imported or declared class name that is "
-        "a TypeORM entity: the one such entity of the caller's namespace, "
-        "else of the repository. Reads and writes follow the chained method "
-        "as for data-contracts.typeorm-repository.",
-    )
-)
-
 TYPEORM_SCIP_RULE = register_rule(
     EvidenceRule(
         "data-contracts.typeorm-scip",
@@ -4231,9 +4218,6 @@ class DataContractTool(AnalysisTool):
             if name in column_nodes:
                 column_nodes[name].properties["reads_unattributed"] = True
         orm_counts.update(typeorm_linked=0, typeorm_not_an_entity=0)
-        # A wrapper call names no entity more often than not: count those
-        # apart so the TypeORM API's own misses stay visible.
-        orm_counts.update(typeorm_wrapper_not_an_entity=0)
         # In files a scip-typescript index covers, TypeORM's own repository
         # and entity manager calls are read through the index (below), and
         # the decorator-level name rule is not used.
@@ -4257,11 +4241,7 @@ class DataContractTool(AnalysisTool):
         def typeorm_name_rule(use, waited=False):
             targets = _nearest(typeorm_targets.get(use.model, set()), scope(use.file))
             if len(targets) != 1:
-                orm_counts[
-                    "typeorm_wrapper_not_an_entity"
-                    if use.wrapper
-                    else "typeorm_not_an_entity"
-                ] += 1
+                orm_counts["typeorm_not_an_entity"] += 1
                 return
             target = next(iter(targets))
             if waited:
@@ -4280,7 +4260,7 @@ class DataContractTool(AnalysisTool):
                     kind,
                     source,
                     target,
-                    TYPEORM_WRAPPER_RULE if use.wrapper else TYPEORM_REPOSITORY_RULE,
+                    TYPEORM_REPOSITORY_RULE,
                     {"entity": use.model, "line": use.line, "column": use.column},
                 )
 

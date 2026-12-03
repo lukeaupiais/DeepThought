@@ -132,13 +132,12 @@ _START_CONTRACTS = (
     "OR any(w IN $rare WHERE name CONTAINS w)) "
     "RETURN [l IN labels(c) WHERE NOT l IN ['GraphNode', 'Contract']][0] AS kind, "
     "coalesce(c.service, c.table, c.name) AS owner, "
-    "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first, "
-    "CASE WHEN c:GrpcMethod THEN 0 WHEN c:HttpRoute THEN 1 "
-    "WHEN c:DbTable THEN 2 ELSE 3 END AS rank "
-    "ORDER BY rank, n DESC, owner LIMIT 30"
+    "coalesce(c.file_path, '') AS file, count(c) AS n, min(c.name) AS first "
+    "ORDER BY n DESC, owner LIMIT 30"
 )
 # How many contracts' names hold each title word: only a rare word names
-# the contracts a change is about ("workflowversion", not "workspace").
+# the contracts a change is about (a table's own name, not a word most
+# contract names share).
 _WORD_COUNTS = (
     "UNWIND $words AS w "
     "OPTIONAL MATCH (c:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
