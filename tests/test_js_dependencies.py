@@ -32,6 +32,7 @@ class InstallDirectoriesTest(unittest.TestCase):
                 {
                     "package.json": "{}",
                     "pnpm-lock.yaml": "",
+                    "pnpm-workspace.yaml": "packages:\n  - packages/*\n",
                     "packages/a/package.json": "{}",
                     "packages/a/package-lock.json": "{}",
                     "node_modules/x/package.json": "{}",
@@ -39,6 +40,13 @@ class InstallDirectoriesTest(unittest.TestCase):
                 },
             )
             self.assertEqual(install_directories(scratch), ["."])
+            # A pnpm-workspace.yaml without packages configures the root
+            # project alone (coder's holds only overrides), and a lockfile
+            # root installs nothing below it that has its own lockfile.
+            write(scratch, {"pnpm-workspace.yaml": "overrides:\n  ms: 2.1.3\n"})
+            self.assertEqual(install_directories(scratch), [".", "packages/a"])
+            os.remove(Path(scratch) / "pnpm-workspace.yaml")
+            self.assertEqual(install_directories(scratch), [".", "packages/a"])
             os.remove(Path(scratch) / "pnpm-lock.yaml")
             write(
                 scratch,
@@ -625,6 +633,37 @@ class UnreachableLockfileHostTest(unittest.TestCase):
         index.ParseFromString(Path(run["index"]).read_bytes())
         symbols = {o.symbol for d in index.documents for o in d.occurrences}
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
+
+class PinnedPnpmTest(unittest.TestCase):
+    def test_the_pinned_pnpm_is_tried_first_with_npm_settings_mirrored(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            write(
+                scratch,
+                {
+                    "package.json": json.dumps({"packageManager": "pnpm@12.16.1"}),
+                    "pnpm-lock.yaml": "",
+                },
+            )
+            managers = js_dependencies._managers(scratch)
+            self.assertEqual(
+                [arguments[-1] for _, arguments, _ in managers],
+                ["--config.manage-package-manager-versions=true", "--ignore-scripts"],
+            )
+            self.assertIn(
+                "--config.manage-package-manager-versions=true",
+                js_dependencies._unfrozen("pnpm", managers[0][1]),
+            )
+            write(scratch, {"package.json": "{}"})
+            self.assertEqual(len(js_dependencies._managers(scratch)), 1)
+        settings = js_dependencies._settings(
+            "pnpm", {"npm_config_registry": "http://r/", "pnpm_config_x": "1"}
+        )
+        self.assertEqual(settings["pnpm_config_registry"], "http://r/")
+        self.assertEqual(
+            js_dependencies._settings("npm", {"npm_config_registry": "r"}),
+            {"npm_config_registry": "r"},
+        )
 
 
 class UnreachableDependencyLocationTest(unittest.TestCase):

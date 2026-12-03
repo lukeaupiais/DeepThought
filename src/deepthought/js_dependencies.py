@@ -145,9 +145,32 @@ def _managers(directory):
                     (manager, [*arguments, "--replace-registry-host=always"], lockfile)
                 )
                 found.append((manager, arguments, lockfile))
+            elif manager == "pnpm" and _pins_pnpm(directory):
+                # The release the project pins writes and reads its own
+                # lockfile format (pnpm 11 and later write a second YAML
+                # document that pnpm 10 calls broken); pnpm downloads it
+                # from the configured registry. The pnpm on PATH is tried
+                # next, for a pinned release that cannot be fetched.
+                found.append((manager, [*arguments, _PINNED_PNPM], lockfile))
+                found.append((manager, arguments, lockfile))
             else:
                 found.append((manager, arguments, lockfile))
     return found or [(*NO_LOCKFILE, None)]
+
+
+# pnpm's setting to run the release ``packageManager`` names.
+_PINNED_PNPM = "--config.manage-package-manager-versions=true"
+
+
+def _pins_pnpm(directory):
+    pinned = (_package(directory) or {}).get("packageManager")
+    return isinstance(pinned, str) and pinned.startswith("pnpm@")
+
+
+def _unfrozen(manager, arguments):
+    """The install of ``manager`` that may update the lockfile, run by the
+    same release as ``arguments``."""
+    return _UNFROZEN[manager] + [a for a in arguments if a == _PINNED_PNPM]
 
 
 def _no_scripts():
@@ -159,8 +182,8 @@ def _no_scripts():
     settings = {
         "CI": "1",
         "npm_config_ignore_scripts": "true",
-        # pnpm would otherwise download and run the release packageManager
-        # names (hono pins pnpm@12.6.0); the pnpm on PATH installs.
+        # pnpm runs the release packageManager names only on the try that
+        # asks for it (``_PINNED_PNPM``); otherwise the pnpm on PATH installs.
         "npm_config_manage_package_manager_versions": "false",
         # A repository's engines (engine-strict in its .npmrc) name the
         # Node release it runs on; installing its declarations does not
@@ -171,6 +194,22 @@ def _no_scripts():
     if noop is not None:
         settings["npm_config_script_shell"] = noop
     return settings
+
+
+def _settings(manager, environment):
+    """``environment`` with each ``npm_config_*`` setting also given as
+    ``pnpm_config_*`` for pnpm: pnpm 11 and later read only their own
+    prefix, so a configured registry or an off switch for scripts would
+    not reach the release a project pins."""
+    if manager != "pnpm":
+        return environment
+    prefix = "npm_config_"
+    mirrored = {
+        "pnpm_config_" + key[len(prefix) :]: value
+        for key, value in environment.items()
+        if key.lower().startswith(prefix)
+    }
+    return {**mirrored, **environment}
 
 
 def _yarn_berry(directory):
@@ -205,9 +244,10 @@ def install_directories(root):
 
     Each directory with a lockfile, and each directory whose package.json
     declares packages, except one inside a directory that installs it: a
-    directory with a lockfile, or a workspace root (``workspaces`` in its
-    package.json, or a ``pnpm-workspace.yaml``), installs its packages from
-    there. A repository of packages that are not workspaces, with no
+    workspace root (``workspaces`` in its package.json, or a
+    ``pnpm-workspace.yaml`` with ``packages``) installs its packages from
+    there, and a directory with a lockfile installs those below it that have
+    no lockfile of their own. A repository of packages that are not workspaces, with no
     lockfile, so installs each package where it is. A lockfile counts only
     beside a package.json. An npm lockfile in a directory that is not a
     workspace root installs that directory alone, so a project below it with
@@ -232,17 +272,26 @@ def install_directories(root):
         ):
             continue
         package = _package(directory) if "package.json" in filenames else None
-        workspace = "pnpm-workspace.yaml" in filenames or bool(
-            package and package.get("workspaces")
-        )
+        workspace = (
+            "pnpm-workspace.yaml" in filenames and pnpm_workspace(directory)
+        ) or bool(package and package.get("workspaces"))
         if locked or workspace or _declares(package):
             found.append(relative)
         if locked or workspace:
-            npm_only = all(
-                manager == "npm" for name, manager, _ in LOCKFILES if name in lockfiles
-            )
-            covering.append((relative, workspace or not npm_only))
+            covering.append((relative, workspace))
     return found
+
+
+def pnpm_workspace(directory):
+    """Whether ``directory`` is a pnpm workspace root: its
+    pnpm-workspace.yaml names member packages. Without a
+    ``packages`` list it configures the root project alone (overrides,
+    settings), and a project below it installs where it is."""
+    try:
+        text = (Path(directory) / "pnpm-workspace.yaml").read_text()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return any(re.match(r"packages\s*:", line) for line in text.splitlines())
 
 
 def prepare(root, scratch, *, environ=None, timeout=600):
@@ -318,8 +367,8 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             # The lockfile still names what was left out: a frozen install
             # refuses, so the last try updates the copy's lockfile.
             managers = managers + [
-                (manager, _UNFROZEN[manager], lockfile)
-                for manager, _, lockfile in managers[:1]
+                (manager, _unfrozen(manager, arguments), lockfile)
+                for manager, arguments, lockfile in managers[:1]
                 if manager in _UNFROZEN
                 and not (lockfile == "yarn.lock" and _yarn_berry(root / relative))
             ]
@@ -341,7 +390,7 @@ def prepare(root, scratch, *, environ=None, timeout=600):
                 {u for a in attempts for u in a.get("unreachable", ())},
             )
             outcome.setdefault("unreachable_dependencies", []).extend(unreachable)
-            for manager, _, lockfile in managers[:1] if unreachable else ():
+            for manager, arguments, lockfile in managers[:1] if unreachable else ():
                 if manager not in _UNFROZEN or (
                     lockfile == "yarn.lock" and _yarn_berry(root / relative)
                 ):
@@ -351,7 +400,7 @@ def prepare(root, scratch, *, environ=None, timeout=600):
                     copy,
                     relative,
                     manager,
-                    _UNFROZEN[manager],
+                    _unfrozen(manager, arguments),
                     lockfile,
                     env,
                     timeout,
@@ -456,7 +505,7 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
             text=True,
             timeout=timeout,
             check=False,
-            env={**env, **_no_scripts(), **extra},
+            env=_settings(manager, {**env, **_no_scripts(), **extra}),
         )
     except subprocess.TimeoutExpired:
         install["detail"] = f"{manager} timed out after {timeout} seconds"
