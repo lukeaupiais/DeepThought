@@ -53,6 +53,26 @@ SERVICES = {
 }
 
 
+# A store with two methods; each caller uses one.
+STORE = {
+    "store.py": "class Store:\n"
+    "    def find(self, key):\n"
+    "        return key\n"
+    "\n"
+    "    def save(self, key):\n"
+    "        return key\n",
+    "reader.py": "from store import Store\n"
+    "\n"
+    "def read(store: Store):\n"
+    "    return store.find(1)\n",
+    "writer.py": "from store import Store\n"
+    "\n"
+    "def write(store: Store):\n"
+    "    return store.save(1)\n",
+    "maker.py": "from store import Store\n\ndef make():\n    return Store()\n",
+}
+
+
 class ParsePlanTests(unittest.TestCase):
     def test_edits_get_ids_and_are_checked(self):
         title, edits = parse_plan(
@@ -87,6 +107,11 @@ class ParsePlanTests(unittest.TestCase):
             ({"edits": [{"op": "delete", "target": "x"}]}, "op must be one of"),
             ({"edits": [{"op": "remove", "target": ""}]}, "target must be"),
             ({"edits": [{"op": "remove", "target": "x", "why": 1}]}, "unknown fields"),
+            (
+                {"edits": [{"op": "change_behaviour", "target": "x", "parts": ["a"]}]},
+                "only an edit that breaks users",
+            ),
+            ({"edits": [{"op": "remove", "target": "x", "parts": []}]}, "parts must"),
             (
                 {
                     "edits": [
@@ -330,6 +355,38 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(
             "find", [i["name"] for i in report["scope_gap"]["items"]], report
         )
+
+    async def test_named_parts_narrow_what_must_change(self):
+        repo, snapshot, names = await self.write(STORE)
+
+        async def check(**extra):
+            edit = {"op": "change_signature", "target": names["Store"], **extra}
+            return await self.service.check_plan(
+                {"edits": [edit]}, repo, snapshot_id=snapshot
+            )
+
+        # Without parts every user of the class must change.
+        report = await check()
+        self.assertEqual(
+            sorted(i["name"] for i in report["scope_gap"]["items"]),
+            ["make", "read", "write"],
+        )
+        # Naming the part that changes keeps its users and the users the
+        # graph cannot tie to a part (make uses the class itself); the user
+        # of the part that stays is counted to re-test.
+        report = await check(parts=["find"])
+        self.assertEqual(
+            sorted(i["name"] for i in report["scope_gap"]["items"]),
+            ["make", "read"],
+        )
+        self.assertEqual(
+            report["edits"][0]["parts"],
+            {"changed": ["find"], "uses_of_parts_that_stay": {"save": 1}},
+        )
+        report = await check(parts=["missing"])
+        self.assertEqual(report["verdict"], "invalid_plan")
+        self.assertIn("no part named missing", report["edits"][0]["reason"])
+        self.assertIn("find, save", report["edits"][0]["reason"])
 
     async def test_a_signature_change_alone_misses_every_caller(self):
         repo, snapshot, names = await self.write(SOURCES)

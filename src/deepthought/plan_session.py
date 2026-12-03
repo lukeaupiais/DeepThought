@@ -46,6 +46,8 @@ from .plan_check import (
     check_plan,
     _STORE_KINDS,
     edit_seeds,
+    split_by_parts,
+    UnknownParts,
     parse_plan,
 )
 
@@ -415,9 +417,14 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
             generated = await _rows(
                 tx, _GENERATED, files=files, **_scope(repo_url, snapshot_id)
             )
+            found = _sites(rows, edit["id"])
+            retest_parts = {}
+            if edit.get("parts") and edit["op"] in BREAKING:
+                found, retest_parts = await split_by_parts(
+                    tx, root, seeds, found, edit["parts"], repo_url, snapshot_id
+                )
         finally:
             await tx.rollback()
-    found = _sites(rows, edit["id"])
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
     for site in found.values():
@@ -433,6 +440,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # after a behaviour change.
         "forced": found if edit["op"] in BREAKING else {},
         "retest": {} if edit["op"] in BREAKING else found,
+        # Users of the parts of the target that stay: re-tested, not forced.
+        "retest_parts": retest_parts,
         "replacement": replacement,
         "unmapped_store": edit["op"] in ("remove", "move", "replace")
         and root.get("contract_kind") in _STORE_KINDS
@@ -640,8 +649,21 @@ def _edit_line(ident, state):
             " (no class in the code maps to this store, so none moves with it;"
             " if a class or object holds its records, target that)"
         )
+    if state["edit"].get("parts"):
+        text += f" (changing {', '.join(state['edit']['parts'])} only)"
     if state["forced"]:
         text += f": breaks {fmt.counted(_places(state['forced'].values()))}"
+    if state.get("retest_parts"):
+        stay = {n for users in state["retest_parts"].values() for n in users}
+        text += (
+            f"; {len(stay)} more use only parts that stay "
+            + "("
+            + ", ".join(
+                f"{part} {len(users)}"
+                for part, users in sorted(state["retest_parts"].items())
+            )
+            + "): re-test them"
+        )
     elif state["retest"]:
         text += f": {fmt.counted(_places(state['retest'].values()))} to re-test"
     return text
@@ -999,6 +1021,13 @@ async def add_edit(service, session_id, edit):
             session["snapshot_id"],
             session["timeout"],
         )
+    except UnknownParts as error:
+        return {
+            "session_id": session["id"],
+            "edit": parsed["id"],
+            "status": "unknown_part",
+            "error": str(error),
+        }
     except ValueError:
         guess = fmt.did_you_mean(
             parsed["target"], await _candidates(service, session, parsed["target"])
@@ -1040,6 +1069,11 @@ async def add_edit(service, session_id, edit):
     if parsed["op"] not in BREAKING and parsed["op"] != "add" and state["retest"]:
         key = "to_migrate_later" if parsed["op"] == "deprecate" else "retest"
         answer[key] = fmt.grouped(_places(state["retest"].values()), ask=ask)
+    if state.get("retest_parts"):
+        stay = {}
+        for users in state["retest_parts"].values():
+            stay.update(users)
+        answer["retest"] = fmt.grouped(_places(stay.values()), ask=ask)
     answer["complete"] = _complete(session)
     answer["next"] = _session_next(
         session, [s for s in places.values() if not s["covered_by"]], new_gaps

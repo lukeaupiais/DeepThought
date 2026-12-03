@@ -1083,6 +1083,20 @@ the chat model. The port answers from stored edges only:
   also gets its retest scope (dependents, files, entry points by role and
   contracts crossed) and `completeness` from `get_blast_radius`.
 
+  A breaking edit may name the `parts` of its target that change: the
+  nodes the target CONTAINS (members of a class, interface, struct or
+  module) or HAS_COLUMN (columns of a table). Then a dependent that uses
+  only parts that stay is not a must-change place: it is counted under the
+  edit's `parts.uses_of_parts_that_stay`, by part, and addPlanEdit lists it
+  under `retest`. A dependent that uses a changed part, or none of the
+  target's parts the graph can tell (it uses the target itself: its type,
+  its constructor), still must change, so nothing is dropped silently. A
+  part name the target does not have makes the plan `invalid_plan` (and
+  addPlanEdit answer `unknown_part`) with the parts it has. Without
+  `parts`, every user must change, as before. Why: a plan usually names the
+  whole thing it changes, so a change to one method of an interface listed
+  the users of every method as must-change.
+
   `verdict` is `gaps`, `not_fully_checked` (no gap found, but a walk was
   cut or calls naming a changed declaration were left unlinked),
   `no_known_gaps` or `invalid_plan` (an edit names nothing in the

@@ -152,6 +152,22 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("calls named helper", status["next"])
         self.assertTrue(status["complete"].startswith("Not complete:"))
 
+    async def test_parts_split_must_change_from_retest(self):
+        repo, snapshot, names, plan = await self.open(test_plan_check.STORE)
+        answer = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Store"], "parts": ["save"]},
+        )
+        self.assertIn("(changing save only)", answer["says"])
+        self.assertIn("1 more use only parts that stay (find 1)", answer["says"])
+        self.assertEqual(names_in(answer["must_change"]), ["make", "write"])
+        self.assertEqual(names_in(answer["retest"]), ["read"])
+        answer = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Store"], "parts": ["nope"]},
+        )
+        self.assertEqual(answer["status"], "unknown_part")
+
     async def test_bad_targets_and_sessions(self):
         _, _, names, plan = await self.open()
         answer = await self.service.add_plan_edit(
