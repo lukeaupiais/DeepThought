@@ -252,6 +252,32 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
 
 
+class ServerTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("mcp"), "Provision the mcp extra"
+    )
+    async def test_a_plan_outlives_the_client_connection(self):
+        # The server opens a fresh service for every client connection; a
+        # client that reconnects mid-plan must still find its plan.
+        from unittest.mock import AsyncMock, patch
+
+        from deepthought.graph_mcp import create_server
+
+        manager = AsyncMock()
+        with patch(
+            "deepthought.storage.graph.connection.Neo4jConnectionManager",
+            return_value=manager,
+        ), patch(
+            "deepthought.graph_queries.GraphQueryService.warm", AsyncMock()
+        ):
+            low = create_server()._mcp_server
+            async with low.lifespan(low) as first:
+                first._plan_sessions["plan-1"] = {"id": "plan-1"}
+            async with low.lifespan(low) as second:
+                self.assertIsNot(second, first)
+                self.assertIn("plan-1", second._plan_sessions)
+
+
 class CodegenTests(unittest.TestCase):
     def test_a_grpc_method_names_its_generated_service_code(self):
         from deepthought.plan_session import _codegen_names
