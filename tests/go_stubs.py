@@ -738,6 +738,46 @@ func (c cmdable) XGroupCreateMkStream(ctx context.Context, stream, group, start 
 }
 
 
+STUBS["github.com/nats-io/nats.go"] = {
+    "nats.go": """package nats
+
+import "context"
+
+type Msg struct {
+\tSubject string
+\tData    []byte
+}
+type MsgHandler func(msg *Msg)
+type Subscription struct{}
+type PubAck struct{}
+type PubOpt interface{}
+type SubOpt interface{}
+
+type Conn struct{}
+
+func Connect(url string) (*Conn, error) { return &Conn{}, nil }
+
+func (nc *Conn) Publish(subj string, data []byte) error  { return nil }
+func (nc *Conn) PublishMsg(m *Msg) error                  { return nil }
+func (nc *Conn) Subscribe(subj string, cb MsgHandler) (*Subscription, error) {
+\treturn nil, nil
+}
+func (nc *Conn) QueueSubscribe(subj, queue string, cb MsgHandler) (*Subscription, error) {
+\treturn nil, nil
+}
+func (nc *Conn) RequestWithContext(ctx context.Context, subj string, data []byte) (*Msg, error) {
+\treturn nil, nil
+}
+func (nc *Conn) JetStream() (JetStreamContext, error) { return nil, nil }
+
+type JetStreamContext interface {
+\tPublish(subj string, data []byte, opts ...PubOpt) (*PubAck, error)
+\tSubscribe(subj string, cb MsgHandler, opts ...SubOpt) (*Subscription, error)
+}
+""",
+}
+
+
 STUBS["github.com/sourcegraph/jsonrpc2"] = {
     "jsonrpc2.go": """package jsonrpc2
 

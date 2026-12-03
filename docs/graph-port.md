@@ -6985,6 +6985,26 @@ the module-level function around the call takes each value the function's
 calls pass (as for requests). The rules are
 `service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
 
+A NATS subject is a destination of broker `nats`
+(`service_contracts/nats.py`). Publishing and requests publish to it:
+nats.go `Publish`, `PublishMsg` (the `Subject` of a `nats.Msg` literal),
+`PublishRequest`, `PublishAsync`, `Request`, `RequestWithContext` (subject
+after the context), the `jetstream` package's `Publish(ctx, subject, ...)`;
+nats-py and nats.js `publish` and `request`. Subscriptions consume from it:
+nats.go `Subscribe`, `QueueSubscribe`, `ChanSubscribe`, `ChanQueueSubscribe`,
+`PullSubscribe` and the Sync forms; nats-py `subscribe` (also by `subject=`)
+and `pull_subscribe`; nats.js `subscribe`. The calls are recognized by type
+facts, as for Redis: go/types for nats.go (`Conn`, `EncodedConn`,
+`JetStreamContext`, `jetstream`), scip-python for the nats-py, nats-core and
+nats-jetstream distributions, and scip-typescript for the `nats` and
+`@nats-io/*` packages. A subject whose variable parts are whole tokens
+(`"orders." + id`) is the family with `*` there (`orders.*`). A subscription
+with wildcards (`*` one token, a final `>` one or more) stays a destination
+as written and also consumes each subject published in the graph that it
+matches, as the server delivers. The rules are
+`service-contracts.nats-go-publish`/`-subscribe`, `nats-py-...` and
+`nats-js-...`.
+
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
 A worker runs the function registered under the job's name, and code

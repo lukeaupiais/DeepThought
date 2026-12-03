@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import redis_lists, redis_streams
+from . import nats, redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -137,6 +137,15 @@ class _Sites:
             prefix = destination.split(PLACEHOLDER)[0]
             if len(prefix) > 1 and prefix[-1] in ":./-_#":
                 destination = prefix + "*"
+        if broker == "nats" and PLACEHOLDER in destination:
+            # A subject whose variable parts are whole tokens (orders.<id>,
+            # orders.<id>.created) is the family with * there, which a
+            # wildcard subscription of that text receives.
+            tokens = destination.split(".")
+            if all(t == PLACEHOLDER or PLACEHOLDER not in t for t in tokens) and any(
+                t != PLACEHOLDER for t in tokens
+            ):
+                destination = ".".join("*" if t == PLACEHOLDER else t for t in tokens)
         if PLACEHOLDER in destination:
             self.unread.append(
                 MessageUnread(self.file, line, role, "destination_not_literal")
@@ -692,6 +701,7 @@ GO_BROKER_IMPORTS = (
     "confluent-kafka-go",
     "redis/go-redis",
     "go-redis/redis",
+    "nats-io/nats.go",
 )
 
 
@@ -868,6 +878,11 @@ def extract_go(sites, facts):
                         continue
                     sites.add(node, role, broker, key, client)
             continue
+        subject = nats.go_argument(call.declared, method)
+        if subject is not None:
+            role, index = subject
+            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
+            continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
                 offset = 1 if method.endswith("WithContext") else 0
@@ -919,6 +934,20 @@ def extract_go(sites, facts):
             if _GO_REDIS.fullmatch(literal.type[0])
             else None
         )
+        if (
+            node is not None
+            and literal.type == (nats.GO_CORE, "Msg")
+            and "Subject" in dict(literal.elements)
+        ):
+            # PublishMsg(&nats.Msg{Subject: ...}).
+            sites.add(
+                node,
+                "publish",
+                nats.BROKER,
+                value(dict(literal.elements)["Subject"]),
+                "nats.go",
+            )
+            continue
         if node is not None and stream is not None:
             # go-redis stream arguments: Stream, or Streams (keys, then ids).
             role, field = stream

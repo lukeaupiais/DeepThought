@@ -58,6 +58,7 @@ from ..service_contracts import (
     redis_pubsub,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
+from ..service_contracts import nats as nats_subjects
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
@@ -982,6 +983,30 @@ MESSAGE_RULES = {
         "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
         "this list, used as a queue." + _SAME_NAME,
     ),
+    **{
+        (client, "publish"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-publish",
+            "The language's type facts resolve the call to a NATS client's "
+            "publish or request (nats.go Publish, PublishMsg with a Msg "
+            "literal's Subject, PublishRequest, PublishAsync, Request; nats-py "
+            "and nats.js publish and request by their SCIP index), and its "
+            "subject folds to this text (variable whole tokens read as *)."
+            + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
+    **{
+        (client, "consume"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-subscribe",
+            "The language's type facts resolve the call to a NATS client's "
+            "subscription (nats.go Subscribe, QueueSubscribe, ChanSubscribe, "
+            "PullSubscribe and their Sync forms; nats-py subscribe and "
+            "pull_subscribe; nats.js subscribe), and its subject folds to this "
+            "text; a wildcard subject also consumes each published subject it "
+            "matches." + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
     ("redis-stream", "publish"): _message_rule(
         "service-contracts.redis-stream-add",
         "The language's type facts resolve the call to a Redis client's "
@@ -4886,6 +4911,7 @@ class ServiceContractTool(AnalysisTool):
                 and (
                     b"publish" in content
                     or b"subscribe" in content
+                    or b"request" in content
                     or any(
                         word in content.lower()
                         for word in (b"push", b"pop", b"xadd", b"xread", b"xack")
@@ -4896,7 +4922,8 @@ class ServiceContractTool(AnalysisTool):
                 package = _node_package(root, coverage.file)
                 if package not in redis_packages:
                     redis_packages[package] = bool(
-                        _package_dependencies(root, package) & REDIS_PACKAGES
+                        _package_dependencies(root, package)
+                        & (REDIS_PACKAGES | nats_subjects.SCRIPT_PACKAGES)
                     )
                 if redis_packages[package]:
                     redis_candidates.extend(
@@ -5047,6 +5074,14 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
+        # NATS subjects of Python code (scip-python).
+        for c, content, tree in sources:
+            if c.language == "python" and c.file not in tests and b"nats" in content:
+                found = nats_subjects.python_endpoints(
+                    c.file, tree, content, indexed.symbols, repo_url, result.definitions
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         # Redis lists and streams used as queues by Python code (scip-python).
         for c, content, tree in sources:
             if (
@@ -5227,6 +5262,9 @@ class ServiceContractTool(AnalysisTool):
             ),
             served=served,
         )
+        # A NATS subscription with wildcards receives each subject published
+        # in the graph that it matches.
+        endpoints = nats_subjects.expand_wildcards(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
         self.last_messages = (endpoints, messaging_unread)
