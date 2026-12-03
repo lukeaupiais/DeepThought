@@ -16,6 +16,11 @@ A module whose graph selects no gorm.io/gorm (the helper never adds a
 requirement), or whose helper cannot be built (a go.mod the go command
 rejects outside its directory, no network for a download), gets no
 default names, and the reason is returned for a warning.
+
+A ``replace`` that points at a directory (``=> ./apps/advisor``) is
+written into the copy as that directory's absolute path, so the go
+command reads the same module graph from the scratch copy; those
+directories' go.mod files are part of the cache key.
 """
 
 from hashlib import sha256
@@ -35,10 +40,35 @@ def _first_line(text, fallback):
     return lines[0][:300] if lines else fallback
 
 
+def _local_replacements(go, directory, environment):
+    """(``go mod edit -replace`` arguments, go.mod bytes of their targets)
+    for each replace in ``directory``'s go.mod that points at a directory,
+    with the directory made absolute."""
+    edited = subprocess.run(
+        [go, "mod", "edit", "-json", str(directory / "go.mod")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+        env=environment,
+    )
+    arguments, targets = [], []
+    for replace in json.loads(edited.stdout).get("Replace") or ():
+        old, new = replace.get("Old", {}), replace.get("New", {})
+        if new.get("Version") or not new.get("Path"):
+            continue
+        target = (directory / new["Path"]).resolve()
+        version = f"@{old['Version']}" if old.get("Version") else ""
+        arguments.append(f"-replace={old['Path']}{version}={target}")
+        target_mod = target / "go.mod"
+        targets.append(target_mod.read_bytes() if target_mod.is_file() else b"")
+    return arguments, targets
+
+
 def build(go, module_directory, timeout=600):
     """(path of the helper binary for this module, None), or (None, reason)."""
     source = resources.files(__package__).joinpath("gormnames/main.go").read_bytes()
-    directory = Path(module_directory)
+    directory = Path(module_directory).resolve()
     go_mod = (directory / "go.mod").read_bytes()
     go_sum = (
         (directory / "go.sum").read_bytes() if (directory / "go.sum").is_file() else b""
@@ -46,23 +76,43 @@ def build(go, module_directory, timeout=600):
     version = subprocess.run(
         [go, "version"], capture_output=True, text=True, timeout=60, check=True
     ).stdout.strip()
-    key = sha256(b"\0".join([source, go_mod, go_sum, version.encode()])).hexdigest()[
-        :16
-    ]
-    binary = _cache_directory() / f"gormnames-{key}"
-    if binary.is_file():
-        return binary, None
-    binary.parent.mkdir(parents=True, exist_ok=True)
     environment = dict(os.environ)
     environment.update(
         GOFLAGS="-mod=mod", GOTOOLCHAIN="auto", GOWORK="off", GOTELEMETRY="off"
     )
+    try:
+        replacements, targets = _local_replacements(go, directory, environment)
+    except (subprocess.CalledProcessError, ValueError) as error:
+        return None, "go.mod not read: " + _first_line(
+            getattr(error, "stderr", None), type(error).__name__
+        )
+    key = sha256(
+        b"\0".join(
+            [source, go_mod, go_sum, version.encode()]
+            + [a.encode() for a in replacements]
+            + targets
+        )
+    ).hexdigest()[:16]
+    binary = _cache_directory() / f"gormnames-{key}"
+    if binary.is_file():
+        return binary, None
+    binary.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="deepthought-gormnames-") as scratch:
         (Path(scratch) / "go.mod").write_bytes(go_mod)
         (Path(scratch) / "go.sum").write_bytes(go_sum)
         (Path(scratch) / "main.go").write_bytes(source)
         output = Path(scratch) / "gormnames"
         try:
+            if replacements:
+                subprocess.run(
+                    [go, "mod", "edit", *replacements],
+                    cwd=scratch,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=True,
+                    env=environment,
+                )
             # The module's own graph must select GORM: the build must not
             # add a requirement of its own.
             subprocess.run(

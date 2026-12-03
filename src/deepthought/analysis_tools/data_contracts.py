@@ -5562,7 +5562,10 @@ class DataContractTool(AnalysisTool):
             or result.status != "succeeded"
             else "succeeded"
         )
-        warnings = [f"{path}: not UTF-8 text" for path in unreadable]
+        warnings = [
+            f"{path}: not read: not UTF-8 text, or no sqlglot dialect tokenizes it"
+            for path in unreadable
+        ]
         warnings += [
             f"gorm_naming_unread: {module}: {reason}, so its models without a "
             "TableName method get no table"

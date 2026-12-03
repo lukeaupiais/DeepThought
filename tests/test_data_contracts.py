@@ -283,6 +283,28 @@ class DdlTests(unittest.TestCase):
         )
         self.assertIsNone(extract_ddl("bad.sql", b"\xff\xfe"))
 
+    def test_a_database_dump_reads_around_its_copied_rows(self):
+        # pg_dump writes each table's rows after a psql COPY ... FROM stdin,
+        # up to a line holding \\.; the rows are data, with quotes that
+        # never close, not SQL.
+        text = b"""CREATE TABLE public.realm (id varchar(36) NOT NULL);
+COPY public.realm (id) FROM stdin;
+it's\tquoted
+\\.
+
+CREATE TABLE public.client (
+    id varchar(36) NOT NULL,
+    realm_id varchar(36) REFERENCES public.realm (id)
+);
+"""
+        found = extract_ddl("dump.sql", text)
+        self.assertEqual(
+            [(d.line, d.name) for d in found], [(1, "realm"), (6, "client")]
+        )
+        keys, unparsed = extract_foreign_keys("dump.sql", text)
+        self.assertEqual(unparsed, [])
+        self.assertEqual(len(keys), 1)
+
     def test_create_table_readers(self):
         text = b"""-- a comment; not a statement end
 CREATE TEMPORARY TABLE scratch (x INT);
@@ -5146,6 +5168,19 @@ class GormTests(unittest.TestCase):
                     "Leaf": "leafs",
                 },
             )
+            # A module that reaches GORM through a sibling it replaces with
+            # a directory reads the same graph as in its own directory.
+            write(
+                directory,
+                {
+                    "app/go.mod": "module example.com/app\n\ngo 1.22\n\n"
+                    "require example.com/svc v0.0.0\n\n"
+                    "replace example.com/svc => ../svc\n",
+                },
+            )
+            names, reason = table_names(directory, "app", ["Person"])
+            self.assertIsNone(reason)
+            self.assertEqual(names, {"Person": "people"})
             # A module whose go.mod selects no GORM gets no names, and why.
             write(directory, {"bare/go.mod": "module example.com/bare\n\ngo 1.22\n"})
             names, reason = table_names(directory, "bare", ["User"])
