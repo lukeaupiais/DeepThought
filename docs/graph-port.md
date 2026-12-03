@@ -4146,7 +4146,11 @@ for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
 installed by the engine into its cache, as is the Yarn that installs a
-Yarn 1 `yarn.lock`. An npm
+Yarn 1 `yarn.lock`. Yarn 1 refuses to run in a project whose
+`packageManager` names another manager or Yarn 2+ (the hono examples
+workspace says `npm@10.0.0`, and every file was `indexer_failed`), so the
+listing runs with `SKIP_YARN_COREPACK_CHECK=1`: it reads only the
+manifests, the same for any manager. An npm
 workspace root that is not private (apollographql/spotify-showcase, 417
 files that used to be `indexer_failed`) is indexed one tsconfig project at a
 time. `--pnpm-workspaces` runs `pnpm ls`, and pnpm 9.7 and later first
