@@ -9,6 +9,12 @@ the checker gives the class the interface's members: a mapped type over
 ``tsmodules/implements.js`` asks the checker for the members each
 ``implements`` type gives a class, and pairs each class method with the
 members of its name. Nothing is emitted.
+
+A class can also implement an interface without naming it: TypeScript's
+types are structural, so a class value converted to an interface (passed
+as an argument, returned, assigned or put in a literal where the checker
+expects the interface) is one. The helper reads those conversions too, and
+pairs the class's methods with the interface's members the same way.
 """
 
 from dataclasses import dataclass
@@ -34,21 +40,31 @@ class Implemented:
     character: int
     name: str
     base: Site
+    # "implements" (an implements clause) or "conversion" (a class value
+    # converted to the type where the checker expects it).
+    kind: str = "implements"
 
 
-def implemented_members(root, files, environ=None, timeout=1800):
+def implemented_members(root, files, environ=None, timeout=1800, conversions=()):
     """The checker's (class method, implemented member) pairs of the
-    classes in ``files`` (workspace-relative). Raises
+    classes in ``files`` (workspace-relative), and of the class values
+    ``conversions`` (workspace-relative) converts to interfaces. Raises
     ``TypeScriptUnavailable`` without the pinned compiler."""
     files = sorted(set(files))
-    if not files:
+    conversions = sorted(set(conversions))
+    if not files and not conversions:
         return []
     node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
     completed = subprocess.run(
         [node, str(_HELPER), typescript],
         input=json.dumps(
-            {"root": str(root), "files": files, "packages": workspace_packages(root)}
+            {
+                "root": str(root),
+                "files": files,
+                "conversions": conversions,
+                "packages": workspace_packages(root),
+            }
         ),
         capture_output=True,
         text=True,
@@ -64,6 +80,7 @@ def implemented_members(root, files, environ=None, timeout=1800):
             row["character"],
             row["name"],
             _site(root, row["base"]),
+            row.get("kind", "implements"),
         )
         for row in map(json.loads, completed.stdout.splitlines())
     ]

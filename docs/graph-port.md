@@ -1225,6 +1225,12 @@ the chat model. The port answers from stored edges only:
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
   reaches 92.
+  A remove, replace or move edit whose target holds declarations (a
+  class, interface or module, through CONTAINS) names them on its line:
+  "remove Listener (…) with its 7 members (handleCreated, …)", up to 12
+  and a count past that. Why: on twenty a plan that removed a listener
+  class said only "remove" it, and answers written from the plan left
+  out the seven methods that go with it.
   A name part is what a package name splits into at `@ / . _ : -`, so
   "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
   match, "mirror" in a twenty plan title listed four prosemirror
@@ -4638,6 +4644,20 @@ package.json's entry points (`main`, `module`, `types`, `typings`,
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods.
+
+A class also implements an interface it never names: TypeScript's types are
+structural, so a class value put where the checker expects an interface or
+object type is one (an argument, a return, an initializer, an assignment, an
+object or array literal's element, an `as` or `satisfies`; `handlers:
+ISmsHandler[] = [new BulkSmsHandler(), ...]`). The same helper reads every
+analyzed file for such conversions, and the type's member DISPATCHES_TO the
+class's method of its name, its own or inherited, when the class is
+assignable to the type (`typescript.checker-conversion`, resolved, the
+compiler the producer). A class only declared, never converted, gets no
+pair. On novuhq/novu this links 94 pairs (the SMS, mail, chat and push
+provider handlers behind their handler interfaces, and a repository behind
+its interface) in 34 seconds; on hatchet's TypeScript SDK, 4 (a runs client
+passed as the run-reference interface it fits).
 
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:

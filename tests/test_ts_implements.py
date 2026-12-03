@@ -97,5 +97,83 @@ class CheckerImplementationTests(unittest.TestCase):
         )
 
 
+STORE = """export interface Store {
+  get(key: string): string;
+  put(key: string, value: string): void;
+}
+export type Clock = { now(): number };
+"""
+
+MEMORY = """export class Base {
+  put(key: string, value: string): void {}
+}
+export class MemoryStore extends Base {
+  get(key: string): string { return key; }
+  size(): number { return 0; }
+}
+export class SystemClock {
+  now(): number { return 0; }
+}
+export class Unused {
+  get(key: string): string { return key; }
+  put(key: string, value: string): void {}
+}
+"""
+
+WIRING = """import { Store, Clock } from "./store";
+import { MemoryStore, SystemClock } from "./memory";
+
+function serve(store: Store, clock?: Clock) {
+  return store.get("x") + clock?.now();
+}
+export function main(): Store {
+  const clock = new SystemClock();
+  serve(new MemoryStore(), clock);
+  return new MemoryStore();
+}
+"""
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("tree_sitter_typescript") and _compiler(),
+    "the typescript grammar, node and the pinned TypeScript are required",
+)
+class CheckerConversionTests(unittest.TestCase):
+    def test_a_class_value_converted_to_an_interface_dispatches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/store.ts").write_text(STORE)
+            (root / "src/memory.ts").write_text(MEMORY)
+            (root / "src/wiring.ts").write_text(WIRING)
+            (root / "tsconfig.json").write_text(
+                '{"compilerOptions": {"strict": true, "target": "es2020"}}'
+            )
+            output = asyncio.run(
+                TreeSitterTool(directory).analyze(
+                    "r", languages={"typescript"}, scip_indexes=()
+                )
+            )
+        dispatches = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DISPATCHES_TO"
+        )
+        rule = "typescript.checker-conversion"
+        # MemoryStore's inherited put counts; Unused is never converted.
+        self.assertEqual(
+            dispatches,
+            [
+                ("Clock.now", "SystemClock.now", rule),
+                ("Store.get", "MemoryStore.get", rule),
+                ("Store.put", "Base.put", rule),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
