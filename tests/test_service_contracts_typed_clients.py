@@ -33,7 +33,8 @@ async def push(client: httpx.AsyncClient, cache):
 }
 
 HTTPX = "scip-python python httpx 0.27.0 `httpx._client`/AsyncClient#post()."
-AXIOS = "scip-typescript npm axios 1.7.2 index.d.ts/Axios#get."
+# What scip-typescript writes for a method axios declares on its class.
+AXIOS = "scip-typescript npm axios 1.20.0 `index.d.ts`/Axios#get()."
 
 # (0-based line, name, nth occurrence on the line, symbol)
 OCCURRENCES = {

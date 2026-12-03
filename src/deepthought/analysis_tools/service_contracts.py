@@ -2694,8 +2694,10 @@ _CLIENT_METHODS = (
     ),
     (
         re.compile(
+            # A method of the class or interface (``get().``), or a
+            # property holding a function (``get.``).
             r"^scip-typescript npm axios \S+ \S*(?:Axios|AxiosInstance)#"
-            r"(?:get|post|put|patch|delete|head|options)\.$"
+            r"(?:get|post|put|patch|delete|head|options)(?:\(\))?\.$"
         ),
         "axios",
     ),
