@@ -627,6 +627,198 @@ class UnreachableLockfileHostTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
 
 
+class UnreachableDependencyLocationTest(unittest.TestCase):
+    """Which direct dependencies a failed install's unreachable URLs fetch."""
+
+    def test_locations_are_read_from_failure_lines(self):
+        output = (
+            "Progress: resolved 10, reused 0\n"
+            " ERR_PNPM_FETCH_403  GET https://codeload.github.com/acme/kit/"
+            "tar.gz/0abc: Forbidden - 403\n"
+            "npm error command git --no-replace-objects ls-remote "
+            "ssh://git@github.com/acme/tool.git\n"
+            "error Command failed. git@gitlab.com:team/lib.git\n"
+            "Downloading https://registry.npmjs.org/ok/-/ok-1.0.0.tgz\n"
+        )
+        self.assertEqual(
+            js_dependencies.unreachable_locations(output),
+            [
+                "https://codeload.github.com/acme/kit/tar.gz/0abc",
+                "ssh://git@github.com/acme/tool.git",
+                "ssh://git@gitlab.com/team/lib.git",
+            ],
+        )
+
+    def test_spec_locations(self):
+        location = js_dependencies.dependency_location
+        for spec in (
+            "github:acme/kit#0abc",
+            "acme/kit",
+            "acme/kit#semver:^1",
+            "git+https://github.com/acme/kit.git#0abc",
+            "git+ssh://git@github.com/acme/kit.git",
+            "git@github.com:acme/kit.git",
+        ):
+            self.assertEqual(location(spec), ("github.com", ["acme", "kit"]), spec)
+        self.assertEqual(location("gitlab:team/lib"), ("gitlab.com", ["team", "lib"]))
+        self.assertEqual(
+            location("https://cdn.example/pkgs/x-1.0.0.tgz"),
+            ("cdn.example", ["pkgs", "x-1.0.0.tgz"]),
+        )
+        for spec in (
+            "^1.2.0",
+            "latest",
+            "npm:@scope/x@1",
+            "workspace:*",
+            "file:../a",
+            "link:../a",
+            "@scope/x",
+        ):
+            self.assertIsNone(location(spec), spec)
+
+    def test_only_dependencies_fetched_from_an_unreachable_location_are_left_out(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            copy = Path(scratch)
+            write(
+                copy,
+                {
+                    "package.json": json.dumps(
+                        {
+                            "dependencies": {
+                                "kit": "github:acme/kit#0abc",
+                                "kitten": "github:acme/kitten#1",
+                                "left": "^1.0.0",
+                            }
+                        }
+                    ),
+                    "packages/a/package.json": json.dumps(
+                        {"devDependencies": {"x": "https://cdn.example/x-1.tgz"}}
+                    ),
+                },
+            )
+            dropped = js_dependencies.drop_unreachable_dependencies(
+                copy,
+                ".",
+                {
+                    "https://codeload.github.com/acme/kit/tar.gz/0abc",
+                    "https://cdn.example/x-1.tgz",
+                    "https://registry.npmjs.org/left/-/left-1.0.0.tgz",
+                },
+            )
+            self.assertEqual(
+                [(d["package"], d["name"]) for d in dropped],
+                [(".", "kit"), ("packages/a", "x")],
+            )
+            root = json.loads((copy / "package.json").read_text())
+            self.assertEqual(set(root["dependencies"]), {"kitten", "left"})
+
+
+@unittest.skipUnless(shutil.which("npm"), "Install npm")
+class UnreachableDependencyHostTest(unittest.TestCase):
+    """A dependency on a URL its host refuses is left out, and the
+    project's other packages install without it."""
+
+    def test_the_rest_installs_and_the_left_out_package_is_named(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        base = Path(scratch.name)
+        data = tarball(
+            {
+                "package.json": json.dumps(
+                    {"name": "tinylib", "version": "1.0.0", "types": "index.d.ts"}
+                ),
+                "index.d.ts": "export declare class Thing {}\n",
+            }
+        )
+        packument = {}
+
+        class Registry(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/tinylib":
+                    body = json.dumps(packument).encode()
+                elif self.path == "/tinylib/-/tinylib-1.0.0.tgz":
+                    body = data
+                else:
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        registry = f"http://127.0.0.1:{server.server_port}/"
+        packument.update(
+            {
+                "name": "tinylib",
+                "dist-tags": {"latest": "1.0.0"},
+                "versions": {
+                    "1.0.0": {
+                        "name": "tinylib",
+                        "version": "1.0.0",
+                        "types": "index.d.ts",
+                        "dist": {
+                            "tarball": registry + "tinylib/-/tinylib-1.0.0.tgz",
+                            "integrity": "sha512-"
+                            + base64.b64encode(hashlib.sha512(data).digest()).decode(),
+                        },
+                    }
+                },
+            }
+        )
+        refused = registry + "private/gone-1.0.0.tgz"
+        root = base / "work"
+        write(
+            root,
+            {
+                "package.json": json.dumps(
+                    {
+                        "name": "app",
+                        "private": True,
+                        "dependencies": {"tinylib": "1.0.0", "gone": refused},
+                    }
+                ),
+                "app.ts": 'import { Thing } from "tinylib";\n',
+            },
+        )
+        environ = {
+            **os.environ,
+            "npm_config_registry": registry,
+            "npm_config_cache": str(base / "cache"),
+            "npm_config_fetch_retries": "0",
+            "NO_PROXY": "127.0.0.1",
+            "no_proxy": "127.0.0.1",
+        }
+        outcome = js_dependencies.prepare(root, base / "out", environ=environ)
+        self.assertEqual(outcome["status"], "partial", outcome)
+        self.assertEqual(
+            outcome["unreachable_dependencies"],
+            [
+                {
+                    "package": ".",
+                    "name": "gone",
+                    "spec": refused,
+                    "location": refused,
+                }
+            ],
+        )
+        self.assertIn("gone left out", outcome["reason"])
+        installed = Path(outcome["root"]) / "node_modules"
+        self.assertTrue((installed / "tinylib" / "index.d.ts").is_file())
+        self.assertFalse((installed / "gone").exists())
+        # The workspace itself is unchanged.
+        self.assertIn(
+            "gone", json.loads((root / "package.json").read_text())["dependencies"]
+        )
+
+
 @unittest.skipUnless(
     indexers.locate(indexers.INDEXERS["scip-typescript"])
     and importlib.util.find_spec("google.protobuf"),
