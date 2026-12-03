@@ -11,6 +11,7 @@ from pathlib import Path
 
 from deepthought import indexers
 from deepthought.go_interfaces import GO_INTERFACE_METHOD_SET
+from deepthought.go_types_implements import GO_TYPES_IMPLEMENTATION
 from deepthought.scip_implements import (
     SCIP_GO_IMPLEMENTATION,
     SCIP_TYPESCRIPT_IMPLEMENTATION,
@@ -93,20 +94,24 @@ class ScipGoImplementationTest(unittest.TestCase):
 
     def test_types_implement_what_the_type_checker_says(self):
         scip, methods = SCIP_GO_IMPLEMENTATION, GO_INTERFACE_METHOD_SET
+        typed = GO_TYPES_IMPLEMENTATION
         self.assertEqual(
             self.edges("IMPLEMENTS"),
             [
-                # Promoted from the embedded *Disk. (Cached also implements
-                # Getter and Store, which neither rule records: scip-go for
-                # the test variant, the method-set rule for promotion.)
+                # Promoted from the embedded *Disk. scip-go misses Getter and
+                # Store (it reads store's test variant); the type checker
+                # does not.
+                ("Cached", "Getter", typed),
                 ("Cached", "Sizer", scip),
-                # Read by scip-go from store's test variant, where store.Item
-                # is another type: the method-set rule stands.
-                ("Disk", "Getter", methods),
-                # Declared inside a function, which scip-go does not index.
+                ("Cached", "Store", typed),
+                # scip-go reads store from its test variant, where
+                # store.Item is another type; the type checker reads the
+                # package disk imports.
+                ("Disk", "Getter", typed),
+                # Declared inside a function, which neither indexer reads.
                 ("Disk", "Pick.closer", methods),
                 ("Disk", "Sizer", scip),
-                ("Disk", "Store", methods),
+                ("Disk", "Store", typed),
                 ("Mem", "Getter", scip),
                 ("Mem", "Store", scip),
             ],
@@ -122,7 +127,7 @@ class ScipGoImplementationTest(unittest.TestCase):
             self.edges("DISPATCHES_TO"),
         )
         self.assertIn(
-            ("Store.Put", "Disk.Put", GO_INTERFACE_METHOD_SET),
+            ("Store.Put", "Disk.Put", GO_TYPES_IMPLEMENTATION),
             self.edges("DISPATCHES_TO"),
         )
 
@@ -136,7 +141,11 @@ class ScipGoImplementationTest(unittest.TestCase):
         self.assertEqual(edge.properties["evidence_type"], "resolved")
         self.assertEqual(
             self.output.metadata.custom_metrics["go_implementations"],
-            {GO_INTERFACE_METHOD_SET: 3, SCIP_GO_IMPLEMENTATION: 4},
+            {
+                GO_INTERFACE_METHOD_SET: 1,
+                SCIP_GO_IMPLEMENTATION: 4,
+                GO_TYPES_IMPLEMENTATION: 4,
+            },
         )
 
 

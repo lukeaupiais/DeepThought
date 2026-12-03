@@ -1,0 +1,106 @@
+"""Go implementations the type checker decides (go_types_implements):
+across the modules of a repository and through embedded types."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from go_stubs import needs_go
+
+from deepthought.analysis_tools import TreeSitterTool
+from deepthought.go_types_implements import GO_TYPES_IMPLEMENTATION
+
+FILES = {
+    "consumer/go.mod": (
+        "module example.com/consumer\n\ngo 1.22\n\n"
+        "require example.com/store v0.0.0\n\n"
+        "replace example.com/store => ../store\n"
+    ),
+    # The consumer declares the one method it needs; the store module never
+    # names the interface.
+    "consumer/rules/rules.go": (
+        "package rules\n\n"
+        'import "example.com/store/db"\n\n'
+        "type RuleReader interface {\n"
+        "\tGetRule(id string) (db.Rule, error)\n"
+        "}\n\n"
+        "type Service struct{ store RuleReader }\n\n"
+        "func (s *Service) Show(id string) { s.store.GetRule(id) }\n"
+    ),
+    "consumer/cmd/main.go": (
+        "package main\n\n"
+        'import (\n\t"example.com/consumer/rules"\n'
+        '\t"example.com/store/cache"\n)\n\n'
+        "func main() { _ = rules.Service{}; _ = cache.Cached{} }\n"
+    ),
+    "store/go.mod": "module example.com/store\n\ngo 1.22\n",
+    "store/db/db.go": (
+        "package db\n\n"
+        "type Rule struct{ ID string }\n\n"
+        "type DB struct{}\n\n"
+        "func (d *DB) GetRule(id string) (Rule, error) { return Rule{id}, nil }\n\n"
+        "// Same name, another signature: no implementation.\n"
+        "type Other struct{}\n\n"
+        "func (Other) GetRule(id int) (Rule, error) { return Rule{}, nil }\n"
+    ),
+    # Gets GetRule from the embedded *db.DB.
+    "store/cache/cache.go": (
+        "package cache\n\n"
+        'import "example.com/store/db"\n\n'
+        "type Cached struct{ *db.DB }\n"
+    ),
+}
+
+
+@needs_go
+@unittest.skipUnless(
+    importlib.util.find_spec("tree_sitter_go"), "Install the languages extra"
+)
+class GoTypesImplementationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as scratch:
+            for path, text in FILES.items():
+                target = Path(scratch) / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text)
+            cls.output = asyncio.run(
+                TreeSitterTool(scratch).analyze(
+                    "repo", languages={"go"}, scip_indexes=()
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in cls.output.nodes
+        }
+        cls.edges = sorted(
+            (
+                r.type,
+                names[r.source_match["qualified_name"]],
+                names[r.target_match["qualified_name"]],
+                r.properties["rule_id"],
+            )
+            for r in cls.output.relationships
+            if r.type in {"IMPLEMENTS", "DISPATCHES_TO"}
+        )
+
+    def test_a_consumer_interface_is_implemented_from_another_module(self):
+        self.assertEqual(
+            self.edges,
+            [
+                (
+                    "DISPATCHES_TO",
+                    "RuleReader.GetRule",
+                    "DB.GetRule",
+                    GO_TYPES_IMPLEMENTATION,
+                ),
+                ("IMPLEMENTS", "Cached", "RuleReader", GO_TYPES_IMPLEMENTATION),
+                ("IMPLEMENTS", "DB", "RuleReader", GO_TYPES_IMPLEMENTATION),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

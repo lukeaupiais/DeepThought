@@ -585,6 +585,25 @@ type fact struct {
 	// config_read: the configuration key path a chain of struct fields
 	// reads (see configReads).
 	Path string `json:"path,omitempty"`
+	// implements: the type, the interface, and each interface method with
+	// the method of the type a call through it runs (see implementations).
+	Implementer *declaredAt `json:"implementer,omitempty"`
+	Interface   *declaredAt `json:"interface,omitempty"`
+	Dispatches  []dispatch  `json:"dispatches,omitempty"`
+}
+
+// declaredAt is where a type or method is declared, its file relative to
+// the module root (it may lie in another module of the repository, "../x").
+type declaredAt struct {
+	File   string `json:"file"`
+	Line   int    `json:"line"`
+	Column int    `json:"column"`
+	Name   string `json:"name"`
+}
+
+type dispatch struct {
+	From declaredAt `json:"from"`
+	To   declaredAt `json:"to"`
 }
 
 func ignored(name string) bool {
@@ -911,6 +930,22 @@ func main() {
 		}
 	}
 	implementedServers(packages, func(file string) bool { return generatedFiles[file] }, emit, where)
+	// Every package the module checked, test variants included: a test
+	// variant imports the other packages' non-test variants, as they do, so
+	// each variant is a consistent set of types (a fake in a _test.go file
+	// is read too). A pair both variants give is read once.
+	keys := make([]string, 0, len(checked))
+	for k := range checked {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var own []*types.Package
+	for _, k := range keys {
+		if c := checked[k]; c != nil && c.pkg != nil {
+			own = append(own, c.pkg)
+		}
+	}
+	implementations(own, root, fset, emit)
 	for _, c := range units {
 		for _, file := range c.files {
 			objects.literals(file, c.info)
@@ -3962,4 +3997,143 @@ func (o *objectEmitter) calls(file *ast.File, info *types.Info) {
 		}
 		return true
 	})
+}
+
+// implementations emits, for each named type and each interface with
+// methods declared by the packages (and the packages they import, so
+// another module of the repository a replace directive points to), that
+// the type (or a pointer to it) implements the interface, as the type
+// checker decides it: types.Implements, with promoted methods, embedded
+// interfaces and identical signatures. Each interface method dispatches to
+// the method the type's method set selects for it. Declarations outside
+// the repository are dropped by the reader; generic types and constraint
+// interfaces are left out.
+func implementations(roots []*types.Package, root string, fset *token.FileSet, emit func(fact)) {
+	// The toolchain's and the module cache's files are no repository's.
+	var outside []string
+	for _, dir := range []string{build.Default.GOROOT, os.Getenv("GOMODCACHE")} {
+		if dir != "" {
+			if abs, err := filepath.Abs(dir); err == nil {
+				outside = append(outside, abs+string(filepath.Separator))
+			}
+		}
+	}
+	at := func(obj types.Object) (declaredAt, bool) {
+		if !obj.Pos().IsValid() {
+			return declaredAt{}, false
+		}
+		p := fset.Position(obj.Pos())
+		if p.Filename == "" || !filepath.IsAbs(p.Filename) {
+			return declaredAt{}, false
+		}
+		for _, prefix := range outside {
+			if strings.HasPrefix(p.Filename, prefix) {
+				return declaredAt{}, false
+			}
+		}
+		rel, err := filepath.Rel(root, p.Filename)
+		if err != nil {
+			return declaredAt{}, false
+		}
+		return declaredAt{filepath.ToSlash(rel), p.Line, p.Column, obj.Name()}, true
+	}
+	var all []*types.Package
+	seen := map[*types.Package]bool{}
+	var walk func(p *types.Package)
+	walk = func(p *types.Package) {
+		if p == nil || seen[p] {
+			return
+		}
+		seen[p] = true
+		all = append(all, p)
+		for _, q := range p.Imports() {
+			walk(q)
+		}
+	}
+	for _, p := range roots {
+		walk(p)
+	}
+	type iface struct {
+		named *types.Named
+		under *types.Interface
+		where declaredAt
+	}
+	byMethod := map[string][]*iface{}
+	var concrete []*types.Named
+	for _, p := range all {
+		scope := p.Scope()
+		for _, name := range scope.Names() {
+			obj, ok := scope.Lookup(name).(*types.TypeName)
+			if !ok || obj.IsAlias() {
+				continue
+			}
+			n, ok := obj.Type().(*types.Named)
+			if !ok || n.TypeParams().Len() > 0 {
+				continue
+			}
+			where, ok := at(obj)
+			if !ok {
+				continue
+			}
+			if i, ok := n.Underlying().(*types.Interface); ok {
+				if i.NumMethods() == 0 || !i.IsMethodSet() {
+					continue
+				}
+				// Indexed by the name of one method: a type is tried only
+				// against interfaces one of its methods may satisfy.
+				byMethod[i.Method(0).Name()] = append(byMethod[i.Method(0).Name()], &iface{n, i, where})
+				continue
+			}
+			if _, ok := n.Underlying().(*types.Pointer); ok {
+				continue
+			}
+			concrete = append(concrete, n)
+		}
+	}
+	for _, n := range concrete {
+		where, _ := at(n.Obj())
+		pointer := types.NewPointer(n)
+		set := types.NewMethodSet(pointer)
+		tried := map[*iface]bool{}
+		for k := 0; k < set.Len(); k++ {
+			for _, i := range byMethod[set.At(k).Obj().Name()] {
+				if tried[i] {
+					continue
+				}
+				tried[i] = true
+				if types.Identical(n, i.named) {
+					continue
+				}
+				var holder types.Type
+				switch {
+				case types.Implements(n, i.under):
+					holder = n
+				case types.Implements(pointer, i.under):
+					holder = pointer
+				default:
+					continue
+				}
+				implementer, iface := where, i.where
+				out := fact{Kind: "implements", Implementer: &implementer, Interface: &iface}
+				for m := 0; m < i.under.NumMethods(); m++ {
+					method := i.under.Method(m)
+					from, ok := at(method)
+					if !ok {
+						continue
+					}
+					obj, _, _ := types.LookupFieldOrMethod(holder, true, method.Pkg(), method.Name())
+					fn, ok := obj.(*types.Func)
+					if !ok {
+						continue
+					}
+					to, ok := at(fn)
+					if !ok {
+						continue
+					}
+					out.Dispatches = append(out.Dispatches, dispatch{from, to})
+				}
+				emit(out)
+			}
+		}
+	}
 }

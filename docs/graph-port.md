@@ -2608,8 +2608,29 @@ adds 7 implementations (`middleware.WrapResponseWriter` by its five writers,
 loses none. An interface declared outside the repository (`io.Reader`,
 `error`) has no declaration to link to.
 
-The method-set rule below stands only where scip-go records nothing it
-could: for types of files no scip-go index covers; for interfaces declared
+gofacts, which type-checks every module of the repository from source,
+asks the compiler's own question for every pair it can see
+(`gofacts.go-types-implementation`, `resolved`, `deepthought.go_types_implements`):
+for each named type and each interface with methods that the module's
+packages, and the packages they import, declare in the repository,
+`types.Implements` on the type or a pointer to it. Each interface method
+DISPATCHES_TO the method the type's method set selects for it, promoted
+from an embedded type or not. It reads each package and its test variant
+(each imports the non-test variants of the others, so neither mixes types),
+so in-package tests change nothing and fakes in `_test.go` files are read,
+and it reaches across modules: an interface a consumer package declares for the
+one method it needs (`type RuleReader interface{ GetRule(...) }`) is
+implemented by a type of another module of the repository that a replace
+directive points to, and by a type that gets that method from an embedded
+type. Neither scip-go (one module per run) nor the method-set rule (one
+module, no promotion) records those. Generic types, constraint interfaces
+and interfaces declared inside a function are left out. Its pairs and
+scip-go's are both kept; where both record a pair, scip-go's stands.
+
+The method-set rule below now stands only for files the type checker could
+not read (no Go toolchain, a module that failed to download or check) and
+for interfaces declared inside a function. Before the type checker's pairs
+it stood wherever scip-go recorded nothing it could: for types of files no scip-go index covers; for interfaces declared
 inside a function (scip-go reads only package-level types; miniflux's
 `acceptEncoding.sizer`); for a type and an interface indexed by separate
 scip-go runs (packages in directories `./...` skips, such as `testdata`, get a
@@ -2621,8 +2642,8 @@ whose named types are not the ones the other package's signatures name, and
 no interface, though `var _ db.Store = (*mockdb.MockStore)(nil)` compiles,
 and on grpc-go `grpc.Server` is recorded for none of the four interfaces of
 other packages it implements. On grpc-go scip-go adds 363 implementations
-and 243 dispatches, and on sqlc 1 implementation, with none lost. A type in that
-case that relies on promoted methods is missed by both.
+and 243 dispatches, and on sqlc 1 implementation, with none lost. The type
+checker's pairs cover that case, promoted methods included.
 
 Elsewhere `deepthought.go_interfaces` compares method sets
 (`tree-sitter.go-interface-method-set`, `name_matched`). Each Go function,
