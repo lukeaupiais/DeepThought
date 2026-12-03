@@ -948,6 +948,7 @@ func main() {
 			configReads(file, c.info, emit, where)
 			metadataUses(file, c.info, emit, where, fixed)
 			jsonrpcHandles(file, c.info, emit, where, fixed)
+			listenAddresses(file, c.info, emit, where, fixed)
 		}
 	}
 	wireContracts(checked, units, generatedFiles, emit, where, named)
@@ -4932,6 +4933,75 @@ func jsonrpcHandles(file *ast.File, info *types.Info, emit func(fact), where fun
 				out(n.Pos(), n.Y)
 			} else if requestMethod(n.Y, info) {
 				out(n.Pos(), n.X)
+			}
+		}
+		return true
+	})
+}
+
+// listenArgument is the argument index of the address a standard library
+// function listens on: net/http's ListenAndServe(addr, h) and
+// ListenAndServeTLS(addr, ...), net's Listen(network, addr) and
+// ListenPacket(network, addr), and (net.ListenConfig).Listen(ctx, network,
+// addr).
+var listenArgument = map[string]int{
+	"net/http.ListenAndServe":       0,
+	"net/http.ListenAndServeTLS":    0,
+	"net.Listen":                    1,
+	"net.ListenPacket":              1,
+	"net.ListenConfig.Listen":       2,
+	"net.ListenConfig.ListenPacket": 2,
+}
+
+// listenAddresses emits a "listen" fact for each address a program listens
+// on, as the type checker resolves the standard library call or the
+// net/http Server literal's Addr field, when the address folds to a
+// string constant (or an unexported package variable given one string).
+func listenAddresses(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), fixed map[*types.Var]string) {
+	out := func(pos token.Pos, expr ast.Expr) {
+		value, _, ok := constantKey(expr, info, fixed)
+		if !ok || value == "" {
+			return
+		}
+		f := fact{Kind: "listen", Key: value}
+		f.File, f.Line, f.Column = where(pos)
+		emit(f)
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.CallExpr:
+			fn, ok := calledFunc(n, info).(*types.Func)
+			if !ok || fn.Pkg() == nil {
+				return true
+			}
+			name := fn.Pkg().Path() + "." + fn.Name()
+			if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+				recv := sig.Recv().Type()
+				if p, ok := recv.(*types.Pointer); ok {
+					recv = p.Elem()
+				}
+				if named, ok := types.Unalias(recv).(*types.Named); ok {
+					name = fn.Pkg().Path() + "." + named.Obj().Name() + "." + fn.Name()
+				}
+			}
+			if index, ok := listenArgument[name]; ok && index < len(n.Args) {
+				out(n.Pos(), n.Args[index])
+			}
+		case *ast.CompositeLit:
+			t := info.TypeOf(n)
+			if p, ok := t.(*types.Pointer); ok {
+				t = p.Elem()
+			}
+			named, ok := types.Unalias(t).(*types.Named)
+			if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != "net/http" || named.Obj().Name() != "Server" {
+				return true
+			}
+			for _, element := range n.Elts {
+				if kv, ok := element.(*ast.KeyValueExpr); ok {
+					if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Addr" {
+						out(kv.Pos(), kv.Value)
+					}
+				}
 			}
 		}
 		return true

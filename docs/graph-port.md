@@ -1182,7 +1182,11 @@ the chat model. The port answers from stored edges only:
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
-  snapshot. `add_edit` resolves that edit, reads its direct dependents and
+  snapshot. The MCP server keeps sessions for the life of its process, not
+  of one client connection, since it opens a fresh service per connection.
+  Why: a client that dropped its connection mid-plan (a hatchet plan run)
+  reconnected to "no open plan session" and lost its plan before the final
+  review. `add_edit` resolves that edit, reads its direct dependents and
   the calls naming it that no rule linked, and caches them; coverage is then
   recomputed from the cache, so an edit costs one bounded read and no walk.
   Answers follow the shared answer format (below): `says` (the edit as
@@ -1225,7 +1229,10 @@ the chat model. The port answers from stored edges only:
   edit at a time and never came back to the libraries listed beside
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
-  reaches 92.
+  reaches 92. `reviewPlan` lists the start items still uncovered every
+  time, as `title_also_names`. Why: a hatchet run was recalled the gRPC
+  libraries once, carried on with the contracts and ended at 72 of 97
+  without ever deciding on them; the review is the answer a plan ends on.
   A remove, replace or move edit whose target holds declarations (a
   class, interface or module, through CONTAINS, or a file, through
   DEFINES) names them on its line:
@@ -1233,6 +1240,11 @@ the chat model. The port answers from stored edges only:
   and a count past that. Why: on twenty a plan that removed a listener
   class said only "remove" it, and answers written from the plan left
   out the seven methods that go with it.
+  A change_signature edit on a field (its type changes) lists the fields
+  its value is copied into (COPIES_FIELD) as places: "holds a copy of
+  total". Other edits don't, since the copy site already reads the field.
+  Why: a copy holds the same datum, so its declared type changes with the
+  source's, in any language the copy rule parses.
   A name part is what a package name splits into at `@ / . _ : -`, so
   "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
   match, "mirror" in a twenty plan title listed four prosemirror
@@ -1957,6 +1969,22 @@ when it holds the argument, else the template; a kustomization's source):
 
 Locust's `--host` stays a framework rule on top: it also gives the host of
 the Locust requests written without one (see the service contracts).
+
+Code names services too, when an address is written in it
+(`new Pool({connectionString: 'postgres://u:p@db/app'})`). Each quoted
+string literal of a Python, Go, JavaScript or TypeScript file under a
+unit's build context (a Compose service's, or the Skaffold artifact a
+workload runs; the nearest context above the file, outside dependency,
+build and hidden folders, test files left out) that is a URL, connection
+URI or `host:port` is read as a configuration string is, and a host that
+names another service gives a `CONNECTS_TO` edge with `literal` (the file
+and line). A bare word (`Redis(host='redis')`) is not taken for a host: in
+code it is as often a word as an address.
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| unit -> CONNECTS_TO -> service | `components.compose-code-service-name`: an address literal in the code of the service's build context names another service of the same Compose project | pattern_matched |
+| workload -> CONNECTS_TO -> Service | `components.kubernetes-code-service-name`: an address literal in the code of the workload's artifact context names the Service as for `kubernetes-service-name` | pattern_matched |
 
 A ConfigMap that Go code builds (see "Objects a Go program builds") carries
 the text `encoding/json` writes: `json.Marshal`/`MarshalIndent` of a value
@@ -4452,7 +4480,17 @@ checksums it verifies are the module's and any it adds go to the copy; the
 workspace and the machine's own module cache (`GOMODCACHE`) are left as they were. The go
 command reads its usual settings (`GOPROXY`, `GOPRIVATE`, `GONOSUMDB`), so a
 mirror works, and downloading runs no module's code. A module with
-`vendor/modules.txt` downloads nothing. Modules are downloaded once per
+`vendor/modules.txt` downloads nothing: scip-go, gofacts and the call graph
+build it from its vendor directory (`-mod=vendor`). The go command does that
+by default only for a `go.mod` asking for go 1.14 or later, and
+`-mod=readonly` turns it off, so an older vendored module failed to index
+(go-gin-example, go 1.13: `module lookup disabled by GOPROXY=off`, the whole
+index aborted) and the call graph loaded none of its packages. Its `vendor/`
+holds the dependencies' copies, not repository code: the source walks of the
+analyzer, the indexer coverage, the components scan and the Go call graph
+leave it out, as they leave out `node_modules` (go-gin-example read 753
+vendored Go files as its own before). A directory named `vendor` without
+`modules.txt` is still read. Modules are downloaded once per
 `index_workspace`, for every scip-go run, platform passes included, and
 scip-go and the go command's package listing then read only that cache, with
 `GOPROXY=off`. Before, scip-go downloaded what it lacked itself, into the
@@ -4685,7 +4723,13 @@ package.json's entry points (`main`, `module`, `types`, `typings`,
 `exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
-server, 150 pairs, 116 of them `GitpodServer` methods.
+server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
+inherits from a base class rather than declaring itself implements the
+member too (`class UserRepo extends BaseRepository implements IUserRepo`:
+`IUserRepo.findOne` DISPATCHES_TO `BaseRepository.findOne`), which scip
+records only for the class's own members: on novuhq/novu 46 such pairs
+(the repositories' base-class methods); immich and domain-driven-hexagon,
+whose base classes name the interface themselves, gain none.
 
 A class also implements an interface it never names: TypeScript's types are
 structural, so a class value put where the checker expects an interface or
@@ -4700,6 +4744,21 @@ pair. On novuhq/novu this links 94 pairs (the SMS, mail, chat and push
 provider handlers behind their handler interfaces, and a repository behind
 its interface) in 34 seconds; on hatchet's TypeScript SDK, 4 (a runs client
 passed as the run-reference interface it fits).
+
+A dependency injection provider binds a class to a token, and the code that
+receives it names only the token and an interface: `{provide: TOKEN,
+useClass: C}` (the provider shape NestJS and Angular share) and a parameter
+or property decorated `@Inject(TOKEN)` declared with an interface or object
+type `T`. The same helper reads both in every analyzed file, across
+TypeScript projects (an application module provides a library's token), and
+when the tokens are the same and the checker finds `C` assignable to `T`,
+`T`'s members DISPATCH_TO `C`'s methods of their names
+(`typescript.checker-di-provider`, resolved). Tokens match by value: a
+string, or a const initialized with one, by its text; a Symbol or a class by
+its declaration. A pair an implements clause also gives stays the clause's.
+On novu, immich and domain-driven-hexagon every injected provider class also
+names its interface, so all pairs are the clause's; the rule links providers
+that do not.
 
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:
@@ -6923,6 +6982,36 @@ imported constants. Rules `service-contracts.bull-add`,
 (`@nestjs/bull`, queue names imported from a shared library) links its 3
 queues, 4 `add` sites to their 3 processors.
 
+
+A background job of a Python task queue is a destination named by the job,
+of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
+A worker runs the function registered under the job's name, and code
+anywhere, often another service, enqueues it by that name; one model covers
+each library, whose documented API says which decorator declares a job, its
+name, and which calls enqueue it. Celery: `@app.task` and `@shared_task`,
+named by their `name` keyword or `<module>.<function>`, enqueued by
+`delay`, `apply_async` and the signatures `s`, `si`, `signature` on the task,
+or by `app.send_task(name)`. RQ: `@job(queue)`, enqueued by `delay`, and any
+function given to `Queue.enqueue`, `enqueue_call`, `enqueue_in` or
+`enqueue_at` (or its dotted name there), named `<module>.<function>`.
+Dramatiq: `@actor`, named by `actor_name` or the function's name, enqueued by
+`send` and `send_with_options`. Which decorator, method and function a call
+names is the scip-python index's answer (the symbol at the decorator, at the
+method, at the job reference), never the text, and a function's module is
+the one scip-python names it by. The worker's function consumes; the
+enqueueing call publishes. Rules `service-contracts.<library>-job` and
+`service-contracts.<library>-enqueue`. A job name that is not a constant is
+`consume:job_name` or `publish:destination_not_literal`. Class-based Celery
+tasks and a project's own decorator wrapping a library's are not read.
+scip-python names some decorated functions after the type their decorator
+returns (`` `celery.app.task`/f# ``): that symbol still keys the job, and its
+module is the file's own, from the deepest import root holding it. Untuned
+repositories: paperless-ngx (Celery, `@shared_task`) has 26 tasks and 42
+enqueue sites, every one linked to its task (17 task names enqueued, none
+without a worker); fastapi-celery links its one `delay` to
+`@celery.task(name=...)`; redash links `Queue.enqueue(execute_query)` to
+the function, while its own `@job` wrapper around RQ's is not read.
+
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
 name typed `Kafka` (a parameter `kafka: Kafka`, say).
@@ -7446,9 +7535,10 @@ component roll-up like HTTP routes and message destinations:
 | Edge | Rule | Evidence | Read from |
 |---|---|---|---|
 | File -[:DECLARES]-> DbTable | `data-contracts.sql-create-table` | resolved | `CREATE TABLE` in a `.sql` file, parsed by sqlglot (PostgreSQL, MySQL, SQLite, T-SQL, Oracle, ClickHouse, then generic) one statement at a time, split by sqlglot's tokenizer; temporary tables, comments, strings and function bodies skipped. A CREATE TABLE no dialect parses is read by PostgreSQL's own parser (libpg_query, through pglast; `postgres` in the `ddl_readers` metric), else from sqlglot's tokens (name after the modifiers, `TABLE` and `IF NOT EXISTS`) and counted as `tokens_not_parsed`. Each migration set (see `data-contracts.sql-foreign-key`) is replayed in order: `DROP TABLE` removes a table (`ddl_tables_dropped`), `ALTER TABLE ... RENAME TO` moves it, declared at the rename (`ddl_tables_renamed`), and a table created twice keeps its first declaration. Rollback migrations declare nothing. A drizzle-kit folder is its own set; on lobe-chat the replayed tables equal the last drizzle-kit snapshot's 256 |
+| File -[:DECLARES]-> DbTable, File -[:DECLARES]-> DbColumn | `data-contracts.alembic-create-table`, `data-contracts.alembic-column` | resolved | a table an Alembic revision creates: a Python module importing `alembic.op` and assigning `revision`, whose `upgrade()` (or a function of the module it calls) runs `op.create_table(name, Column(...), ...)`. Each `Column("name", ...)` argument is a column; a table given columns any other way (`*timestamps()`) is not complete (`columns_read` false). The revisions of one versions folder are replayed in the order their `down_revision` ids chain them (not by file name, which Alembic makes a hash), with `op.drop_table`, `op.rename_table`, `op.add_column`, `op.drop_column` and `op.alter_column(new_column_name=...)`, as SQL migrations are; `downgrade()` is not read. On fastapi-realworld-example-app (`app/db/migrations`) all 7 tables are read; on full-stack-fastapi-template its 5 revisions give `user` and `item` with the 12 columns its SQLModel models declare |
 | File -[:DECLARES]-> DbColumn, DbTable -[:HAS_COLUMN]-> DbColumn | `data-contracts.sql-column`, `data-contracts.table-has-column` | resolved | each column of a table read by `data-contracts.sql-create-table`, as a `["DbColumn", "Contract"]` node (`{table}::column::{column}`, named `table.column`). The columns are the `CREATE TABLE` column definitions sqlglot (else PostgreSQL's parser) reads, replayed with the tables through each migration set: `ALTER TABLE ... ADD [COLUMN]` adds one, `DROP COLUMN` removes it, and `RENAME COLUMN` and MySQL's `CHANGE` rename it in place, declared at the rename. An ALTER sqlglot does not parse (`ADD CONSTRAINT ... USING INDEX`, `ALTER COLUMN ... SET STATISTICS`) is read by PostgreSQL's parser. A `DO` block runs with its migration, so the statements its PL/pgSQL body runs, in every branch, are read from libpg_query's PL/pgSQL parse at their own lines; a column change in a function or procedure body is not applied (it runs only if called) and leaves its table unknown, and so does a dynamic `EXECUTE` whose expression holds `ALTER` (for the whole migration set). A table that takes columns from elsewhere (`AS SELECT`, `LIKE`, `INHERITS`, `PARTITION OF`, `OF type`) is not complete. A quoted name keeps its case, as PostgreSQL keeps it, and an unquoted one is folded to lower case; a drop or rename matches the exact name, else the one name equal to it ignoring case. A table whose `CREATE TABLE` neither parser reads, or that an `ALTER TABLE` neither parser reads may change (its words include ADD, DROP, RENAME, CHANGE, MODIFY or COLUMN), gets no columns and no `columns_read` property (`ddl_tables_columns_unknown`, `ddl_alter_unparsed`); an unparsed ALTER whose table cannot be read marks the whole migration set. Tables with `columns_read: true` list every column. On lobe-chat all 256 tables are read (7 by PostgreSQL's parser, whose identity sequence options sqlglot rejects), with 3,598 columns: 3,597 equal drizzle-kit's last snapshot and the extra one, `channel_jobs.delivery_key`, is a column migration 0197 keeps on purpose while the snapshot omits it. On simplebank the 74 columns equal the fields of the `models.go` sqlc writes. On Mattermost's PostgreSQL migrations all 88 tables are read, with the columns its migrations add inside `DO` blocks |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | the SQL rule of the statement (`data-contracts.go-sql-types`, `data-contracts.python-sql`, ...) | as that rule | the columns a SQL statement that code runs names, for the tables of it whose columns are all known (`columns_read`, see `data-contracts.sql-column`). sqlglot reads the statement in the dialect that parsed it and its optimizer (`qualify`, over the replayed columns as the schema) attributes each column reference to a table through aliases, joins, subqueries and common table expressions; a `*` expands to every column. UPDATE, DELETE and INSERT are read as the query their values, conditions and RETURNING make over the target: `SET c =` and an INSERT's column list (every column without one) and `ON CONFLICT ... DO UPDATE SET` write, everything else reads, and `EXCLUDED.c` is the inserted row. Code that may run one of several statements (one per path) uses the columns of each. The statement's READS or WRITES edge to a table carries `columns_resolved: true` when every column reference of the statement that could belong to that table resolved to one of its columns; a name that is no column of the table, a reference sqlglot cannot attribute to one table, a `*` over a table without known columns and a statement sqlglot does not parse leave it off. Counted in the `sql_columns` metric. On simplebank all 20 statements sqlc compiles resolve, with 142 column uses. JPQL, MyBatis and ORM calls name no columns here |
-| DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.sql-foreign-key` | resolved | a foreign key in a `.sql` file, parsed by sqlglot: a column's `REFERENCES t (c)` constraint or a `FOREIGN KEY (...) REFERENCES t (...)` constraint, in `CREATE TABLE` or added by `ALTER TABLE ... ADD [CONSTRAINT] FOREIGN KEY`, with `columns`, `referenced_columns` and `on_delete`. Temporary tables are left out. A statement with a REFERENCES token that no dialect parses is not read (no token fallback): it is named in a `foreign_key_not_parsed` warning and counted in `foreign_keys.sql_not_parsed`. Keys are the state after each migration set runs: the SQL files under one folder named `migrations`, `migration` or `migrate` apply in natural name order (V2 before V10), each file in line order, and `ALTER TABLE ... DROP CONSTRAINT` / `DROP FOREIGN KEY` (by the key's constraint name, or the `<table>_<columns>_fkey` name PostgreSQL gives an unnamed key) and `DROP TABLE` (the keys of and to the table) remove keys read before them (`foreign_keys.sql_dropped`); a file outside such a folder is its own set. The statements are replayed from sqlglot's parse because running the migrations against a database would run the project's code. Rollback migrations (`*.down.sql`, Diesel's `down.sql`) are not read for keys (`sql_rollback_files`). A drop that names no key read before it (most are primary, unique or check constraints) is counted in `sql_drops_naming_no_key`. This holds except in two kinds of migration folder whose tool records the current schema: a drizzle-kit folder (`meta/_journal.json`, see `data-contracts.drizzle-foreign-key`) and a Prisma Migrate folder (`<dir>/migrations/migration_lock.toml` with a schema in `<dir>` that Prisma's engine read), whose keys `data-contracts.prisma-foreign-key` gives; those folders' SQL is not read for keys (`prisma_migration_files_superseded`) |
+| DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.sql-foreign-key` | resolved | a foreign key in a `.sql` file, parsed by sqlglot: a column's `REFERENCES t (c)` constraint or a `FOREIGN KEY (...) REFERENCES t (...)` constraint, in `CREATE TABLE` or added by `ALTER TABLE ... ADD [CONSTRAINT] FOREIGN KEY`, with `columns`, `referenced_columns` and `on_delete`. Temporary tables are left out. A statement with a REFERENCES token that no dialect parses is not read (no token fallback): it is named in a `foreign_key_not_parsed` warning and counted in `foreign_keys.sql_not_parsed`. Keys are the state after each migration set runs: the SQL files under one folder named `migrations`, `migration` or `migrate` apply in natural name order (V2 before V10), each file in line order, and `ALTER TABLE ... DROP CONSTRAINT` / `DROP FOREIGN KEY` (by the key's constraint name, or the `<table>_<columns>_fkey` name PostgreSQL gives an unnamed key) and `DROP TABLE` (the keys of and to the table) remove keys read before them (`foreign_keys.sql_dropped`); a file outside such a folder is its own set. The statements are replayed from sqlglot's parse because running the migrations against a database would run the project's code. Rollback migrations (`*.down.sql`, Diesel's `down.sql`, and any SQL file in a `down`, `rollback(s)` or `undo` folder of a migrations folder, as Umzug and plain SQL runners keep them) are not read for keys or tables (`sql_rollback_files`). A drop that names no key read before it (most are primary, unique or check constraints) is counted in `sql_drops_naming_no_key`. This holds except in two kinds of migration folder whose tool records the current schema: a drizzle-kit folder (`meta/_journal.json`, see `data-contracts.drizzle-foreign-key`) and a Prisma Migrate folder (`<dir>/migrations/migration_lock.toml` with a schema in `<dir>` that Prisma's engine read), whose keys `data-contracts.prisma-foreign-key` gives; those folders' SQL is not read for keys (`prisma_migration_files_superseded`) |
 | DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.drizzle-foreign-key` | resolved | the `foreignKeys` of drizzle-kit's snapshot for the last entry of a migrations folder's `meta/_journal.json` (the schema after every migration), so a key a later migration drops is gone and one added inside a `DO $$ ... $$` block is present. The edge's `file_path` and `line` point at the key in the snapshot. When that snapshot cannot be read, the folder's migrations are read as any SQL file and a `drizzle_snapshot_unread` warning says so |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.jpa-table-annotation` | pattern_matched | a JPA `@Entity` (jakarta or javax.persistence) with `@Table(name = ...)`, folded like contract strings |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.jpa-default-table-name` | name_matched | an `@Entity` without a table name, named by Spring Boot's default physical naming (`LineItem` is `line_item`) |
@@ -7512,7 +7602,7 @@ component roll-up like HTTP routes and message destinations:
 | File -[:DECLARES]-> DbTable | `data-contracts.knex-create-table` | pattern_matched | `K.schema.createTable('t', ...)` or `createTableIfNotExists` (also after `withSchema`) on a Knex instance as `data-contracts.knex-query` defines one; `K.schema.table` (an alter) is not a declaration |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.kysely-scip` | resolved | a scip-typescript index resolves the called method to Kysely's own `selectFrom`, a join (`innerJoin`, `leftJoin`, `rightJoin`, `fullJoin`, `crossJoin`, lateral joins), `insertInto`, `replaceInto`, `updateTable`, `deleteFrom` or `mergeInto`; its first argument is a string literal (alias dropped) or an array of them; selects and joins READ, the others WRITE |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.knex-query` | pattern_matched | in a file importing `knex` or below a `package.json` depending on it, a Knex query names the table by a literal, or by a name bound to one by a module-level `const` of the file or imported by name from the one project module that declares it (when no function around the use declares that name again): `K('t')` (type arguments allowed), `K.table('t')`, `K.batchInsert('t', ...)`, or `table`, `from`, `into` and the `*join` methods in a builder chain rooted at a Knex instance outside `K.schema`. An instance is a name `knex` or a `.knex`/`.#knex` property, a name bound to a call of the imported knex factory, a parameter, property or constructor parameter property typed `Knex`, `Knex.Transaction`, `Knex.QueryBuilder`, a type alias the file declares once for one of them, or a union of them (and a name destructured as such a property, or cast `as Knex.Transaction`), or the parameter of a callback passed to an instance's `transaction()`. Alias (`t as x`) and schema are dropped, and names of common table expressions the file defines (`.with('x', ...)`) are not tables. `insert`, `update`, `del`/`delete`, `truncate`, `increment`, `decrement`, `upsert` or `merge` on the chain (or on a variable holding the query, in the same function) gives WRITES, plus READS with `select`, `first`, `pluck` or an aggregate; anything else gives READS, and a joined table is always READS. Query-builder callbacks (`function () { this.from('t') }`, `qb => qb.from('t')`) and builders kept in other object fields (Ghost's seeders' `this.transaction`) are not read. The position is the table argument's |
-| File -[:DECLARES]-> DbTable | `data-contracts.prisma-model` | resolved | a model of a `.prisma` schema as Prisma's own schema engine reads it (`get_dmmf` of the `@prisma/prisma-schema-wasm` build the project's Prisma pins): its `@@map` name, else the model name. A schema with no Prisma version up its tree, a build npm cannot fetch, or a schema the engine rejects is unread and named in a `prisma_schema_unread` warning, and the run is partial |
+| File -[:DECLARES]-> DbTable | `data-contracts.prisma-model` | resolved | a model of a `.prisma` schema as Prisma's own schema engine reads it (`get_dmmf` of the `@prisma/prisma-schema-wasm` build the project's Prisma pins, or, for Prisma 4.16 and earlier, which pin engines no wasm build was published for, the oldest build of the same major version): its `@@map` name, else the model name. A schema with no Prisma version up its tree, a build npm cannot fetch, or a schema the engine rejects is unread and named in a `prisma_schema_unread` warning, and the run is partial |
 | DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.prisma-foreign-key` | resolved | a relation field with `fields` and `references` as Prisma's schema engine reads it (`relationFromFields`, `relationToFields`, `relationOnDelete` of `get_dmmf`): the model's table holds a foreign key to the related model's table. Column names are the `@map` names. Implicit many-to-many join tables (`_AToB`) are not read |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.prisma-client` | pattern_matched | `<client>.<model>.<method>(...)` in TypeScript or JavaScript, `<model>` being a model's client name (first letter lower case) and `<method>` a reading (`findMany`, `findUnique`, `count`, ...) or writing (`create`, `update`, `upsert`, `delete`, ...) method; the model of the caller's own namespace wins, else the one model of the repository with that name |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.prisma-column` | resolved | a scalar field of a Prisma model as Prisma's schema engine lists it in the DMMF, under its `@map` name, for a model table whose migrations give no columns (no Prisma Migrate SQL, `db push` projects). The DMMF leaves out `Unsupported(...)` and `@ignore` fields, so the table is not marked `columns_read`. Where the migrations give the columns, each field maps to the table's column of its `@map` name (exactly, else case-insensitively) and none is declared; a field with no such column is counted `field_not_a_table_column`. Counted in `prisma_columns` |
@@ -7533,7 +7623,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS_COLUMN]-> DbColumn | `data-contracts.drizzle-scip-column-read` | resolved | a reference a scip-typescript index resolves to a property of a Drizzle table's columns object: `users.email`, `eq(users.id, x)`, or a selected row's `row.email` (Drizzle's inferred row types keep the property). The property's column is its builder's name argument (`text("email_address")`), else the name a helper builder it calls gives (`createdAt: createdAt()`, the helper found through the index and returning `timestamptz("created_at")...`), else its key; it must be a column of the table (`data-contracts.sql-column`), else it is counted `not_a_table_column` (a `casing` option, a column the migrations do not create). Columns spread into the table (`...timestamps`, `...softDeleteColumns()`) are found through the index too. A property such a spread shares between tables is attributed by the access's receiver (`posts.updatedAt`); a row's (`row.updatedAt`) names no one table, so it gives no edge, is counted `reads_unattributed`, and every column of that property gets `reads_unattributed: true`, which puts its tables' users under contract impact's `unresolved_users`. Counted in `drizzle_columns` |
 | Symbol\|File -[:WRITES_COLUMN]-> / -[:READS_COLUMN]-> DbColumn | `data-contracts.drizzle-column-key` | pattern_matched | a key of the objects an insert's `values` (one or an array), an update's `set` or `onConflictDoUpdate`'s `set` writes, or of a relational query's `columns` reads, on a use `data-contracts.drizzle-scip` resolves to a table: Drizzle types those objects by the table's column keys, and the index records the keys as new properties, not references. The use's READS or WRITES edge carries `columns_resolved: true` when its table's columns are all mapped (no unresolved spread, a migration-known column set) and every key names a column of it; an object built elsewhere (`values(rows)`), a spread, an unknown key, or a relational query with an object `where`/`orderBy` or `extras` leave it off |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.python-sql` | pattern_matched | SQL starting with a reading or writing verb passed to `execute`, `executemany`, `executescript`, `exec_driver_sql`, `fetch`, `fetchrow`, `fetchval` or `raw`, in a module importing a DB-API driver, asyncpg, SQLAlchemy or `django.db`: a literal, implicit concatenation, an f-string or a `%`/`format` template (interpolated parts unfixed), or SQLAlchemy `text(...)` of one |
-| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.script-sql` | pattern_matched | SQL starting with a reading or writing verb passed to `query`, `execute`, `raw`, `prepare`, `exec`, `run`, `all`, `get`, `each` or a pg-promise query method, in a JavaScript or TypeScript file importing a Node SQL driver (`pg`, `mysql`, `mysql2`, `mariadb`, `sqlite3`, `better-sqlite3`, `mssql`, `oracledb`, `@libsql/client`, ...) or `knex`: a literal, a template string or `+` concatenation (unfixed parts dropped), or pg's `{ text }` config. Tagged templates (`sql\`...\``) are not read |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.script-sql` | pattern_matched | SQL starting with a reading or writing verb passed to `query`, `execute`, `raw`, `prepare`, `exec`, `run`, `all`, `get`, `each` or a pg-promise query method, in a JavaScript or TypeScript file importing a Node SQL driver (`pg`, `mysql`, `mysql2`, `mariadb`, `sqlite3`, `better-sqlite3`, `mssql`, `oracledb`, `@libsql/client`, ...) or `knex`: a literal, a template string or `+` concatenation (unfixed parts dropped), or pg's `{ text }` config. In such a file, or one importing a client whose queries are tagged templates (`slonik`, `postgres`, `@databases/*`, `sql-template-strings`, `sql-template-tag`), a tagged template whose text starts with such a verb is read the same way, whatever its tag (`sql\`...\``, `sql.type(schema)\`...\``): the template is the statement |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.php-sql` | pattern_matched | SQL starting with a reading or writing verb passed to a PDO or mysqli `query`, `prepare` or `exec` method, a Doctrine DBAL `execute*`, `fetch*` or `iterate*` method, a `mysqli_*` or `pg_*` query function, or Laravel's `DB::select`, `DB::statement` and the like (also on `DB::connection(...)`): string literals, heredocs and nowdocs, `.` joins and `sprintf` templates (interpolated parts unfixed), or a local variable built from them; a variable's text is its last assignment in a block enclosing the call, or of an `if`/`else` whose every branch assigns it, plus every later assignment in a branch (each an alternative) and every `.=` append; the receiver is not type-checked |
 | File -[:DECLARES]-> DbTable | `data-contracts.rails-schema-table` | resolved | `create_table` (and Scenic's `create_view`) with a literal name in a Rails schema file, `db/schema.rb` or `db/<name>_schema.rb` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.active-record-table-name` | pattern_matched | an ActiveRecord model whose own `self.table_name`, or its STI base class's, is a literal (schema prefix dropped) |

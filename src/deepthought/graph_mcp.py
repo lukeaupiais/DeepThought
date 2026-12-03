@@ -12,6 +12,7 @@ languages, edges, services and contracts are in the graph, and which are not.
 """
 
 import asyncio
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 import os
 from typing import Annotated, Literal
@@ -89,6 +90,11 @@ def create_server(instructions=None):
     from .graph_queries import GraphQueryService
     from .storage.graph.connection import Neo4jConnectionManager
 
+    # The lifespan below runs once per client connection, so a plan kept on
+    # the service would vanish when a client reconnects mid-plan. Plans live
+    # as long as the server process instead.
+    plan_sessions = OrderedDict()
+
     @asynccontextmanager
     async def lifespan(server):
         settings = connection_settings()
@@ -100,6 +106,7 @@ def create_server(instructions=None):
             observer=query_observer(),
             workspace=workspace_setting(),
         )
+        service._plan_sessions = plan_sessions
         # Warm the page cache while the client starts up; questions do not
         # wait for it.
         warming = asyncio.create_task(service.warm())

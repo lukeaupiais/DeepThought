@@ -232,6 +232,23 @@ class IndexedModulesTest(_ProxyTest):
         self.assertEqual(report["coverage"]["win_windows.go"]["status"], "covered")
         self.assertEqual(list(self.cache.iterdir()), [])
 
+    def test_a_vendored_module_of_an_old_go_builds_from_vendor(self):
+        # Go reads vendor/ by default only from go 1.14 on; an older module
+        # (the proxy is unused: nothing is downloaded for a vendored one).
+        root = self.base / "work"
+        files = app("example.com/dep")
+        files["go.mod"] = files["go.mod"].replace("go 1.21", "go 1.13")
+        files["vendor/modules.txt"] = "# example.com/dep v1.0.0\nexample.com/dep\n"
+        files["vendor/example.com/dep/dep.go"] = DEP_GO
+        write(root, files)
+        report = self.index_all(root)
+        (run,) = report["runs"]
+        self.assertEqual(run["status"], "indexed", run["detail"])
+        self.assertEqual(run["dependencies"]["status"], "present")
+        self.assertEqual(report["coverage"]["main.go"]["status"], "covered")
+        # The copies in vendor/ are the dependency's, not the workspace's.
+        self.assertNotIn("vendor/example.com/dep/dep.go", report["coverage"])
+
     def test_the_indexer_reads_only_the_downloaded_modules(self):
         environment = indexers._environment(
             indexers.INDEXERS["scip-go"],

@@ -31,7 +31,12 @@ from ..django_naming import column_names as django_column_names
 from ..typeorm_naming import column_names as typeorm_column_names
 from ..typeorm_naming import project_strategy as typeorm_project_strategy
 from ..typeorm_naming import table_names as typeorm_table_names
-from ..components import PACKAGE_KINDS, SKIPPED_DIRECTORIES, scan_components
+from ..components import (
+    PACKAGE_KINDS,
+    SKIPPED_DIRECTORIES,
+    kept_directories,
+    scan_components,
+)
 from ..service_contracts.http import PLACEHOLDER
 from ..data_contracts import (
     _owner_at,
@@ -53,6 +58,8 @@ from ..data_contracts import (
     statement_columns,
     statement_tables,
     app_config_label,
+    alembic_order,
+    extract_alembic,
     extract_ddl,
     drizzle_foreign_keys,
     extract_column_changes,
@@ -172,6 +179,30 @@ TABLE_COLUMN_RULE = register_rule(
         "resolved",
         "The column belongs to the table in the replayed schema (see "
         "data-contracts.sql-column).",
+    )
+)
+
+ALEMBIC_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.alembic-create-table",
+        "resolved",
+        "An Alembic revision's upgrade() (or a function of its module that "
+        "upgrade() calls) runs op.create_table for this table, with its "
+        "Column arguments as the columns, or op.rename_table giving an "
+        "earlier table this name. The revisions of one versions folder are "
+        "replayed in the order their down_revision ids chain them, with "
+        "op.drop_table, op.rename_table, op.add_column, op.drop_column and "
+        "op.alter_column(new_column_name=...): a table a later revision drops "
+        "is left out. downgrade() is not read.",
+    )
+)
+ALEMBIC_COLUMN_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.alembic-column",
+        "resolved",
+        "An Alembic revision declares this column: a Column argument of "
+        "op.create_table, op.add_column, or op.alter_column's "
+        "new_column_name, with every later revision of the folder replayed.",
     )
 )
 
@@ -1494,7 +1525,7 @@ def _sql_files(root, include, exclude, suffix=".sql"):
 
     found = []
     for directory, dirs, names in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d not in SKIPPED_DIRECTORIES)
+        dirs[:] = kept_directories(directory, dirs)
         for name in sorted(names):
             if not name.lower().endswith(suffix):
                 continue
@@ -1812,6 +1843,23 @@ class DataContractTool(AnalysisTool):
                 "ruby": ruby_trees,
                 "php": php_trees,
             }.get(language, script_trees).append((file, content, tree))
+        # Alembic revisions build their tables as SQL migrations do, in the
+        # order their down_revision ids chain them, per versions folder.
+        alembic_folders = defaultdict(list)
+        for file, content, tree in python_trees:
+            revision = extract_alembic(tree, content, file)
+            if revision is not None:
+                alembic_folders[posixpath.dirname(file)].append(revision)
+        for _, revisions in sorted(alembic_folders.items()):
+            tables, dropped, renamed = replay_tables(
+                [
+                    (f"{index:08d}", r.tables, r.changes)
+                    for index, r in enumerate(alembic_order(revisions))
+                ]
+            )
+            ddl.extend(tables)
+            tables_dropped += dropped
+            tables_renamed += renamed
         constants, seen = {}, set()
         for _, content, tree in trees:
             for qualified, fields in java_constants(tree, content).items():
@@ -1921,8 +1969,13 @@ class DataContractTool(AnalysisTool):
         repository_name = f"{repo_url}::repository"
         for path in sorted(
             {d.file for d in ddl_read}
-            | {d.file for d in ddl}
-            | {file for d in ddl if d.columns_read for _, file, _ in d.columns}
+            | {d.file for d in ddl if d.reader != "alembic"}
+            | {
+                file
+                for d in ddl
+                if d.columns_read and d.reader != "alembic"
+                for _, file, _ in d.columns
+            }
             | {m.file for m in prisma}
             | {m.file for m in mapper_statements}
             | {c.file for c in doctrine_mapped}
@@ -1961,7 +2014,7 @@ class DataContractTool(AnalysisTool):
                 "DECLARES",
                 (["File"], f"{repo_url}::{item.file}::file"),
                 table(item.file, item.name),
-                DDL_RULE,
+                ALEMBIC_TABLE_RULE if item.reader == "alembic" else DDL_RULE,
                 {"line": item.line, **({"schema": item.schema} if item.schema else {})},
             )
             if not item.columns_read:
@@ -2007,7 +2060,14 @@ class DataContractTool(AnalysisTool):
                         },
                         ["DbColumn", "Contract"],
                         {"qualified_name": name, "repo_url": repo_url},
-                        {"line": line, **_evidence(DDL_COLUMN_RULE)},
+                        {
+                            "line": line,
+                            **_evidence(
+                                ALEMBIC_COLUMN_RULE
+                                if item.reader == "alembic"
+                                else DDL_COLUMN_RULE
+                            ),
+                        },
                     )
                 )
 

@@ -1,0 +1,237 @@
+"""Background jobs of Python task queues: the functions Celery, RQ and
+Dramatiq run, and the calls that enqueue them, as the scip-python index names
+them (service_contracts.python_jobs)."""
+
+import importlib.util
+import unittest
+
+from deepthought.service_contracts import python_jobs
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_python"
+)
+
+TASKS = b"""from celery import Celery, shared_task
+import dramatiq
+from rq.decorators import job
+
+app = Celery()
+
+@app.task(name="mail.send")
+def send(to):
+    pass
+
+@shared_task(bind=True)
+def resize(self, image):
+    pass
+
+@dramatiq.actor
+def notify(user):
+    pass
+
+@job("default")
+def report(day):
+    pass
+
+def cleanup():
+    pass
+
+@other.task
+def not_a_task():
+    pass
+"""
+
+CALLS = b"""from tasks import app, send, resize, notify, report, cleanup, not_a_task
+from rq import Queue
+
+q = Queue()
+
+def handle(image, user):
+    send.delay("a@b")
+    resize.apply_async((image,))
+    notify.send(user)
+    report.delay("monday")
+    q.enqueue(cleanup)
+    q.enqueue("tasks.archive")
+    app.send_task("mail.send")
+    not_a_task.delay()
+    send.run("a@b")
+"""
+
+CELERY = "scip-python python celery 5.3.0 `celery.app.base`/Celery#{}()."
+SHARED = "scip-python python celery 5.3.0 `celery.app`/shared_task()."
+ACTOR = "scip-python python dramatiq 1.16.0 `dramatiq.actor`/actor()."
+RQ_JOB = "scip-python python rq 1.16.0 `rq.decorators`/job#"
+QUEUE = "scip-python python rq 1.16.0 `rq.queue`/Queue#{}()."
+OWN = "scip-python python workspace 0 tasks/{}()."
+OTHER = "scip-python python workspace 0 lib/task()."
+
+
+class _Index:
+    """A scip-python index: ``(file, token, occurrence)`` -> symbol, as
+    references or as definitions, placed at the token's position."""
+
+    def __init__(self, sources, references, definitions):
+        self.at, self.defined_at = {}, {}
+        for table, found in ((references, self.at), (definitions, self.defined_at)):
+            for (file, token, nth, offset), symbol in table.items():
+                line, column = self._position(sources[file], token, nth)
+                found.setdefault((line, column + offset), set()).add((file, symbol))
+
+    @staticmethod
+    def _position(content, token, nth):
+        start = -1
+        for _ in range(nth + 1):
+            start = content.index(token.encode(), start + 1)
+        line = content.count(b"\n", 0, start) + 1
+        column = start - (content.rfind(b"\n", 0, start) + 1)
+        return line, column
+
+    def _lookup(self, table, file, line, column):
+        return tuple(sorted(s for f, s in table.get((line, column), ()) if f == file))
+
+    def symbols(self, file, line, column):
+        return self._lookup(self.at, file, line, column)
+
+    def defined(self, file, line, column):
+        return self._lookup(self.defined_at, file, line, column)
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class PythonJobTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"tasks.py": TASKS, "calls.py": CALLS}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {
+            name: OWN.format(name)
+            for name in ("send", "resize", "notify", "report", "cleanup", "not_a_task")
+        }
+        # (file, text, occurrence, offset of the name in the text): symbol.
+        references = {
+            ("tasks.py", "@app.task", 0, 5): CELERY.format("task"),
+            ("tasks.py", "@shared_task", 0, 1): SHARED,
+            ("tasks.py", "dramatiq.actor", 0, 9): ACTOR,
+            ("tasks.py", "@job", 0, 1): RQ_JOB,
+            ("tasks.py", "@other.task", 0, 7): OTHER,
+            ("calls.py", "q.enqueue", 0, 2): QUEUE.format("enqueue"),
+            ("calls.py", "q.enqueue", 1, 2): QUEUE.format("enqueue"),
+            ("calls.py", "app.send_task", 0, 4): CELERY.format("send_task"),
+        }
+        for name, symbol in own.items():
+            if name == "cleanup":
+                continue
+            # The use in handle(), after the import.
+            references[("calls.py", f"    {name}.", 0, 4)] = symbol
+        references[("calls.py", "(cleanup)", 0, 1)] = own["cleanup"]
+        definitions = {
+            ("tasks.py", f"def {name}(", 0, 4): symbol for name, symbol in own.items()
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in ("tasks.py", "calls.py"):
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_declared_jobs_are_named_as_their_library_names_them(self):
+        self.assertEqual(
+            self.jobs(),
+            {
+                OWN.format("send"): ("celery", "mail.send"),
+                OWN.format("resize"): ("celery", "tasks.resize"),
+                OWN.format("notify"): ("dramatiq", "notify"),
+                OWN.format("report"): ("rq", "tasks.report"),
+                # Given to Queue.enqueue: any function is an RQ job.
+                OWN.format("cleanup"): ("rq", "tasks.cleanup"),
+            },
+        )
+
+    def endpoints(self, file):
+        found, unread = python_jobs.endpoints(
+            file, self.trees[file], self.sources[file], self.index, self.jobs(), "r", ()
+        )
+        return [(e.role, e.broker, e.destination, e.line) for e in found], unread
+
+    def test_the_worker_runs_each_declared_job(self):
+        found, unread = self.endpoints("tasks.py")
+        self.assertEqual(
+            found,
+            [
+                ("consume", "celery", "mail.send", 8),
+                ("consume", "celery", "tasks.resize", 12),
+                ("consume", "dramatiq", "notify", 16),
+                ("consume", "rq", "tasks.report", 20),
+                ("consume", "rq", "tasks.cleanup", 23),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+    def test_enqueue_calls_name_the_job(self):
+        found, unread = self.endpoints("calls.py")
+        self.assertEqual(
+            found,
+            [
+                ("publish", "celery", "mail.send", 7),
+                ("publish", "celery", "tasks.resize", 8),
+                ("publish", "dramatiq", "notify", 9),
+                ("publish", "rq", "tasks.report", 10),
+                ("publish", "rq", "tasks.cleanup", 11),
+                ("publish", "rq", "tasks.archive", 12),
+                ("publish", "celery", "mail.send", 13),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+    def test_a_task_scip_python_names_after_its_type_keeps_its_module(self):
+        # scip-python names some decorated functions after the decorator's
+        # return type; the module is then the file's own.
+        quirk = "scip-python python workspace 0 `celery.app.task`/resize#"
+        for table in (self.index.at, self.index.defined_at):
+            for found in table.values():
+                if ("tasks.py", OWN.format("resize")) in found:
+                    found.discard(("tasks.py", OWN.format("resize")))
+                    found.add(("tasks.py", quirk))
+                if ("calls.py", OWN.format("resize")) in found:
+                    found.discard(("calls.py", OWN.format("resize")))
+                    found.add(("calls.py", quirk))
+        self.assertEqual(self.jobs()[quirk], ("celery", "tasks.resize"))
+        self.assertIn(
+            ("publish", "celery", "tasks.resize", 8), self.endpoints("calls.py")[0]
+        )
+
+    def test_file_modules(self):
+        self.assertEqual(
+            python_jobs.file_module("src/app/jobs.py", (".", "src")), "app.jobs"
+        )
+        self.assertEqual(python_jobs.file_module("app/__init__.py", (".",)), "app")
+        self.assertIsNone(python_jobs.file_module("app/jobs.py", ("src",)))
+
+    def test_function_names(self):
+        self.assertEqual(
+            python_jobs.function_name(
+                "scip-python python app 1.0 `app.jobs.mail`/send()."
+            ),
+            ("app.jobs.mail", "send"),
+        )
+        self.assertEqual(
+            python_jobs.function_name("scip-python python app 1.0 jobs/send()."),
+            ("jobs", "send"),
+        )
+        self.assertIsNone(
+            python_jobs.function_name(
+                "scip-python python app 1.0 `app.jobs`/Mailer#send()."
+            )
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
