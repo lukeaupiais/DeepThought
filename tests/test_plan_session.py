@@ -224,34 +224,49 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("members", answer["says"])
 
     async def test_a_retyped_field_changes_the_fields_it_is_copied_into(self):
-        repo, snapshot, names, plan = await self.open()
-        async with self.manager.driver.session(
-            database=self.manager.database
-        ) as session:
-            await (
-                await session.run(
-                    "MATCH (f:File {repo_url: $repo, snapshot_id: $snap}) "
-                    "WITH f ORDER BY f.path LIMIT 1 "
-                    "CREATE (a:GraphNode:Symbol {repo_url: $repo, snapshot_id: $snap, "
-                    "name: 'total', qualified_name: 'Row.total', kind: 'field', "
-                    "file_path: f.path, start_line: 90, end_line: 90}) "
-                    "CREATE (b:GraphNode:Symbol {repo_url: $repo, snapshot_id: $snap, "
-                    "name: 'total', qualified_name: 'Dto.total', kind: 'field', "
-                    "file_path: f.path, start_line: 95, end_line: 95}) "
-                    "CREATE (f)-[:DEFINES]->(a) CREATE (f)-[:DEFINES]->(b) "
-                    "CREATE (a)-[:COPIES_FIELD {line: 99}]->(b)",
-                    repo=repo,
-                    snap=snapshot,
-                )
-            ).consume()
+        # to_view copies a row's title into a view's, and from_draft a
+        # draft's: one value in three fields.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/models.py": "class Row:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n"
+            "        self.size = 0\n\n\n"
+            "class Draft:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class View:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n",
+            "shop/convert.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def to_view(row: Row) -> View:\n"
+            "    view = View()\n"
+            "    view.title = row.title\n"
+            "    return view\n\n\n"
+            "def from_draft(draft: Draft) -> View:\n"
+            "    view = View()\n"
+            "    view.title = draft.title\n"
+            "    return view\n",
+        }
+        repo, snapshot, names = await self.write(files)
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
         retyped = await self.service.add_plan_edit(
-            plan, {"id": "t", "op": "change_signature", "target": "Row.total"}
+            plan,
+            {"op": "change_signature", "target": names["Row"], "parts": ["title"]},
         )
-        self.assertIn(":95 total: holds a copy of total", str(retyped))
-        await self.service.drop_plan_edit(plan, "t")
+        self.assertIn("View.title: holds a copy of", str(retyped))
+        self.assertNotIn("Draft.title", str(retyped))
+        # A part with no copies lists none.
+        other = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["Row"], "parts": ["size"]},
+        )
+        self.assertNotIn("holds a copy", str(other))
         # Its behaviour can change without the copy changing type.
         same = await self.service.add_plan_edit(
-            plan, {"id": "b", "op": "change_behaviour", "target": "Row.total"}
+            plan,
+            {"op": "change_behaviour", "target": names["Row"]},
         )
         self.assertNotIn("holds a copy", str(same))
 
