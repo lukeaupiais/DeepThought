@@ -295,6 +295,16 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
             del running[threading.get_ident()]
             gate.notify_all()
 
+    # The memory each program last had to grow into (free memory plus what
+    # it held), sampled while it runs: what a kernel kill left it.
+    rooms = {}
+
+    def watch(program, process, done):
+        while not done.wait(0.5):
+            free, held = available_memory(), resident_bytes(process.pid)
+            if free is not None and held is not None:
+                rooms[program] = free + held
+
     def run(program):
         """(exit status, dynamic edges, stderr tail, timed out): the tool's
         output is read line by line, never held whole."""
@@ -318,10 +328,16 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
 
             timer = threading.Timer(timeout, expire)
             timer.start()
+            done = threading.Event()
+            watcher = threading.Thread(
+                target=watch, args=(program, process, done), daemon=True
+            )
+            watcher.start()
             try:
                 found = edges(process.stdout)
                 status = process.wait()
             finally:
+                done.set()
                 timer.cancel()
                 process.stdout.close()
                 if process.poll() is None:
@@ -379,10 +395,25 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
             results[number] = result
     # A program killed by a signal it did not ask for, while others ran, was
     # most likely stopped by the kernel for memory they held too: it runs
-    # again alone, so a crowded moment costs time, not its edges.
+    # again alone, so a crowded moment costs time, not its edges. Only when
+    # free memory now well exceeds (by a tenth) the room it had when it was
+    # killed: run again
+    # in no more room, it is killed again, and the kernel, freeing memory
+    # for whatever asks next, may stop the analysis itself.
     for number, (status, _, _, timed_out) in enumerate(results):
         if status < 0 and not timed_out:
-            results[number] = kept(programs[number], run(programs[number]))
+            program = programs[number]
+            free, room = available_memory(), rooms.get(program)
+            if free is not None and room is not None and free <= room * 1.1:
+                results[number] = (
+                    status,
+                    set(),
+                    f"stopped for memory: it had {room / 1e9:.1f} GB to grow "
+                    f"into and {free / 1e9:.1f} GB is free beside the analysis",
+                    False,
+                )
+                continue
+            results[number] = kept(program, run(program))
     found, failures = set(), {}
     for (module, package), (status, edges_, errors, _) in zip(programs, results):
         if status != 0:

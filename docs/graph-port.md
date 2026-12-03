@@ -2776,7 +2776,13 @@ moment costs time, not edges: reserving 6 GB for each running program on
 top of what it held ran Gitpod's 322 programs one at a time, and two of its
 installer's programs at 5.6 GB each still met and one was killed. Gitpod's
 programs now take 36 minutes instead of 63, at most three at a time near
-4 GB each, and no program is lost.
+4 GB each, and no program is lost. A killed program runs again only when
+free memory is more than a tenth above the room it had when killed (free
+memory plus what it held, sampled every half second): otherwise it is a
+failure ("stopped for memory"). Run again in no more room it is killed
+again, and the kernel may then stop the analysis too: on grafana's backend
+(a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
+then its rerun, and the analysis with it.
 A program's edges are kept in the cache directory
 (`gocallgraph-results/`), named by a SHA-256 over what decides them: the
 tool binary, the Go version and build settings, and every package the
