@@ -25,6 +25,7 @@ import tempfile
 import time
 
 from . import scratch as scratch_directories
+from .components import is_go_vendor
 from .js_dependencies import pnpm_workspace
 from .models import Diagnostic, is_relative_file
 
@@ -263,6 +264,7 @@ def source_files(workspace, languages):
             for name in names
             if name not in _SKIP_DIRECTORIES
             and name != "node_modules"
+            and not is_go_vendor(Path(directory) / name)
             and not (Path(directory) / name).is_symlink()
             and not _virtualenv(Path(directory) / name)
         )
@@ -385,6 +387,11 @@ def _environment(
         env.update(_go_environment(platform or GO_PLATFORM, tags))
         if dependencies is not None:
             env.update(_go_cache_environment(dependencies))
+        if is_go_vendor(Path(base or root) / "vendor"):
+            # A vendored module builds from vendor/ (the dependency step
+            # downloads nothing for it). Go uses vendor/ by default only
+            # when go.mod says go 1.14 or later, so say so for older ones.
+            env["GOFLAGS"] = " ".join(filter(None, [env.get("GOFLAGS"), "-mod=vendor"]))
     if spec.name == "scip-typescript":
         env.update(PNPM_ENVIRONMENT)
     return env

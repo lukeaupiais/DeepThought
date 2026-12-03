@@ -28,6 +28,7 @@ import sys
 from .go_facts import (
     _cache_directory,
     _environment,
+    module_environment,
     directory_digest as _directory_digest,
     file_digest as _file_digest,
 )
@@ -317,7 +318,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
-                env=environment,
+                env=module_environment(environment, root / module),
                 preexec_fn=_first_to_go,
             )
             started(process.pid)
@@ -499,7 +500,7 @@ def program_keys(root, packages, binary, go="go", environment=None):
                 cwd=root / module,
                 capture_output=True,
                 text=True,
-                env=environment,
+                env=module_environment(environment, root / module),
                 timeout=600,
                 check=True,
             ).stdout
@@ -638,12 +639,12 @@ def workspace_packages(root, include=("*",), exclude=()):
     ``testdata`` a package of the innermost module above it."""
     from fnmatch import fnmatchcase
 
-    from .engine import _SKIPPED_DIRECTORIES
+    from .engine import kept_directories
 
     root = Path(root)
     modules, directories = [], set()
     for directory, names, files in os.walk(root, followlinks=False):
-        names[:] = sorted(d for d in names if d not in _SKIPPED_DIRECTORIES)
+        names[:] = kept_directories(directory, names)
         for name in files:
             if name != "go.mod" and not name.endswith(".go"):
                 continue

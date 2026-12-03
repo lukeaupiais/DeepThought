@@ -43,6 +43,7 @@ _WORDING = {
     "READS_FIELD": ("reads {t}", 53),
     "WRITES_VALUE": ("assigns {t}", 52),
     "COPIES_FIELD": ("is copied into {t}", 52),
+    "HOLDS_COPY": ("holds a copy of {t}", 52),
     "READS_VALUE": ("reads {t}", 53),
     "WRITES": ("writes {t}", 54),
     "READS": ("reads {t}", 55),

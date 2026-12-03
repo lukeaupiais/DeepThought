@@ -40,8 +40,10 @@ class Implemented:
     character: int
     name: str
     base: Site
-    # "implements" (an implements clause) or "conversion" (a class value
-    # converted to the type where the checker expects it).
+    # "implements" (an implements clause), "conversion" (a class value
+    # converted to the type where the checker expects it) or "provider" (a
+    # dependency injection provider's class, injected by its token where
+    # the type is declared).
     kind: str = "implements"
 
 

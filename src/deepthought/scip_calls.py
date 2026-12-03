@@ -532,6 +532,35 @@ class ScipReferences:
                 sites.add((d.file, d.line, _to_utf8(text, d.column, view.encoding(d))))
         return tuple(sorted(sites))
 
+    def defined(self, file, line, column):
+        """The SCIP symbols the index defines at ``line`` and UTF-8 byte
+        ``column`` of ``file``: None when no index covers the file, else a
+        tuple."""
+        view = self.covering.get(file)
+        if view is None:
+            return None
+        at = getattr(view, "defined_at", None)
+        if at is None:
+            at = view.defined_at = defaultdict(set)
+            for found in view.definitions.values():
+                for d in found:
+                    if d.native_id is not None:
+                        at[(d.file, d.line, d.column, view.encoding(d))].add(
+                            d.native_id
+                        )
+        text = self.lines.get(file, line)
+        return tuple(
+            sorted(
+                {
+                    native
+                    for encoding in sorted(view.encodings.get(file, ()) | {"utf-8"})
+                    for native in at.get(
+                        (file, line, _to_index(text, column, encoding), encoding), ()
+                    )
+                }
+            )
+        )
+
     def references_matching(self, wanted):
         """(file, line, UTF-8 byte column, symbol) of each reference, in the
         files the indexes cover, to a symbol ``wanted(symbol)`` is true of,

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from .blast_radius import _CONTRACT_KINDS, _rows
 from .plan_check import BREAKING, check_plan
-from .plan_session import _sessions, _status, open_plan
+from .plan_session import _sessions, _start_uncovered, _status, open_plan
 
 # Relations by which a dependent reaches code across a contract or a store.
 _ACROSS = {
@@ -308,6 +308,7 @@ async def review_plan(
         status = _status(service, session_id)
         session = _sessions(service)[session_id]
         repo_url, snapshot_id = session["repo_url"], session["snapshot_id"]
+        uncovered = [i["says"] for i in _start_uncovered(session)]
     finally:
         if temporary:
             _sessions(service).pop(temporary, None)
@@ -374,6 +375,10 @@ async def review_plan(
         "scope": _SCOPE_WORDS.get(report["verdict"], report["verdict"]),
         "says": report["summary"],
         "edits": [e["line"] for e in status["edits"]],
+        # What the title names that no edit covers: the review an agent ends
+        # with is its last chance to see a whole contract or library it
+        # never decided on.
+        **({"title_also_names": uncovered} if uncovered else {}),
         # Every place the edits force, one line each by component, and the
         # same as lines to paste: the review an agent ends with holds the
         # whole plan in the words it reports.
@@ -456,6 +461,9 @@ def _markdown(review, status, cap):
     ]
     lines += ["## Edits", ""]
     lines += [f"- {e['line']}" for e in status["edits"]]
+    if review.get("title_also_names"):
+        lines += ["", "## Named by the title, covered by no edit", ""]
+        lines += [f"- {item}" for item in review["title_also_names"]]
     lines += ["", "## Coverage by layer", ""]
     for layer in ("services_and_contracts", "components", "edits"):
         part = review["layers"][layer]
