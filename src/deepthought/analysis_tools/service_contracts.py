@@ -469,6 +469,27 @@ ROUTE_RULES = {
             "package); the url_prefix it is registered with is joined.",
         )
     ),
+    "aiohttp": register_rule(
+        EvidenceRule(
+            "service-contracts.aiohttp-route",
+            "pattern_matched",
+            "An aiohttp server route: a decorator of a RouteTableDef, a call of "
+            "app.router.add_get/add_post/.../add_route/add_view, or a route "
+            "definition (web.get(...), web.route(...), ...) given to "
+            "app.add_routes, on an Application or RouteTableDef imported from "
+            "aiohttp.web and bound once; joined with the prefixes add_subapp "
+            "mounts the application at.",
+        )
+    ),
+    "aiohttp-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.aiohttp-route-imported-router",
+            "pattern_matched",
+            "A route decorator whose receiver the scip-python index resolves to "
+            "an aiohttp RouteTableDef another module binds; the prefixes its "
+            "application is mounted at are joined.",
+        )
+    ),
     "fastapi-indexed": register_rule(
         EvidenceRule(
             "service-contracts.fastapi-route-imported-router",

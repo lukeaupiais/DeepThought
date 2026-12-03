@@ -4878,7 +4878,17 @@ which only client requests are read:
   `post`, ...) on a `Flask`, `Blueprint`, `FastAPI` or `APIRouter` object
   imported from `flask` or `fastapi` and bound once in its scope, joined with a
   Blueprint's `url_prefix` or an APIRouter's `prefix` (Flask's `route` without
-  `methods` is GET). A decorator whose receiver is not bound in its file
+  `methods` is GET). aiohttp's server (rule `aiohttp-route`): decorators of
+  a `RouteTableDef` (`@routes.get(path)`, `@routes.route(method, path)`,
+  `@routes.view(path)` for any method), `app.router.add_get(path, handler)`
+  and the other `add_*` methods, and route definitions (`web.get(...)`,
+  `web.route(...)`) listed in `app.add_routes([...])`, on an `Application`
+  or `RouteTableDef` from `aiohttp.web` bound once in its scope;
+  `add_subapp(prefix, app)` prefixes the sub-application's routes, and
+  `{name:regex}` is a variable. An application that reaches the
+  registrations only as an unannotated parameter (`def setup_routes(app)`)
+  is not read: aio-libs/aiohttp's examples give 37 of 45 registrations,
+  aiohttp-demos none. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
