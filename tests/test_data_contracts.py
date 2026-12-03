@@ -3800,6 +3800,22 @@ function notSql(cache) {
   return cache.get('select the cached value');
 }
 """,
+    # Tagged templates: the template is the statement, whatever the tag.
+    "users/package.json": "{}",
+    "users/repo.ts": """import { sql } from 'slonik';
+
+export class Users {
+  async byEmail(email: string) {
+    return this.pool.one(sql.type(schema)`SELECT * FROM "users" WHERE email = ${email}`);
+  }
+  async remove(id: string) {
+    return this.pool.query(sql`DELETE FROM wallets WHERE id = ${id}`);
+  }
+  fragment() {
+    return sql`, `;
+  }
+}
+""",
     "other/package.json": "{}",
     "other/map.js": """// No SQL driver: a query method here is not read.
 export const run = (db) => db.query('SELECT * FROM votes');
@@ -3813,7 +3829,9 @@ class ScriptSqlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SCRIPT_SQL)
             output = asyncio.run(
-                DataContractTool(directory).analyze("r", languages=["javascript"])
+                DataContractTool(directory).analyze(
+                    "r", languages=["javascript", "typescript"]
+                )
             )
         rows = sorted(
             (
@@ -3829,7 +3847,9 @@ class ScriptSqlTests(unittest.TestCase):
         self.assertEqual(
             rows,
             [
+                ("READS", "Users.byEmail", "users", rule),
                 ("READS", "getVotes", "votes", rule),
+                ("WRITES", "Users.remove", "wallets", rule),
                 ("WRITES", "record", "audit", rule),
                 ("WRITES", "record", "votes", rule),
                 ("WRITES", "record", "votes", rule),

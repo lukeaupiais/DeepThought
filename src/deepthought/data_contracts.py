@@ -13394,6 +13394,14 @@ SCRIPT_SQL_MODULES = (
     "@libsql/client",
     "@planetscale/database",
     "knex",
+    # Clients whose queries are tagged templates (sql`SELECT ...`).
+    "slonik",
+    "postgres",
+    "@databases/pg",
+    "@databases/mysql",
+    "@databases/sqlite",
+    "sql-template-strings",
+    "sql-template-tag",
 )
 # Their methods whose first argument is SQL (or pg's {text} config).
 SCRIPT_SQL_METHODS = {
@@ -13483,6 +13491,29 @@ def extract_script_sql(tree, content, file, definitions, references=None):
     found = []
     for call in _descendants(root, "call_expression"):
         function = call.child_by_field_name("function")
+        arguments = call.child_by_field_name("arguments")
+        if driver and arguments is not None and arguments.type == "template_string":
+            # A tagged template (sql`SELECT ...`, sql.type(schema)`...`): the
+            # template is the statement, whatever the tag is named.
+            text = _script_sql_text(arguments, content)
+            words = re.findall(r"[A-Za-z_]+", _COMMENT_OR_STRING.sub(_blank, text))
+            if not words or words[0].lower() not in SQL_VERBS:
+                continue
+            statement = statement_tables(re.sub(r"\$\d+", "?", text))
+            if not (statement.reads or statement.writes) and PLACEHOLDER in text:
+                statement = None
+            found.append(
+                SqlUse(
+                    file,
+                    _innermost(definitions, file, call),
+                    "script-sql",
+                    False,
+                    statement,
+                    call.start_point.row + 1,
+                    call.start_point.column,
+                )
+            )
+            continue
         if function is None or function.type != "member_expression":
             continue
         name = function.child_by_field_name("property")
