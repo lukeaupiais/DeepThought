@@ -4937,7 +4937,21 @@ which only client requests are read:
   its `detail`, `methods` and `url_path`), the actions read from the class,
   its repository bases and the DRF ViewSet and mixin classes the index
   resolves among them. A ViewSet with any other base is
-  `viewset_base_not_resolved`. Express `get`/`post`/.../`all` calls on an app or Router
+  `viewset_base_not_resolved`. Flask routes registered in code
+  (`service_contracts/flask_views.py`, rules `flask-add-url-rule`,
+  `flask-restful-resource`, `flask-restx-resource`): an `add_url_rule`
+  the index resolves to Flask's, on an app or Blueprint, with a view
+  function or `View.as_view()` class; and Flask-RESTful / RESTX /
+  RESTPlus `add_resource` calls and class `route` decorators on an `Api`
+  or `Namespace`. A class view has one route per handler (`get`, `post`,
+  ... of the class or a repository base), else the `methods` given, its
+  `methods` attribute or GET. Prefixes join the Blueprint's (as composed
+  for decorators), the `Api` prefix and the Namespace path (`/name`, or
+  the `path` of `Namespace` or `add_namespace`), followed through names
+  bound to other names (`api = UserDto.api`); an unknown part leaves the
+  base unknown. Before, none of these were read: AI-Horde 0 -> 106 routes
+  (72 of 73 resources), flask-restplus-boilerplate 0 -> 5 with full
+  prefixes. Express `get`/`post`/.../`all` calls on an app or Router
   made from the `express` module and bound once; Go `HandleFunc`/`Handle` in a
   file importing `net/http` or `gorilla/mux`, with the methods of a chained
   `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. A first argument
