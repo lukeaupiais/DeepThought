@@ -25,6 +25,8 @@ export default class Redis {
   publish(channel: string, message: string): Promise<number>;
   subscribe(...channels: string[]): Promise<unknown>;
   psubscribe(...patterns: string[]): Promise<unknown>;
+  lpush(key: string, ...values: string[]): Promise<number>;
+  brpop(key: string, timeout: number): Promise<[string, string] | null>;
 }
 export { Redis };
 """
@@ -116,6 +118,22 @@ export class Injected {
 }
 """
 
+# A list used as a queue: the key is the queue a push publishes to and a
+# pop consumes from.
+QUEUE = """
+import { Redis } from "ioredis";
+
+export class Queue {
+  constructor(private readonly redis: Redis) {}
+  async push(job: string) {
+    await this.redis.lpush("jobs", job);
+  }
+  async next() {
+    return this.redis.brpop("jobs", 0);
+  }
+}
+"""
+
 # Not a Redis client: the same call names nothing.
 LOOKALIKE = """
 class Bus { publish(channel: string, message: string) {} }
@@ -138,6 +156,7 @@ FILES = {
     "server/src/publisher.ts": PUBLISHER,
     "server/src/subscriber.ts": SUBSCRIBER,
     "server/src/lookalike.ts": LOOKALIKE,
+    "server/src/queue.ts": QUEUE,
 }
 
 
@@ -175,6 +194,10 @@ OCCURRENCES = [
      IOREDIS_SYMBOL + "publish().", False, 0),
     ("server/src/barrel.ts", "publish(Workspace", "publish",
      IOREDIS_SYMBOL + "publish().", False, 0),
+    ("server/src/queue.ts", ".lpush(", "lpush",
+     IOREDIS_SYMBOL + "lpush().", False, 0),
+    ("server/src/queue.ts", ".brpop(", "brpop",
+     IOREDIS_SYMBOL + "brpop().", False, 0),
     ("server/src/lookalike.ts", ".publish(", "publish",
      "scip-typescript npm server 1 src/`lookalike.ts`/Bus#publish().", False, 0),
 ]  # fmt: skip
@@ -251,6 +274,8 @@ class RedisPubSubTests(unittest.TestCase):
                 ("server/src/other.ts", "publish", 8, "ioredis"),
                 ("server/src/other.ts", "publish", 11, "ioredis"),
                 ("server/src/publisher.ts", "publish", 9, "ioredis"),
+                ("server/src/queue.ts", "brpop", 10, "ioredis"),
+                ("server/src/queue.ts", "lpush", 7, "ioredis"),
                 ("server/src/subscriber.ts", "psubscribe", 14, "ioredis"),
                 ("server/src/subscriber.ts", "subscribe", 11, "ioredis"),
                 ("server/src/subscriber.ts", "subscribe", 13, "ioredis"),
@@ -318,7 +343,36 @@ class RedisPubSubTests(unittest.TestCase):
                     "server/src/barrel.ts",
                     8,
                 ),
+                (
+                    "redis-list jobs",
+                    "CONSUMES",
+                    "redis-list",
+                    "server/src/queue.ts",
+                    10,
+                ),
+                (
+                    "redis-list jobs",
+                    "PUBLISHES",
+                    "redis-list",
+                    "server/src/queue.ts",
+                    7,
+                ),
             ],
+        )
+
+    def test_list_queue_rules(self):
+        rules = {
+            (r.type, r.properties["rule_id"])
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+            and "redis-list" in r.target_match["qualified_name"]
+        }
+        self.assertEqual(
+            rules,
+            {
+                ("PUBLISHES", "service-contracts.redis-list-push"),
+                ("CONSUMES", "service-contracts.redis-list-pop"),
+            },
         )
 
     def test_unread(self):

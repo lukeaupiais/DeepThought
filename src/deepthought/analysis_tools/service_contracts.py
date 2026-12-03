@@ -49,7 +49,7 @@ from ..service_contracts import environment_reads
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
-from ..service_contracts import datastores, error_codes, redis_pubsub
+from ..service_contracts import datastores, error_codes, redis_lists, redis_pubsub
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
@@ -966,6 +966,23 @@ MESSAGE_RULES = {
         for client in ("ioredis", "node-redis")
         for role, verb in (("publish", "publish"), ("consume", "subscribe"))
     },
+    ("redis-list", "publish"): _message_rule(
+        "service-contracts.redis-list-push",
+        "The language's type facts resolve the call to a Redis client's "
+        "list push (LPUSH, RPUSH, LPUSHX, RPUSHX; go-redis by go/types, "
+        "ioredis and node-redis by scip-typescript, redis-py by "
+        "scip-python), or to the push half of a move (LMOVE, BLMOVE, "
+        "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
+        "this list, used as a queue." + _SAME_NAME,
+    ),
+    ("redis-list", "consume"): _message_rule(
+        "service-contracts.redis-list-pop",
+        "The language's type facts resolve the call to a Redis client's "
+        "list pop (LPOP, RPOP, BLPOP, BRPOP, or the source of LMOVE, BLMOVE, "
+        "RPOPLPUSH, BRPOPLPUSH; go-redis by go/types, ioredis and node-redis "
+        "by scip-typescript, redis-py by scip-python), and its key argument "
+        "folds to this text: this list, used as a queue." + _SAME_NAME,
+    ),
     ("go-redis", "publish"): _message_rule(
         "service-contracts.go-redis-publish",
         "go/types resolves Publish(ctx, channel, message) (or SPublish) to "
@@ -4674,7 +4691,12 @@ class ServiceContractTool(AnalysisTool):
             if (
                 coverage.language in ("javascript", "typescript")
                 and coverage.file not in tests
-                and (b"publish" in content or b"subscribe" in content)
+                and (
+                    b"publish" in content
+                    or b"subscribe" in content
+                    or b"push" in content.lower()
+                    or b"pop" in content.lower()
+                )
             ):
                 package = _node_package(root, coverage.file)
                 if package not in redis_packages:
@@ -4825,6 +4847,18 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
+        # Redis lists used as queues by Python code (scip-python).
+        for c, content, tree in sources:
+            if (
+                c.language == "python"
+                and c.file not in tests
+                and (b"push" in content.lower() or b"pop" in content.lower())
+            ):
+                found = redis_lists.python_endpoints(
+                    c.file, tree, content, indexed.symbols, repo_url, result.definitions
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         if redis_candidates:
             found = redis_pubsub.endpoints(
                 root,
