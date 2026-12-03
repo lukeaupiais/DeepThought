@@ -223,16 +223,39 @@ def _postgres_ddl(text):
     ]
 
 
+# psql's COPY ... FROM STDIN, which pg_dump writes for each table's rows:
+# the lines after it, up to a line holding only \., are data, not SQL.
+_COPY_FROM_STDIN = re.compile(r"\s*COPY\b.*\bFROM\s+STDIN\b.*;\s*$", re.IGNORECASE)
+
+
+def _without_copy_data(text):
+    """``text`` with the data lines of each COPY ... FROM STDIN blanked, so
+    line numbers stay the same and the rows (tab-separated values with
+    unbalanced quotes) are not read as SQL."""
+    if "\\." not in text:
+        return text
+    lines = text.split("\n")
+    inside = False
+    for number, line in enumerate(lines):
+        if inside:
+            inside = line.rstrip("\r") != "\\."
+            lines[number] = ""
+        elif _COPY_FROM_STDIN.match(line):
+            inside = True
+    return "\n".join(lines)
+
+
 def _ddl_statements(content: bytes):
     """(text, statements) of a SQL file, each statement a list of sqlglot
     tokens split at semicolons, or None when the file is not UTF-8 or no
-    dialect of DDL_DIALECTS tokenizes it."""
+    dialect of DDL_DIALECTS tokenizes it. The rows of a psql COPY ... FROM
+    STDIN (a pg_dump file) are blank lines in ``text``."""
     import sqlglot
     from sqlglot.errors import SqlglotError
     from sqlglot.tokens import TokenType
 
     try:
-        text = content.decode("utf-8")
+        text = _without_copy_data(content.decode("utf-8"))
     except UnicodeDecodeError:
         return None
     tokens = None
