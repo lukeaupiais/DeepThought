@@ -880,6 +880,20 @@ TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE = register_rule(
     )
 )
 
+TYPESCRIPT_CHECKER_CONVERSION_RULE = register_rule(
+    EvidenceRule(
+        "typescript.checker-conversion",
+        "resolved",
+        "The TypeScript checker expects an interface or object type of the "
+        "analyzed files where code of the analyzed files puts a value of a "
+        "class of the analyzed files (an argument, a return, an initializer, "
+        "an assignment, a literal's element, an as or satisfies), and the "
+        "class is assignable to it: the class implements the type "
+        "structurally, so the type's member DISPATCHES_TO the class method "
+        "(its own or inherited) of the member's name.",
+    )
+)
+
 
 def _checker_dispatches(root, result):
     """(member id, class method id) pairs of ``ts_implements``, for the
@@ -892,28 +906,50 @@ def _checker_dispatches(root, result):
         if d.kind == "Method":
             name = (d.symbol or "").rpartition(".")[2]
             methods.setdefault((d.file, d.line, name), []).append(d.id)
+    typescript = (".ts", ".tsx", ".mts", ".cts")
     files = sorted(
         {
             d.file
             for d in result.definitions
             if d.kind == "Class"
-            and d.file.endswith((".ts", ".tsx", ".mts", ".cts"))
+            and d.file.endswith(typescript)
             and _has_implements(root, d.file)
         }
     )
+    # Any file may convert a class value of the analyzed files to an
+    # interface.
+    conversions = (
+        sorted(
+            {
+                c.file
+                for c in result.coverage
+                if c.status == "analyzed"
+                and c.file.endswith(typescript)
+                and not c.file.endswith(".d.ts")
+            }
+        )
+        if any(
+            d.kind == "Class" and d.file.endswith(typescript)
+            for d in result.definitions
+        )
+        else []
+    )
     try:
-        found = ts_implements.implemented_members(root, files)
+        found = ts_implements.implemented_members(root, files, conversions=conversions)
     except ts_modules.TypeScriptUnavailable:
         return []
-    pairs = set()
+    pairs = {}
     for item in found:
         if item.base.file is None:
             continue
         sources = methods.get((item.file, item.line, item.name), ())
         targets = methods.get((item.base.file, item.base.line, item.name), ())
         if len(sources) == 1 and len(targets) == 1 and sources != targets:
-            pairs.add((targets[0], sources[0]))
-    return sorted(pairs)
+            pair = (targets[0], sources[0])
+            # An implements clause names the type; it wins over a conversion.
+            if pairs.get(pair) != "implements":
+                pairs[pair] = item.kind
+    return sorted(pairs.items())
 
 
 def _has_implements(root, file):
@@ -2069,13 +2105,17 @@ class TreeSitterTool(AnalysisTool):
         # What the TypeScript checker gives a class through an implements
         # clause that names an alias or a mapped type over an interface,
         # which the index does not record.
-        checked = sorted(
-            set(_checker_dispatches(self.repo_path, result))
-            - set(recorded.typescript_dispatches)
-        )
+        indexed = set(recorded.typescript_dispatches)
         dispatched += [
-            (pair, TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE, ts_modules.TYPESCRIPT_TOOL)
-            for pair in checked
+            (
+                pair,
+                TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE
+                if kind == "implements"
+                else TYPESCRIPT_CHECKER_CONVERSION_RULE,
+                ts_modules.TYPESCRIPT_TOOL,
+            )
+            for pair, kind in _checker_dispatches(self.repo_path, result)
+            if pair not in indexed
         ]
         for (interface_method, method), rule, producer in dispatched:
             relationships.append(

@@ -4645,6 +4645,20 @@ calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods.
 
+A class also implements an interface it never names: TypeScript's types are
+structural, so a class value put where the checker expects an interface or
+object type is one (an argument, a return, an initializer, an assignment, an
+object or array literal's element, an `as` or `satisfies`; `handlers:
+ISmsHandler[] = [new BulkSmsHandler(), ...]`). The same helper reads every
+analyzed file for such conversions, and the type's member DISPATCHES_TO the
+class's method of its name, its own or inherited, when the class is
+assignable to the type (`typescript.checker-conversion`, resolved, the
+compiler the producer). A class only declared, never converted, gets no
+pair. On novuhq/novu this links 94 pairs (the SMS, mail, chat and push
+provider handlers behind their handler interfaces, and a repository behind
+its interface) in 34 seconds; on hatchet's TypeScript SDK, 4 (a runs client
+passed as the run-reference interface it fits).
+
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:
 
