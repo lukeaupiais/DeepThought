@@ -461,6 +461,44 @@ class ChartTests(unittest.TestCase):
             [("chart/ci/daemonset-values.yaml", 1, "mode")],
         )
 
+    def test_chart_that_requires_its_users_values_renders_as_lint_does(self):
+        # No chart-testing values: a missing required value stays empty, as
+        # `helm lint` renders it, and the chart's kubeVersion picks the
+        # Kubernetes release it is rendered for.
+        _write(
+            self.root,
+            {
+                "chart/Chart.yaml": (
+                    "apiVersion: v2\nname: agent\nversion: 1.0.0\n"
+                    "kubeVersion: '>= 1.23.0-0'\n"
+                ),
+                "chart/values.yaml": "image:\n  repository: otel/agent\n  tag: ''\n",
+                "chart/templates/deployment.yaml": (
+                    '{{ if not .Values.image.tag }}{{ fail "image.tag must be set" }}'
+                    "{{ end }}\n"
+                    "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: agent\n"
+                    "  labels:\n    kube: '{{ .Capabilities.KubeVersion.Minor }}'\n"
+                    "spec:\n  template:\n    spec:\n      containers:\n"
+                    "        - name: agent\n"
+                    "          image: '{{ .Values.image.repository }}:"
+                    '{{ required "a tag" .Values.image.tag }}\'\n'
+                ),
+            },
+        )
+        facts = deploy_facts.collect(self.root)
+        self.assertEqual(facts.errors, [])
+        (rendering,) = facts.renderings
+        self.assertTrue(rendering.lint_mode)
+        self.assertEqual(rendering.values_file, "")
+        (deployment,) = rendering.documents
+        self.assertEqual(deployment["metadata"]["labels"]["kube"], "23")
+        container = deployment["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(container["image"], "otel/agent:")
+        found = rendering.origin(
+            0, ("spec", "template", "spec", "containers", 0, "image")
+        )
+        self.assertIsNotNone(found)
+
     def test_chart_repository_dependencies_are_fetched(self):
         import http.server
         import threading

@@ -51,6 +51,8 @@ import (
 	helmchart "helm.sh/helm/v3/pkg/chart"
 	chartloader "helm.sh/helm/v3/pkg/chart/loader"
 	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
+	"helm.sh/helm/v3/pkg/releaseutil"
 	"sigs.k8s.io/kustomize/api/krusty"
 	kusttypes "sigs.k8s.io/kustomize/api/types"
 	"sigs.k8s.io/kustomize/kyaml/filesys"
@@ -108,6 +110,10 @@ type fact struct {
 	// first of its chart-testing values files (ci/*-values.yaml) that
 	// does; this is that file, relative to ROOT.
 	ValuesFile string `json:"values_file,omitempty"`
+	// A chart that renders with neither fails a required value ('required',
+	// 'fail') without the user's values: it is rendered as `helm lint`
+	// renders it, those values left empty.
+	LintMode bool `json:"lint_mode,omitempty"`
 }
 
 var root string
@@ -422,12 +428,78 @@ func renderChart(chart *helmchart.Chart) (string, error) {
 	install.IncludeCRDs = true
 	install.ReleaseName = "release-name"
 	install.Namespace = "default"
-	install.KubeVersion = &chartutil.DefaultCapabilities.KubeVersion
+	install.KubeVersion = kubeVersion(chart)
 	release, err := install.Run(chart, map[string]interface{}{})
 	if err != nil {
 		return "", err
 	}
 	return release.Manifest, nil
+}
+
+// kubeVersion is the Kubernetes release a chart is rendered for: Helm's
+// default (v1.20.0 for a library build), or, when the chart's kubeVersion
+// excludes it, the first minor release after it the chart accepts, as
+// `helm template --kube-version` would be given.
+func kubeVersion(chart *helmchart.Chart) *chartutil.KubeVersion {
+	version := chartutil.DefaultCapabilities.KubeVersion
+	constraint := chart.Metadata.KubeVersion
+	if constraint == "" || chartutil.IsCompatibleRange(constraint, version.String()) {
+		return &version
+	}
+	current, err := semver.NewVersion(version.Version)
+	if err != nil {
+		return &version
+	}
+	for minor := current.Minor() + 1; minor < current.Minor()+100; minor++ {
+		candidate := fmt.Sprintf("v%d.%d.0", current.Major(), minor)
+		if chartutil.IsCompatibleRange(constraint, candidate) {
+			if parsed, err := chartutil.ParseKubeVersion(candidate); err == nil {
+				return parsed
+			}
+		}
+	}
+	return &version
+}
+
+// renderLint is what `helm template` prints for the chart, rendered as
+// `helm lint` renders it: a missing 'required' value is empty and 'fail'
+// does not stop the render, and the values schema is not checked. For a
+// chart that will not render without its user's values (an image tag).
+func renderLint(chart *helmchart.Chart) (string, error) {
+	values := map[string]interface{}{}
+	if err := chartutil.ProcessDependenciesWithMerge(chart, values); err != nil {
+		return "", err
+	}
+	capabilities := chartutil.DefaultCapabilities.Copy()
+	capabilities.KubeVersion = *kubeVersion(chart)
+	options := chartutil.ReleaseOptions{
+		Name: "release-name", Namespace: "default", Revision: 1, IsInstall: true,
+	}
+	top, err := chartutil.ToRenderValuesWithSchemaValidation(chart, values, options, capabilities, true)
+	if err != nil {
+		return "", err
+	}
+	files, err := engine.Engine{LintMode: true}.Render(chart, top)
+	if err != nil {
+		return "", err
+	}
+	for name := range files {
+		if strings.HasSuffix(name, "NOTES.txt") {
+			delete(files, name)
+		}
+	}
+	_, manifests, err := releaseutil.SortManifests(files, nil, releaseutil.InstallOrder)
+	if err != nil {
+		return "", err
+	}
+	var out strings.Builder
+	for _, crd := range chart.CRDObjects() {
+		fmt.Fprintf(&out, "---\n# Source: %s\n%s\n", crd.Filename, string(crd.File.Data))
+	}
+	for _, m := range manifests {
+		fmt.Fprintf(&out, "---\n# Source: %s\n%s\n", m.Name, m.Content)
+	}
+	return out.String(), nil
 }
 
 // ciValuesFiles are a chart's chart-testing values files
@@ -461,6 +533,7 @@ func helm(r request) fact {
 	if err != nil {
 		return fact{Kind: "error", Request: r, Message: err.Error()}
 	}
+	var render func(*helmchart.Chart) (string, error)
 	manifest, err := renderChart(chart)
 	if err != nil {
 		// A chart that requires values of its user (fail "'mode' must be
@@ -476,6 +549,13 @@ func helm(r request) fact {
 			}
 		}
 		if err != nil {
+			if c, d, e := load(); e == nil {
+				if m, e := renderLint(c); e == nil {
+					chart, directories, manifest, render, err = c, d, m, renderLint, nil
+				}
+			}
+		}
+		if err != nil {
 			return fact{Kind: "error", Request: r, Message: err.Error()}
 		}
 	}
@@ -488,7 +568,11 @@ func helm(r request) fact {
 	for _, d := range documents {
 		out.Documents = append(out.Documents, renderedDocument{documentSource(d, chart, directories), d})
 	}
-	out.Provenance, out.Unsettled = provenance(load, renderChart, documents, overlay)
+	out.LintMode = render != nil
+	if render == nil {
+		render = renderChart
+	}
+	out.Provenance, out.Unsettled = provenance(load, render, documents, overlay)
 	return out
 }
 

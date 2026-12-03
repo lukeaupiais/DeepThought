@@ -770,6 +770,7 @@ class ComponentsTool(AnalysisTool):
             "exclude": exclude,
             "manifests": scan.manifests,
             "diagnostics": scan.diagnostics,
+            "lint_rendered": scan.lint_rendered,
             "components": [
                 [
                     c.kind,

@@ -1837,6 +1837,21 @@ set"`) renders, as chart-testing (`ct install`) installs it, with the first
 of its `ci/*-values.yaml` files in name order that renders; the rendering
 records that file (`values_file`, and a diagnostic on the chart), and the
 fields its values give are traced to its lines.
+A chart that renders with none of them (coder's charts `fail` without an
+image tag, and ship no `ci/` values) is rendered as `helm lint` renders it:
+Helm's engine in lint mode leaves a missing `required` value empty and does
+not stop at `fail`, and the values schema is not checked. The rendering
+records `lint_mode`, the scan names the chart under `lint_rendered`, and its
+objects, templates and traced fields are read as usual; the values the user
+would give are empty. It is not a diagnostic, since no values exist to
+render it with.
+
+A chart is rendered for Helm's default Kubernetes release (v1.20.0 in a
+library build), unless its `kubeVersion` excludes that release: then for
+the first later minor release it accepts, as `helm template --kube-version`
+would be given (coder's `ai-gateway`, `>= 1.23.0-0`, renders for v1.23.0;
+before, `chart requires kubeVersion` left it unrendered and the components
+analysis partial).
 
 **Services that values name.** A literal value whose host (a URL's host,
 `host:port`, a bare host, or each item of a comma-separated list of these)

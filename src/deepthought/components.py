@@ -239,6 +239,9 @@ class ManifestScan:
     # Values of the configuration files the deployment units mount
     # (environment.ConfigSetting).
     configs: tuple = ()
+    # Charts rendered as `helm lint` renders them: they fail a required
+    # value (an image tag) without their user's values, which stay empty.
+    lint_rendered: tuple = ()
 
 
 def scan_components(
@@ -256,6 +259,7 @@ def scan_components(
 
     components, manifests, diagnostics = [], [], []
     dependencies, coordinates, artifacts = [], [], []
+    lint_rendered = []
     plain_manifests = []
     kubernetes = deployments.yaml_available()
     # Compose projects, charts and kustomizations as their tools render them.
@@ -336,6 +340,8 @@ def scan_components(
                                 + rendered[relative].values_file,
                             )
                         )
+                    if rendered[relative].lint_mode:
+                        lint_rendered.append(relative)
                     if found is not None:
                         components.extend(found[0])
                         artifacts.extend(found[1])
@@ -480,6 +486,7 @@ def scan_components(
         settings,
         references,
         configs,
+        tuple(lint_rendered),
     )
 
 
