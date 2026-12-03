@@ -80,10 +80,12 @@ _PYTHON_METHOD = re.compile(
 
 
 def python_endpoints(file, tree, content, symbols, repository_id, definitions):
-    """(MessageEndpoints, MessageUnreads) of one Python file's list
-    commands: each ``x.m(...)`` the scip-python index (``symbols(file,
-    line, column)``) names as a Redis client's list method, keyed by the
-    constant (or list or tuple of constants) its key argument folds to."""
+    """(MessageEndpoints, MessageUnreads) of one Python file's list and
+    stream commands (``redis_streams``): each ``x.m(...)`` the scip-python
+    index (``symbols(file, line, column)``) names as a Redis client's
+    method, keyed by the constant (or list or tuple of constants) its key
+    argument folds to, or by the keys of a streams dict."""
+    from . import redis_streams
     from .folding import PLACEHOLDER, Folder
     from .messaging import MessageUnread, _Sites, _walk
 
@@ -103,6 +105,19 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
             return [value]
         return None
 
+    def mapping_keys(node):
+        if node is None or node.type != "dictionary":
+            return None
+        found = []
+        for pair in node.named_children:
+            if pair.type != "pair":
+                return None
+            key = keys(pair.child_by_field_name("key"))
+            if key is None:
+                return None
+            found.extend(key)
+        return found or None
+
     for node in _walk(tree.root_node):
         if node.type != "call":
             continue
@@ -111,8 +126,8 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
             continue
         name = callee.child_by_field_name("attribute")
         method = content[name.start_byte : name.end_byte].decode("utf-8", "replace")
-        wanted = script_arguments(method)
-        if not wanted:
+        listed = script_arguments(method)
+        if not listed and not redis_streams.is_command(method):
             continue
         line, column = name.start_point[0] + 1, name.start_point[1]
         if not any(
@@ -121,13 +136,30 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
         ):
             continue
         arguments = node.child_by_field_name("arguments")
-        positional = [
-            a
-            for a in (arguments.named_children if arguments else ())
-            if a.type not in ("keyword_argument", "comment")
+        positional, keywords = [], {}
+        for a in arguments.named_children if arguments else ():
+            if a.type == "keyword_argument":
+                key = a.child_by_field_name("name")
+                keywords[content[key.start_byte : key.end_byte].decode()] = (
+                    a.child_by_field_name("value")
+                )
+            elif a.type != "comment":
+                positional.append(a)
+        wanted = [
+            (
+                role,
+                BROKER,
+                CLIENT,
+                keys(positional[index]) if index < len(positional) else None,
+            )
+            for role, index in listed
         ]
-        for role, index in wanted:
-            found = keys(positional[index]) if index < len(positional) else None
+        for role, kind, target in redis_streams.python_targets(
+            method, positional, keywords
+        ):
+            found = keys(target) if kind == "key" else mapping_keys(target)
+            wanted.append((role, redis_streams.BROKER, redis_streams.CLIENT, found))
+        for role, broker, client, found in wanted:
             if not found:
                 sites.unread.append(
                     MessageUnread(
@@ -136,5 +168,5 @@ def python_endpoints(file, tree, content, symbols, repository_id, definitions):
                 )
                 continue
             for key in dict.fromkeys(found):
-                sites.add(node, role, BROKER, key, CLIENT)
+                sites.add(node, role, broker, key, client)
     return sites.endpoints, sites.unread

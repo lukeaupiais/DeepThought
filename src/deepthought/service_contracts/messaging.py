@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import redis_lists
+from . import redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -854,12 +854,19 @@ def extract_go(sites, facts):
                     node, "consume", "redis", value(argument(call, 1)), "go-redis"
                 )
             else:
-                # A list used as a queue: pushes and pops of its key.
-                for role, index in redis_lists.go_arguments(method):
+                # A list or a stream used as a queue: the commands taking its
+                # key after the context (stream arguments structs below).
+                for role, index, broker, client in [
+                    (role, index, redis_lists.BROKER, redis_lists.CLIENT)
+                    for role, index in redis_lists.go_arguments(method)
+                ] + [
+                    (role, index, redis_streams.BROKER, redis_streams.CLIENT)
+                    for role, index in redis_streams.go_arguments(method)
+                ]:
                     key = value(argument(call, index))
                     if PLACEHOLDER in key:
                         continue
-                    sites.add(node, role, redis_lists.BROKER, key, redis_lists.CLIENT)
+                    sites.add(node, role, broker, key, client)
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -907,6 +914,31 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        stream = (
+            redis_streams.GO_LITERALS.get(literal.type[1])
+            if _GO_REDIS.fullmatch(literal.type[0])
+            else None
+        )
+        if node is not None and stream is not None:
+            # go-redis stream arguments: Stream, or Streams (keys, then ids).
+            role, field = stream
+            item = dict(literal.elements).get(field)
+            if field == "Stream":
+                found = [value(item)] if item is not None else []
+            else:
+                found = redis_streams.first_half(
+                    list(item.strings) if item and item.strings else None
+                )
+            if not found or any(k is None or PLACEHOLDER in k for k in found):
+                sites.unread.append(
+                    MessageUnread(
+                        sites.file, literal.line, role, "destination_not_literal"
+                    )
+                )
+                continue
+            for key in dict.fromkeys(found):
+                sites.add(node, role, redis_streams.BROKER, key, redis_streams.CLIENT)
+            continue
         client = _go_kafka_client(literal.type[0])
         rule = _GO_KAFKA_LITERALS.get((client, literal.type[1]))
         if node is None or rule is None:
