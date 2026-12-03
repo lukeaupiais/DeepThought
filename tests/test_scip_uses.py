@@ -246,6 +246,89 @@ class ModuleValueUsesTest(unittest.TestCase):
         self.assertIn(("DEFINES", "v.go", "Names"), edges)
 
 
+class CalledValuesTest(unittest.TestCase):
+    """Calling what a module value or a field holds (a function a factory
+    made) reads that value or field; calling a declared function stays the
+    call's alone."""
+
+    def _write(self, scratch, files):
+        root = Path(scratch) / "work"
+        for path, text in files.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+        return root
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-typescript"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-typescript and the scip extra",
+    )
+    def test_typescript(self):
+        files = {
+            "package.json": '{"name": "app"}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "make.ts": (
+                "export function decorate(n: string) { return () => n; }\n"
+                "export const Session = decorate('session');\n"
+                "export function plain() { return 1; }\n"
+                "export class Box { run = decorate('box'); go() { return this.run(); } }\n"
+            ),
+            "use.ts": (
+                "import { Session, plain } from './make';\n"
+                "export function f() { plain(); return Session(); }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            _, edges = _edges(self._write(scratch, files), ("typescript",))
+        self.assertIn(("READS_VALUE", "f", "Session"), edges)
+        self.assertIn(("READS_FIELD", "Box.go", "Box.run"), edges)
+        self.assertNotIn(("REFERENCES_FUNCTION", "f", "plain"), edges)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-python"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-python and the scip extra",
+    )
+    def test_python(self):
+        files = {
+            "make.py": (
+                "def decorate(n):\n    return lambda: n\n\n\n"
+                "session = decorate('session')\n\n\n"
+                "def plain():\n    return 1\n"
+            ),
+            "use.py": (
+                "from make import session, plain\n\n\n"
+                "def f():\n    plain()\n    return session()\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            _, edges = _edges(self._write(scratch, files), ("python",))
+        self.assertIn(("READS_VALUE", "f", "session"), edges)
+        self.assertNotIn(("REFERENCES_FUNCTION", "f", "plain"), edges)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"])
+        and shutil.which("go")
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-go, Go and the scip extra",
+    )
+    def test_go(self):
+        files = {
+            "go.mod": "module example.com/v\n\ngo 1.21\n",
+            "v.go": (
+                "package v\n\nfunc decorate(n string) func() string "
+                "{ return func() string { return n } }\n\n"
+                'var Session = decorate("session")\n\n'
+                "func Plain() int { return 1 }\n\n"
+                "func F() string { Plain(); return Session() }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            _, edges = _edges(self._write(scratch, files), ("go",))
+        self.assertIn(("READS_VALUE", "F", "Session"), edges)
+        self.assertNotIn(("REFERENCES_FUNCTION", "F", "Plain"), edges)
+
+
 class ContainerHoldsTest(unittest.TestCase):
     """A function or type stored into a module-level or field container is
     held by the container, whose readers look it up by a key; passing it to

@@ -4,7 +4,10 @@ A call is one use of a declaration; code also names a type (an annotation, a
 conversion, ``isinstance``), passes a function as a value (a handler, a
 callback, an entry in a lookup table) and reads or writes a field. These
 couple code as calls do and change with it, so each reference an index
-records in a covered file that is not at a call site's name becomes a use:
+records in a covered file that is not at a call site's name becomes a use,
+and so does a call site's name when what is called is a field or a
+module-level value, not a declaration (``Session()`` where ``export const
+Session = createDecorator(...)``):
 
 | Edge | Target |
 |---|---|
@@ -581,8 +584,11 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 continue
             text = lines.get(reference.file, reference.line)
             column = _to_utf8(text, reference.column, view.encoding(reference))
-            if (reference.file, reference.line, column) in called:
-                continue
+            # A call of a function the index declares is the call's; a
+            # call of what a field or module value holds reads that field
+            # or value (``UserSession()`` where ``export const UserSession
+            # = createParamDecorator(...)``): no declaration to call.
+            call = (reference.file, reference.line, column) in called
             if (reference.file, reference.line, column) in named:
                 # A declaration's own name the index records as a reference
                 # (scip-python: a redefinition; scip-typescript: a member).
@@ -603,6 +609,9 @@ def bind_uses(result: AnalysisResult, indexes, root):
             target_kind = None
             for scip in declared:
                 parsed = _declaration(scip, view, lines, in_file)
+                if call and parsed is not None:
+                    target_kind = None
+                    break
                 if parsed is not None and parsed.kind in TYPE_KINDS:
                     target_kind, target = USES_TYPE, parsed.id
                 elif parsed is not None and parsed.kind in FUNCTION_KINDS:

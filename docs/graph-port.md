@@ -802,7 +802,10 @@ the chat model. The port answers from stored edges only:
   reads or writes it (READS_FIELD, WRITES_FIELD), so a library type held in
   a field reaches the methods using that field. A module-level value (a
   schema object, a registry, a constant) reaches the code that reads or
-  assigns it (READS_VALUE, WRITES_VALUE), and the uses on a value's own
+  assigns it (READS_VALUE, WRITES_VALUE); calling what a value or field
+  holds reads it (`Session()` where `export const Session =
+  createDecorator(...)`, `self._retrying_push(...)` on a field a wrapper
+  assigned), since no declaration is there to call. The uses on a value's own
   declaration line (its initializer) start at the value, so a function
   registered in a table reaches the table's readers. So does one stored
   into a module-level or field container after its declaration: the
