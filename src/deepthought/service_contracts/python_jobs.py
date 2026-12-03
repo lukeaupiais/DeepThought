@@ -1,0 +1,331 @@
+"""Background jobs of Python task queues: the function a worker runs, and the
+code that enqueues it.
+
+A task queue runs a named function in a worker process. The name is the
+destination: code anywhere enqueues the job (often in another service than
+the worker), and the worker runs the function registered under that name.
+One model covers every library; each library's documented API says which
+decorator declares a job, which keyword names it, what its name is by
+default, and which calls enqueue it:
+
+- Celery: ``@app.task`` and ``@shared_task`` declare a task named by their
+  ``name`` keyword, else ``<module>.<function>``. ``task.delay(...)``,
+  ``task.apply_async(...)`` and the signatures ``task.s``, ``task.si``,
+  ``task.signature`` enqueue it; ``app.send_task(name)`` enqueues by name.
+- RQ: ``@job(queue)`` declares a job; ``f.delay(...)`` enqueues it.
+  ``Queue.enqueue(f)``, ``enqueue_call(func=f)``, ``enqueue_in(when, f)`` and
+  ``enqueue_at(when, f)`` enqueue any function (or a dotted name), which RQ
+  names ``<module>.<function>``.
+- Dramatiq: ``@actor`` declares an actor named by its ``actor_name`` keyword,
+  else by the function's name; ``f.send(...)`` and ``f.send_with_options``
+  enqueue it.
+
+Which call is a library's decorator or method, and which function a job
+reference names, is the scip-python index's answer (the symbol at the
+decorator, the method or the function reference), never the text. A
+function's module is the one scip-python names it by (its path from the
+import root). The broker is the library's name, so a Celery task and an RQ
+job of the same name are different destinations.
+"""
+
+import re
+
+from .folding import PLACEHOLDER, Folder
+
+# The decorators declaring a job: (library, symbol pattern, name keyword or
+# None, whether the default name is the function's dotted path).
+_DECORATORS = (
+    (
+        "celery",
+        re.compile(
+            r"scip-python python celery \S+ .*(?:Celery#task|shared_task)\(\)\.$"
+        ),
+        "name",
+        True,
+    ),
+    (
+        "rq",
+        re.compile(r"scip-python python rq \S+ `rq\.decorators`/job#"),
+        None,
+        True,
+    ),
+    (
+        "dramatiq",
+        re.compile(r"scip-python python dramatiq \S+ .*/actor\(\)\.$"),
+        "actor_name",
+        False,
+    ),
+)
+# Methods of a declared job that enqueue it, by library.
+JOB_METHODS = {
+    "celery": frozenset({"delay", "apply_async", "s", "si", "signature"}),
+    "rq": frozenset({"delay"}),
+    "dramatiq": frozenset({"send", "send_with_options"}),
+}
+# Library methods that enqueue the function (or dotted name) they are given:
+# library -> {method: (positional index, keyword)}.
+_ENQUEUE_METHODS = {
+    "celery": (
+        re.compile(r"scip-python python celery \S+ .*Celery#(\w+)\(\)\.$"),
+        {"send_task": (0, "name")},
+    ),
+    "rq": (
+        re.compile(r"scip-python python rq \S+ .*Queue#(\w+)\(\)\.$"),
+        {
+            "enqueue": (0, "f"),
+            "enqueue_call": (0, "func"),
+            "enqueue_in": (1, "func"),
+            "enqueue_at": (1, "func"),
+        },
+    ),
+}
+# A module-level function's symbol: "scip-python python <package> <version>
+# `pkg.module`/name()." (the module unquoted when it has no dot).
+_FUNCTION = re.compile(r"^scip-python python \S+ \S+ (`[^`]+`|[^/` ]+)/(\w+)\(\)\.$")
+
+
+def function_name(symbol):
+    """(module, function) of a module-level function's symbol, else None."""
+    found = _FUNCTION.match(symbol)
+    if found is None:
+        return None
+    return found.group(1).strip("`"), found.group(2)
+
+
+def file_module(file, roots):
+    """The dotted module a workspace-relative Python ``file`` is imported as,
+    from the deepest of the import ``roots`` holding it; None when none
+    does."""
+    path = file.removesuffix(".py").split("/")
+    best = None
+    for root in roots:
+        parts = [] if root in (".", "") else root.split("/")
+        if path[: len(parts)] == parts and (best is None or len(parts) > len(best)):
+            best = parts
+    if best is None:
+        return None
+    rest = path[len(best) :]
+    if rest and rest[-1] == "__init__":
+        rest = rest[:-1]
+    return ".".join(rest) or None
+
+
+def _walk(node):
+    stack = [node]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(node.children))
+
+
+def _text(node, content):
+    return content[node.start_byte : node.end_byte].decode("utf-8", "replace")
+
+
+def _arguments(call):
+    arguments = call.child_by_field_name("arguments")
+    if arguments is None or arguments.type != "argument_list":
+        return [], {}
+    positional, keywords = [], {}
+    for item in arguments.named_children:
+        if item.type == "keyword_argument":
+            name = item.child_by_field_name("name")
+            value = item.child_by_field_name("value")
+            if name is not None and value is not None:
+                keywords[name.text.decode()] = value
+        elif item.type not in ("comment", "list_splat", "dictionary_splat"):
+            positional.append(item)
+    return positional, keywords
+
+
+def _at(symbols, file, node):
+    line, column = node.start_point[0] + 1, node.start_point[1]
+    return symbols(file, line, column) or ()
+
+
+def _named(node):
+    """The identifier naming what ``node`` refers to: itself, or the
+    attribute of a dotted reference."""
+    if node.type == "attribute":
+        return node.child_by_field_name("attribute")
+    return node if node.type == "identifier" else None
+
+
+def declared_jobs(file, tree, content, indexed, roots=(".",)):
+    """{function symbol: (library, job name or None)} of the functions one
+    Python file declares as jobs, or gives RQ to enqueue (any function is an
+    RQ job); the name is None when it is not a constant. ``roots`` are the
+    workspace's Python import roots (``indexers.python_source_roots``)."""
+    folder = Folder("python", tree.root_node, content)
+    found = {}
+    for node in _walk(tree.root_node):
+        if node.type != "decorated_definition":
+            continue
+        definition = node.child_by_field_name("definition")
+        if definition is None or definition.type != "function_definition":
+            continue
+        name = definition.child_by_field_name("name")
+        defined = _at(indexed.defined, file, name)
+        own = [s for s in defined if function_name(s)]
+        if not own and defined:
+            # scip-python names some decorated functions after the type the
+            # decorator returns (`celery.app.task`/f#): the symbol still
+            # keys the job, and the module is the file's own, from the
+            # deepest import root holding it.
+            module = file_module(file, roots)
+            if module is None:
+                continue
+            own = [defined[0]]
+        if not own:
+            continue
+        for decorator in node.children:
+            if decorator.type != "decorator" or not decorator.named_children:
+                continue
+            expression = decorator.named_children[0]
+            call = expression if expression.type == "call" else None
+            callee = call.child_by_field_name("function") if call else expression
+            named = _named(callee)
+            if named is None:
+                continue
+            at = _at(indexed.symbols, file, named)
+            for library, pattern, keyword, dotted in _DECORATORS:
+                if not any(pattern.match(s) for s in at):
+                    continue
+                job = None
+                written = None
+                if call is not None and keyword is not None:
+                    written = _arguments(call)[1].get(keyword)
+                if written is not None:
+                    value = folder.evaluate(written)
+                    if isinstance(value, str) and value and PLACEHOLDER not in value:
+                        job = value
+                else:
+                    module, function = function_name(own[0]) or (
+                        file_module(file, roots),
+                        _text(name, content),
+                    )
+                    job = f"{module}.{function}" if dotted else function
+                found[own[0]] = (library, job)
+                break
+    # A function RQ is given to enqueue is a job, whatever declares it.
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "attribute":
+            continue
+        method_node = callee.child_by_field_name("attribute")
+        method = _text(method_node, content)
+        pattern, methods = _ENQUEUE_METHODS["rq"]
+        if method not in methods or not any(
+            (m := pattern.match(s)) and m.group(1) == method
+            for s in _at(indexed.symbols, file, method_node)
+        ):
+            continue
+        index, keyword = methods[method]
+        positional, keywords = _arguments(node)
+        given = keywords.get(keyword)
+        if given is None and index < len(positional):
+            given = positional[index]
+        named = None if given is None else _named(given)
+        for symbol in () if named is None else _at(indexed.symbols, file, named):
+            parts = function_name(symbol)
+            if parts is not None and symbol not in found:
+                found[symbol] = ("rq", ".".join(parts))
+    return found
+
+
+def endpoints(file, tree, content, indexed, jobs, repository_id, definitions):
+    """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
+    at each job it declares, and a publish site at each call enqueueing a job
+    of ``jobs`` (``declared_jobs`` of every file) or naming one."""
+    from .messaging import MessageUnread, _Sites
+
+    sites = _Sites(tree, content, repository_id, file, definitions)
+    folder = Folder("python", tree.root_node, content)
+    for node in _walk(tree.root_node):
+        if node.type == "function_definition":
+            name = node.child_by_field_name("name")
+            for symbol in _at(indexed.defined, file, name):
+                if symbol in jobs:
+                    library, job = jobs[symbol]
+                    if job is None:
+                        sites.unread.append(
+                            MessageUnread(
+                                file, name.start_point[0] + 1, "consume", "job_name"
+                            )
+                        )
+                    else:
+                        sites.add(
+                            node,
+                            "consume",
+                            library,
+                            job,
+                            library,
+                            declaration_id=sites.declaration(name),
+                        )
+                    break
+            continue
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "attribute":
+            continue
+        method_node = callee.child_by_field_name("attribute")
+        method = _text(method_node, content)
+        owner = _named(callee.child_by_field_name("object"))
+        published = None
+        if owner is not None and any(method in m for m in JOB_METHODS.values()):
+            for symbol in _at(indexed.symbols, file, owner):
+                library, job = jobs.get(symbol, (None, None))
+                if library is not None and method in JOB_METHODS[library]:
+                    published = (library, job)
+                    break
+        if published is None:
+            published = _enqueued(
+                file, node, method, method_node, indexed.symbols, jobs, folder
+            )
+        if published is None:
+            continue
+        library, job = published
+        if job is None:
+            sites.unread.append(
+                MessageUnread(
+                    file, node.start_point[0] + 1, "publish", "destination_not_literal"
+                )
+            )
+            continue
+        sites.add(node, "publish", library, job, library)
+    return sites.endpoints, sites.unread
+
+
+def _enqueued(file, call, method, method_node, symbols, jobs, folder):
+    """(library, job name or None) of a library call enqueueing the function
+    or name it is given, else None."""
+    at = _at(symbols, file, method_node)
+    for library, (pattern, methods) in _ENQUEUE_METHODS.items():
+        if method not in methods:
+            continue
+        if not any((m := pattern.match(s)) and m.group(1) == method for s in at):
+            continue
+        index, keyword = methods[method]
+        positional, keywords = _arguments(call)
+        given = keywords.get(keyword)
+        if given is None and index < len(positional):
+            given = positional[index]
+        if given is None:
+            return library, None
+        named = _named(given)
+        if named is not None:
+            for symbol in _at(symbols, file, named):
+                if symbol in jobs and jobs[symbol][0] == library:
+                    return jobs[symbol]
+                parts = function_name(symbol)
+                if parts is not None:
+                    # Any function is an RQ job, named by its dotted path.
+                    return library, ".".join(parts)
+        value = folder.evaluate(given)
+        if isinstance(value, str) and value and PLACEHOLDER not in value:
+            return library, value
+        return library, None
+    return None
