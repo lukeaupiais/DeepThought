@@ -90,6 +90,7 @@ RELATIONSHIP_SENTENCES = {
     "USES_DATASTORE": "uses the datastore",
     "ON_DATASTORE": "is a channel on the datastore",
     "INSTANCE_OF": "is an instance of",
+    "POSSIBLY_SHARED": "may be the same table as",
     "RAISES": "raises the error code",
     "CATCHES": "reacts to the error code",
     "ADDRESSED_BY": "is addressed by",

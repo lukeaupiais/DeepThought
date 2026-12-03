@@ -225,6 +225,22 @@ PRISMA_FOREIGN_KEY_RULE = register_rule(
         "model's table. Implicit many-to-many join tables are not read.",
     )
 )
+POSSIBLY_SHARED_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.possibly-shared-table",
+        "name_matched",
+        "A package uses a table of this name without declaring it (no "
+        "CREATE TABLE, migration, schema model or table definition of its "
+        "own) and nothing resolves it to a declaration around it, while "
+        "other packages use or declare a table of the same name: they may "
+        "be one table of a shared database (created in another repository, "
+        "by operators, or by the repository's one declaration of it). Only "
+        "the name links them; a datasource URL or Compose database that "
+        "tells two databases apart is not contradicted, as each keeps its "
+        "own table node. Both directions link each table to the possibly "
+        "shared one.",
+    )
+)
 TABLE_RULE = register_rule(
     EvidenceRule(
         "data-contracts.jpa-table-annotation",
@@ -1292,10 +1308,9 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
     DECLARES edge (CREATE TABLE, a migration, a schema model or table
     definition). A table the package declares itself stays its own. One it
     uses without declaring resolves to the nearest enclosing package that
-    declares it, else to the one package of the repository that declares
-    it. When none does (the tables are created in another repository, or
-    by code the rules do not read), the users share the outermost
-    enclosing user's table, marked
+    declares it. When none does (the tables are created in another
+    repository, or by code the rules do not read), the users share the
+    outermost enclosing user's table, marked
     ``creator_unresolved``, rather than being split without evidence of
     different databases. Sibling packages stay apart, as do tables in a
     Spring datasource or Compose database namespace. Rewrites ``tables``,
@@ -1328,11 +1343,6 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
             if found:
                 target = max(found, key=lambda o: len(directory(o)))
                 renamed[(scope, name)] = (target, name)
-                continue
-            if len(declaring) == 1:
-                # The one package of the repository that creates it (a
-                # schema or migrations package beside the services).
-                renamed[(scope, name)] = (next(iter(declaring)), name)
                 continue
             users = [o for o in scopes - declaring if encloses(o, scope)]
             if users:
@@ -1394,6 +1404,64 @@ def _merge_nested_tables(tables, columns, relationships, manifests, repo_url):
         tables[key].properties["creator_unresolved"] = True
     without = sum(1 for new in renamed.values() if new in unresolved)
     return len(renamed) - without, without
+
+
+def _possibly_shared_tables(tables, relationships, manifests, repo_url):
+    """For each table name that a package (or the repository's top level)
+    uses without declaring it, while another table node of that name
+    exists, a table node named ``<repo>::?::db-table::<name>`` linked with
+    POSSIBLY_SHARED both ways to each such package's table and to the one
+    table of that name the repository declares, when exactly one does (two
+    or more declared tables are kept apart: each creator owns its own). The
+    users may share one database's table (created in another repository,
+    by operators, or by the one creator), and an impact walk crosses it
+    with name_matched evidence. Returns (nodes, relationships)."""
+    declared = {
+        r.target_match.get("qualified_name")
+        for r in relationships
+        if r.type == "DECLARES"
+    }
+    users, creators = defaultdict(list), defaultdict(list)
+    for (scope, name), node in tables.items():
+        qualified = node.properties["qualified_name"]
+        if qualified in declared:
+            creators[name].append(qualified)
+        elif scope == "" or scope in manifests:
+            users[name].append(qualified)
+    nodes, links = [], []
+    for name, found in sorted(users.items()):
+        linked = sorted(found) + (creators[name] if len(creators[name]) == 1 else [])
+        if len(linked) < 2:
+            continue
+        shared = f"{repo_url}::?::db-table::{name}"
+        nodes.append(
+            NodeData(
+                ["DbTable", "Contract"],
+                {
+                    "qualified_name": shared,
+                    "repo_url": repo_url,
+                    "name": name,
+                    "display_name": f"{name} (possibly shared)",
+                    "protocol": "sql",
+                    "scope": "?",
+                    "creator_unresolved": not creators[name],
+                    "possibly_shared": True,
+                },
+            )
+        )
+        for table in linked:
+            for source, target in ((table, shared), (shared, table)):
+                links.append(
+                    RelationshipData(
+                        "POSSIBLY_SHARED",
+                        ["DbTable", "Contract"],
+                        {"qualified_name": source, "repo_url": repo_url},
+                        ["DbTable", "Contract"],
+                        {"qualified_name": target, "repo_url": repo_url},
+                        _evidence(POSSIBLY_SHARED_RULE),
+                    )
+                )
+    return nodes, links
 
 
 def _sql_files(root, include, exclude, suffix=".sql"):
@@ -5458,6 +5526,10 @@ class DataContractTool(AnalysisTool):
             {c.manifest for c in packages},
             repo_url,
         )
+        shared_nodes, shared_links = _possibly_shared_tables(
+            tables, relationships, {c.manifest for c in packages}, repo_url
+        )
+        relationships.extend(shared_links)
         nodes = (
             [
                 NodeData(
@@ -5472,7 +5544,10 @@ class DataContractTool(AnalysisTool):
             ]
             + files
             + sorted(symbols.values(), key=lambda n: n.properties["qualified_name"])
-            + sorted(tables.values(), key=lambda n: n.properties["qualified_name"])
+            + sorted(
+                [*tables.values(), *shared_nodes],
+                key=lambda n: n.properties["qualified_name"],
+            )
             + [column_nodes[name] for name in sorted(column_nodes)]
         )
         status = (
@@ -5573,6 +5648,7 @@ class DataContractTool(AnalysisTool):
                     "tables": len(tables),
                     "tables_resolved_to_enclosing_declaration": merged_tables,
                     "tables_merged_without_declaration": merged_unresolved,
+                    "tables_possibly_shared": len(shared_nodes),
                     "ddl_statements": len(ddl_read),
                     "ddl_tables_dropped": tables_dropped,
                     "ddl_tables_renamed": tables_renamed,

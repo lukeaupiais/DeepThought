@@ -7374,15 +7374,24 @@ declare (no CREATE TABLE, migration, schema model or table definition of
 its own) resolves to the nearest enclosing package, or the repository's top
 level, that declares it, the way a name resolves to its nearest enclosing
 definition: services below a shared schema meet on its tables, in any
-language. With no enclosing declaration it resolves to the one package of
-the repository that declares it, such as a schema or migrations package
-beside the services (`tables_resolved_to_enclosing_declaration` counts
-both). When no package declares it (its migrations run in another
-repository, or in code the rules do not read), the nested users share the outermost enclosing user's table,
+language (`tables_resolved_to_enclosing_declaration` counts them). When no
+enclosing package declares it (its migrations run in another repository,
+or in code the rules do not read), the nested users share the outermost enclosing user's table,
 marked `creator_unresolved`, rather than being split without evidence of
 different databases (`tables_merged_without_declaration`). A nested package
-that declares its own table of the name keeps it, and sibling packages
-stay apart. URLs written with `${...}`, profiles and
+that declares its own table of the name keeps it. A table a package still
+uses without a declaration, where other packages use or declare one of the
+same name, is linked with `POSSIBLY_SHARED` (both ways, rule
+`data-contracts.possibly-shared-table`, name_matched) to a
+`<repo>::?::db-table::<name>` node (`possibly_shared`, and
+`creator_unresolved` when nothing declares it) that also links those
+packages' tables and the repository's one declared table of the name, when
+exactly one package declares it (`tables_possibly_shared` counts the
+nodes). Each package keeps its own table node, so a datasource URL or
+Compose database that tells two databases apart is not overridden;
+`get_impact` crosses the link both ways and shows the hop as `(possibly
+the same table as)`, so a change to one service's table reaches its
+siblings' readers as a possible, not a proven, effect. URLs written with `${...}`, profiles and
 environment variables are not resolved, and migrations kept in a separate
 package from their entities meet them only through a shared datasource URL.
 SQL and JPQL text is read where the code fixes it: literals, text blocks,

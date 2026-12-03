@@ -55,6 +55,7 @@ _WORDING = {
     "READS_ENV": ("reads environment variable {t}", 81),
     "SETS_ENV": ("sets environment variable {t}", 82),
     "ADDRESSED_BY": ("is addressed by {t}", 83),
+    "POSSIBLY_SHARED": ("may be the same table as {t}", 85),
     "CONNECTS_TO": ("connects to {t}", 84),
     "USES_FIXTURE": ("uses test fixture {t}", 90),
     "IMPORTS": ("imports {t}", 91),

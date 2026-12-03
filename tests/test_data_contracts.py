@@ -3920,7 +3920,8 @@ class GoSqlTests(unittest.TestCase):
     def test_nested_users_of_an_undeclared_table_share_it(self):
         # No package declares the table (its migrations live elsewhere):
         # the nested user shares the enclosing user's table, marked as
-        # having no known creator; a sibling stays apart.
+        # having no known creator; a sibling keeps its own table, linked
+        # to it as possibly the same table.
         files = {
             "svc/pyproject.toml": '[project]\nname = "svc"\n',
             "svc/api.py": (
@@ -3964,8 +3965,44 @@ class GoSqlTests(unittest.TestCase):
         self.assertEqual(
             tables,
             [
+                ("?", "jobs", True),
                 ("other/pyproject.toml", "jobs", False),
                 ("svc/pyproject.toml", "jobs", True),
+            ],
+        )
+        # Nothing tells the two databases apart: each table may be the
+        # shared one, with name_matched evidence.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"],
+                    r.target_match["qualified_name"],
+                    r.properties["evidence_type"],
+                )
+                for r in output.relationships
+                if r.type == "POSSIBLY_SHARED"
+            ),
+            [
+                (
+                    "r::?::db-table::jobs",
+                    "r::other/pyproject.toml::db-table::jobs",
+                    "name_matched",
+                ),
+                (
+                    "r::?::db-table::jobs",
+                    "r::svc/pyproject.toml::db-table::jobs",
+                    "name_matched",
+                ),
+                (
+                    "r::other/pyproject.toml::db-table::jobs",
+                    "r::?::db-table::jobs",
+                    "name_matched",
+                ),
+                (
+                    "r::svc/pyproject.toml::db-table::jobs",
+                    "r::?::db-table::jobs",
+                    "name_matched",
+                ),
             ],
         )
         metrics = output.metadata.custom_metrics
@@ -3973,13 +4010,15 @@ class GoSqlTests(unittest.TestCase):
             (
                 metrics["tables_resolved_to_enclosing_declaration"],
                 metrics["tables_merged_without_declaration"],
+                metrics["tables_possibly_shared"],
             ),
-            (0, 1),
+            (0, 1, 1),
         )
 
-    def test_a_use_resolves_to_the_one_package_declaring_the_table(self):
-        # A schema package beside the services creates the table: both
-        # services' uses meet on its table.
+    def test_users_beside_the_one_declaring_package_may_share_its_table(self):
+        # A schema package beside the services creates the table. Nothing
+        # proves the services connect to its database, so each keeps its
+        # own table, linked to the creator's as possibly the same table.
         use = (
             "import sqlite3\n\n"
             "def main():\n"
@@ -4000,14 +4039,26 @@ class GoSqlTests(unittest.TestCase):
             output = asyncio.run(
                 DataContractTool(directory).analyze("r", languages=["python"])
             )
-        self.assertEqual(
-            [n.properties["scope"] for n in output.nodes if "DbTable" in n.labels],
-            ["schema/pyproject.toml"],
+        shared = sorted(
+            r.target_match["qualified_name"]
+            for r in output.relationships
+            if r.type == "POSSIBLY_SHARED"
+            and r.source_match["qualified_name"] == "r::?::db-table::orders"
         )
         self.assertEqual(
-            output.metadata.custom_metrics["tables_resolved_to_enclosing_declaration"],
-            2,
+            shared,
+            [
+                "r::api/pyproject.toml::db-table::orders",
+                "r::billing/pyproject.toml::db-table::orders",
+                "r::schema/pyproject.toml::db-table::orders",
+            ],
         )
+        (node,) = [
+            n
+            for n in output.nodes
+            if n.properties.get("qualified_name") == "r::?::db-table::orders"
+        ]
+        self.assertFalse(node.properties["creator_unresolved"])
 
 
 GO_TYPED = {
@@ -4404,11 +4455,13 @@ class ComposeDatabaseTests(unittest.TestCase):
                 r.target_match["qualified_name"],
             )
             for r in output.relationships
-            if r.type != "CONTAINS" and "DbColumn" not in r.target_labels
+            if r.type not in ("CONTAINS", "POSSIBLY_SHARED")
+            and "DbColumn" not in r.target_labels
         )
         # checker names the api's database: one monitor table. legacy names
         # another database of the same server; web names no database and
-        # cache's URL is interpolated, so both keep their package.
+        # cache's URL is interpolated, so both keep their package, linked
+        # as possibly the shop database's table.
         self.assertEqual(
             edges,
             [
@@ -4429,6 +4482,19 @@ class ComposeDatabaseTests(unittest.TestCase):
                     "r::compose:.#pg/archive::db-table::monitor",
                 ),
                 ("READS", "web/store.go", "r::web/go.mod::db-table::monitor"),
+            ],
+        )
+        self.assertEqual(
+            sorted(
+                r.target_match["qualified_name"]
+                for r in output.relationships
+                if r.type == "POSSIBLY_SHARED"
+                and r.source_match["qualified_name"] == "r::?::db-table::monitor"
+            ),
+            [
+                "r::cache/go.mod::db-table::monitor",
+                "r::compose:.#pg/shop::db-table::monitor",
+                "r::web/go.mod::db-table::monitor",
             ],
         )
 
