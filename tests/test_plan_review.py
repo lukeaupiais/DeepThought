@@ -203,6 +203,18 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(review["owners"], "no workspace configured: owners not read")
         self.assertNotIn("no_expand_step", {r["rule"] for r in review["risks"]})
         self.assertIn(opened["session_id"], self.service._plan_sessions)
+        self.assertNotIn("title_also_names", review)
+        # A library the title named stays listed until an edit covers it,
+        # even after the add answers recalled it once.
+        self.service._plan_sessions[opened["session_id"]]["start"] = [
+            {"package": "rpclib", "says": "library rpclib (used by 40)"}
+        ]
+        review = await self.service.review_plan(session_id=opened["session_id"])
+        self.assertEqual(review["title_also_names"], ["library rpclib (used by 40)"])
+        markdown = await self.service.review_plan(
+            session_id=opened["session_id"], format="markdown"
+        )
+        self.assertIn("- library rpclib (used by 40)", markdown["markdown"])
 
 
 if __name__ == "__main__":

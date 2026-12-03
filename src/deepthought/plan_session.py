@@ -635,14 +635,21 @@ def _covers(root, item):
 _START_LEFT = "The plan title also names "
 
 
+def _start_uncovered(session):
+    """The start items (contract groups and libraries the plan title names)
+    that no edit covers yet."""
+    roots = [s["root"] for s in session["edits"].values()]
+    return [
+        i for i in session.get("start") or [] if not any(_covers(r, i) for r in roots)
+    ]
+
+
 def _start_left(session, said):
     """Once the plan has an edit for every contract group its title named
     (or has nothing open), name once the start items no edit covers yet:
     a plan that works through the contracts one by one forgets the
     libraries listed beside them."""
-    items = session.get("start") or []
-    roots = [s["root"] for s in session["edits"].values()]
-    left = [i for i in items if not any(_covers(r, i) for r in roots)]
+    left = _start_uncovered(session)
     asked = session["asked"].setdefault("start", set())
     pending = [i for i in left if i["says"] not in asked]
     groups_open = any("owner" in i for i in left)
