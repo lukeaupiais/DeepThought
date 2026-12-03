@@ -7,6 +7,7 @@ import tempfile
 import unittest
 
 from go_stubs import needs_go
+from typescript_ready import needs_typescript
 
 from deepthought.service_contracts import listeners
 
@@ -114,6 +115,7 @@ class ListenSiteTests(unittest.TestCase):
             return tool.last_facts
 
     @needs_go
+    @needs_typescript
     def test_a_go_program_listens_on_its_server_address(self):
         _, routes, requests, _, resolutions = self.analyze(
             {
@@ -134,6 +136,7 @@ class ListenSiteTests(unittest.TestCase):
             ("linked", "service-contracts.http-local-port", "auth/main.go"),
         )
 
+    @needs_typescript
     def test_a_loopback_request_reaches_the_program_listening_on_its_port(self):
         files = {
             "auth/package.json": '{"dependencies": {"express": "4"}}',
