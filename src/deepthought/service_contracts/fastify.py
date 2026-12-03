@@ -59,6 +59,7 @@ _FUNCTIONS = (
     "function",
 )
 _ROUNDS = 12
+_DEFERRED = object()
 
 
 def _walk(node):
@@ -241,6 +242,7 @@ class FastifyPlugins:
         # {(file, start, end) of a plugin function: set of prefixes}
         self.plugins = {}
         self.unread = []
+        self._final = True
         candidates = [
             m
             for m in self.modules.values()
@@ -262,12 +264,17 @@ class FastifyPlugins:
                     == "register"
                 ):
                     calls.append((module, node, function))
-        for _ in range(_ROUNDS):
-            before = {k: frozenset(v) for k, v in self.plugins.items()}
-            for module, call, function in calls:
-                self._register(module, call, function)
-            if before == {k: frozenset(v) for k, v in self.plugins.items()}:
-                break
+        # A register call inside a function not yet known as a plugin waits
+        # until the known prefixes settle (the file registering the function
+        # may come later); only then does it run under an unknown prefix.
+        for final in (False, True):
+            self._final = final
+            for _ in range(_ROUNDS):
+                before = {k: frozenset(v) for k, v in self.plugins.items()}
+                for module, call, function in calls:
+                    self._register(module, call, function)
+                if before == {k: frozenset(v) for k, v in self.plugins.items()}:
+                    break
 
     # -- instances --------------------------------------------------------
 
@@ -313,7 +320,7 @@ class FastifyPlugins:
         if found is not None and found[1]:
             return set(self.plugins[found[0]])
         if found is not None:
-            return {PLACEHOLDER}
+            return {PLACEHOLDER} if self._final else _DEFERRED
         value = self._local_value(module, node, text(base, module.content))
         if (
             value is not None
@@ -368,6 +375,8 @@ class FastifyPlugins:
         property_node = function.child_by_field_name("property")
         receiver = function.child_by_field_name("object")
         prefixes = self._instance_prefixes(module, call, receiver)
+        if prefixes is _DEFERRED:
+            return
         if prefixes is None:
             if not self._typed(module.file, property_node, "register"):
                 return
