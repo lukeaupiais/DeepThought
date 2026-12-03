@@ -116,6 +116,18 @@ _ALIKE = (
     "[l IN labels(n) WHERE NOT l IN ['GraphNode', 'Symbol', 'Contract']][0] AS kind "
     "ORDER BY n:Contract DESC, file, line LIMIT 4"
 )
+# A declaration's own members (a class's methods and fields, an interface's
+# methods, a module's declarations): removing, replacing or moving it takes
+# them along, in any language, so the edit names them.
+_MEMBERS = (
+    "MATCH (t:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+    "qualified_name: $qualified})-[:CONTAINS]->(m:Symbol) "
+    "WHERE m.repo_url = $repo_url AND m.snapshot_id = $snapshot_id "
+    "RETURN m.name AS name, m.start_line AS line "
+    "ORDER BY m.start_line, m.name"
+)
+_MOVES_MEMBERS = ("remove", "replace", "move")
+_MEMBERS_SHOWN = 12
 # Ops where picking the wrong one of several same-named targets matters.
 _PICKS = ("remove", "move", "replace", "rename")
 
@@ -422,6 +434,14 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     qualified=root.get("qualified_name") or "",
                     **_scope(repo_url, snapshot_id),
                 )
+            members = []
+            if edit["op"] in _MOVES_MEMBERS and root.get("qualified_name"):
+                members = await _rows(
+                    tx,
+                    _MEMBERS,
+                    qualified=root["qualified_name"],
+                    **_scope(repo_url, snapshot_id),
+                )
             found = _sites(rows, edit["id"])
             retest_parts = {}
             if edit.get("parts") and edit["op"] in BREAKING:
@@ -455,6 +475,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest_parts": retest_parts,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
+        "members": [(r["name"] or "").rsplit(".", 1)[-1] for r in members if r["name"]],
         "unseen": {
             "ambiguous_calls_naming_it": ambiguous[0]["n"] if ambiguous else 0,
             "unlinked_calls_by_name": {r["name"]: r["n"] for r in unresolved[:8]},
@@ -692,6 +713,15 @@ def _edit_line(ident, state):
             text += " (new)"
     if state["edit"].get("parts"):
         text += f" (changing {', '.join(state['edit']['parts'])} only)"
+    elif state.get("members"):
+        members = state["members"]
+        shown = ", ".join(members[:_MEMBERS_SHOWN])
+        more = (
+            f" and {len(members) - _MEMBERS_SHOWN} more"
+            if len(members) > _MEMBERS_SHOWN
+            else ""
+        )
+        text += f" with its {len(members)} members ({shown}{more})"
     if state.get("alike"):
         named = ", ".join(_alike_text(a) for a in state["alike"])
         text += (

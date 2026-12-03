@@ -210,6 +210,19 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "no edit 'b'"):
             await self.service.drop_plan_edit(plan, "b")
 
+    async def test_removing_a_class_names_its_members(self):
+        repo, snapshot, names, plan = await self.open()
+        answer = await self.service.add_plan_edit(
+            plan, {"id": "gone", "op": "remove", "target": names["Base"]}
+        )
+        self.assertIn("remove Base", answer["says"])
+        self.assertIn("with its 1 members (run)", answer["says"])
+        # A behaviour change keeps the members: the line doesn't list them.
+        answer = await self.service.add_plan_edit(
+            plan, {"id": "same", "op": "change_behaviour", "target": names["Base"]}
+        )
+        self.assertNotIn("members", answer["says"])
+
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start
 
