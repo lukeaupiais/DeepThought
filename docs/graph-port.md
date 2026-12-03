@@ -1690,7 +1690,6 @@ PART_OF every service built from it.
 |------|------|----------|
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
-| service -> DEPLOYS -> package component | `components.compose-image-name` (no build; the image's last path segment, without tag or digest, equals the name or last `/` segment of exactly one package component) | name_matched |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.
@@ -1705,7 +1704,7 @@ before the components were loaded by compose-go, with no contradictions:
 |------------|---------------|---------------------------------------------|
 | docker/awesome-compose | 39 | 39/39 files' service sets, 81/81 contexts, 81/81 depends_on |
 | example-voting-app | 3 | 3/3, 17/17, 17/17 |
-| spring-petclinic-microservices | 1 | 1/1, 11/11, 11/11; its 8 image-only services DEPLOY their Maven modules by image name |
+| spring-petclinic-microservices | 1 | 1/1, 11/11, 11/11; its 8 image-only services DEPLOY nothing (no build context; an image named like a module is not linked) |
 
 ### Kubernetes workloads
 
@@ -1766,8 +1765,10 @@ was only partly typed and its Redis client's address was unread.
 |------|------|----------|
 | Service -> SELECTS -> workload | `components.k8s-service-selector`: the nonempty selector is a subset of the pod template labels, same namespace as written, same directory | resolved |
 | workload -> DEPLOYS -> package component | `components.k8s-skaffold-context`: the Skaffold context is the component's root | resolved |
-| workload -> DEPLOYS -> package component | `components.k8s-image-name`: no Skaffold context; one of the workload's images (each container's, so a sidecar's names none) has a last path segment equal to exactly one package name | name_matched |
-| workload -> DEPLOYS -> package component | `components.k8s-workload-name`: no Skaffold context and no image names anything (a program builds them from parts it does not fix, as Gitpod's installer does); the workload's name equals exactly one package name | name_matched |
+
+A Compose service or workload whose image or name equals a package's name
+is not linked to it: that is a naming convention, not a build. Only a build
+context (Compose `build`, Skaffold) links a deployment to the code it runs.
 
 Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same

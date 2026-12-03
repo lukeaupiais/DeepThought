@@ -763,12 +763,6 @@ class ComposeTests(unittest.TestCase):
                 ),
                 (
                     "DEPLOYS",
-                    "compose.yaml::compose_service::web",
-                    "frontend/package.json::node_package",
-                    "components.compose-image-name",
-                ),
-                (
-                    "DEPLOYS",
                     "compose.yaml::compose_service::worker",
                     "api/pyproject.toml::python_project",
                     "components.compose-build-context",
@@ -975,12 +969,6 @@ class KubernetesTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
-                (
-                    "DEPLOYS",
-                    "CronJob/shop/web-job",
-                    "node_package",
-                    "components.k8s-image-name",
-                ),
                 (
                     "DEPLOYS",
                     "Deployment/shop/api",
@@ -1319,33 +1307,21 @@ class WorkloadPackageTests(unittest.TestCase):
             for w, t, rule in resolve_workload_deployments(packages + list(workloads))
         )
 
-    def test_each_image_of_a_workload_names_its_package(self):
+    def test_a_workload_is_not_linked_by_its_names(self):
+        # An image or workload named like a package is a naming convention,
+        # not a build: without a build context nothing links them.
         from deepthought.components import Component
 
-        workload = Component(
+        by_image = Component(
             "k8s_workload",
             "deploy/bridge.yaml",
             "Deployment/bridge",
-            images=("registry.example/bridge:1", "registry.example/rbac-proxy:2"),
+            images=("registry.example/bridge:1",),
         )
-        self.assertEqual(
-            self._resolve(workload),
-            [("Deployment/bridge", "@acme/bridge", "k8s-image-name")],
-        )
-
-    def test_a_workload_whose_images_name_nothing_is_named_by_itself(self):
-        from deepthought.components import Component
-
         built = Component(
             "k8s_workload",
             "install/go.mod",
             "Deployment/bridge",
             images=("\x00/\x00:\x00",),
         )
-        named = Component(
-            "k8s_workload", "deploy/x.yaml", "Deployment/x", images=("redis:7",)
-        )
-        self.assertEqual(
-            self._resolve(built, named),
-            [("Deployment/bridge", "@acme/bridge", "k8s-workload-name")],
-        )
+        self.assertEqual(self._resolve(by_image, built), [])

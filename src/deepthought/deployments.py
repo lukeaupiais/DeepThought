@@ -71,23 +71,17 @@ def image_name(image):
 
 
 BUILD_CONTEXT = "compose-build-context"
-IMAGE_NAME = "compose-image-name"
 
 
 def resolve_deployments(components):
     """(service, component, rule) for each package component a Compose
-    service builds (its build context is the component's root) or, failing
-    that, runs by image name (the image's last path segment equals the name of
-    exactly one package component)."""
+    service builds: its build context is the component's root."""
     from .components import PACKAGE_KINDS
 
-    packages = [c for c in components if c.kind in PACKAGE_KINDS]
-    by_root, by_name = {}, {}
-    for component in packages:
-        by_root.setdefault(component.root, []).append(component)
-        if component.name:
-            short = component.name.rsplit("/", 1)[-1]
-            by_name.setdefault(short, []).append(component)
+    by_root = {}
+    for component in components:
+        if component.kind in PACKAGE_KINDS:
+            by_root.setdefault(component.root, []).append(component)
     found = []
     for service in components:
         if service.kind != "compose_service":
@@ -95,11 +89,6 @@ def resolve_deployments(components):
         if service.context is not None and service.context in by_root:
             for target in sorted(by_root[service.context], key=lambda c: c.manifest):
                 found.append((service, target, BUILD_CONTEXT))
-            continue
-        if service.context is None and service.image:
-            named = by_name.get(image_name(service.image), [])
-            if len(named) == 1:
-                found.append((service, named[0], IMAGE_NAME))
     return found
 
 
@@ -116,8 +105,6 @@ WORKLOAD_TEMPLATES = {
 }
 SERVICE_SELECTOR = "k8s-service-selector"
 SKAFFOLD_CONTEXT = "k8s-skaffold-context"
-K8S_IMAGE_NAME = "k8s-image-name"
-K8S_WORKLOAD_NAME = "k8s-workload-name"
 
 
 def yaml_available():
@@ -290,52 +277,23 @@ def resolve_selectors(components):
     return found
 
 
-def _names_image(image):
-    """Whether an image reference names an image: its last path segment is
-    known (a program's unknown parts are NUL characters)."""
-    name = image_name(image).strip()
-    return bool(name) and "\x00" not in name
-
-
 def resolve_workload_deployments(components):
     """(workload, package component, rule): the package whose root is the
-    workload's Skaffold context (resolved), or else, for each of the
-    workload's images, the one package named like the image
-    (name_matched); for a workload whose images name nothing, the one
-    package named like the workload (name_matched)."""
+    workload's Skaffold context."""
     from .components import PACKAGE_KINDS
 
-    packages = [c for c in components if c.kind in PACKAGE_KINDS]
-    by_root, by_name = {}, {}
-    for component in packages:
-        by_root.setdefault(component.root, []).append(component)
-        if component.name:
-            by_name.setdefault(component.name.rsplit("/", 1)[-1], []).append(component)
+    by_root = {}
+    for component in components:
+        if component.kind in PACKAGE_KINDS:
+            by_root.setdefault(component.root, []).append(component)
     found = []
     for workload in components:
-        if workload.kind != "k8s_workload":
+        if workload.kind != "k8s_workload" or workload.context is None:
             continue
-        if workload.context is not None:
-            for target in sorted(
-                by_root.get(workload.context, []), key=lambda c: c.manifest
-            ):
-                found.append((workload, target, SKAFFOLD_CONTEXT))
-            continue
-        # Each container's image: a sidecar (a proxy, a log shipper) names
-        # no package of the repository, the main container its own.
-        linked = False
-        for image in sorted(set(workload.images)):
-            named = by_name.get(image_name(image), [])
-            if len(named) == 1:
-                found.append((workload, named[0], K8S_IMAGE_NAME))
-                linked = True
-        if not linked and not any(_names_image(i) for i in workload.images):
-            # Images a program builds from parts it does not fix (Gitpod's
-            # installer: repository, name and tag from its configuration)
-            # name nothing; the workload's own name does.
-            named = by_name.get((workload.name or "").rsplit("/", 1)[-1], [])
-            if len(named) == 1:
-                found.append((workload, named[0], K8S_WORKLOAD_NAME))
+        for target in sorted(
+            by_root.get(workload.context, []), key=lambda c: c.manifest
+        ):
+            found.append((workload, target, SKAFFOLD_CONTEXT))
     return found
 
 
