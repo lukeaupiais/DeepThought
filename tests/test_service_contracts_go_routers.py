@@ -268,6 +268,7 @@ func main() {
 	r.Method(http.MethodPut, "/token", auth(token))
 	r.Mount("/ui", ui())
 	r.Route("/v2", api{}.Routes)
+	r.Route("/v3", routes(auth))
 	http.ListenAndServe(":8080", r)
 }
 
@@ -283,6 +284,13 @@ type api struct{}
 
 func (api) Routes(r chi.Router) {
 	r.Get("/list", List)
+}
+
+func routes(middleware func(http.Handler) http.Handler) func(r chi.Router) {
+	return func(r chi.Router) {
+		r.Use(middleware)
+		r.Get("/built", List)
+	}
 }
 """
 
@@ -359,9 +367,12 @@ class ChiRouterTests(unittest.TestCase):
                 (34, "chi", ("POST",), "/token", False, "List"),
                 (35, "chi", ("PUT",), "/token", False, None),
                 # Mount given a call takes the router the function returns.
-                (45, "chi", ("GET",), "/ui/page", False, "List"),
+                (46, "chi", ("GET",), "/ui/page", False, "List"),
                 # Route given a method value scopes its router parameter.
-                (52, "chi", ("GET",), "/v2/list", False, "List"),
+                (53, "chi", ("GET",), "/v2/list", False, "List"),
+                # Route given a call of a function returning a func literal
+                # scopes the literal's router parameter.
+                (59, "chi", ("GET",), "/v3/built", False, "List"),
             ],
         )
 
