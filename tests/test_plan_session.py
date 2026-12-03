@@ -301,6 +301,44 @@ class CodegenTests(unittest.TestCase):
             )
         )
 
+    def test_the_libraries_the_title_names_are_recalled_once_groups_are_done(self):
+        from deepthought.plan_session import _LIST_PAST, _session_next
+
+        def edit(root):
+            return {
+                "root": root,
+                "unseen": {
+                    "ambiguous_calls_naming_it": 0,
+                    "unlinked_calls_by_name": {},
+                },
+            }
+
+        session = {
+            "start": [
+                {"owner": "Orders", "says": "2 gRPC method(s) of Orders"},
+                {"owner": "orders", "says": "1 table(s) of orders"},
+                {"package": "rpclib", "says": "library rpclib (used by 40)"},
+                {"package": "httplib", "says": "library httplib (used by 9)"},
+            ],
+            "edits": {"e1": edit({"name": "Orders/Get", "service": "Orders"})},
+        }
+        # A contract group is still open: the step stays on the places.
+        many = [
+            {"name": f"f{i}", "file": f"a/f{i}.go", "edits": {"e1"}}
+            for i in range(_LIST_PAST + 1)
+        ]
+        said = _session_next(session, many, [])
+        self.assertTrue(said.startswith(f"{_LIST_PAST + 1} places"), said)
+        session["edits"]["e2"] = edit({"name": "orders", "table": "orders"})
+        session["edits"]["e3"] = edit({"name": "httplib"})
+        said = _session_next(session, [], [])
+        self.assertTrue(said.startswith("The plan title also names library rpclib"))
+        self.assertNotIn("httplib", said)
+        self.assertIn("targets=[...]", said)
+        self.assertIn("Then: Nothing open", said)
+        # Given once.
+        self.assertTrue(_session_next(session, [], []).startswith("Nothing open"))
+
     def test_a_group_pastes_its_own_places_and_a_long_plan_pastes_by_file(self):
         from deepthought import answer_format as fmt
         from deepthought import plan_session
