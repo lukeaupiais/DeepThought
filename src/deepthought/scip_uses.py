@@ -15,6 +15,7 @@ Session = createDecorator(...)``):
 | ``REFERENCES_FUNCTION`` | a parsed function or method, not called there |
 | ``READS_FIELD``, ``WRITES_FIELD`` | a field: a term the index defines on a type (``T#name.``) |
 | ``READS_VALUE``, ``WRITES_VALUE`` | a module-level value: a term the index defines outside any type or function (``path/name.``) |
+| ``COPIES_FIELD`` | from a field to a field: a write of the target whose assigned value is a read of the source (``dto.Name = row.Name``, ``T{Name: row.Name}``), see ``_Copies`` |
 
 The source is the innermost parsed declaration around the reference, or its
 file. Targets are read back from the index's definitions as calls are
@@ -48,6 +49,7 @@ READS_FIELD = "READS_FIELD"
 WRITES_FIELD = "WRITES_FIELD"
 READS_VALUE = "READS_VALUE"
 WRITES_VALUE = "WRITES_VALUE"
+COPIES_FIELD = "COPIES_FIELD"
 
 RULES = {
     USES_TYPE: "scip.use-type",
@@ -56,6 +58,7 @@ RULES = {
     WRITES_FIELD: "scip.use-field-write",
     READS_VALUE: "scip.use-value-read",
     WRITES_VALUE: "scip.use-value-write",
+    COPIES_FIELD: "scip.use-field-copy",
 }
 FIELD_RULE = "scip.field-definition"
 
@@ -211,13 +214,15 @@ class _Writes:
             if parent.type == "delete_statement":
                 return True
             if language == "go" and parent.type in {"keyed_element", "literal_element"}:
-                # `T{Field: v}`: the key names the field written.
+                # `T{Field: v}`: the key names the field written. A map
+                # literal's key (`{k.ID: v}`) is an expression it reads.
                 element = parent if parent.type == "literal_element" else child
                 keyed = element.parent
                 return (
                     keyed is not None
                     and keyed.type == "keyed_element"
                     and keyed.named_children[:1] == [element]
+                    and child.type in {"identifier", "field_identifier"}
                 )
             if parent.type not in self._CHAINS:
                 return False
@@ -235,6 +240,105 @@ class _Writes:
                     return False
             child = parent
         return False
+
+
+class _Copies(_Writes):
+    """Where the value written at a position is read from: the position
+    (line, UTF-8 column) of the last name of the assigned value when that
+    value is a member access (``row.name``, ``row?.name``), possibly in
+    parentheses, awaited or asserted (``x!``, ``x as T``, ``x.(T)``); else
+    None. A call's result is not a copy, even of a one-argument call: a
+    constructor (``Stub(self.channel)``) makes a new value, and a
+    conversion cannot be told from one by syntax. The write is an assignment's target
+    (paired by position with the right side's values when both are lists)
+    or a Go composite literal element's key."""
+
+    _LISTS = {"expression_list", "pattern_list", "tuple_pattern", "tuple"}
+    _WRAPS = {
+        "parenthesized_expression",
+        "await_expression",
+        "await",
+        "non_null_expression",
+        "as_expression",
+        "satisfies_expression",
+        "type_assertion_expression",
+    }
+    _ACCESS = {
+        "attribute": "attribute",
+        "member_expression": "property",
+        "selector_expression": "field",
+    }
+
+    def _value(self, node):
+        """The assigned value the write at ``node`` takes, or None."""
+        child, item = node, None
+        while child.parent is not None:
+            parent = child.parent
+            if parent.type in {
+                "assignment",
+                "assignment_expression",
+                "assignment_statement",
+            }:
+                left = parent.child_by_field_name("left")
+                right = parent.child_by_field_name("right")
+                if left is None or right is None or child != left:
+                    return None
+                if left.type not in self._LISTS:
+                    return right
+                # a, b = x, y: the target's own value, by position.
+                targets, values = left.named_children, right.named_children
+                if (
+                    item in targets
+                    and right.type in self._LISTS
+                    and len(targets) == len(values)
+                ):
+                    return values[targets.index(item)]
+                return None
+            if parent.type == "keyed_element":
+                element = parent.named_children
+                if (
+                    len(element) == 2
+                    and child == element[0]
+                    and node.parent in (parent, child)
+                ):
+                    value = element[1]
+                    if value.type == "literal_element" and value.named_children:
+                        value = value.named_children[0]
+                    return value
+                return None
+            if parent.type == "literal_element":
+                child = parent
+                continue
+            if parent.type not in self._CHAINS:
+                return None
+            if parent.type in self._LISTS:
+                item = child
+            child = parent
+        return None
+
+    def __call__(self, file, line, column):
+        language, tree = self._tree(file)
+        if tree is None:
+            return None
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        if node is None:
+            return None
+        value = self._value(node)
+        for _ in range(8):
+            if value is None:
+                return None
+            if value.type in self._WRAPS and value.named_children:
+                value = value.named_children[0]
+                continue
+            break
+        member = self._ACCESS.get(value.type) if value is not None else None
+        if member is None:
+            return None
+        name = value.child_by_field_name(member)
+        if name is None:
+            return None
+        return name.start_point[0] + 1, name.start_point[1]
 
 
 # The standard collections' methods that store an argument in the receiver:
@@ -524,7 +628,13 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 ):
                     value_lines[(value.file, value.line)].append(value)
     writes = _Writes(root)
+    copies = _Copies(root)
     holders = _Holders(root)
+    # Field reads by position, and field writes with the position their
+    # value is read from: a write whose value is a read of a field copies
+    # that field (COPIES_FIELD).
+    field_reads = {}
+    copied = []
     grouped = {}
 
     def record(kind, source, file, target, site, view):
@@ -648,6 +758,12 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 continue
             site = (reference.line, column)
             record(target_kind, source, reference.file, target, site, view)
+            if target_kind == READS_FIELD:
+                field_reads[(reference.file, reference.line, column)] = found
+            elif target_kind == WRITES_FIELD:
+                at = copies(reference.file, reference.line, column)
+                if at is not None:
+                    copied.append((reference.file, at, target, site, view))
             if target_kind not in (REFERENCES_FUNCTION, USES_TYPE):
                 continue
             # A function or type stored into a module-level or field
@@ -656,6 +772,10 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 container = held_at(reference.file, at, view)
                 if container is not None and container.id != target:
                     record(target_kind, container, reference.file, target, site, view)
+    for file, at, target, site, view in copied:
+        source = field_reads.get((file, *at))
+        if source is not None and source.id != target:
+            record(COPIES_FIELD, source, file, target, site, view)
     uses = [
         Use(
             kind,

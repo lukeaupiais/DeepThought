@@ -88,6 +88,7 @@ def _edges(root, languages):
             "WRITES_FIELD",
             "READS_VALUE",
             "WRITES_VALUE",
+            "COPIES_FIELD",
             "CONTAINS",
             "DEFINES",
         }
@@ -734,3 +735,94 @@ class GoEnvironmentTagTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _copies(edges):
+    return sorted((s, t) for kind, s, t in edges if kind == "COPIES_FIELD")
+
+
+class FieldCopyTest(unittest.TestCase):
+    """A write whose value is a read of another field copies that field:
+    record-to-view converters, in every focus language."""
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"])
+        and shutil.which("go")
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-go, Go and the scip extra",
+    )
+    def test_go(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/shop\n\ngo 1.21\n")
+            (root / "shop.go").write_text(
+                "package shop\n\n"
+                "type Row struct {\n\tTitle string\n\tCount int64\n\tTags []string\n}\n\n"
+                "type View struct {\n\tTitle string\n\tCount int\n\tSize int\n}\n\n"
+                "func toView(r Row) View {\n"
+                "\treturn View{\n\t\tTitle: r.Title,\n\t\tCount: int(r.Count),\n"
+                "\t\tSize: len(r.Tags) + 1,\n\t}\n}\n\n"
+                "func fill(v *View, r Row) {\n\tv.Title, v.Size = r.Title, 0\n}\n\n"
+                "func index(r Row) map[string]int64 {\n"
+                "\treturn map[string]int64{r.Title: r.Count}\n}\n"
+            )
+            _, edges = _edges(root, ("go",))
+            # A value computed from a field (int(r.Count), len(r.Tags) + 1)
+            # is not a copy of it, nor is a map literal's key a field
+            # written.
+            self.assertEqual(_copies(edges), [("Row.Title", "View.Title")])
+            copy = edges[("COPIES_FIELD", "Row.Title", "View.Title")]
+            self.assertEqual(copy["rule_id"], "scip.use-field-copy")
+            self.assertEqual(copy["sites"], 2)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-python"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-python and the scip extra",
+    )
+    def test_python(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "shop.py").write_text(
+                "class Row:\n"
+                "    def __init__(self):\n"
+                "        self.title = ''\n"
+                "        self.count = 0\n\n\n"
+                "class View:\n"
+                "    def __init__(self):\n"
+                "        self.title = ''\n"
+                "        self.total = 0\n\n\n"
+                "def to_view(row: Row) -> View:\n"
+                "    view = View()\n"
+                "    view.title = (row.title)\n"
+                "    view.total = row.count * 2\n"
+                "    return view\n"
+            )
+            _, edges = _edges(root, ("python",))
+            self.assertEqual(_copies(edges), [("Row.title", "View.title")])
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-typescript"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-typescript and the scip extra",
+    )
+    def test_typescript(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "package.json").write_text('{"name": "shop", "version": "1.0.0"}')
+            (root / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}}')
+            (root / "shop.ts").write_text(
+                "export class Row { title = ''; count = 0; }\n"
+                "export class View { title = ''; label = ''; }\n"
+                "export async function toView(row: Promise<Row>): Promise<View> {\n"
+                "  const view = new View();\n"
+                "  view.title = (await row).title;\n"
+                "  view.label = `${(await row).count}`;\n"
+                "  return view;\n"
+                "}\n"
+            )
+            _, edges = _edges(root, ("typescript",))
+            self.assertEqual(_copies(edges), [("Row.title", "View.title")])

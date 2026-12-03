@@ -107,6 +107,7 @@ RELATIONSHIP_SENTENCES = {
     "WRITES_FIELD": "writes the field",
     "READS_VALUE": "reads the module-level value",
     "WRITES_VALUE": "assigns the module-level value",
+    "COPIES_FIELD": "is copied into the field",
     "IMPORTS_PACKAGE": "imports the package",
     "USES_PACKAGE": "uses the external package",
     "CARRIES_MESSAGE": "is a message type of",

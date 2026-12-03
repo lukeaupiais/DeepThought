@@ -2054,6 +2054,68 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertTrue(any(c.startswith("phase ") for c in chains), chains)
 
+    async def test_a_field_copied_into_another_holds_one_datum(self):
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        # to_view copies a record's title into a view's; from_draft copies
+        # another source's title into it too.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/models.py": "class Row:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class Draft:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n\n\n"
+            "class View:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n",
+            "shop/convert.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def to_view(row: Row) -> View:\n"
+            "    view = View()\n"
+            "    view.title = row.title\n"
+            "    return view\n\n\n"
+            "def from_draft(draft: Draft) -> View:\n"
+            "    view = View()\n"
+            "    view.title = draft.title\n"
+            "    return view\n",
+            "shop/show.py": "from shop.models import Draft, Row, View\n\n\n"
+            "def row_title(row: Row):\n"
+            "    return row.title\n\n\n"
+            "def draft_title(draft: Draft):\n"
+            "    return draft.title\n\n\n"
+            "def view_title(view: View):\n"
+            "    return view.title\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+
+        async def reached(subject):
+            radius = await self.service.get_blast_radius(
+                subject, repo, snapshot_id=snapshot, failure=False
+            )
+            return str(radius)
+
+        # Changing the view's title reaches where its value comes from, and
+        # their readers.
+        found = await reached("View.title")
+        self.assertIn("row_title", found)
+        self.assertIn("draft_title", found)
+        # Changing the record's title reaches the copy's readers, not the
+        # copy's other source.
+        found = await reached("Row.title")
+        self.assertIn("view_title", found)
+        self.assertNotIn("draft_title", found)
+
     async def test_a_stopped_deployment_reaches_what_its_code_writes_through_helpers(
         self,
     ):
