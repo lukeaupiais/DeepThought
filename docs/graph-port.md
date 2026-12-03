@@ -2701,7 +2701,14 @@ SSA build of the program, which prints only its dynamic calls under the
 analyzed root: two `callgraph` runs loaded and built it twice and formatted
 every edge, static calls included (gigabytes for a large program). On Gitpod
 packages the edges are the same and a package takes a third to a half of the
-time. Programs run side by side, one per CPU
+time. RTA's edges are derived from its reachable functions and runtime
+types without the call graph `rta.Analyze` would build (every static call
+of every reachable function, none printed), each package's syntax trees and
+type maps are freed once its SSA form is built, and memory goes back to the
+system between the two analyses: on coder's `codersdk/workspacesdk/tunneler`
+program (its tests and all they import) the peak resident size fell from
+8.5 to 6.8 GB and the run from 557 to 347 seconds, with byte-identical
+edges. Programs run side by side, one per CPU
 (`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
 while free memory (the kernel's `MemAvailable`, or less under a
 container's cgroup v1 or v2 memory limit, page cache counted as free)
