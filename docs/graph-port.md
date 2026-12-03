@@ -4597,7 +4597,11 @@ class, and the member of a class method's name DISPATCHES_TO the method
 when both are declarations of the analyzed files and the index records no
 such pair. A workspace package that is not installed or not built resolves
 to its source (`@scope/pkg/lib/x` to `src/x.ts` by its tsconfig's `outDir`
-and `rootDir`, `src` when it names no `rootDir`). So a JSON-RPC client
+and `rootDir`, `src` when it names no `rootDir`). When tsconfig.json emits
+nothing there, a build config beside it (`tsconfig.build.json`,
+`tsconfig.lib.json`, any `tsconfig.*.json`) gives the `outDir`, provided the
+package.json's entry points (`main`, `module`, `types`, `typings`,
+`exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods.

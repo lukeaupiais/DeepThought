@@ -383,5 +383,36 @@ class YarnWorkspaceSiblingPackageTest(UnbuiltSiblingPackageTest):
     }
 
 
+# The same monorepo, where packages/a's build runs tsconfig.build.json (its
+# tsconfig.json emits nothing) and a test config emits elsewhere.
+BUILD_CONFIG_FILES = {
+    **MONOREPO_FILES,
+    "packages/a/tsconfig.json": '{"include": ["src", "test"]}\n',
+    "packages/a/tsconfig.build.json": (
+        '{"extends": "./tsconfig.json", "compilerOptions": {"outDir": "lib", '
+        '"rootDir": "src", "declaration": true}, "include": ["src"]}\n'
+    ),
+    "packages/a/tsconfig.spec.json": (
+        '{"extends": "./tsconfig.json", "compilerOptions": {"outDir": "out-tsc"}, '
+        '"include": ["test"]}\n'
+    ),
+    "packages/a/test/index.spec.ts": "export const checked = true;\n",
+}
+
+
+class BuildConfigSiblingPackageTest(UnbuiltSiblingPackageTest):
+    """The output linked is the build config's, the one package.json's
+    entry points sit in; the test config's output is not linked."""
+
+    files = BUILD_CONFIG_FILES
+
+    def test_only_the_entry_points_output_is_linked(self):
+        run = next(r for r in self.report["runs"] if r["indexer"] == "scip-typescript")
+        self.assertNotIn(
+            "packages/a/out-tsc",
+            [r.get("out_dir") for r in run["dependencies"]["linked_outputs"]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
