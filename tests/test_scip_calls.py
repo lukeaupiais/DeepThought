@@ -11,6 +11,7 @@ import tempfile
 import unittest
 
 import deepthought
+from deepthought.models import Diagnostic
 import deepthought.calls
 import deepthought.indexers
 from deepthought.analysis_tools.tree_sitter import TreeSitterTool
@@ -266,6 +267,51 @@ class ScipCallTests(unittest.TestCase):
                 {"indexer": "scip-go", "dependencies": {"status": "downloaded"}}
             )
         )
+
+    def test_a_package_left_out_marks_only_the_files_importing_it(self):
+        # Everything installed except a package its host refused: a call with
+        # no occurrence is put down to missing dependencies only in a file
+        # that imports that package.
+        index, receipt = self.typescript()
+        run = {
+            "indexer": "scip-typescript",
+            "dependencies": {
+                "status": "partial",
+                "installs": [{"directory": ".", "status": "installed"}],
+                "unreachable_dependencies": [
+                    {"package": ".", "name": "@acme/kit", "spec": "github:a/kit"}
+                ],
+            },
+        }
+        self.assertEqual(deepthought.indexers.left_out_packages(run), ("@acme/kit",))
+        index = deepthought.indexers.with_diagnostic(
+            index, deepthought.indexers.missing_dependencies(run)
+        )
+        index = deepthought.indexers.with_diagnostic(
+            index,
+            Diagnostic(deepthought.indexers.DEPENDENCY_LEFT_OUT, "@acme/kit"),
+        )
+
+        def no_occurrence():
+            result = analyze_repository(
+                self.root, repository_id="r", languages=("typescript",)
+            )
+            binding = scip_calls.bind_calls(result, [(index, receipt)], self.root)
+            return [
+                r.reason
+                for r in binding.resolutions
+                if r.reason
+                in (scip_calls.NO_OCCURRENCE, scip_calls.DEPENDENCIES_UNAVAILABLE)
+            ]
+
+        self.assertEqual(no_occurrence(), [scip_calls.NO_OCCURRENCE])
+        with open(self.root / "a.ts", "a") as source:
+            source.write('import { Kit } from "@acme/kit/editor";\n')
+        self.assertEqual(no_occurrence(), [scip_calls.DEPENDENCIES_UNAVAILABLE])
+        # Anything else missing (a directory that did not install) leaves
+        # every file without its dependencies.
+        run["dependencies"]["installs"].append({"directory": "web", "status": "failed"})
+        self.assertEqual(deepthought.indexers.left_out_packages(run), ())
 
     def test_typescript_rules_encodings_and_uncovered_files(self):
         ingested = self.typescript()

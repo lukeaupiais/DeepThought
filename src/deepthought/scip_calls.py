@@ -641,6 +641,16 @@ class _Lines:
             self.trees[file] = {} if tree is None else _python_locals(tree, self, file)
         return self.trees[file]
 
+    def names_module(self, file, packages):
+        """Whether the file imports from one of ``packages``
+        (``indexers.names_module``), read once."""
+        key = (file, packages)
+        if key not in self.trees:
+            from .indexers import names_module
+
+            self.trees[key] = names_module(self.root / file, packages)
+        return self.trees[key]
+
     def get(self, file, line):
         if file not in self.cache:
             try:
@@ -681,6 +691,12 @@ class _IndexView:
         self.unspecified = _UNSPECIFIED.get(tool.split("@", 1)[0], "utf-8")
         self.dependencies_unavailable = any(
             d.code == "dependencies_unavailable" for d in index.diagnostics
+        )
+        # The packages the install left out, when they are all it missed
+        # (``indexers.DEPENDENCY_LEFT_OUT``): only files importing one of
+        # them were typed without their dependencies.
+        self.left_out = frozenset(
+            d.message for d in index.diagnostics if d.code == "dependency_left_out"
         )
         self.references, self.encodings = defaultdict(list), defaultdict(set)
         for r in index.references:
@@ -746,7 +762,7 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
         if view.encoding(r) == encoding
     ]
     if not found:
-        reason = _no_occurrence(site, view)
+        reason = _no_occurrence(site, view, lines)
         if reason == NO_OCCURRENCE and _package_unloaded(site, view, text):
             reason = PACKAGE_NOT_LOADED
         return CallResolution(site.id, "unresolved", reason=reason)
@@ -768,11 +784,15 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
     return _choose(site, list(targets.values()), local, by_symbol)
 
 
-def _no_occurrence(site, view):
+def _no_occurrence(site, view, lines):
     """Why the index has no symbol where ``site``'s callee is written."""
     if site.file.endswith(".go") and site.callee in _GO_PREDECLARED:
         return GO_BUILTIN
-    if view.dependencies_unavailable and not site.file.endswith((".py", ".pyi")):
+    if (
+        view.dependencies_unavailable
+        and not site.file.endswith((".py", ".pyi"))
+        and (not view.left_out or lines.names_module(site.file, view.left_out))
+    ):
         return DEPENDENCIES_UNAVAILABLE
     if site.file.endswith(".go") and site.callee.endswith(".Error"):
         return GO_BUILTIN
