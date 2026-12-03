@@ -5046,7 +5046,13 @@ a constant another module exports (`deepthought.service_contracts.web`,
   (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses
   `extends`, `paths`, `baseUrl`, `include` and `exclude`) and one inferred
-  program (`allowJs`) for the other files, and asks the checker what each
+  program (`allowJs`) for the other files. A config's project `references`
+  are programs too: a solution-style `tsconfig.json` (`"files": []` and
+  references, as Nx, Angular CLI and Vite write) holds no file itself, and
+  its `tsconfig.app.json` holds the paths imports resolve through. Before,
+  such files fell to the inferred program without those paths (ghostfolio:
+  `@ghostfolio/common/config` unresolved, its queue names unread). It asks
+  the checker what each
   name or member access refers to, through imports, re-exports, aliases,
   namespace imports and path aliases. Its value is the constant of a string
   enum member, the initializer of a `const` (a string, a template or a `+`
