@@ -6833,6 +6833,21 @@ family meet at one destination. Any other channel not fixed this way is
 `service-contracts.ioredis-publish`/`-subscribe`, `node-redis-...` and
 `go-redis-...`.
 
+A Redis list used as a queue is a destination of broker `redis-list`, the
+list's key, apart from any pub/sub channel of the same name. A push
+(`LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`) publishes to it; a pop (`LPOP`,
+`RPOP`, `BLPOP`, `BRPOP`) consumes from it; a move (`LMOVE`, `BLMOVE`,
+`RPOPLPUSH`, `BRPOPLPUSH`) consumes from its source and publishes to its
+destination. These are the server's documented commands; each client
+exposes them as methods of its client (go-redis `LPush`, ioredis `lpush`,
+node-redis `lPush`, redis-py `lpush`), compared without case or
+underscores, and only on a call the language's type facts name as a Redis
+client's method (go/types for Go, the SCIP index for JavaScript, TypeScript
+and Python). Go passes a context first and the blocking pops take the
+timeout before their keys; a key given as a list or tuple of constants
+names each. The rules are `service-contracts.redis-list-push` and
+`service-contracts.redis-list-pop`. Redis Streams are not read.
+
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
 name typed `Kafka` (a parameter `kafka: Kafka`, say).

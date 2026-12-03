@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 
 from ..syntax import make_parser
+from . import redis_lists
 from .http import PLACEHOLDER
 from .messaging import MessageUnread, _Sites, _walk
 
@@ -57,7 +58,7 @@ def candidates(tree, content, repository_id, file, definitions):
         if name is None:
             continue
         method = content[name.start_byte : name.end_byte].decode("utf-8", "replace")
-        if method in _METHODS:
+        if method in _METHODS or redis_lists.script_arguments(method):
             found.append((node, name, method, sites))
     return found
 
@@ -449,22 +450,34 @@ def endpoints(root, found, indexed, parsed, declared=None):
         else:
             continue
         touched[id(sites)] = sites
-        role = _METHODS[method]
         line = node.start_point[0] + 1
         arguments = node.child_by_field_name("arguments")
-        first = (
-            arguments.named_children[0]
-            if arguments and arguments.named_children
-            else None
-        )
-        channels = None if first is None else _values(sites.file, first, indexed, files)
-        if not channels:
-            sites.unread.append(
-                MessageUnread(sites.file, line, role, "destination_not_literal")
+        given = [
+            a
+            for a in (arguments.named_children if arguments else ())
+            if a.type != "comment"
+        ]
+        if method in _METHODS:
+            wanted = ((_METHODS[method], 0, "redis", client),)
+        else:
+            # A list used as a queue (redis_lists).
+            wanted = tuple(
+                (role, index, redis_lists.BROKER, redis_lists.CLIENT)
+                for role, index in redis_lists.script_arguments(method)
             )
-            continue
-        for channel in dict.fromkeys(channels):
-            sites.add(node, role, "redis", channel, client)
+        for role, index, broker, named in wanted:
+            channels = (
+                _values(sites.file, given[index], indexed, files)
+                if index < len(given)
+                else None
+            )
+            if not channels:
+                sites.unread.append(
+                    MessageUnread(sites.file, line, role, "destination_not_literal")
+                )
+                continue
+            for channel in dict.fromkeys(channels):
+                sites.add(node, role, broker, channel, named)
     for sites in touched.values():
         out.extend(sites.endpoints)
         unread.extend(sites.unread)

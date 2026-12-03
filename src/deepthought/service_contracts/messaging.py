@@ -34,6 +34,8 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
+from . import redis_lists
+
 from ..syntax import identifier
 from .folding import Folder, text
 from .http import PLACEHOLDER
@@ -851,6 +853,13 @@ def extract_go(sites, facts):
                 sites.add(
                     node, "consume", "redis", value(argument(call, 1)), "go-redis"
                 )
+            else:
+                # A list used as a queue: pushes and pops of its key.
+                for role, index in redis_lists.go_arguments(method):
+                    key = value(argument(call, index))
+                    if PLACEHOLDER in key:
+                        continue
+                    sites.add(node, role, redis_lists.BROKER, key, redis_lists.CLIENT)
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
