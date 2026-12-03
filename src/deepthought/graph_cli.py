@@ -602,10 +602,17 @@ async def _execute(args, scip_report, scip_indexes):
                             tool = make_tool(name)
                             output = await analyze(name, tool)
                             if name == "tree-sitter":
+                                # The analysis itself is kept only to be
+                                # written as an artifact.
                                 analysis, reuse = (
-                                    tool.last_analysis,
+                                    tool.last_analysis
+                                    if args.write_artifact is not None
+                                    else None,
                                     dict(tool.last_reuse),
                                 )
+                            # A tool keeps the facts it read (last_facts);
+                            # only its output is written.
+                            del tool
                         outputs.append(output)
                     except Exception as error:
                         # The source graph (the first tool) is what every other
@@ -623,6 +630,10 @@ async def _execute(args, scip_report, scip_indexes):
             finally:
                 for child in forked.values():
                     child.stop()
+            # The ingested indexes served the tools; the write needs only
+            # their outputs, so it reuses that memory.
+            scip_indexes.clear()
+            gc.collect()
             coordinator = WriteCoordinator(
                 driver, args.workspace, database=config["database"]
             )
