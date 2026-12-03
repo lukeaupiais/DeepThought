@@ -792,7 +792,17 @@ the chat model. The port answers from stored edges only:
   schema object, a registry, a constant) reaches the code that reads or
   assigns it (READS_VALUE, WRITES_VALUE), and the uses on a value's own
   declaration line (its initializer) start at the value, so a function
-  registered in a table reaches the table's readers. The subject may also name an external
+  registered in a table reaches the table's readers. So does one stored
+  into a module-level or field container after its declaration: the
+  container is a second source of the REFERENCES_FUNCTION or USES_TYPE edge
+  when the function or type (directly, or inside a literal) is the value
+  assigned to an element or member of it (`handlers[k] = f`, `table.k =
+  f`), an argument of Go's builtin `append` to it, or an argument of a
+  standard collection's storing method on it (JavaScript `Map.set`,
+  `Set.add`, `Array.push`/`unshift`; Python `dict.setdefault`/`update`,
+  `list.append`/`insert`/`extend`, `set.add`, `deque.append`/`appendleft`,
+  read from the method's SCIP symbol). Passing it to any other call
+  (`xs.map(f)`) holds nothing. The subject may also name an external
   package (`google.golang.org/grpc`): its USES_PACKAGE edges seed the walk,
   so a library replacement reaches exactly the declarations using its
   symbols.

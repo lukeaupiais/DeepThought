@@ -246,6 +246,119 @@ class ModuleValueUsesTest(unittest.TestCase):
         self.assertIn(("DEFINES", "v.go", "Names"), edges)
 
 
+class ContainerHoldsTest(unittest.TestCase):
+    """A function or type stored into a module-level or field container is
+    held by the container, whose readers look it up by a key; passing it to
+    any other call (``map(f, xs)``) holds nothing."""
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-python"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-python and the scip extra",
+    )
+    def test_python_dicts_lists_and_fields(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "reg.py").write_text(
+                "def a():\n    return 1\n\n\n"
+                "def b():\n    return 2\n\n\n"
+                "class Plugin:\n    pass\n\n\n"
+                "HANDLERS = {}\n"
+                "HANDLERS['a'] = a\n"
+                "LIST = []\n"
+                "LIST.append(b)\n\n\n"
+                "class Registry:\n"
+                "    def __init__(self):\n"
+                "        self.items = {}\n"
+                "        self.items.update({'p': Plugin})\n\n"
+                "    def run(self, k):\n"
+                "        return self.items[k]()\n\n\n"
+                "def dispatch(k):\n"
+                "    return HANDLERS[k]() + LIST[0]()\n\n\n"
+                "def noise(xs):\n"
+                "    return list(map(a, xs))\n"
+            )
+            _, edges = _edges(root, ("python",))
+        self.assertIn(("REFERENCES_FUNCTION", "HANDLERS", "a"), edges)
+        self.assertIn(("REFERENCES_FUNCTION", "LIST", "b"), edges)
+        self.assertIn(("USES_TYPE", "Registry.items", "Plugin"), edges)
+        self.assertIn(("READS_VALUE", "dispatch", "HANDLERS"), edges)
+        self.assertIn(("READS_FIELD", "Registry.run", "Registry.items"), edges)
+        self.assertIn(("REFERENCES_FUNCTION", "noise", "a"), edges)
+        self.assertEqual(
+            {k for k in edges if k[0] == "REFERENCES_FUNCTION" and k[2] == "a"},
+            {
+                ("REFERENCES_FUNCTION", "reg.py", "a"),
+                ("REFERENCES_FUNCTION", "HANDLERS", "a"),
+                ("REFERENCES_FUNCTION", "noise", "a"),
+            },
+        )
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-typescript"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-typescript and the scip extra",
+    )
+    def test_typescript_maps_records_and_arrays(self):
+        files = {
+            "package.json": '{"name": "app"}',
+            "tsconfig.json": '{"compilerOptions": {"strict": true}}',
+            "reg.ts": (
+                "export function a() { return 1; }\n"
+                "export class Plugin {}\n"
+                "export const handlers = new Map<string, () => number>();\n"
+                "handlers.set('a', a);\n"
+                "export const table: Record<string, () => number> = {};\n"
+                "table['a'] = a;\n"
+                "export class Registry {\n"
+                "  private plugins: object[] = [];\n"
+                "  constructor() { this.plugins.push({ kind: Plugin }); }\n"
+                "}\n"
+                "export function noise(xs: number[]) { return xs.map(a); }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            _, edges = _edges(root, ("typescript",))
+        self.assertIn(("REFERENCES_FUNCTION", "handlers", "a"), edges)
+        self.assertIn(("REFERENCES_FUNCTION", "table", "a"), edges)
+        self.assertIn(("USES_TYPE", "Registry.plugins", "Plugin"), edges)
+        self.assertNotIn(("REFERENCES_FUNCTION", "xs", "a"), edges)
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"])
+        and shutil.which("go")
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-go, Go and the scip extra",
+    )
+    def test_go_maps_slices_and_fields(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/r\n\ngo 1.21\n")
+            (root / "r.go").write_text(
+                "package r\n\n"
+                "func A() int { return 1 }\n\n"
+                "func B() int { return 2 }\n\n"
+                "var handlers = map[string]func() int{}\n\n"
+                "var list []func() int\n\n"
+                "type S struct{ m map[string]func() int }\n\n"
+                "func init() {\n"
+                '\thandlers["a"] = A\n'
+                "\tlist = append(list, B)\n"
+                "}\n\n"
+                'func (s *S) Reg() { s.m["a"] = A }\n'
+            )
+            _, edges = _edges(root, ("go",))
+        self.assertIn(("REFERENCES_FUNCTION", "handlers", "A"), edges)
+        self.assertIn(("REFERENCES_FUNCTION", "list", "B"), edges)
+        self.assertIn(("REFERENCES_FUNCTION", "S.m", "A"), edges)
+
+
 @unittest.skipUnless(
     indexers.locate(indexers.INDEXERS["scip-typescript"])
     and importlib.util.find_spec("google.protobuf"),
