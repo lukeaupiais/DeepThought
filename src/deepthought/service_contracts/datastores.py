@@ -8,7 +8,10 @@ lock held in Redis). A JavaScript or TypeScript call is one when the SCIP
 index (scip-typescript, run with the project's dependencies installed)
 names the method it calls as one of a Redis client package's (ioredis,
 node-redis, redlock), however the client reached the caller (an injected
-constructor parameter, a factory's result, a field).
+constructor parameter, a factory's result, a field). A Python call is one
+when the SCIP index (scip-python) names the method it calls as a method of
+a class of a Redis client distribution (redis-py, including its asyncio and
+cluster clients, aioredis, coredis, valkey).
 
 Each use links the declaration around the call to the repository's one
 ``redis`` datastore: which server a client talks to is decided where the
@@ -64,7 +67,8 @@ class DatastoreUse:
     line: int
     column: int
     store: str  # redis
-    client: str  # go-redis | go-redsync | ioredis | node-redis | redlock
+    # go-redis | go-redsync | ioredis | node-redis | redlock | redis-py
+    client: str
     method: str
     # Read from the type a class field or constructor parameter declares
     # (``redis: Redis`` with Redis imported from ioredis), not from the
@@ -294,6 +298,51 @@ def script_declared_uses(tree, content, file):
                         True,
                     )
                 )
+    return uses
+
+
+# scip-python's symbol of a method of a Redis client distribution's class:
+# "scip-python python redis 8.2.0 `redis.commands.core`/ListCommands#rpush()."
+_PYTHON_METHOD = re.compile(
+    r"scip-python python (redis|aioredis|coredis|valkey) \S+ .*#(\w+)\(\)\.$"
+)
+
+
+def python_candidates(tree, content, file):
+    """(file, call node, method name node) of the method calls
+    (``x.m(...)``) of one Python file."""
+    found = []
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "attribute":
+            continue
+        name = callee.child_by_field_name("attribute")
+        if name is not None:
+            found.append((file, node, name))
+    return found
+
+
+def python_uses(found, indexed):
+    """DatastoreUses of the Python candidates the SCIP index resolves to a
+    method of a Redis client distribution's class."""
+    uses = []
+    for file, node, name in found:
+        symbols = indexed.symbols(file, name.start_point[0] + 1, name.start_point[1])
+        matched = next(filter(None, map(_PYTHON_METHOD.match, symbols or ())), None)
+        if matched is None:
+            continue
+        uses.append(
+            DatastoreUse(
+                file,
+                node.start_point[0] + 1,
+                node.start_point[1],
+                "redis",
+                "redis-py",
+                matched.group(2),
+            )
+        )
     return uses
 
 
