@@ -182,7 +182,7 @@ def grouped(places, *, ask, per_group=PER_GROUP, group=None):
     ordered by mechanism then file and line; tests and generated code by
     file apart.
 
-    ``ask(group_id)`` is the call that lists a whole group (``getPlan(...,
+    ``ask(group_id)`` is the call that lists a whole group (``reviewPlan(...,
     group="server")``). ``group`` keeps only that group, every line of it.
     """
     places = list(places)

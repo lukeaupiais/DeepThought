@@ -516,7 +516,7 @@ first site, the number of sites and `symbols`, the short names it uses
 `symbols_total` past that). It joins the ExternalPackage node the file's
 IMPORTS_PACKAGE edge names, or makes one. IMPORTS_PACKAGE says which files
 import a library; USES_PACKAGE says which declarations use it, so a plan
-that replaces the library (`checkPlan` with the package's name as target)
+that replaces the library (`reviewPlan` edits with the package's name as target)
 and a blast radius from it (`getBlastRadius` with the package name) reach
 the interceptors, status codes, metadata and stream fields that use it.
 On hatchet, 22 of the 29 places a gRPC library replacement must change
@@ -1095,7 +1095,7 @@ the chat model. The port answers from stored edges only:
   - which languages' calls are not all compiler-linked.
 
 - `check_plan(plan)` (`deepthought-graph check-plan --plan PLAN.json`, MCP
-  checkPlan) checks a proposed change before any code is written
+  reviewPlan with `edits`) checks a proposed change before any code is written
   (`src/deepthought/plan_check.py`). A plan is a list of typed edits, each
   an `op` and a `target` (anything `get_blast_radius` takes), with an
   optional `id` and `note`. The ops are `change_signature`, `remove`,
@@ -1142,7 +1142,7 @@ the chat model. The port answers from stored edges only:
   snapshot), and `summary` says it in one sentence. Gap and covered lists
   are cut at `max_sites` (default 50) and always counted in full.
 
-  Through MCP, checkPlan answers in the shared answer format
+  Through MCP, reviewPlan with `edits` and `format` "status" answers in the shared answer format
   (`plan_session.check`): `says` whether the plan misses anything, `edits`
   gives each edit in one line (what it breaks, or its re-test scope with the
   entry points it reaches), `missed` lists each uncovered place as
@@ -1179,8 +1179,14 @@ the chat model. The port answers from stored edges only:
   files, or a compiler check that did not cover every file) or
   `invalid_plan`.
 
+- MCP has one plan review tool, reviewPlan: an open session or a list of
+  `edits`, as a full review (json or markdown) or its short `status` form
+  (with `group` for one component in full). Why: getPlan, checkPlan and
+  reviewPlan overlapped (the same plan read three ways), and choosing
+  between them was the confusing part; the planning tools are now open,
+  add or drop an edit, and review.
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
-  addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
+  addPlanEdit, dropPlanEdit, reviewPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
   snapshot. The MCP server keeps sessions for the life of its process, not
   of one client connection, since it opens a fresh service per connection.
@@ -1202,7 +1208,7 @@ the chat model. The port answers from stored edges only:
   at most 300, then the call for the rest). An unknown target answers
   `did_you_mean`: declarations, contracts and packages whose names hold the
   target's words, contracts first, tests last. `drop_edit` answers with
-  what reopens. `plan_status` (getPlan) returns the whole plan: its edits
+  what reopens. `plan_status` (reviewPlan, `format` "status") returns the whole plan: its edits
   one line each, what is still `open`, `complete`, `next`, `paste` and
   `plan`, the edits as `check_plan` and `gate_plan` take them; `group`
   lists one component in full. A breaking edit on a gRPC method also
@@ -1249,7 +1255,7 @@ the chat model. The port answers from stored edges only:
   "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
   match, "mirror" in a twenty plan title listed four prosemirror
   packages, and the start reminder repeated them.
-  With `group`, getPlan's and checkPlan's `paste` holds that group's
+  With `group`, reviewPlan's short form `paste` holds that group's
   places, every one; without it, every place, one per line up to 300 and
   one line per file past that (`answer_format.paste_by_file`). reviewPlan's
   markdown puts the same per-file block first whenever its per-component
@@ -1289,7 +1295,7 @@ the chat model. The port answers from stored edges only:
   addPlanEdit and dropPlanEdit give each blind-spot step once: the grep
   step names the next four unlinked names each time, and once every name
   was named (or the ambiguous calls were pointed out) `next` moves on to
-  the open places; getPlan and reviewPlan still name every blind spot, and
+  the open places; reviewPlan still names every blind spot, and
   completeness still counts them. Why: on a Sol
   twenty run the same grep step came back on 60 of 101 addPlanEdit
   answers, because adding edits never links the calls it asks about.

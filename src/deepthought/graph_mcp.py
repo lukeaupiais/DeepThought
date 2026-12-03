@@ -386,47 +386,6 @@ def create_server(instructions=None):
         )
 
     @server.tool()
-    async def checkPlan(
-        edits: list[dict],
-        repository_id: str,
-        snapshot_id: str,
-        ctx: Context,
-        title: str | None = None,
-        group: str | None = None,
-        max_items: Annotated[int, Field(ge=1, le=500)] = 50,
-    ) -> dict:
-        """Check a whole change plan before writing code: what it misses.
-
-        ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
-        optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
-        ``change_signature``, ``remove``, ``rename``, ``move`` or
-        ``replace`` (its users must change; ``replace`` also names its
-        ``replacement``, and its users move to it), ``change_behaviour``
-        (its users need re-testing), ``deprecate`` (its users are listed to
-        move later) or ``add`` (recorded, not checked). ``target`` is a
-        place (``file:line``), a file path, a declaration (``Type.method``),
-        a package or a contract (``GET /api/x``, a gRPC method, a table).
-        The plan is never stored.
-
-        The answer reads like grep: ``says`` whether the plan misses
-        anything, ``edits`` gives each edit in one line (what it breaks, or
-        what to re-test), ``missed`` lists every place that must change and
-        no edit covers, one line each (``file:line Name: how it uses the
-        change``) grouped by component, ``complete`` says whether that is
-        everything, ``next`` is the edit to add and ``paste`` the places as
-        one block of ``file:line Name`` lines to paste into an answer. A long component ends with a count and the call that
-        lists it in full (``group``). ``verdict`` is ``gaps``,
-        ``not_fully_checked``, ``no_known_gaps`` or ``invalid_plan``.
-        """
-        return await ctx.request_context.lifespan_context.check_plan_answer(
-            {"title": title, "edits": edits},
-            repository_id,
-            snapshot_id=snapshot_id,
-            group=group,
-            max_items=max_items,
-        )
-
-    @server.tool()
     async def openPlan(
         repository_id: str,
         snapshot_id: str,
@@ -445,7 +404,7 @@ def create_server(instructions=None):
         the next. Give the change as ``title`` ("Move X from A to B"): with
         no edits, ``start`` lists the contracts and libraries it names,
         where the plan starts. ``edits`` optionally starts the plan with
-        edits (as for checkPlan).
+        edits (as reviewPlan takes them).
         """
         try:
             return await ctx.request_context.lifespan_context.open_plan(
@@ -477,7 +436,7 @@ def create_server(instructions=None):
     ) -> dict:
         """Add one typed edit to an open plan and get its effect at once.
 
-        ``op`` and ``target`` are as for checkPlan. ``targets`` adds the same
+        ``op`` and ``target`` are as for reviewPlan. ``targets`` adds the same
         op to several targets in one call (one edit each, read at once): the
         answer lists each under ``added`` and every new place together. The
         answer: ``says``
@@ -529,25 +488,6 @@ def create_server(instructions=None):
             return {"status": "invalid_input", "error": str(error)[:500]}
 
     @server.tool()
-    async def getPlan(
-        session_id: str,
-        ctx: Context,
-        max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
-        group: str | None = None,
-    ) -> dict:
-        """The whole plan an open session holds: what it must change, what is
-        still open (by component, ``max_elements`` lines per component;
-        ``group`` lists one component in full), whether that is complete,
-        the next step, and ``plan`` (the edits as checkPlan and
-        checkPlanImplementation take them)."""
-        try:
-            return ctx.request_context.lifespan_context.plan_status(
-                session_id, max_items=max_elements, group=group
-            )
-        except ValueError as error:
-            return {"status": "invalid_input", "error": str(error)[:500]}
-
-    @server.tool()
     async def reviewPlan(
         ctx: Context,
         session_id: str | None = None,
@@ -555,26 +495,57 @@ def create_server(instructions=None):
         repository_id: str | None = None,
         snapshot_id: str | None = None,
         title: str | None = None,
-        format: Literal["json", "markdown"] = "json",
+        format: Literal["json", "markdown", "status"] = "json",
+        group: str | None = None,
         max_elements: Annotated[int, Field(ge=1, le=500)] = 50,
     ) -> dict:
-        """Review a whole plan before it is carried out.
+        """Review a whole plan: an open plan's ``session_id``, or ``edits``
+        with ``repository_id`` and ``snapshot_id`` (never stored).
 
-        Pass an open plan's ``session_id``, or ``edits`` with
-        ``repository_id`` and ``snapshot_id``. The report: its scope in
-        words, the edits, every place they force (``places`` by component,
-        and ``paste``: every place, one line per file, to report as is),
-        coverage per layer (contracts and services, components,
-        declarations), blind spots, each edit's re-test scope, the plan by
-        component with owners from CODEOWNERS
-        (when a workspace is configured), and risks, each with the rule
-        that found it (a breaking change across a contract with no expand
-        step, gap places on weak evidence, blind spots, components with
-        forced places but no edit). ``format`` "markdown" returns the same
-        report as a design-doc section.
+        ``edits`` is a list of typed edits, each ``{"op", "target"}`` with an
+        optional ``id`` (default e1, e2, ...) and ``note``. ``op`` is
+        ``change_signature``, ``remove``, ``rename``, ``move`` or
+        ``replace`` (its users must change; ``replace`` also names its
+        ``replacement``, and its users move to it), ``change_behaviour``
+        (its users need re-testing), ``deprecate`` (its users are listed to
+        move later) or ``add`` (recorded, not checked). ``target`` is a
+        place (``file:line``), a file path, a declaration (``Type.method``),
+        a package or a contract (``GET /api/x``, a gRPC method, a table).
+
+        The full review (``format`` "json", or "markdown" for a design-doc
+        section): its scope in words, the edits, every place they force
+        (``places`` by component, and ``paste``: every place, one line per
+        file, to report as is), what the title names that no edit covers
+        (``title_also_names``), coverage per layer, blind spots, each edit's
+        re-test scope, owners from CODEOWNERS (when a workspace is
+        configured), risks with the rule that found each, and waves.
+
+        ``format`` "status" is the short form, quick to read between edits:
+        what the plan must change, what is still open (by component,
+        ``max_elements`` lines each), whether that is complete, the next
+        step, ``paste`` and ``plan`` (the edits). ``group`` names one
+        component and lists every open place in it (short form).
         """
+        service = ctx.request_context.lifespan_context
         try:
-            return await ctx.request_context.lifespan_context.review_plan(
+            if format == "status" or group:
+                if session_id is not None:
+                    return service.plan_status(
+                        session_id, max_items=max_elements, group=group
+                    )
+                if edits is None or repository_id is None or snapshot_id is None:
+                    raise ValueError(
+                        "review a plan session, or edits with their repository "
+                        "and snapshot"
+                    )
+                return await service.check_plan_answer(
+                    {"title": title, "edits": edits},
+                    repository_id,
+                    snapshot_id=snapshot_id,
+                    group=group,
+                    max_items=max_elements,
+                )
+            return await service.review_plan(
                 session_id=session_id,
                 plan=None if edits is None else {"title": title, "edits": edits},
                 repo_url=repository_id,
@@ -602,7 +573,7 @@ def create_server(instructions=None):
     ) -> dict:
         """Check code written for a plan against that plan.
 
-        ``edits`` is the plan, as for checkPlan. ``diff`` is the
+        ``edits`` is the plan, as reviewPlan takes it. ``diff`` is the
         implementation as a unified diff against the snapshot's source
         (paths relative to the repository root, as `git diff` writes them).
         With no diff and a workspace configured, the implementation is the
@@ -611,7 +582,7 @@ def create_server(instructions=None):
 
         ``planned_not_done`` lists edits whose target the diff leaves as it
         was; ``done_not_planned`` lists changed declarations and files no
-        edit names (``in_plan_scope`` when checkPlan had listed the place as
+        edit names (``in_plan_scope`` when reviewPlan had listed the place as
         one that must change); ``users_left_unchanged`` lists the direct
         users of breaking edits that were carried out which the diff does
         not touch. With a workspace, the language checkers also run on the

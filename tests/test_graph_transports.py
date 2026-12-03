@@ -299,12 +299,10 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             "getMembers",
                             "getImpact",
                             "getBlastRadius",
-                            "checkPlan",
                             "checkPlanImplementation",
                             "openPlan",
                             "addPlanEdit",
                             "dropPlanEdit",
-                            "getPlan",
                             "reviewPlan",
                             "getFileImpact",
                             "getOwner",
@@ -333,11 +331,6 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 self.assertNotIn("max_entries", props)
                                 self.assertNotIn("max_depth", props)
                                 continue
-                            if tool.name == "checkPlan":
-                                # Lists places per component: max_items.
-                                bounds = tool.inputSchema["properties"]["max_items"]
-                                self.assertEqual(bounds["maximum"], 500)
-                                continue
                             if tool.name in {"openPlan", "addPlanEdit", "dropPlanEdit"}:
                                 # One plan session; nothing to bound.
                                 self.assertNotIn(
@@ -346,7 +339,6 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 continue
                             if tool.name in {
                                 "checkPlanImplementation",
-                                "getPlan",
                                 "reviewPlan",
                             }:
                                 bounds = tool.inputSchema["properties"]["max_elements"]
