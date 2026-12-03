@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 
 from .models import AnalysisResult
-from .scip_calls import _declaration, _IndexView, _key, _Lines, _to_utf8
+from .scip_calls import _declaration, _IndexView, _key, _Lines, _to_index, _to_utf8
 from .syntax import LANGUAGES, make_parser, parse_source, script_source
 
 USES_TYPE = "USES_TYPE"
@@ -234,6 +234,152 @@ class _Writes:
         return False
 
 
+# The standard collections' methods that store an argument in the receiver:
+# a JavaScript Map's or Set's set/add, an Array's push/unshift; a Python
+# dict's (or mutable mapping's) setdefault/update, a list's (mutable
+# sequence's) append/insert/extend, a set's add, a deque's
+# append/appendleft. Go stores with an index assignment or the
+# builtin append, which are syntax.
+_STORING = re.compile(
+    r"^scip-typescript npm typescript \S+ \S*/"
+    r"(?:(?:Weak)?Map#set|(?:Weak)?Set#add|Array#(?:push|unshift))\(\)\.$"
+    r"|^scip-python python python-stdlib \S+ \S*/"
+    r"(?:(?:dict|MutableMapping)#(?:setdefault|update)"
+    r"|(?:list|MutableSequence)#(?:append|insert|extend)"
+    r"|(?:set|MutableSet)#add|deque#(?:append|appendleft))\(\)\.$"
+)
+
+
+class _Holders(_Writes):
+    """Where a function or type named at a position is stored into a
+    container: an argument of a standard collection's storing method on the
+    container (``handlers.set(k, f)``, ``registry.append(f)``), of Go's
+    builtin append (``handlers = append(handlers, f)``), or the value
+    assigned to an element or member of it (``handlers[k] = f``,
+    ``handlers.k = f``), directly or inside a literal (``{name: k, run:
+    f}``). Each is ``(kind, container name position, method name position or
+    None)``, positions as (line, UTF-8 column)."""
+
+    _NAMES = {
+        "identifier",
+        "property_identifier",
+        "field_identifier",
+        "type_identifier",
+        "shorthand_property_identifier",
+    }
+    _MEMBER = {
+        "attribute": ("object", "attribute"),
+        "member_expression": ("object", "property"),
+        "selector_expression": ("operand", "field"),
+    }
+    _ELEMENT = {
+        "subscript": "value",
+        "subscript_expression": "object",
+        "index_expression": "operand",
+    }
+    # Literal parts a stored value can sit in.
+    _LITERALS = {
+        "pair",
+        "dictionary",
+        "object",
+        "array",
+        "list",
+        "tuple",
+        "set",
+        "keyed_element",
+        "literal_element",
+        "literal_value",
+        "composite_literal",
+        "keyword_argument",
+        "parenthesized_expression",
+    }
+    _ARGUMENTS = {"arguments", "argument_list"}
+    _ASSIGNED = {
+        "assignment": "right",
+        "assignment_expression": "right",
+        "assignment_statement": "right",
+    }
+
+    def _name(self, node):
+        """The node of the last name an expression is written with."""
+        if node is None:
+            return None
+        if node.type in self._NAMES:
+            return node
+        member = self._MEMBER.get(node.type)
+        if member is not None:
+            return node.child_by_field_name(member[1])
+        return None
+
+    def _at(self, node):
+        return node.start_point[0] + 1, node.start_point[1]
+
+    def __call__(self, file, line, column):
+        language, tree = self._tree(file)
+        if tree is None:
+            return []
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        if node is None:
+            return []
+        # `pkg.f`: the stored expression is the qualified name.
+        while (
+            node.parent is not None
+            and node.parent.type in self._MEMBER
+            and node.parent.child_by_field_name(self._MEMBER[node.parent.type][1])
+            == node
+        ):
+            node = node.parent
+        while node.parent is not None and node.parent.type in self._LITERALS:
+            node = node.parent
+        # Go's right side is an expression list.
+        if node.parent is not None and node.parent.type == "expression_list":
+            node = node.parent
+        parent = node.parent
+        if parent is None:
+            return []
+        found = []
+        if parent.type in self._ARGUMENTS and parent.parent is not None:
+            function = parent.parent.child_by_field_name("function")
+            member = self._MEMBER.get(function.type) if function is not None else None
+            if member is not None:
+                receiver = self._name(function.child_by_field_name(member[0]))
+                method = function.child_by_field_name(member[1])
+                if receiver is not None and method is not None:
+                    found.append(("store", self._at(receiver), self._at(method)))
+            elif (
+                language == "go"
+                and function is not None
+                and function.type == "identifier"
+                and function.text == b"append"
+                and parent.named_children[:1] != [node]
+            ):
+                receiver = self._name(parent.named_children[0])
+                if receiver is not None:
+                    found.append(("append", self._at(receiver), None))
+        elif (
+            parent.type in self._ASSIGNED
+            and parent.child_by_field_name(self._ASSIGNED[parent.type]) == node
+        ):
+            left = parent.child_by_field_name("left")
+            if left is not None and left.type == "expression_list":
+                left = left.named_children[0] if left.named_children else None
+            if left is not None and left.type in self._ELEMENT:
+                receiver = self._name(
+                    left.child_by_field_name(self._ELEMENT[left.type])
+                    or (left.named_children[0] if left.named_children else None)
+                )
+                if receiver is not None:
+                    found.append(("element", self._at(receiver), None))
+            elif left is not None and left.type in self._MEMBER:
+                receiver = self._name(
+                    left.child_by_field_name(self._MEMBER[left.type][0])
+                )
+                if receiver is not None:
+                    found.append(("member", self._at(receiver), None))
+        return found
+
+
 def bind_uses(result: AnalysisResult, indexes, root):
     """The uses (``Use``), fields (``Field``) and module-level values
     (``Value``) that ``indexes`` (pairs of
@@ -375,7 +521,58 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 ):
                     value_lines[(value.file, value.line)].append(value)
     writes = _Writes(root)
+    holders = _Holders(root)
     grouped = {}
+
+    def record(kind, source, file, target, site, view):
+        key = (kind, source.id if source else file, target)
+        earlier = grouped.get(key)
+        if earlier is None:
+            grouped[key] = [
+                file,
+                source.id if source else None,
+                site,
+                1,
+                (view.tool, view.receipt),
+                {site[0]},
+            ]
+        else:
+            earlier[2] = min(earlier[2], site)
+            earlier[3] += 1
+            earlier[5].add(site[0])
+
+    def references_at(file, at, view):
+        line, column = at
+        text = lines.get(file, line)
+        return [
+            r
+            for encoding in sorted(view.encodings.get(file, ()))
+            for r in view.references.get(
+                (file, line, _to_index(text, column, encoding)), ()
+            )
+            if view.encoding(r) == encoding
+        ]
+
+    def held_at(file, at, view):
+        """The field or module-level value a container's name at ``at``
+        (line, UTF-8 column), or a standard collection method's receiver,
+        resolves to; None for anything else."""
+        kind, name_at, method_at = at
+        if method_at is not None and not any(
+            _STORING.search(r.native_id) for r in references_at(file, method_at, view)
+        ):
+            return None
+        for r in references_at(file, name_at, view):
+            for scip in view.definitions.get(_key(file, r.native_id), ()):
+                if _declaration(scip, view, lines, in_file) is not None:
+                    continue
+                found = field_of(scip, view)
+                if found is None and scip.file in analysed:
+                    found = value_of(scip, view)
+                if found is not None:
+                    return found
+        return None
+
     for index, view in views:
         for reference in index.references:
             if covering.get(reference.file) is not view:
@@ -440,22 +637,16 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 # A declaration naming itself (a recursive reference, a
                 # class in its own annotations) adds no coupling.
                 continue
-            key = (target_kind, source.id if source else reference.file, target)
             site = (reference.line, column)
-            earlier = grouped.get(key)
-            if earlier is None:
-                grouped[key] = [
-                    reference.file,
-                    source.id if source else None,
-                    site,
-                    1,
-                    (view.tool, view.receipt),
-                    {reference.line},
-                ]
-            else:
-                earlier[2] = min(earlier[2], site)
-                earlier[3] += 1
-                earlier[5].add(reference.line)
+            record(target_kind, source, reference.file, target, site, view)
+            if target_kind not in (REFERENCES_FUNCTION, USES_TYPE):
+                continue
+            # A function or type stored into a module-level or field
+            # container is held by it: the container's readers look it up.
+            for at in holders(reference.file, reference.line, column):
+                container = held_at(reference.file, at, view)
+                if container is not None and container.id != target:
+                    record(target_kind, container, reference.file, target, site, view)
     uses = [
         Use(
             kind,
