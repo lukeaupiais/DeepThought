@@ -6413,6 +6413,7 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   | `service-contracts.grpc-go-register-constructor` | `pb.RegisterXServer(s, f(...))` (or a name bound once to that call), where `f` is declared in one file of the same package directory and its only result is `T` or `*T` for a struct type `T` of that package; the methods of `T` as above |
   | `service-contracts.grpc-go-register-typed` | `pb.RegisterXServer(s, v)`, read by the Go type checker (gofacts "grpc_server" facts): `v`'s static type `T`, however `v` was made (a constructor of another package, `v, err := ...`, a field); the method of `T`'s method set (with `*T`'s, so promoted from an embedded type too) named as each of X's rpcs, wherever the module declares it. A `v` whose static type is an interface goes to `service-contracts.grpc-go-server-implementer` |
   | `service-contracts.grpc-go-server-implementer` | `pb.RegisterXServer(s, v)` or `xconnect.NewXHandler(v, ...)` where `v`'s static type is an interface `I` (a struct field or option of type `dispatcher.Dispatcher`): every concrete type the module declares, outside tests and generated files and other than generated `Unimplemented...` stubs, whose value or pointer implements `I` (go/types `Implements`, once every package is checked) serves each rpc by its method of that name. Several implementers each serve it; an implementer also read as a registered type serves once, under the typed rule. With no implementer the site is unread as `implementation_interface`. hatchet registers every Connect service from fields of interface type: 0 rpcs had a Go handler before, 41 after (DispatcherImpl.Listen serves Dispatcher/Listen) |
+  | `service-contracts.grpc-go-generated-registration` | a call, outside generated code, of a function declared in a generated file, passing `v` to a parameter of interface `I` that generated code dispatches the rpcs to: a generated function holds an rpc's wire name (`"/pkg.Agent/GetManifest"`, a literal or a constant) and calls `I`'s method of that rpc's name (`srv.(AgentServer).GetManifest(...)`, a method value or expression too). Whatever the generator names `I` or the function (drpc's `DRPCRegisterAgent(mux, impl)`), `v` serves the service of those wire names, read as the typed rule reads it (implementers when `v`'s static type is an interface). A handler a generator's own rule above reads serves once, under that rule |
   | `service-contracts.connect-go-handler` | `xconnect.NewXHandler(v, ...)`, the handler protoc-gen-connect-go generates (a function of a package whose name ends in `connect`, whose first parameter is the interface `XHandler`), read as above; Connect serves the same proto rpcs |
   | `service-contracts.grpc-python-servicer` | methods named as X's rpcs of a class inheriting `XServicer`, or of a class of the same file inheriting such a class |
   | `service-contracts.grpc-java-impl-base` | methods named `lowerCamel(rpc)` of a class extending `XGrpc.XImplBase` |
@@ -6451,6 +6452,25 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   files, else those of modules whose go.mod requires gRPC or Connect. On
   Gitpod's usage, public-api-server and their API modules this takes the
   Go-requested rpcs from 35 to 130 (135 more calls).
+
+  Go stubs are also read by what they send, whatever the generator names
+  them (`service-contracts.grpc-go-wire-stub-call`, pattern_matched): a
+  method of a type declared in a generated file (a `// Code generated ...
+  DO NOT EDIT.` header) whose body holds the wire name of the rpc of its
+  own name (`"/pkg.Agent/GetManifest"` in `GetManifest`, a literal or a
+  constant, as the type checker evaluates it) is that rpc's client stub. A
+  call outside generated code of such a method, or of a method of that
+  name through an interface a stub type implements (a hand-written subset
+  of the client), sends the rpc the wire name gives, service and all, so no
+  simple-name lookup is involved. A call through an interface generated
+  code dispatches the server's rpcs to (see the generated registration
+  rule) is a local call, not a client. A call another rule already reads
+  stays that rule's. Every Go file is also checked when a generated Go file
+  holds a wire name. Only generated code of the module being checked is
+  read (a separate module of the repository that a `replace` reaches is
+  typed from source, without its bodies). coder generates drpc stubs
+  (`NewDRPCAgentClient`, `DRPCRegisterAgent`) that no name rule reads: its
+  59 rpcs had no Go client or server before.
 
   C# stubs are values of the generated client type `X.XClient` (with or
   without its namespace, or through a `using A = ...;` alias):

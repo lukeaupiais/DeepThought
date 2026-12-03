@@ -1408,6 +1408,16 @@ GRPC_SERVER_RULES.update(
                 "or pointer implements I, and the method of T named as this rpc "
                 "serves it. Several implementers each serve it.",
             ),
+            (
+                grpc_contracts.GO_GENERATED_REGISTRATION,
+                "A call passes v to a parameter, of a function in generated "
+                "code, whose interface I generated code dispatches the rpc to: "
+                "a generated function calls I's method of the rpc's name beside "
+                "the rpc's wire name ('/package.Service/Method'), whatever the "
+                "generator names I or the function. The Go type checker gives "
+                "v's static type T (implementers of an interface, as for the "
+                "implementer rule); T's method named as this rpc serves it.",
+            ),
         )
     }
 )
@@ -1713,6 +1723,18 @@ GRPC_GO_TYPED_CALL_RULE = register_rule(
         "go/types resolves the call to a method of a generated gRPC or "
         "Connect client type (XServiceClient) whose service a .proto file "
         "declares; the rpc is the method of that name.",
+    )
+)
+GRPC_GO_WIRE_CALL_RULE = register_rule(
+    EvidenceRule(
+        grpc_contracts.GO_WIRE_CLIENT_RULE,
+        "pattern_matched",
+        "go/types resolves the call to a method of a generated type whose "
+        "body holds the wire name of the rpc of its name "
+        "('/package.Service/Method', a literal or a constant), or to a "
+        "method of that name through an interface such a type implements "
+        "(not one generated code dispatches the server's rpcs to); the call "
+        "sends that rpc, whatever the generator names the stub.",
     )
 )
 GRPC_CONNECT_CALL_RULE = register_rule(
@@ -3361,11 +3383,17 @@ _GO_RPC_MODULES = (
 )
 
 
+# An rpc's wire name as a Go string literal: "/package.Service/Method".
+_WIRE_NAME = re.compile(rb'"/[A-Za-z_][\w.]*/[A-Za-z_]\w*"')
+
+
 def _go_servers(root, sources):
-    """(GoServers, GoCalls): the gRPC and Connect registrations the Go type
-    checker reads in the Go files that may hold one, and the method calls
-    of every Go file of a module that requires gRPC or Connect (a
-    generated client reaches files through fields and parameters)."""
+    """(GoServers, GoCalls, GoWireCalls): the gRPC and Connect
+    registrations the Go type checker reads in the Go files that may hold
+    one, and the method calls (and wire stub calls) of every Go file of a
+    module that requires gRPC or Connect, or of every module when the
+    repository generates clients (a generated client reaches files through
+    fields and parameters)."""
     files = [
         c.file
         for c, content, _ in sources
@@ -3389,22 +3417,33 @@ def _go_servers(root, sources):
     go_files = [
         c.file for c, _, _ in sources if c.language == "go" and c.file.endswith(".go")
     ]
-    if any(f.endswith(("_grpc.pb.go", ".connect.go")) for f in go_files):
-        # The repository generates clients: any module may use them.
+    if any(f.endswith(("_grpc.pb.go", ".connect.go")) for f in go_files) or any(
+        c.language == "go"
+        and b"DO NOT EDIT" in content
+        and _WIRE_NAME.search(content) is not None
+        for c, content, _ in sources
+    ):
+        # The repository generates clients (a generated file that sends an
+        # rpc by its wire name, whatever generator wrote it): any module
+        # may use them.
         modules = [""]
     clients = [
         f for f in go_files if any(not d or f.startswith(d + "/") for d in modules)
     ]
     if not files and not clients:
-        return (), ()
+        return (), (), ()
     facts = go_facts.collect(
         root,
         sorted({*files, *clients}),
         list(_go_modules(root, sources).values()),
     )
     client_files = set(clients)
-    return tuple(facts.servers), tuple(
-        c for c in facts.calls if c.file in client_files and c.receiver is not None
+    return (
+        tuple(facts.servers),
+        tuple(
+            c for c in facts.calls if c.file in client_files and c.receiver is not None
+        ),
+        tuple(c for c in facts.wire_calls if c.file in client_files),
     )
 
 
@@ -4820,7 +4859,9 @@ class ServiceContractTool(AnalysisTool):
             ("*",) if file_patterns is None else tuple(file_patterns),
             () if skip_patterns is None else tuple(skip_patterns),
         )
-        go_servers, go_client_calls = _go_servers(root, sources) if protos else ((), ())
+        go_servers, go_client_calls, go_wire_calls = (
+            _go_servers(root, sources) if protos else ((), (), ())
+        )
         grpc = grpc_contracts.collect(
             root,
             grpc_sources,
@@ -4830,6 +4871,7 @@ class ServiceContractTool(AnalysisTool):
             tests=frozenset(tests),
             servers=go_servers,
             go_calls=go_client_calls,
+            wire_calls=go_wire_calls,
         )
         grpc_messages, grpc_carriers = _go_grpc_carriers(
             root, sources, grpc, result.definitions
@@ -5727,6 +5769,9 @@ class ServiceContractTool(AnalysisTool):
                                 GRPC_CONNECT_CALL_RULE.rule_id: GRPC_CONNECT_CALL_RULE,
                                 GRPC_GO_TYPED_CALL_RULE.rule_id: (
                                     GRPC_GO_TYPED_CALL_RULE
+                                ),
+                                GRPC_GO_WIRE_CALL_RULE.rule_id: (
+                                    GRPC_GO_WIRE_CALL_RULE
                                 ),
                             }.get(call.rule, GRPC_CALL_RULE)
                         ),
