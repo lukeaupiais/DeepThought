@@ -4451,7 +4451,17 @@ checksums it verifies are the module's and any it adds go to the copy; the
 workspace and the machine's own module cache (`GOMODCACHE`) are left as they were. The go
 command reads its usual settings (`GOPROXY`, `GOPRIVATE`, `GONOSUMDB`), so a
 mirror works, and downloading runs no module's code. A module with
-`vendor/modules.txt` downloads nothing. Modules are downloaded once per
+`vendor/modules.txt` downloads nothing: scip-go, gofacts and the call graph
+build it from its vendor directory (`-mod=vendor`). The go command does that
+by default only for a `go.mod` asking for go 1.14 or later, and
+`-mod=readonly` turns it off, so an older vendored module failed to index
+(go-gin-example, go 1.13: `module lookup disabled by GOPROXY=off`, the whole
+index aborted) and the call graph loaded none of its packages. Its `vendor/`
+holds the dependencies' copies, not repository code: the source walks of the
+analyzer, the indexer coverage, the components scan and the Go call graph
+leave it out, as they leave out `node_modules` (go-gin-example read 753
+vendored Go files as its own before). A directory named `vendor` without
+`modules.txt` is still read. Modules are downloaded once per
 `index_workspace`, for every scip-go run, platform passes included, and
 scip-go and the go command's package listing then read only that cache, with
 `GOPROXY=off`. Before, scip-go downloaded what it lacked itself, into the
