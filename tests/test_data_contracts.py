@@ -28,6 +28,7 @@ from deepthought.data_contracts import (
     extract_ddl,
     extract_schema_changes,
     extract_foreign_keys,
+    is_rollback_migration,
     migration_set,
     mongoose_majors,
     mongoose_pluralize,
@@ -601,6 +602,40 @@ RENAME TABLE m TO n;
             ),
             (1, 3, 1, 1),
         )
+
+    def test_rollback_migrations(self):
+        for path in (
+            "db/migrations/0001_init.down.sql",
+            "migrations/0001_init/down.sql",
+            "database/migrations/down/2022.10.07.users.sql",
+            "db/migrate/rollback/0001.sql",
+        ):
+            self.assertTrue(is_rollback_migration(path), path)
+        for path in (
+            "database/migrations/2022.10.07.users.sql",
+            # A folder named down outside a migrations folder is not one.
+            "scripts/down/reset.sql",
+            "db/migrations/0002_countdown.sql",
+        ):
+            self.assertFalse(is_rollback_migration(path), path)
+
+    def test_a_rollback_folder_drops_no_table(self):
+        files = {
+            "package.json": '{"name": "app"}',
+            "database/migrations/2022.users.sql": "CREATE TABLE users (id int);\n",
+            "database/migrations/down/2022.users.sql": "DROP TABLE users;\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        tables = [
+            n.properties["qualified_name"].rsplit("::", 1)[-1]
+            for n in output.nodes
+            if "DbTable" in n.labels
+        ]
+        self.assertEqual(tables, ["users"])
 
     def test_column_changes(self):
         text = b"""ALTER TABLE users ADD COLUMN email text, ADD age int;
