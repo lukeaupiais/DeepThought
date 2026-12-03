@@ -546,6 +546,34 @@ def _merged(session):
     }
 
 
+def _session_next(session, gap, new_gaps, dropped=False):
+    """``_next`` after an edit is added or dropped, without repeating a
+    blind-spot step it has already given: each grep names the next unlinked
+    names, and once all were named (or the ambiguous calls were pointed out)
+    the step moves on. getPlan and reviewPlan still give every blind spot,
+    and completeness still counts them."""
+    asked = session.setdefault("asked", {"names": set(), "ambiguous": False})
+    merged = _merged(session)["unseen"]
+    unseen = {
+        "ambiguous_calls_naming_it": (
+            0 if asked["ambiguous"] else merged["ambiguous_calls_naming_it"]
+        ),
+        "unlinked_calls_by_name": {
+            n: c
+            for n, c in merged["unlinked_calls_by_name"].items()
+            if n not in asked["names"]
+        },
+    }
+    said = _next(
+        gap, new_gaps, {"unseen": unseen}, dropped=dropped, key=_gap_key(session)
+    )
+    if said.startswith("Grep for calls named "):
+        asked["names"].update(sorted(unseen["unlinked_calls_by_name"])[:4])
+    elif said.startswith("Some calls could be this declaration"):
+        asked["ambiguous"] = True
+    return said
+
+
 _OPS = {
     "change_signature": "change the signature of",
     "change_behaviour": "change the behaviour of",
@@ -1013,11 +1041,8 @@ async def add_edit(service, session_id, edit):
         key = "to_migrate_later" if parsed["op"] == "deprecate" else "retest"
         answer[key] = fmt.grouped(_places(state["retest"].values()), ask=ask)
     answer["complete"] = _complete(session)
-    answer["next"] = _next(
-        [s for s in places.values() if not s["covered_by"]],
-        new_gaps,
-        _merged(session),
-        key=_gap_key(session),
+    answer["next"] = _session_next(
+        session, [s for s in places.values() if not s["covered_by"]], new_gaps
     )
     pending = _transport(session)
     if pending:
@@ -1108,9 +1133,7 @@ async def drop_edit(service, session_id, edit_id):
     answer = _answer(session, before, places, {"dropped": edit_id, "says": says})
     answer["complete"] = _complete(session)
     gap = [s for s in places.values() if not s["covered_by"]]
-    answer["next"] = _next(
-        gap, [], _merged(session), dropped=True, key=_gap_key(session)
-    )
+    answer["next"] = _session_next(session, gap, [], dropped=True)
     return json.loads(json.dumps(answer))
 
 

@@ -1203,6 +1203,13 @@ the chat model. The port answers from stored edges only:
   Why: four Sol twenty runs still made no batched call; `next` there
   repeated the grep step dozens of times without naming `targets`, and
   agents added one edit per grep hit.
+  addPlanEdit and dropPlanEdit give each blind-spot step once: the grep
+  step names the next four unlinked names each time, and once every name
+  was named (or the ambiguous calls were pointed out) `next` moves on to
+  the open places; getPlan and reviewPlan still name every blind spot, and
+  completeness still counts them. Why: on a Sol
+  twenty run the same grep step came back on 60 of 101 addPlanEdit
+  answers, because adding edits never links the calls it asks about.
   Unlinked calls count against an edit only by the names of callables it
   changes: not a field, type alias, interface, enum or namespace, and not
   `constructor`. Why: on twenty a change to a service's constructor and

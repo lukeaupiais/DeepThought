@@ -257,6 +257,29 @@ class CodegenTests(unittest.TestCase):
             "no class in the code maps to this store", _edit_line("e1", state)
         )
 
+    def test_the_grep_step_moves_on_once_given(self):
+        from deepthought.plan_session import _session_next
+
+        names = {f"call{i}": 1 for i in range(6)}
+        session = {
+            "edits": {
+                "e1": {
+                    "root": {"name": "store"},
+                    "unseen": {
+                        "ambiguous_calls_naming_it": 0,
+                        "unlinked_calls_by_name": names,
+                    },
+                }
+            }
+        }
+        first = _session_next(session, [], [])
+        self.assertIn("call0, call1, call2, call3", first)
+        second = _session_next(session, [], [])
+        self.assertIn("call4, call5", second)
+        self.assertNotIn("call0", second)
+        third = _session_next(session, [], [])
+        self.assertFalse(third.startswith("Grep"), third)
+
     def test_a_title_names_where_a_top_down_plan_starts(self):
         from deepthought.plan_session import _start_answer, _title_words
 
