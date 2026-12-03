@@ -2014,9 +2014,12 @@ of a module whose `go.mod` requires one is checked, since a client
 reaches files that do not import it through fields and parameters. A
 JavaScript or TypeScript call is one when the scip-typescript index names
 its method as an `ioredis`, `redis`, `@redis/*` or `redlock` method, in a
-package that depends on one of them. Rules
+package that depends on one of them. A Python call is one when the
+scip-python index names its method as a method of a class of a Redis client
+distribution (`redis`, with redis-py's asyncio and cluster clients,
+`aioredis`, `coredis`, `valkey`), in a file that mentions one. Rules
 `service-contracts.datastore-go-redis`, `-go-redsync`, `-ioredis`,
-`-node-redis`, `-redlock`; evidence resolved. `getBlastRadius redis` walks
+`-node-redis`, `-redlock`, `-redis-py`; evidence resolved. `getBlastRadius redis` walks
 USES_DATASTORE back from the datastore to every entry point that reaches
 Redis. Which server a client talks to is decided where it is built, so the
 repository has one `redis` datastore however many servers it runs.

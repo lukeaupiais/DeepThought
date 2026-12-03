@@ -1493,6 +1493,12 @@ DATASTORE_RULES = {
             )
             for client in ("ioredis", "node-redis", "redlock")
         ),
+        (
+            "redis-py",
+            "The SCIP index (scip-python) resolves the call to a method of a "
+            "class of a Redis client distribution: redis (redis-py, with its "
+            "asyncio and cluster clients), aioredis, coredis or valkey.",
+        ),
     )
 }
 CONFIG_READ_RULES = {
@@ -4183,6 +4189,7 @@ class ServiceContractTool(AnalysisTool):
         datastore_declared = []
         error_code_sites = []
         datastore_candidates, datastore_packages = [], {}
+        python_datastore_candidates = []
         datastore_constructions = []
         graphql_resolvers = []
         graphql_declared = []
@@ -4671,6 +4678,12 @@ class ServiceContractTool(AnalysisTool):
                                 tree, content, coverage.file
                             )
                         )
+            if coverage.language == "python" and (
+                b"redis" in content.lower() or b"valkey" in content.lower()
+            ):
+                python_datastore_candidates.extend(
+                    datastores.python_candidates(tree, content, coverage.file)
+                )
             if (
                 coverage.language in ("javascript", "typescript")
                 and coverage.file not in tests
@@ -4820,6 +4833,11 @@ class ServiceContractTool(AnalysisTool):
         if datastore_candidates:
             datastore_uses.extend(datastores.script_uses(datastore_candidates, indexed))
             datastore_candidates = []
+        if python_datastore_candidates:
+            datastore_uses.extend(
+                datastores.python_uses(python_datastore_candidates, indexed)
+            )
+            python_datastore_candidates = []
         if datastore_constructions:
             datastore_addresses.extend(
                 datastores.script_addresses(datastore_constructions, indexed)
