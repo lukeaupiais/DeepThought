@@ -2174,6 +2174,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         self.repos.append(repo)
         files = {
             "db/schema.sql": "CREATE TABLE instances (id int, phase text);\n",
+            "skaffold.yaml": "apiVersion: skaffold/v4beta6\nkind: Config\n"
+            "build:\n  artifacts:\n  - image: registry.example/bridge\n"
+            "    context: bridge\n",
             "deploy/bridge.yaml": (
                 "apiVersion: apps/v1\n"
                 "kind: Deployment\n"
@@ -2234,8 +2237,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         radius = await self.service.get_blast_radius(
             deployment, repo, snapshot_id=snapshot, view="entry_points"
         )
-        # The deployment runs the bridge package (its sidecar's image names
-        # none), whose sync writes the table through the store package.
+        # The deployment runs the bridge package Skaffold builds its image
+        # from, whose sync writes the table through the store package.
         chains = sorted(
             e["chain"] for g in radius["groups"] for e in g["examples"] if "chain" in e
         )
