@@ -32,6 +32,7 @@ recorded on the install (``types``) and makes the run ``partial``.
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -331,6 +332,33 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             attempts.append(install)
             # A failed install may leave a partial node_modules behind.
             shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
+        if install["status"] != "installed":
+            # A direct dependency on a URL or git host the installs could
+            # not fetch is left out, and the rest installs without it.
+            unreachable = drop_unreachable_dependencies(
+                copy,
+                relative,
+                {u for a in attempts for u in a.get("unreachable", ())},
+            )
+            outcome.setdefault("unreachable_dependencies", []).extend(unreachable)
+            for manager, _, lockfile in managers[:1] if unreachable else ():
+                if manager not in _UNFROZEN or (
+                    lockfile == "yarn.lock" and _yarn_berry(root / relative)
+                ):
+                    continue
+                install = _install(
+                    root,
+                    copy,
+                    relative,
+                    manager,
+                    _UNFROZEN[manager],
+                    lockfile,
+                    env,
+                    timeout,
+                )
+                if install["status"] != "installed":
+                    attempts.append(install)
+                    shutil.rmtree(copy / relative / "node_modules", ignore_errors=True)
         if install["status"] == "installed" and attempts:
             install["failed_attempts"] = [
                 {k: a.get(k) for k in ("lockfile", "manager", "detail")}
@@ -349,6 +377,10 @@ def prepare(root, scratch, *, environ=None, timeout=600):
         for i in outcome["installs"]
         if i["status"] != "installed"
     ]
+    reasons += [
+        f"{d['package']}: {d['name']} left out, {d['location']} unreachable"
+        for d in outcome.get("unreachable_dependencies", ())
+    ]
     if reasons:
         outcome["reason"] = "; ".join(reasons)
     if not succeeded:
@@ -358,8 +390,10 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             for i in outcome["installs"]
         )
         return outcome
-    if len(succeeded) < len(outcome["installs"]) or any(
-        i.get("types", {}).get("status") == "failed" for i in succeeded
+    if (
+        len(succeeded) < len(outcome["installs"])
+        or outcome.get("unreachable_dependencies")
+        or any(i.get("types", {}).get("status") == "failed" for i in succeeded)
     ):
         outcome["status"] = "partial"
     else:
@@ -428,7 +462,9 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         install["detail"] = f"{manager} timed out after {timeout} seconds"
         return install
     if result.returncode or not (copy / relative / "node_modules").is_dir():
-        install["detail"] = (result.stdout + result.stderr)[-2000:]
+        output = result.stdout + result.stderr
+        install["detail"] = output[-2000:]
+        install["unreachable"] = unreachable_locations(output)
         return install
     install["status"] = "installed"
     return install
@@ -855,3 +891,123 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
             }
         )
     return links
+
+
+# A URL in a manager's output, and git's scp-like ``git@host:owner/repo``.
+_URL = re.compile(r"\b(?:git\+)?(?:https?|ssh|git)://[^\s\"'<>()`]+")
+_SCP = re.compile(r"\bgit@([\w.-]+):([\w.-]+/[\w.-]+)")
+# A line reporting that a fetch failed: an error marker or an HTTP status.
+_FAILURE = re.compile(
+    r"err|fail|forbidden|denied|refused|unreachable|not found|timed? ?out"
+    r"|\b[45]\d\d\b",
+    re.IGNORECASE,
+)
+# The hosts npm, pnpm and Yarn fetch a git host's tarball from
+# (hosted-git-info's tarball templates), as the git host they stand for.
+_TARBALL_HOSTS = {"codeload.github.com": "github.com"}
+# The git hosts a ``host:owner/repo`` shorthand names; a bare
+# ``owner/repo`` is GitHub (npm's package spec).
+_SHORTHAND_HOSTS = {
+    "github": "github.com",
+    "gitlab": "gitlab.com",
+    "bitbucket": "bitbucket.org",
+}
+
+
+def unreachable_locations(output):
+    """The URLs a failed install's output names on a line reporting a
+    failure: the locations it could not fetch."""
+    found = set()
+    for line in output.splitlines():
+        if not _FAILURE.search(line):
+            continue
+        found.update(url.rstrip(".,:;") for url in _URL.findall(line))
+        found.update(f"ssh://git@{h}/{p}" for h, p in _SCP.findall(line))
+    return sorted(found)
+
+
+def _location(url):
+    """``(host, path segments)`` of a URL, the scheme, user, query,
+    fragment and ``.git`` suffixes left out."""
+    url = url.split("#", 1)[0].split("?", 1)[0]
+    rest = url.split("://", 1)[1] if "://" in url else url
+    host, _, path = rest.partition("/")
+    host = host.rsplit("@", 1)[-1].split(":", 1)[0].lower()
+    segments = [s.removesuffix(".git") for s in path.split("/") if s]
+    return _TARBALL_HOSTS.get(host, host), segments
+
+
+def dependency_location(spec):
+    """Where a dependency spec is fetched from, as ``(host, path
+    segments)``, or None for one the registry or the workspace serves."""
+    if not isinstance(spec, str):
+        return None
+    spec = spec.strip()
+    if spec.startswith("git@"):
+        host, _, path = spec[4:].partition(":")
+        return _location(f"ssh://{host}/{path}")
+    if "://" in spec:
+        return _location(spec)
+    match = re.fullmatch(r"(?:(\w+):)?([\w.-]+)/([\w.-]+)(?:#.*)?", spec)
+    if match is None or (match[1] and match[1] not in _SHORTHAND_HOSTS):
+        return None
+    return _SHORTHAND_HOSTS[match[1] or "github"], [
+        match[2],
+        match[3].removesuffix(".git"),
+    ]
+
+
+def _fetches(spec_location, url):
+    """Whether fetching ``url`` is fetching the dependency at
+    ``spec_location``: the same host, below the same path."""
+    host, segments = _location(url)
+    return host == spec_location[0] and (
+        segments[: len(spec_location[1])] == spec_location[1]
+    )
+
+
+def drop_unreachable_dependencies(copy, relative, locations):
+    """Leave out of the package.json files at and below ``relative`` in
+    ``copy`` each direct dependency fetched from one of ``locations`` (URLs
+    a failed install could not fetch). Returns one ``{"package", "name",
+    "spec", "location"}`` per dependency left out."""
+    copy = Path(copy)
+    dropped = []
+    if not locations:
+        return dropped
+    for directory, names, filenames in os.walk(copy / relative):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        if "package.json" not in filenames:
+            continue
+        package = _package(Path(directory))
+        if package is None:
+            continue
+        changed = False
+        for section in _DEPENDENCY_SECTIONS:
+            declared = package.get(section)
+            if not isinstance(declared, dict):
+                continue
+            for name, spec in sorted(declared.items()):
+                where = dependency_location(spec)
+                failed = where and next(
+                    (u for u in sorted(locations) if _fetches(where, u)), None
+                )
+                if not failed:
+                    continue
+                del declared[name]
+                changed = True
+                dropped.append(
+                    {
+                        "package": Path(directory).relative_to(copy).as_posix(),
+                        "name": name,
+                        "spec": spec,
+                        "location": failed,
+                    }
+                )
+        if changed:
+            (Path(directory) / "package.json").write_text(
+                json.dumps(package, indent=2) + "\n"
+            )
+    return dropped

@@ -4250,6 +4250,20 @@ mirror (`npm.styque.de`) the test environment cannot reach; npm retried it until
 after 15 minutes, and all 35 files were covered with
 `dependencies_unavailable`. Now its 660 packages install in seconds and the
 warning is gone.
+A direct dependency fetched from a URL or a git host (`github:owner/repo`,
+`owner/repo#ref`, `git+https://…`, `https://…/x.tgz`) that every install of
+its directory failed on is left out of the copy's package.json when the
+managers' failure lines name a URL it is fetched from (the same host, below
+the same path; npm, pnpm and Yarn fetch a GitHub dependency's tarball from
+`codeload.github.com`, which counts as `github.com`), and the directory
+installs once more without a frozen lockfile. The registry's package of the
+same name is not put in its place, since it is not the pinned commit or
+tarball. Each one left out is recorded under `unreachable_dependencies`
+(`package`, `name`, `spec`, `location`) and in the run's `reason`, and the
+run is `partial`, so its index is not kept for reuse and imports of that
+package carry `dependencies_unavailable`; the rest of the project's packages
+install. Before, a git dependency whose tarball host answered 403 failed the
+whole install, and every file of the project went without its packages.
 A tsconfig may extend a package (ky's extends `@sindresorhus/tsconfig`), which
 exists only once installed: without the install, scip-typescript stops with
 `TS6053` and every file is `indexer_failed`; with it, all 98 of ky's files
