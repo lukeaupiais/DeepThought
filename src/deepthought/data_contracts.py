@@ -829,11 +829,24 @@ def extract_schema_changes(file, content: bytes):
 _ROLLBACK_MIGRATION = re.compile(r"(?:^|[._-])down\.sql$", re.I)
 
 
+_ROLLBACK_FOLDERS = {"down", "rollback", "rollbacks", "undo"}
+
+
 def is_rollback_migration(path):
     """Whether a SQL file undoes a migration: golang-migrate and sqlx write
-    <version>_<name>.down.sql, Diesel <version>_<name>/down.sql. A rollback
-    is not part of the schema the migrations build."""
-    return bool(_ROLLBACK_MIGRATION.search(posixpath.basename(path)))
+    <version>_<name>.down.sql, Diesel <version>_<name>/down.sql, and other
+    runners (Umzug, plain SQL runners) keep the undo scripts in a down,
+    rollback or undo folder of the migrations folder
+    (migrations/down/<name>.sql). A rollback is not part of the schema the
+    migrations build."""
+    if _ROLLBACK_MIGRATION.search(posixpath.basename(path)):
+        return True
+    parts = [p.lower() for p in path.split("/")[:-1]]
+    return any(
+        part in _ROLLBACK_FOLDERS
+        and any(p in _MIGRATION_FOLDERS for p in parts[:index])
+        for index, part in enumerate(parts)
+    )
 
 
 _MIGRATION_FOLDERS = {"migrations", "migration", "migrate"}
