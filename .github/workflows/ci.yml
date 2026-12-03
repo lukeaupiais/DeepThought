@@ -143,7 +143,7 @@ jobs:
           "$RUNNER_TEMP/deepthought-core/bin/python" -m pip install --no-index --no-deps "$wheel"
       - name: Install the pinned SCIP indexers and pyright
         run: |
-          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 @cs-au-dk/jelly@0.13.0 yarn@1.22.22
+          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 svelte@5.58.0 @cs-au-dk/jelly@0.13.0 yarn@1.22.22
           (cd src/deepthought/scipgo && GOBIN="$RUNNER_TEMP/bin" go install github.com/scip-code/scip-go/cmd/scip-go)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
           echo "DEEPTHOUGHT_PYRIGHT=$(npm prefix -g)/bin/pyright" >> "$GITHUB_ENV"
@@ -212,7 +212,7 @@ jobs:
           cache: false
       - name: Install the pinned SCIP indexers, pyright and gocallgraph
         run: |
-          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 @cs-au-dk/jelly@0.13.0 yarn@1.22.22
+          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 svelte@5.58.0 @cs-au-dk/jelly@0.13.0 yarn@1.22.22
           (cd src/deepthought/scipgo && GOBIN="$RUNNER_TEMP/bin" go install github.com/scip-code/scip-go/cmd/scip-go)
           (cd src/deepthought/gocallgraph && GOBIN="$RUNNER_TEMP/bin" go install .)
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -263,7 +263,7 @@ jobs:
           cache: false
       - name: Install the pinned SCIP indexers and pyright
         run: |
-          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 @cs-au-dk/jelly@0.13.0 yarn@1.22.22 pnpm@10.12.1
+          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 svelte@5.58.0 @cs-au-dk/jelly@0.13.0 yarn@1.22.22 pnpm@10.12.1
           # scip-typescript --pnpm-workspaces runs pnpm; keep it from switching to a
           # corpus's packageManager version, which it would try to download.
           echo "npm_config_manage_package_manager_versions=false" >> "$GITHUB_ENV"
@@ -304,7 +304,7 @@ jobs:
           cache: false
       - name: Install the pinned SCIP indexers and pyright
         run: |
-          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 @cs-au-dk/jelly@0.13.0 yarn@1.22.22 pnpm@10.12.1
+          npm install -g @sourcegraph/scip-python@0.6.8 @sourcegraph/scip-typescript@0.6.2 pyright@1.1.409 @vue/compiler-sfc@3.5.45 svelte@5.58.0 @cs-au-dk/jelly@0.13.0 yarn@1.22.22 pnpm@10.12.1
           # scip-typescript --pnpm-workspaces runs pnpm; keep it from switching to a
           # corpus's packageManager version, which it would try to download.
           echo "npm_config_manage_package_manager_versions=false" >> "$GITHUB_ENV"

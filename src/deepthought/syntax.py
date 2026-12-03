@@ -16,9 +16,9 @@ from .models import CallSite, Definition, ImplBlock, Import, PackageClause, Supe
 LANGUAGES = {
     "python": ((".py",), "tree_sitter_python", "language"),
     "typescript": (
-        # A Vue single-file component is read as its script blocks
-        # (deepthought.vue_sfc).
-        (".ts", ".tsx", ".mts", ".cts", ".vue"),
+        # A Vue or Svelte component is read as its script blocks
+        # (deepthought.vue_sfc, deepthought.svelte_sfc).
+        (".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte"),
         "tree_sitter_typescript",
         "language_typescript",
     ),
@@ -792,21 +792,35 @@ def prepare_source(language: str, content: bytes) -> bytes:
 _JSX_CLASS = re.compile(rb"(?<=\s)class(?=\s*=[^=>])")
 
 
+def component_reader(file):
+    """The module reading components like ``file`` (``vue_sfc`` for
+    ``.vue``, ``svelte_sfc`` for ``.svelte``), or None for any other file."""
+    file = str(file)
+    if file.endswith(".vue"):
+        from . import vue_sfc
+
+        return vue_sfc
+    if file.endswith(".svelte"):
+        from . import svelte_sfc
+
+        return svelte_sfc
+    return None
+
+
 def script_source(file, content: bytes):
     """(suffix, source): what ``make_parser`` and ``parse_source`` read the
-    file ``file`` with ``content`` as. A Vue component (``.vue``) is read as
-    its script blocks, every other byte blanked (``vue_sfc.script_source``),
-    in TypeScript, or TSX when a block is written in TSX or JSX; every
-    offset of a block is the component's own. Any other file is itself."""
-    file = str(file)
-    if not file.endswith(".vue"):
-        return PurePosixPath(file).suffix, content
-    from . import vue_sfc
-
-    component = vue_sfc.component(content)
+    file ``file`` with ``content`` as. A Vue (``.vue``) or Svelte
+    (``.svelte``) component is read as its script blocks, every other byte
+    blanked (``vue_sfc.script_source``), in TypeScript, or TSX when a block
+    is written in TSX or JSX; every offset of a block is the component's
+    own. Any other file is itself."""
+    reader = component_reader(file)
+    if reader is None:
+        return PurePosixPath(str(file)).suffix, content
+    component = reader.component(content)
     return (
         ".tsx" if component.jsx else ".ts",
-        vue_sfc.script_source(content, component),
+        reader.script_source(content, component),
     )
 
 
@@ -3958,6 +3972,7 @@ _SCRIPT_SUFFIXES = (
     ".mts",
     ".cts",
     ".vue",
+    ".svelte",
 )
 # The test runners' (Jest, Vitest, Mocha, node:test, Jasmine, Bun) functions
 # that declare a test case or a group of them, and the modifiers written

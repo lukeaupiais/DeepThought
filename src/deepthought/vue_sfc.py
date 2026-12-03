@@ -67,43 +67,49 @@ def locate(environ=None):
     globally beside node at the pinned version, else the pinned version that
     the engine installs into its cache. Raises ``VueUnavailable`` when none
     can be had."""
+    return locate_package(
+        "@vue/compiler-sfc",
+        VUE_COMPILER_SFC_VERSION,
+        ENVIRONMENT_VARIABLE,
+        ".vue",
+        VueUnavailable,
+        environ,
+    )
+
+
+def locate_package(package_name, pinned, variable, files, unavailable, environ):
+    """(node, the directory of npm package ``package_name`` at version
+    ``pinned``): ``$variable`` if set, else the package installed globally
+    beside node at that version, else that version installed into the
+    engine's cache. Raises ``unavailable`` (reading ``files`` needs it) when
+    none can be had."""
     from .tool_provisioning import ToolInstallFailed, npm_package
 
+    tool = f"{package_name}@{pinned}"
     environ = os.environ if environ is None else environ
     node = shutil.which("node", path=environ.get("PATH"))
     if node is None:
-        raise VueUnavailable(
-            f"reading .vue files needs node and {VUE_COMPILER_SFC_TOOL}"
-        )
-    configured = environ.get(ENVIRONMENT_VARIABLE)
+        raise unavailable(f"reading {files} files needs node and {tool}")
+    configured = environ.get(variable)
     if configured:
         package = Path(configured)
         version = _version(package)
         if version is None:
-            raise VueUnavailable(
-                f"${ENVIRONMENT_VARIABLE} names no {VUE_COMPILER_SFC_TOOL} "
-                f"package: {package}"
-            )
+            raise unavailable(f"${variable} names no {tool} package: {package}")
     else:
-        package = (
-            Path(node).resolve().parent.parent / "lib/node_modules/@vue/compiler-sfc"
-        )
+        package = Path(node).resolve().parent.parent / "lib/node_modules" / package_name
         version = _version(package)
-        if version != VUE_COMPILER_SFC_VERSION:
+        if version != pinned:
             try:
-                installed = npm_package(
-                    "@vue/compiler-sfc", VUE_COMPILER_SFC_VERSION, environ
-                )
+                installed = npm_package(package_name, pinned, environ)
             except ToolInstallFailed as error:
-                raise VueUnavailable(
-                    f"reading .vue files needs {VUE_COMPILER_SFC_TOOL}: {error}"
+                raise unavailable(
+                    f"reading {files} files needs {tool}: {error}"
                 ) from None
-            package = installed / "node_modules/@vue/compiler-sfc"
+            package = installed / "node_modules" / package_name
             version = _version(package)
-    if version != VUE_COMPILER_SFC_VERSION:
-        raise VueUnavailable(
-            f"@vue/compiler-sfc {version} found, {VUE_COMPILER_SFC_VERSION} required"
-        )
+    if version != pinned:
+        raise unavailable(f"{package_name} {version} found, {pinned} required")
     return node, package
 
 
@@ -113,16 +119,23 @@ _components = {}
 def read(sources, environ=None, timeout=600):
     """The Component of each of ``sources`` (bytes), in order, read in one
     run of Vue's parser; components read before are kept by content."""
+    return read_components(
+        sources, _components, _HELPER, locate, VueUnavailable, environ, timeout
+    )
+
+
+def read_components(sources, cache, helper, find, unavailable, environ, timeout):
+    """The Component of each of ``sources``, in order, from one run of the
+    node ``helper`` with the package ``find(environ)`` locates; ``cache``
+    keeps components read before by content."""
     sources = list(sources)
     keys = [sha256(source).hexdigest() for source in sources]
-    missing = {
-        key: source for key, source in zip(keys, sources) if key not in _components
-    }
+    missing = {key: source for key, source in zip(keys, sources) if key not in cache}
     if missing:
-        node, package = locate(environ)
+        node, package = find(environ)
         texts = [source.decode("utf-8") for source in missing.values()]
         completed = subprocess.run(
-            [node, str(_HELPER), str(package)],
+            [node, str(helper), str(package)],
             input=json.dumps({"sources": texts}),
             capture_output=True,
             text=True,
@@ -130,17 +143,17 @@ def read(sources, environ=None, timeout=600):
             timeout=timeout,
         )
         if completed.returncode:
-            raise VueUnavailable("Vue's parser failed: " + completed.stderr)
+            raise unavailable("the component parser failed: " + completed.stderr)
         results = json.loads(completed.stdout)["results"]
         for key, result in zip(missing, results):
-            _components[key] = Component(
+            cache[key] = Component(
                 tuple(
                     ScriptBlock(b["start"], b["end"], b["lang"], b["setup"])
                     for b in result["blocks"]
                 ),
                 tuple(result["errors"]),
             )
-    return [_components[key] for key in keys]
+    return [cache[key] for key in keys]
 
 
 def component(source, environ=None):
