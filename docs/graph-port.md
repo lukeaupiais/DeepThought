@@ -2003,7 +2003,7 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct named as configuration (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
 | an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
@@ -2096,8 +2096,11 @@ the read:
 
 | Read | Rule | Evidence |
 |------|------|----------|
-| Go: a chain of struct fields through a struct type named as configuration (ending `Config`, `Configuration`, `Settings` or `Options`), one field json- or yaml-tagged; keyed by tag (else name), lowercased (`cfg.Redis.Address`: `redis.address`) | `service-contracts.config-read-go` | resolved (go/types) |
-| JavaScript/TypeScript: a property chain read from a name called `config` (`cfg`, `conf`, `settings`, `options`) or a field of `this` named so (`this.config.redis.address`); a method call ends the chain | `service-contracts.config-read-script` | name_matched |
+| Go: a chain of struct fields through a struct type the repository decodes from a file's contents, one field json- or yaml-tagged; keyed by tag (else name), lowercased (`cfg.Redis.Address`: `redis.address`). A type is decoded from a file when, in one function, a value `os.ReadFile`, `os.Open` or `os.OpenFile` returns (or one built from it, `bytes.NewReader(data)`) reaches a function or method of a JSON, YAML, TOML or XML package with the address of a variable of that type; every type its fields hold counts too. No type or variable name is read. | `service-contracts.config-read-go` | resolved (go/types) |
+
+JavaScript and TypeScript reads of configuration are not linked: no rule
+finds where a script's configuration object comes from without matching on
+what it is called.
 
 The key the code reads and the key the deployment sets are one node, so a
 key joins its readers to the workloads that set it. `getBlastRadius` walks
@@ -7101,17 +7104,16 @@ ApplicationError(ErrorCodes.NOT_FOUND, "...")` on one side, `if (err.code
 
 | Role | Site |
 | --- | --- |
-| `RAISES` | `new X(...)` where `X` is named `*Error` or `*Exception` and its first argument is a member `Owner.CODE` of a capitalized object (an enum or a constant object), or a later argument is a member of an object named `Code` or `*Codes` (`new ConnectError(message, Code.NotFound)`) |
-| `CATCHES` | a comparison (`===`, `==`, `!==`, `!=`, either side) of a `.code` (`err.code`, `err?.code`) with such a member, or a `case Owner.CODE:` of a `switch` on a `.code` |
+| `CATCHES` | a comparison (`===`, `==`, `!==`, `!=`, either side) of a `.code` (`err.code`, `err?.code`, the property Node and the web platform give errors) with a member (`X.Y`), or a `case X.Y:` of a `switch` on a `.code` |
+| `RAISES` | a member passed to a `new` expression (`new ApplicationError(ErrorCodes.NOT_FOUND)`), when code somewhere compares an error's `.code` with the same declaration |
 
 Both link the innermost declaration around the site (else the file) to the
 `ErrorCode` contract node `{repo}::error-code::Owner.CODE`. The code is the
-descriptor of the SCIP symbol the index records at the member when one
-covers the file (rules `service-contracts.error-code-raise` and
-`-catch`, `resolved`), so an alias or a re-export still names the
-declaration; else the text written (`-raise-written`, `-catch-written`,
-`name_matched`). These are not contract sites: contract coverage does not
-count them.
+descriptor of the SCIP symbol the index records at the member (rules
+`service-contracts.error-code-raise` and `-catch`, `resolved`), so an alias
+or a re-export still names the declaration; a site no index resolves is
+dropped. No class, object or member name is read. These are not contract
+sites: contract coverage does not count them.
 
 Blast radius follows `RAISES` forward from the changed declarations only (a
 caller's other codes do not change with it) and `CATCHES` backward, so a
