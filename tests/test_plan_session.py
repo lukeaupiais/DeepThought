@@ -210,14 +210,37 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "no edit 'b'"):
             await self.service.drop_plan_edit(plan, "b")
 
+    async def test_a_title_word_starts_a_library_name_part(self):
+        from deepthought.plan_session import _start
+
+        repo, snapshot, names, plan = await self.open()
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "MATCH (f:File {repo_url: $repo, snapshot_id: $snap}) "
+                    "WITH f LIMIT 1 UNWIND $names AS name "
+                    "CREATE (p:ExternalPackage {repo_url: $repo, "
+                    "snapshot_id: $snap, name: name}) "
+                    "CREATE (f)-[:USES_PACKAGE]->(p)",
+                    repo=repo,
+                    snap=snapshot,
+                    names=["grpcio", "@grpc/grpc-js", "prosemirror-view"],
+                )
+            ).consume()
+        start = await _start(self.service, repo, snapshot, "Mirror every grpc call", 30)
+        libs = [line.split(":")[0] for line in start["libraries"]]
+        self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
+
 
 class CodegenTests(unittest.TestCase):
     def test_a_grpc_method_names_its_generated_service_code(self):
         from deepthought.plan_session import _codegen_names
 
-        names = _codegen_names({"name": "v1.V1Dispatcher/DurableTask"})
-        self.assertEqual(names["service"], "V1Dispatcher")
-        self.assertEqual(names["stream"], "V1Dispatcher_DurableTask")
+        names = _codegen_names({"name": "v1.Ledger/Transfer"})
+        self.assertEqual(names["service"], "Ledger")
+        self.assertEqual(names["stream"], "Ledger_Transfer")
         self.assertIsNone(_codegen_names({"name": "GET /x"}))
 
     def test_a_long_list_of_places_is_listed_not_edited_one_by_one(self):
@@ -272,32 +295,30 @@ class CodegenTests(unittest.TestCase):
         from deepthought.plan_session import _start_answer, _title_words
 
         self.assertEqual(
-            _title_words("Migrate the engine from gRPC to ConnectRPC"),
-            ["connectrpc", "engine", "grpc"],
+            _title_words("Migrate the ledger from Thrift to gRPC"),
+            ["grpc", "ledger", "thrift"],
         )
         self.assertIsNone(_start_answer([], []))
         start = _start_answer(
             [
                 {
                     "kind": "GrpcMethod",
-                    "owner": "Dispatcher",
-                    "file": "api/dispatcher.proto",
+                    "owner": "Ledger",
+                    "file": "api/ledger.proto",
                     "n": 16,
-                    "first": "Dispatcher/GetVersion",
+                    "first": "Ledger/GetBalance",
                 }
             ],
-            [{"name": "google.golang.org/grpc", "users": 458}],
+            [{"name": "github.com/apache/thrift", "users": 458}],
         )
         self.assertEqual(
             start["contracts"],
-            [
-                "api/dispatcher.proto Dispatcher: 16 gRPC methods, e.g. Dispatcher/GetVersion"
-            ],
+            ["api/ledger.proto Ledger: 16 gRPC methods, e.g. Ledger/GetBalance"],
         )
-        self.assertEqual(start["libraries"], ["google.golang.org/grpc: used by 458"])
+        self.assertEqual(start["libraries"], ["github.com/apache/thrift: used by 458"])
         self.assertTrue(
             start["next"].startswith(
-                'addPlanEdit(op="replace", target="Dispatcher/GetVersion"'
+                'addPlanEdit(op="replace", target="Ledger/GetBalance"'
             )
         )
 

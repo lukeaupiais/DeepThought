@@ -1211,8 +1211,8 @@ the chat model. The port answers from stored edges only:
   tests are listed apart by file (`tests`), like generated code.
   `openPlan` with a title and no edits answers `start`: the contracts the
   title names (by protocol, service, or a word that only a few contract
-  names hold) and the libraries whose names hold one of its words (a word
-  shared by many packages, like "core", names none), with `next` replacing
+  names hold) and the libraries with a name part that starts with one of
+  its words (a word shared by many packages, like "core", names none), with `next` replacing
   the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
@@ -1225,6 +1225,10 @@ the chat model. The port answers from stored edges only:
   them. One hatchet run that never replaced the gRPC library listed 66
   of 97 places; the reach walk from the same start, with the libraries,
   reaches 92.
+  A name part is what a package name splits into at `@ / . _ : -`, so
+  "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
+  match, "mirror" in a twenty plan title listed four prosemirror
+  packages, and the start reminder repeated them.
   With `group`, getPlan's and checkPlan's `paste` holds that group's
   places, every one; without it, every place, one per line up to 300 and
   one line per file past that (`answer_format.paste_by_file`). reviewPlan's
@@ -2117,12 +2121,11 @@ positions written `[]` (`redis.address`, `workspaceClasses[].id`). The
 workload sets it: `Component -[SETS_CONFIG]-> ConfigKey` (rule
 `components.config-kubernetes-mounted-config`, resolved) with the
 ConfigMap and file (`config`), the `value` (first 200 characters), and
-where the ConfigMap is declared (`file_path`, `line`). A program often
-decodes the file into a wrapper and reads one section of it as its own
-configuration (ws-daemon reads `{"daemon": {...}}` as `daemon.Config`), so
-a key of three or more segments also sets the key after its first segment,
-with `under` naming that segment (`daemon.content.tempdir` also sets
-`content.tempdir`). On Gitpod the installer's ConfigMaps give 582 values.
+where the ConfigMap is declared (`file_path`, `line`). A key is always
+its full path in the file. A program that decodes only one section of the
+file into its own configuration type reads keys relative to that section,
+so its reads do not meet the file's keys; linking them needs the path the
+decode starts from, which is not read yet.
 
 Code reads a key with `READS_CONFIG`, from the innermost declaration around
 the read:
@@ -2782,7 +2785,13 @@ moment costs time, not edges: reserving 6 GB for each running program on
 top of what it held ran Gitpod's 322 programs one at a time, and two of its
 installer's programs at 5.6 GB each still met and one was killed. Gitpod's
 programs now take 36 minutes instead of 63, at most three at a time near
-4 GB each, and no program is lost.
+4 GB each, and no program is lost. A killed program runs again only when
+free memory is more than a tenth above the room it had when killed (free
+memory plus what it held, sampled every half second): otherwise it is a
+failure ("stopped for memory"). Run again in no more room it is killed
+again, and the kernel may then stop the analysis too: on grafana's backend
+(a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
+then its rerun, and the analysis with it.
 A program's edges are kept in the cache directory
 (`gocallgraph-results/`), named by a SHA-256 over what decides them: the
 tool binary, the Go version and build settings, and every package the
@@ -7339,7 +7348,6 @@ component roll-up like HTTP routes and message destinations:
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.typeorm-column` | resolved | a property of a TypeORM entity, or of a class it extends, decorated with a column decorator (`@Column`, `@PrimaryGeneratedColumn`, `@CreateDateColumn` and the like), or a `@ManyToOne` (or `@OneToOne` with `@JoinColumn`) holding a foreign key. Its column is the name its options give, else the name TypeORM's own `DefaultNamingStrategy` gives at the release the project pins (`columnName`, or `joinColumnName` of the related entity's single primary column: `role` gives `roleId`), run by `deepthought.typeorm_naming`. Where the table's migrations give its columns, the property maps to one of them (exactly, else case-insensitively; else counted `not_a_table_column`) and none is declared; else the column is declared. A project that sets a `namingStrategy` to `new X()` gets X's names instead (`naming_strategy_run`): X's file alone is compiled with the project's typescript and evaluated in a fresh context whose imports are the pinned typeorm's own modules (anything else is an empty module), under Node's permission model. When X cannot be found once (several strategy classes, none exported, no typescript), only the names its options give (`named_by_project_strategy`; the reason in `typeorm_naming_strategy_unread`). Counted in `typeorm_columns` |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.typeorm-scip-column-access` | resolved | a reference the scip-typescript index resolves to a column property (`typeorm-column`): an assignment to it writes the column; an object key naming it reads it under a find option (`where`, `order`, `select`...), in an object a TypeORM find option type is declared for (an annotation, `as`, `satisfies`, or the parameter type of the project function called, as the index resolves them: `FindOptions*`, `Find*Options`), and in the criteria or arguments of a method the index resolves to TypeORM's `Repository` or `EntityManager` that reads (`update`'s first argument after the entity); it writes in values (`save`, `create`, `update`'s second, `DeepPartial`/`QueryDeepPartialEntity`, or a project's own method such as `update(values)`); a destructured name and any other access read it; a reference inside `typeof` is a type, not an access. A property a base class declares for several entities is not attributed (`reads_unattributed` on its columns) |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.typeorm-column-key` | pattern_matched | a key of a TypeORM repository call's arguments (`typeorm-scip`) naming a column property of the call's entity: find options `where` (arrays of objects too, relations followed to the related entity), `select` (objects and string arrays), `order` and `relations` (the foreign key a joined relation holds) read; an `EntityManager` call's arguments are read after its entity argument; the criteria of `findBy`, `countBy`, `delete`, `softDelete`, `update` and the like read; the values of `save`, `insert`, `upsert` (through a nested `create(...)`) and `update` write, a relation there writing the foreign key it holds. A value that is not an object literal (a variable, a member, an awaited or non-`create` call, or a spread of one) is a whole entity object: it writes every column the entity maps (`entity_written_whole` on the edge). A query builder's `values()` and `set()` objects write and an object given to `where()`, `andWhere()` or `orWhere()` reads (SQL text is not read). Objects are read through conditionals and `...(cond && {...})` spreads. scip-typescript does not resolve keys of TypeORM's mapped option types (FindOptionsWhere and the like) to the entity's properties, so they are read against the entity's metadata; a key the index already resolved is not repeated. The call's READS or WRITES edge carries `columns_resolved: true` when every argument is an object literal whose keys name properties or find options, and, for a find, a `select` limits the row; a query builder's edge carries it only for a write |
-| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-repository-wrapper` | pattern_matched | a project's own `getRepository`, called with more arguments than TypeORM's or in a file that does not import `typeorm`, where exactly one argument is an imported or declared class that is an entity (vendure's `connection.getRepository(ctx, Product)`); reads and writes as above. Not used where a scip-typescript index covers the file and resolves the wrapper's name: there `typeorm-scip` reads each call on the wrapper's result through the TypeScript checker |
 | File -[:DECLARES]-> DbTable | `data-contracts.drizzle-table` | pattern_matched | a variable holding a Drizzle table: `pgTable`, `mysqlTable`, `sqliteTable` or `singlestoreTable` imported from drizzle-orm's core modules, a schema's `.table`, or a `*TableCreator` whose function only wraps the name in fixed text (`` (name) => `app_${name}` ``), called with a literal name |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.drizzle-query` | pattern_matched | `from` and the joins (READS), `insert`, `update` and `delete` (WRITES) with a table variable, and `db.query.<name>.findMany`/`findFirst` (READS); the variable is followed through the file's declarations and its imports (relative, tsconfig `paths` aliases and workspace packages), aliases, re-exports and `export *` included. A module that holds the name but no table (a client-side collection called `posts`) gives no edge. An import the reader cannot follow to its end (an outside package, or a file it could not parse), a property of an imported object (`schema.users`) or a query key resolves to the one table variable of that name in the caller's namespace, else in the repository. Not used in files a scip-typescript index covers, where `drizzle-scip` reads each use; there it runs only where the index records no symbol, or only a local one, at the method (it could not type the call), and the metric `drizzle_scip` counts those as `index_unresolved` |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.drizzle-scip` | resolved | each use in a file a scip-typescript index covers whose method the index resolves to drizzle-orm (`from` and the joins READS, `insert`, `update` and `delete` WRITES, a relational query's `findMany`/`findFirst` READS), at the method's name; the table is the definition the index gives for the written name (the argument, the property of `schema.users` or the `db.query` key), matched to a variable holding a Drizzle table (`drizzle-table`), so imports, aliases, re-exports, `export *` and workspace packages are followed by the TypeScript checker. A method of another library (`cache.from(users)`) gives no edge. The metric `drizzle_scip` counts `linked`, `no_scip_index`, `index_unresolved`, `not_drizzle` and `not_a_table` |
@@ -7502,19 +7510,12 @@ or a property that names no model). On nestjs/nest's `sample/` apps it maps
 both TypeORM entities (`user`, `photo`) and links both
 `@InjectRepository` services and the 5 Prisma calls of the GraphQL sample.
 
-On vendure-ecommerce/vendure `a67242a`, most repository calls go through
-vendure's own `TransactionalConnection.getRepository(ctx, Entity)`, whose
-first argument is the request context. Reading those wrappers, the
-`@ChildEntity` classes and the abstract `@Entity` roots (`Session`,
-`AuthenticationMethod`, `OrderLineReference`) takes the linked calls from
-66 to 979 and maps 100 entities and 16 child entities, each child to its
-root's table (`Country` to `region`, `Sale` to `stock_movement`). Of the
-701 lines outside test files that a `grep` for `getRepository(` finds, 636
-are linked. The other 65 are comments, a variable or expression argument
-(`entityType`, `metadata.target`), the CLI's code templates, and one
-string entity name (`'Order'`). 20 sampled wrapper links named the right
-table and the right read or write. Seven other TypeScript corpora give the
-same edges as before.
+A project's own repository helper (a `getRepository(ctx, Entity)` method
+on a connection class of its own) is not TypeORM's API and is not read by
+its name: where a scip-typescript index covers the file, `typeorm-scip`
+reads each call on the helper's result through the TypeScript checker,
+which types it as `Repository<Entity>` whatever the helper's signature;
+without an index such calls are not linked.
 
 On three Rails applications, every table that the tool names for a model is
 one that the application's schema file declares, except models of tables
