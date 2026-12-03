@@ -68,6 +68,11 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             plan, {"op": "change_behaviour", "target": "app.py:3"}
         )
         self.assertEqual(answer["edit"], "e1")
+        # Its re-test places come with their own paste, every one of them.
+        retest = lines(answer["retest"])
+        self.assertTrue(retest)
+        for line in retest:
+            self.assertIn(line.split(": ")[0], answer["retest_paste"])
         answer = await self.service.add_plan_edit(
             plan, {"op": "change_behaviour", "target": "tests/test_base.py"}
         )
