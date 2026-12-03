@@ -7781,3 +7781,94 @@ class TypedRepositoryAcrossLanguagesTests(unittest.TestCase):
         metrics = output.metadata.custom_metrics
         self.assertEqual(metrics["typeorm_scip"]["receiver_packages"], "installed")
         self.assertEqual(metrics["typeorm_scip"]["entity_unknown"], 0)
+
+
+ALEMBIC = {
+    "migrations/env.py": "from alembic import context\n",
+    # The second revision sorts first by name: the chain orders them.
+    "migrations/versions/a1_more.py": """from alembic import op
+import sqlalchemy as sa
+
+revision = "b2"
+down_revision = "a1"
+
+
+def upgrade():
+    op.add_column("users", sa.Column("bio", sa.Text))
+    op.rename_table("posts", "articles")
+    op.alter_column("articles", "title", new_column_name="headline")
+    op.drop_table("drafts")
+
+
+def downgrade():
+    op.drop_table("users")
+""",
+    "migrations/versions/z9_init.py": """from alembic import op
+import sqlalchemy as sa
+
+revision = "a1"
+down_revision = None
+
+
+def create_users():
+    op.create_table(
+        "users",
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("email", sa.Text),
+    )
+
+
+def upgrade():
+    create_users()
+    op.create_table("posts", sa.Column("id", sa.Integer), sa.Column("title", sa.Text))
+    op.create_table("drafts", sa.Column("id", sa.Integer), *timestamps())
+
+
+def downgrade():
+    op.drop_table("posts")
+""",
+}
+
+
+class AlembicTests(unittest.TestCase):
+    def test_revisions_replay_in_chain_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, ALEMBIC)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        tables = {
+            n.properties["name"]: n.properties.get("columns_read")
+            for n in output.nodes
+            if "DbTable" in n.labels
+        }
+        self.assertEqual(tables, {"articles": True, "users": True})
+        columns = sorted(
+            n.properties["name"] for n in output.nodes if "DbColumn" in n.labels
+        )
+        self.assertEqual(
+            columns,
+            [
+                "articles.headline",
+                "articles.id",
+                "users.bio",
+                "users.email",
+                "users.id",
+            ],
+        )
+        rules = {
+            r.properties["rule_id"]
+            for r in output.relationships
+            if r.type == "DECLARES"
+        }
+        self.assertEqual(
+            rules,
+            {"data-contracts.alembic-create-table", "data-contracts.alembic-column"},
+        )
+        # Python files keep the File node their own reader gives them.
+        self.assertFalse(
+            any(
+                "File" in n.labels and n.properties.get("language") == "sql"
+                for n in output.nodes
+            )
+        )
