@@ -131,7 +131,15 @@ const QUIET = { noLib: true, types: [], noEmit: true, skipLibCheck: true };
 function programs() {
   const made = [];
   const covered = new Set();
-  for (const config of configs()) {
+  // A solution-style config ("files": [] with "references", as Nx, Angular
+  // and Vite workspaces write) holds no file itself: its referenced
+  // configs (tsconfig.app.json, say), which configs() does not find by
+  // name, are read after it.
+  const queue = configs();
+  const seen = new Set(queue);
+  while (queue.length > 0) {
+    const config = queue.shift();
+    if (!fs.existsSync(config)) continue;
     const parsed = ts.getParsedCommandLineOfConfigFile(
       config,
       { allowJs: true },
@@ -143,6 +151,15 @@ function programs() {
     if (!parsed) {
       emit({ error: relative(config) });
       continue;
+    }
+    for (const reference of parsed.projectReferences || []) {
+      let target = reference.path;
+      if (!target.endsWith(".json")) target = path.join(target, "tsconfig.json");
+      target = path.resolve(target);
+      if (!seen.has(target)) {
+        seen.add(target);
+        queue.push(target);
+      }
     }
     const names = parsed.fileNames.filter((f) => wanted.has(relative(f)));
     if (names.length === 0) continue;
