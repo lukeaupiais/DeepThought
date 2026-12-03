@@ -4352,7 +4352,10 @@ install --frozen-lockfile --ignore-scripts --ignore-engines` (a Yarn 1
 --ignore-scripts` (`npm-shrinkwrap.json`, `package-lock.json`). A `yarn.lock`
 with `__metadata` is Yarn 2 or later: the project's own release runs (the
 `yarnPath` of `.yarnrc.yml`, else the `packageManager` version through
-corepack, which reads `COREPACK_NPM_REGISTRY`) as `yarn install --immutable
+corepack, given the configured npm registry as `COREPACK_NPM_REGISTRY`, so
+the release comes from the registry rather than `repo.yarnpkg.com`, which a
+network serving the registry may not reach: outline's yarn@4.18.0 failed
+with ENOTFOUND, and now its 1504 packages install) as `yarn install --immutable
 --mode=skip-build`, with `YARN_ENABLE_SCRIPTS=false` and the `node-modules`
 linker, since the compiler cannot read Plug'n'Play. A repository's own
 policy never stops an install: Yarn 2+ runs with
@@ -4369,7 +4372,11 @@ later write a lockfile of two YAML documents that pnpm 10 rejects as
 other release. pnpm 11 and later read only `pnpm_config_*` settings, so each
 `npm_config_*` setting is also given under that prefix. coder (pnpm@12.16.1)
 installed no package before; now its four package directories install (184
-packages). A directory inside a workspace root (`workspaces` in its
+packages). Without a `packageManager` pin, an exact `engines.pnpm` release
+(`"12.3.4"`) runs through corepack (`corepack pnpm@12.3.4`), since pnpm
+refuses a project whose `engines.pnpm` its own release does not meet,
+whatever engine-strict says: umami installed nothing under pnpm 10 and now
+installs. A directory inside a workspace root (`workspaces` in its
 package.json, or a `pnpm-workspace.yaml` with `packages`) installs from
 there, and one inside a directory with a lockfile does too unless it has a
 lockfile of its own; a `pnpm-workspace.yaml` without `packages` (coder's

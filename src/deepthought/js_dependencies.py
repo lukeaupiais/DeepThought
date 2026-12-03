@@ -162,6 +162,35 @@ def _managers(directory):
 _PINNED_PNPM = "--config.manage-package-manager-versions=true"
 
 
+# An exact release: engines.pnpm "12.3.4" (or "=12.3.4", "v12.3.4").
+_EXACT_RELEASE = re.compile(r"^[=v]?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$")
+
+
+def _engines_release(directory, manager):
+    """The exact release of ``manager`` the package.json's engines field
+    demands, or None. pnpm refuses to install a project whose
+    engines.pnpm its own release does not meet, whatever engine-strict
+    says."""
+    engines = (_package(directory) or {}).get("engines")
+    wanted = engines.get(manager) if isinstance(engines, dict) else None
+    found = _EXACT_RELEASE.match(wanted.strip()) if isinstance(wanted, str) else None
+    return found.group(1) if found else None
+
+
+def _corepack_environment(environ):
+    """Settings for corepack: no prompt, and the package managers'
+    releases fetched from the configured npm registry (corepack fetches
+    Yarn 2 and later from repo.yarnpkg.com otherwise, a host a network
+    that serves the registry may not reach)."""
+    registry = (
+        environ.get("COREPACK_NPM_REGISTRY")
+        or environ.get("npm_config_registry")
+        or environ.get("NPM_CONFIG_REGISTRY")
+        or "https://registry.npmjs.org"
+    )
+    return {"COREPACK_ENABLE_DOWNLOAD_PROMPT": "0", "COREPACK_NPM_REGISTRY": registry}
+
+
 def _pins_pnpm(directory):
     pinned = (_package(directory) or {}).get("packageManager")
     return isinstance(pinned, str) and pinned.startswith("pnpm@")
@@ -487,12 +516,22 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         "status": "failed",
     }
     extra = {}
+    corepack = shutil.which("corepack", path=env.get("PATH"))
+    pinned = (
+        _engines_release(copy / relative, manager)
+        if manager == "pnpm" and not _pins_pnpm(copy / relative)
+        else None
+    )
     if arguments is YARN_BERRY:
         command = _yarn_berry_command(copy / relative, env)
-        extra = YARN_BERRY_ENVIRONMENT
+        extra = {**YARN_BERRY_ENVIRONMENT, **_corepack_environment(env)}
         if command is None:
             install["detail"] = "corepack is not installed"
             return install
+    elif pinned and corepack:
+        # The release engines.pnpm names, through corepack.
+        command = [corepack, f"pnpm@{pinned}"]
+        extra = _corepack_environment(env)
     elif manager == "yarn":
         from .tool_provisioning import ToolInstallFailed, locate_yarn
 
