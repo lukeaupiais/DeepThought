@@ -28,6 +28,26 @@ import re
 
 from .http import PLACEHOLDER
 
+# {id(file content): resolver}: the Python files whose names another module
+# defines fold to that module's value (``module_constants``).
+_MODULES = {}
+
+
+@contextmanager
+def module_constants(resolvers):
+    """Within the block, folders of the files whose contents are keys of
+    ``resolvers`` ({content bytes: resolver}) fold a name or attribute to
+    ``resolver.value(node, folder, depth)`` when that is not None
+    (``python_constants.ModuleConstants``)."""
+    added = {id(content): resolver for content, resolver in resolvers.items()}
+    _MODULES.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _MODULES.pop(key, None)
+
+
 # {id(file content): reader}: the files whose environment variable reads
 # fold to a value (``environment_values``).
 _ENVIRONMENT = {}
@@ -154,6 +174,7 @@ class Folder:
             _COMPILER_ENVIRONMENT.get(id(content), {}) if script else {}
         )
         self.environment = _ENVIRONMENT.get(id(content))
+        self.modules = _MODULES.get(id(content))
         self._bindings = {}
         self._active = set()
         # JavaScript/TypeScript parameters: {function id: {index: value}}
@@ -221,7 +242,7 @@ class Folder:
                         else None
                     )
                     return [(text(left, content), value)]
-                return [(text(n, content), None) for n in _identifiers(left)]
+                return [(text(n, content), None) for n in _python_targets(left)]
             if kind == "with_item":
                 # Only the target after ``as`` is bound, not the names the
                 # context expression reads.
@@ -231,7 +252,7 @@ class Folder:
                 target = value.child_by_field_name("alias")
                 if target is None:
                     return []
-                return [(text(n, content), None) for n in _identifiers(target)]
+                return [(text(n, content), None) for n in _python_targets(target)]
             if kind in (
                 "for_statement",
                 "parameters",
@@ -758,6 +779,10 @@ class Folder:
             if value is not None:
                 return value
         content, kind = self.content, node.type
+        if self.modules is not None and kind in ("identifier", "attribute"):
+            value = self.modules.value(node, self, depth)
+            if value is not None:
+                return value
         if kind in (
             "identifier",
             "member_expression",
@@ -948,6 +973,19 @@ def _declares_global(function, name, content):
             return True
         stack.extend(node.named_children)
     return False
+
+
+def _python_targets(node):
+    """The names a Python assignment target rebinds: ``a, b = ...`` binds
+    both, ``app[key] = ...`` and ``self.x = ...`` bind none."""
+    if node is None or node.type in ("subscript", "attribute"):
+        return []
+    if node.type == "identifier":
+        return [node]
+    found = []
+    for child in node.named_children:
+        found.extend(_python_targets(child))
+    return found
 
 
 def _single_parameter(function):

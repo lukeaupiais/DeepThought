@@ -4941,10 +4941,18 @@ which only client requests are read:
   `web.route(...)`) listed in `app.add_routes([...])`, on an `Application`
   or `RouteTableDef` from `aiohttp.web` bound once in its scope;
   `add_subapp(prefix, app)` prefixes the sub-application's routes, and
-  `{name:regex}` is a variable. An application that reaches the
-  registrations only as an unannotated parameter (`def setup_routes(app)`)
-  is not read: aio-libs/aiohttp's examples give 37 of 45 registrations,
-  aiohttp-demos none. A decorator whose receiver is not bound in its file
+  `{name:regex}` is a variable, and `router = app.router` is the
+  application's router. aio-libs/aiohttp's examples give 37 of 45
+  registrations. A router reaching a module-level function as an argument
+  (`def setup_routes(app)`, called with `app = web.Application()`, or a
+  Flask Blueprint passed to `register(bp)`) is that router inside the
+  function, for every framework above: the calls of the function in its
+  module or a module importing it pass it, followed through up to three
+  functions passing the parameter on; parameters given routers of
+  different frameworks are not read. aiohttp-demos: 28 of 34 registrations
+  (none before; the rest call a bound method held in a name). Assigning to
+  a subscript or attribute (`app["config"] = ...`) does not rebind the
+  name. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
@@ -4958,7 +4966,15 @@ which only client requests are read:
   through), so its `path` attribute comes first. Handlers, Controllers and
   Routers listed in `Router(path=..., route_handlers=[...])` take that
   Router's path, joined through the Routers listing it in turn, across
-  imports; `{name:type}` is the variable `{name}`. A JavaScript or TypeScript call
+  imports; `{name:type}` is the variable `{name}`. Starlette routes
+  (`service_contracts/starlette.py`, rule `starlette-route`) are
+  `Route(path, endpoint, methods=...)` calls from `starlette.routing`: a
+  function endpoint without `methods` serves GET, an `HTTPEndpoint` class
+  the HTTP methods it defines (each its own handler). A route is under the
+  path of every `Mount` holding it, through `Router`/`Starlette(routes=...)`
+  apps, `Host`, lists and the names binding them (`routes = [...]`,
+  `.append`/`.extend`, `+=`, a function returning them), in the file and
+  across imports. A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,
@@ -5109,6 +5125,23 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  tRPC procedures (`service_contracts/trpc.py`, rule `trpc-procedure`):
+  routers are calls of tRPC's `router`/`mergeRouters` (`t.router` of
+  `initTRPC...create()`, or a name bound or imported as one) with an object
+  literal of procedures (chains ending in `.query`, `.mutation`,
+  `.subscription`), routers and nested objects; routers no other includes
+  root the dotted procedure paths. A query or subscription is
+  `GET {endpoint}/{path}`, a mutation `POST`, at the one endpoint of the
+  repository (an `endpoint` option of an `@trpc/server/adapters` call, a
+  path an Express `use` mounts an adapter at, or a Next.js
+  `pages/api/<path>/[param]` file holding the adapter), else under an
+  unknown base. Client requests are `x.a.b.useQuery()` (and the other
+  query, mutation and subscription methods) on a tRPC value: a name bound
+  to a call of an `@trpc/` function, destructured from one, bound to a call
+  of another (`const trpc = useTRPC()`), or imported from a module binding
+  one (relative or tsconfig `paths` imports). Before, none was read:
+  create-t3-turbo 6 procedures, 8 calls linked; next-office-booking-app
+  11 and 13; t3stack-todo-app 5 and 5; trpc's prisma starter 4 and 1.
   hapi routes (`service_contracts/hapi.py`, rule `hapi-route`): in a
   package depending on `@hapi/hapi` or `hapi`, `x.route(config)` with an
   object literal holding `path` and `method` (a verb, `*` or a list), or a
@@ -7034,6 +7067,16 @@ file fixes, and Python reads `self.NAME` for a class attribute assigned
 once in the class body and never through an attribute assignment. A
 destination with unknown text is counted as unread.
 
+A Python destination that names another module's constant (`TOPIC` after
+`from app.config import TOPIC`, or `config.TOPIC`) takes the value that
+module gives it (`service_contracts.python_constants`): the scip-python
+index resolves the reference, and when its definition is a name another
+analyzed module binds exactly once at its top level by an assignment, the
+name folds to that assignment's value as it folds in that module (its own
+constants, and its environment reads resolved where the importing file
+runs, as below). Class attributes, names bound more than once and files no
+index covers are not followed.
+
 A destination read from an environment variable takes the value the
 deployments running the file set (Compose services and Kubernetes
 containers that build its directory, see "Environment variables deployments
@@ -7417,8 +7460,25 @@ TypeScript re-export `export { default as h } from "./x"` is followed), and
 for Go the function passed to `lambda.Start`. A subscription with protocol
 `sqs` delivers its topic to the queue: every consumer of the queue consumes
 the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
-template setting is counted as `destination_from_environment`. AWS CDK
-stacks are not read.
+template setting is counted as `destination_from_environment`.
+
+AWS CDK apps in TypeScript, JavaScript and Python are read the same way
+(`deepthought.service_contracts.aws_cdk`): each stack file is one
+template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
+`topicName`, else the construct id. Functions are `aws_lambda.Function`
+(`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
+or `<stack file>.<id>.ts`), `PythonFunction` (`entry`, `index`, `handler`)
+and `GoFunction` (`entry`), with `environment` and `addEnvironment`. Event
+sources are `SqsEventSource`/`SnsEventSource` given to `addEventSource` or in
+`events`, `EventSourceMapping` and `addEventSourceMapping`; topics deliver
+through `addSubscription(new SqsSubscription(q))` or `LambdaSubscription`.
+References are names bound once (`const q = new Queue(...)`, `self.q =
+sqs.Queue(...)`) and their attributes (`queue.queueUrl`, `topic.topic_arn`).
+Paths are strings relative to the app (the directory holding `cdk.json`),
+`path.join`/`path.resolve` of `__dirname`, `os.path.join(os.path.dirname(
+__file__), ...)` and `Path(__file__).parent / "x"`. Constructs passed from
+one file to another (a stack's props, a path from `app.py`) and Go or Java
+CDK apps are not read.
 
 | Repository | Sites | Outcome |
 |---|---|---|
@@ -7426,6 +7486,9 @@ stacks are not read.
 | serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
 | aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
 | aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/serverless-patterns (`sns-sqs-lambda`, `lambda-sns-lambda`, `apigw-sqs-lambda`, `apigw-sqs-lambda-ddb`, `cwlogs-lambda-sns-sqs`; CDK) | 3 sends, 5 event sources, 1 subscription | All read; senders reach their topics through `environment`, and the SQS subscription delivers the topic to the queue's consumer |
+| aws-samples/serverless-test-samples `apigw-lambda-sqs-sns-datadog` (CDK) | 1 send, 1 event source, 1 subscription | All read: the publisher's topic reaches the worker through the queue |
+| aws-samples/aws-cdk-examples (4 TypeScript and Python SQS/SNS apps) | 1 send, 3 event sources | 3 read; the Python chain takes its code path from `app.py` and is not read |
 | aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
 
 No edge is wrong.

@@ -35,7 +35,7 @@ INHERITS_FROM edges, and local variables have no declaration to link.
 """
 
 import re
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -173,11 +173,22 @@ class _Writes:
         "selector_expression": "field",
     }
 
-    def __init__(self, root):
-        self.root, self.trees, self.parsers = root, {}, {}
+    # Syntax trees kept: a binder reads an index's references file by
+    # file, so the last few trees serve it; keeping every file's tree held
+    # gigabytes on a large repository.
+    _KEPT = 16
+
+    def __init__(self, root, shared=None):
+        """``shared``: another reader whose parsed trees this one reuses."""
+        if shared is None:
+            self.root, self.trees, self.parsers = root, OrderedDict(), {}
+        else:
+            self.root, self.trees, self.parsers = root, shared.trees, shared.parsers
 
     def _tree(self, file):
-        if file not in self.trees:
+        if file in self.trees:
+            self.trees.move_to_end(file)
+        else:
             language = _language(file)
             tree = None
             if language is not None:
@@ -193,6 +204,8 @@ class _Writes:
                 except (OSError, ImportError, ValueError):
                     tree = None
             self.trees[file] = (language, tree)
+            while len(self.trees) > self._KEPT:
+                self.trees.popitem(last=False)
         return self.trees[file]
 
     def __call__(self, file, line, column):
@@ -628,8 +641,8 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 ):
                     value_lines[(value.file, value.line)].append(value)
     writes = _Writes(root)
-    copies = _Copies(root)
-    holders = _Holders(root)
+    copies = _Copies(root, writes)
+    holders = _Holders(root, writes)
     # Field reads by position, and field writes with the position their
     # value is read from: a write whose value is a read of a field copies
     # that field (COPIES_FIELD).
