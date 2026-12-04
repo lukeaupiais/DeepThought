@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
@@ -84,6 +85,7 @@ export function Posts() {
 
 
 @unittest.skipUnless(READY, "tree-sitter TypeScript grammar is not installed")
+@needs_typescript
 class TrpcTest(unittest.TestCase):
     def test_procedures_and_calls(self):
         with tempfile.TemporaryDirectory() as directory:
