@@ -1127,8 +1127,19 @@ the chat model. The port answers from stored edges only:
   written before the route (or before the group made from it), and the
   middleware arguments of the groups it is made under (`Group(prefix,
   mw...)`, chi's `With`); Express routes take the route's own middleware
-  arguments and the router's `use` calls written before it, for
-  middleware the file declares (as its handlers are). A FastAPI endpoint
+  arguments and the router's `use` calls written before it. A JavaScript
+  route's handler or middleware written as a name its file does not
+  declare (an imported controller's `users.create`, an imported `auth`
+  check) is the declaration the SCIP index resolves that reference to,
+  following the name on where the index defines it in an exports object
+  (`module.exports = { create }`); a name no parsed declaration holds
+  (`const create = wrap(async (req, res) => ...)`) has its route handled
+  by the file the index defines it in. On the untuned
+  node-express-boilerplate, 13 of its 15 routes now carry their imported
+  `auth`/`validate` middleware (none before) and each is handled by its
+  controller's file rather than the route file. Controllers written as
+  `exports.name = ...` (hackathon-starter) stay unresolved: scip-typescript
+  indexes those names as locals. A FastAPI endpoint
   injecting the check (`Depends(check)`, in its parameters or its
   decorator's `dependencies`) calls it. On the untuned gin realworld app
   every route behind `v1.Use(AuthMiddleware(...))` carries it and the
