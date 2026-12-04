@@ -19,6 +19,16 @@ default, and which calls enqueue it:
 - Dramatiq: ``@actor`` declares an actor named by its ``actor_name`` keyword,
   else by the function's name; ``f.send(...)`` and ``f.send_with_options``
   enqueue it.
+- arq: a worker runs the functions it is given: ``func(f, name=...)`` names
+  one by its ``name`` keyword, else by the function's name, and so does a
+  bare function in a worker's ``functions`` list (the ``functions`` keyword
+  of arq's ``Worker``, or the ``functions`` attribute of a worker settings
+  class, arq's documented way to give a worker its keywords: a class whose
+  body references arq). ``ArqRedis.enqueue_job(name)`` enqueues by name.
+
+An enqueue whose name is a parameter of the function around it (a helper
+every caller passes the job's name to) takes the name each call passes, as
+the scip-python index resolves the calls (``indexed_calls``).
 
 Which call is a library's decorator or method, and which function a job
 reference names, is the scip-python index's answer (the symbol at the
@@ -61,6 +71,7 @@ JOB_METHODS = {
     "celery": frozenset({"delay", "apply_async", "s", "si", "signature"}),
     "rq": frozenset({"delay"}),
     "dramatiq": frozenset({"send", "send_with_options"}),
+    "arq": frozenset(),
 }
 # Library methods that enqueue the function (or dotted name) they are given:
 # library -> {method: (positional index, keyword)}.
@@ -78,7 +89,16 @@ _ENQUEUE_METHODS = {
             "enqueue_at": (1, "func"),
         },
     ),
+    "arq": (
+        re.compile(r"scip-python python arq \S+ .*ArqRedis#(\w+)\(\)\.$"),
+        {"enqueue_job": (0, "function")},
+    ),
 }
+# arq's func(coroutine, name=...), and any arq parameter named ``functions``
+# (Worker's keyword): the functions a worker runs.
+_ARQ_FUNC = re.compile(r"^scip-python python arq \S+ `arq\.worker`/func\(\)\.$")
+_ARQ_FUNCTIONS = re.compile(r"^scip-python python arq \S+ .*\(functions\)$")
+_ARQ = re.compile(r"^scip-python python arq ")
 # A module-level function's symbol: "scip-python python <package> <version>
 # `pkg.module`/name()." (the module unquoted when it has no dot).
 _FUNCTION = re.compile(r"^scip-python python \S+ \S+ (`[^`]+`|[^/` ]+)/(\w+)\(\)\.$")
@@ -207,6 +227,7 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
                     job = f"{module}.{function}" if dotted else function
                 found[own[0]] = (library, job)
                 break
+    _arq_jobs(file, tree, content, indexed, folder, found)
     # A function RQ is given to enqueue is a job, whatever declares it.
     for node in _walk(tree.root_node):
         if node.type != "call":
@@ -235,13 +256,107 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
     return found
 
 
-def endpoints(file, tree, content, indexed, jobs, repository_id, definitions):
+def _arq_jobs(file, tree, content, indexed, folder, found):
+    """Add to ``found`` the functions one file gives an arq worker to run:
+    each ``func(f, name=...)``, and each function in a worker's
+    ``functions`` list."""
+
+    def resolves(node, pattern):
+        return any(pattern.match(s) for s in _at(indexed.symbols, file, node))
+
+    def job(reference, name=None):
+        named = _named(reference)
+        if named is None:
+            return
+        for symbol in _at(indexed.symbols, file, named):
+            parts = function_name(symbol)
+            if parts is not None and symbol not in found:
+                found[symbol] = ("arq", name if name is not None else parts[1])
+
+    def listed(value):
+        if value is not None and value.type == "identifier":
+            value = _module_value(tree, content, _text(value, content))
+        if value is None or value.type not in ("list", "tuple"):
+            return
+        for item in value.named_children:
+            if item.type in ("identifier", "attribute"):
+                job(item)
+
+    for node in _walk(tree.root_node):
+        if node.type == "call":
+            callee = node.child_by_field_name("function")
+            named = None if callee is None else _named(callee)
+            if named is not None and resolves(named, _ARQ_FUNC):
+                positional, keywords = _arguments(node)
+                given = keywords.get("coroutine") or (
+                    positional[0] if positional else None
+                )
+                written = keywords.get("name")
+                name = None
+                if written is not None:
+                    value = folder.evaluate(written)
+                    if not isinstance(value, str) or not value or PLACEHOLDER in value:
+                        continue
+                    name = value
+                if given is not None:
+                    job(given, name)
+        elif node.type == "keyword_argument":
+            key = node.child_by_field_name("name")
+            if key is not None and _text(key, content) == "functions":
+                if resolves(key, _ARQ_FUNCTIONS):
+                    listed(node.child_by_field_name("value"))
+        elif node.type == "class_definition":
+            body = node.child_by_field_name("body")
+            if body is None:
+                continue
+            assigned = None
+            for statement in body.named_children:
+                if statement.type != "expression_statement":
+                    continue
+                inner = (
+                    statement.named_children[0] if statement.named_children else None
+                )
+                if inner is None or inner.type != "assignment":
+                    continue
+                left = inner.child_by_field_name("left")
+                if left is not None and _text(left, content) == "functions":
+                    assigned = inner.child_by_field_name("right")
+            if assigned is None:
+                continue
+            # A worker settings class: its body references arq.
+            if any(n.type == "identifier" and resolves(n, _ARQ) for n in _walk(body)):
+                listed(assigned)
+
+
+def _module_value(tree, content, name):
+    """The value a module-level ``name = value`` binds, when the file binds
+    ``name`` at module level exactly once."""
+    values = []
+    for statement in tree.root_node.named_children:
+        if statement.type != "expression_statement" or not statement.named_children:
+            continue
+        inner = statement.named_children[0]
+        if inner.type != "assignment":
+            continue
+        left = inner.child_by_field_name("left")
+        if left is not None and left.type == "identifier":
+            if _text(left, content) == name:
+                values.append(inner.child_by_field_name("right"))
+    return values[0] if len(values) == 1 else None
+
+
+def endpoints(
+    file, tree, content, indexed, jobs, repository_id, definitions, calls_of=None
+):
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each job it declares, and a publish site at each call enqueueing a job
-    of ``jobs`` (``declared_jobs`` of every file) or naming one."""
+    of ``jobs`` (``declared_jobs`` of every file) or naming one. A name built
+    from parameters of the function around the call takes what each call of
+    the function passes (``calls_of(function node)``)."""
     from .messaging import MessageUnread, _Sites
 
     sites = _Sites(tree, content, repository_id, file, definitions)
+    sites.calls_of = calls_of
     folder = Folder("python", tree.root_node, content)
     for node in _walk(tree.root_node):
         if node.type == "function_definition":
@@ -287,7 +402,20 @@ def endpoints(file, tree, content, indexed, jobs, repository_id, definitions):
             )
         if published is None:
             continue
-        library, job = published
+        library, job = published[:2]
+        if job is None and len(published) > 2:
+            # A name built from parameters: each call of the function
+            # around the enqueue gives it.
+            given = published[2]
+            sites.add_folded(
+                node,
+                "publish",
+                library,
+                lambda f, g=given: f.evaluate(g),
+                library,
+                folder,
+            )
+            continue
         if job is None:
             sites.unread.append(
                 MessageUnread(
@@ -301,7 +429,8 @@ def endpoints(file, tree, content, indexed, jobs, repository_id, definitions):
 
 def _enqueued(file, call, method, method_node, symbols, jobs, folder):
     """(library, job name or None) of a library call enqueueing the function
-    or name it is given, else None."""
+    or name it is given, else None; a name not fixed in the file comes with
+    the argument node it is written as."""
     at = _at(symbols, file, method_node)
     for library, (pattern, methods) in _ENQUEUE_METHODS.items():
         if method not in methods:
@@ -327,5 +456,5 @@ def _enqueued(file, call, method, method_node, symbols, jobs, folder):
         value = folder.evaluate(given)
         if isinstance(value, str) and value and PLACEHOLDER not in value:
             return library, value
-        return library, None
+        return library, None, given
     return None

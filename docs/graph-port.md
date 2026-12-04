@@ -7628,6 +7628,29 @@ without a worker); fastapi-celery links its one `delay` to
 `@celery.task(name=...)`; redash links `Queue.enqueue(execute_query)` to
 the function, while its own `@job` wrapper around RQ's is not read.
 
+arq (broker `arq`) has no decorator: a worker runs the functions it is
+given. `func(f, name=...)` names one by its `name` keyword, else by the
+function's name, and so does a bare function in a worker's `functions` list:
+the `functions` keyword of arq's `Worker` (the index resolves the keyword to
+arq's parameter), or the `functions` attribute of a worker settings class,
+arq's documented way to give the `arq` command its worker's keywords (a class
+whose body references arq; a list bound once at module level is followed).
+`ArqRedis.enqueue_job(name)` (or `function=`) enqueues by name. For every
+library, a job name built from parameters of the function around the
+enqueue (a helper each caller passes the job's name to) takes what each call
+of that function passes, as the scip-python index resolves the calls
+(`indexed_calls`), like request URLs. Python constant folding also reads a
+class attribute through a class with no base but `object` (`Names.SEND`),
+bound once in the class body to a fixed text and never assigned again
+there; an Enum member or an attribute read through an instance is not
+folded. Untuned repositories: dograh's 9 worker functions (a settings class
+mixing `func(...)` and bare functions) all link to the 9 job names its
+`enqueue_job(FunctionNames.X, ...)` helper is called with across 12 files;
+LongParser's 6 settings-class functions are read and the 2 job names its
+queue backend's `enqueue(task_name, ...)` method is called with through a
+typed receiver link, while the 2 calls through an abstract backend attribute
+and the enqueue on the worker's `ctx["redis"]` dict stay unread.
+
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
 `service-contracts.faststream-subscriber` and `faststream-publish`) has the
 same API on every broker it supports: `@broker.subscriber(...)` consumes,

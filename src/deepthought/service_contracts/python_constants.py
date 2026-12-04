@@ -10,9 +10,12 @@ folds it in that module: literals, joins, its own constants and, under an
 environment reader (``environment_reads.EnvironmentValues``), its
 environment reads, resolved where the importing file runs. A member of a
 string enum (a class deriving from ``enum.StrEnum``, or from ``str`` and an
-``enum`` class) folds to its string. Anything else (another class
-attribute, a function, a name bound twice, a file no index covers) is left
-to the importing file's own folding.
+``enum`` class) folds to its string, and so does a class attribute read
+through a class with no base but ``object`` (``Names.SEND``) that the
+class body binds once to
+a fixed text and nothing in the class assigns again. Anything else (an
+attribute read through an instance, a function, a name bound twice, a file
+no index covers) is left to the importing file's own folding.
 """
 
 import re
@@ -91,11 +94,80 @@ class ModuleConstants:
                     assignment.child_by_field_name("right"), depth + 1
                 )
                 return value if isinstance(value, str) else None
-            return self._setting(defined, name, assignment, module, folder, depth)
+            setting = self._setting(defined, name, assignment, module, folder, depth)
+            if setting is not None or cls is None or node.type != "attribute":
+                return setting
+            return self._class_constant(
+                file, node, defined, cls, name, assignment, module, depth
+            )
         bound = module.binding(name)
         if bound is None or bound[1] is None:
             return None
         return module.evaluate(bound[1], depth + 1)
+
+    def _class_constant(
+        self, file, node, defined, cls, name, assignment, module, depth
+    ):
+        """The text of a class attribute read through the class itself
+        (``Names.SEND``, the index resolving ``Names`` to the class) of a
+        class with no base but ``object``: the class body binds it once and nothing in the class assigns it again
+        (``cls.SEND = ...``). Only a fixed text counts."""
+        owner = node.child_by_field_name("object")
+        if owner is not None and owner.type == "attribute":
+            owner = owner.child_by_field_name("attribute")
+        if owner is None or owner.type != "identifier":
+            return None
+        symbols = self.indexed.symbols(
+            file, owner.start_point.row + 1, owner.start_point.column
+        )
+        if not symbols or not all(s.endswith("#") for s in symbols):
+            return None
+        bases = cls.child_by_field_name("superclasses")
+        for base in bases.named_children if bases is not None else ():
+            # A plain namespace class only: an Enum member (or any class a
+            # base can give a metaclass) is not its assigned value.
+            at = (
+                base.child_by_field_name("attribute")
+                if base.type == "attribute"
+                else base
+            )
+            found = (
+                self.indexed.symbols(
+                    defined, at.start_point.row + 1, at.start_point.column
+                )
+                if at is not None
+                else None
+            )
+            if not found or not all(_OBJECT.search(s) for s in found):
+                return None
+        content = self.sources[defined][1]
+        spelled = text(name, content)
+        bound = 0
+        stack = [cls.child_by_field_name("body")]
+        while stack:
+            current = stack.pop()
+            if current is None:
+                continue
+            if current.type in ("assignment", "augmented_assignment"):
+                left = current.child_by_field_name("left")
+                if left is not None and left.type == "identifier":
+                    # Only the class body's own statements bind the class
+                    # attribute; a method's local of that name does not.
+                    if text(left, content) == spelled and current.parent.parent == (
+                        cls.child_by_field_name("body")
+                    ):
+                        bound += 1
+                elif left is not None and left.type == "attribute":
+                    attribute = left.child_by_field_name("attribute")
+                    if text(attribute, content) == spelled:
+                        return None
+            stack.extend(current.named_children)
+        if bound != 1:
+            return None
+        value = module.evaluate(assignment.child_by_field_name("right"), depth + 1)
+        if not isinstance(value, str) or PLACEHOLDER in value:
+            return None
+        return value
 
     # -- pydantic settings ----------------------------------------------------
 
@@ -293,6 +365,7 @@ _DEFAULT_CONFIG = {"env_prefix": "", "case_sensitive": False}
 _STR_ENUM = re.compile(r" python-stdlib \S+ enum/StrEnum#$")
 _ENUM = re.compile(r" python-stdlib \S+ enum/(?:Enum|ReprEnum)#$")
 _STR = re.compile(r" python-stdlib \S+ builtins/str#$")
+_OBJECT = re.compile(r" python-stdlib \S+ builtins/object#$")
 
 
 def _settings_config(cls, content):
