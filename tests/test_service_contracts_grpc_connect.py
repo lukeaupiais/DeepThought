@@ -355,6 +355,97 @@ class ConnectClientTests(unittest.TestCase):
         )
 
 
+GRPC_JS_PROTO = """\
+syntax = "proto3";
+package shop.v1;
+message C {}
+service CartService { rpc GetCart (C) returns (C); rpc EmptyCart (C) returns (C); }
+"""
+
+# ts-proto's grpc-js output (outputServices=grpc-js): the client class is
+# made by makeGenericClientConstructor with the service's full name, and an
+# interface of the same name types it.
+GRPC_JS_GENERATED = """\
+import { Client, makeGenericClientConstructor } from "@grpc/grpc-js";
+
+export const CartServiceService = {
+  getCart: { path: "/shop.v1.CartService/GetCart", requestStream: false },
+  emptyCart: { path: "/shop.v1.CartService/EmptyCart", requestStream: false },
+} as const;
+
+export interface CartServiceClient extends Client {
+  getCart(request: {}, callback: Function): void;
+}
+
+export const CartServiceClient = makeGenericClientConstructor(
+  CartServiceService,
+  "shop.v1.CartService",
+) as unknown as { new (address: string, credentials: unknown): CartServiceClient };
+"""
+
+GRPC_JS_GATEWAY = """\
+import { ChannelCredentials } from "@grpc/grpc-js";
+import { CartServiceClient } from "../protos/shop";
+
+const client = new CartServiceClient("", ChannelCredentials.createInsecure());
+
+export class Checkout {
+  constructor(private readonly cart: CartServiceClient) {}
+
+  run() {
+    client.getCart({}, () => {});
+    this.cart.emptyCart({}, () => {});
+  }
+}
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or grpcio-tools are missing")
+@needs_typescript
+class GrpcJsClientTests(unittest.TestCase):
+    def test_requests(self):
+        files = {
+            "package.json": json.dumps({"name": "shop", "private": True}),
+            "shop.proto": GRPC_JS_PROTO,
+            "src/protos/shop.ts": GRPC_JS_GENERATED,
+            "src/gateways/cart.ts": GRPC_JS_GATEWAY,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[1],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["line"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "REQUESTS" and r.target_labels == ["GrpcMethod", "Contract"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "src/gateways/cart.ts",
+                    "shop.v1.CartService/EmptyCart",
+                    11,
+                    CONNECT_CALL,
+                ),
+                (
+                    "src/gateways/cart.ts",
+                    "shop.v1.CartService/GetCart",
+                    10,
+                    CONNECT_CALL,
+                ),
+            ],
+        )
+
+
 NEST_PROTO = """\
 syntax = "proto3";
 package heroes.v1;

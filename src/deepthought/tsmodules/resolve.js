@@ -3,12 +3,14 @@
 //
 // argv: path of the pinned typescript package's lib/typescript.js.
 // stdin: {"root": absolute workspace, "files": [workspace-relative paths],
-//         "components": {workspace-relative .vue path: {"text", "jsx"}}}.
-// A Vue single-file component is read as its script (``text``, every byte
-// outside its script blocks blanked; deepthought.vue_sfc): the program holds
-// it as the TypeScript (or, with ``jsx``, TSX) file ``X.vue.ts`` beside it,
-// so the compiler's own resolver resolves ``./X.vue`` and aliases to it, as
-// Vue's language tools do. Every path written out names the component.
+//         "components": {workspace-relative .vue or .svelte path:
+//         {"text", "jsx"}}}.
+// A Vue or Svelte component is read as its script (``text``, every byte
+// outside its script blocks blanked; deepthought.vue_sfc,
+// deepthought.svelte_sfc): the program holds it as the TypeScript (or, with
+// ``jsx``, TSX) file ``X.vue.ts`` beside it, so the compiler's own resolver
+// resolves ``./X.vue`` and aliases to it, as the frameworks' language tools
+// do. Every path written out names the component.
 // stdout: one JSON object per line, per import the compiler records in a
 // file (import, export ... from, side-effect import, import(), require() in
 // JavaScript, import x = require()), with the file's project:
@@ -89,9 +91,11 @@ const real = (file) =>
 const named = (file) => (scripts.has(file) ? real(file) : file);
 const relativeName = (file) =>
   path.relative(root, named(file)).split(path.sep).join("/");
-// Config includes match components (as Vue's language tools declare them).
+// Config includes match components (as the frameworks' language tools
+// declare them).
 const EXTRA_EXTENSIONS = [
   { extension: ".vue", isMixedContent: true, scriptKind: ts.ScriptKind.Deferred },
+  { extension: ".svelte", isMixedContent: true, scriptKind: ts.ScriptKind.Deferred },
 ];
 
 function hostFor(options) {

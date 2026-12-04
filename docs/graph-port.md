@@ -2469,8 +2469,8 @@ gain an edge, each to one class.
 ### Pinned tools
 
 The engine installs the pinned tools it runs when they are not configured or
-installed at the pinned version: `@vue/compiler-sfc` 3.5.45 and
-`@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
+installed at the pinned version: `@vue/compiler-sfc` 3.5.45, `svelte`
+5.58.0 and `@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
 into `<cache>/tools` (`src/deepthought/tool_provisioning.py`); the Go
 programs it runs (gofacts, genfiles, gocallgraph) are built from their
 source into the cache with `go build`, downloading their pinned modules once. The cache is `$DEEPTHOUGHT_CACHE`,
@@ -2505,6 +2505,20 @@ component, and resolves the component's own imports with the options of the
 config that includes it. Every path the compiler writes names the component.
 scip-typescript does not index components, so their calls are bound as in any
 file no index covers.
+
+### Svelte components
+
+A Svelte component (`.svelte`) is read the same way, through Svelte's own
+parser, the `svelte` 5.58.0 compiler (`DEEPTHOUGHT_SVELTE` naming its
+package directory, else the global package beside node at that version, else
+the engine installs it; `src/deepthought/svelte_sfc.py`,
+`sveltesfc/blocks.js`). It finds the module script (`<script module>` or
+`context="module"`) and the instance `<script>` with their `lang`; every
+other byte is blanked, lines kept, and the source is read as TypeScript. The
+markup and styles are not read. The TypeScript compiler reads the script as
+`X.svelte.ts` beside the component, as for Vue, so `import Card from
+"./Card.svelte"` and aliases resolve to the component and the component's own
+imports resolve with its config's options.
 
 ## Go
 
@@ -5817,7 +5831,8 @@ linked by the usual HTTP resolution:
 
 A path that is not literal is `route:path_not_literal`. Scripts inside HTML
 pages are not parsed, so clients written there are not found; the script
-blocks of `.vue` components are read (Vue single-file components, above).
+blocks of `.vue` and `.svelte` components are read (Vue single-file
+components and Svelte components, above).
 
 Results on 15 repositories (13 cloned for this slice, plus the
 apssouza22/java-microservice corpus):
@@ -6934,7 +6949,12 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   `CallbackClient<typeof X>` or `XClient` (an injected constructor parameter
   reads as `this.name`); a call of a repository function declared to
   return one of these types (`function createEventsRpc(t):
-  EventsServiceClient`); or `this.x` and `this.x.y` where the enclosing
+  EventsServiceClient`); `new XClient(address, credentials)` of a grpc-js
+  client class made by `makeGenericClientConstructor(definition, "pkg.X")`,
+  as ts-proto's grpc-js output declares it beside a same-named `XClient`
+  interface (which types values as above; the OpenTelemetry demo's Next.js
+  gateways gain all 10 of their calls into six services, which were
+  unlinked); or `this.x` and `this.x.y` where the enclosing
   class declares field `x` (or a `private`/`readonly` constructor
   parameter) with such a type, or with a repository class type whose field
   `y` has one. The declared field type holds whatever is assigned to it
@@ -7167,6 +7187,7 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | aiokafka | `send`/`send_and_wait`/`send_batch(topic, ...)` on an `AIOKafkaProducer` | `AIOKafkaConsumer(topic, ...)`, or `subscribe(topics=[...])` on one |
 | aio-pika | `publish(message, routing_key)` on `<channel>.default_exchange` or a name bound once to `declare_exchange(name)`/`get_exchange(name)` | `consume(...)` or `iterator()` on a name bound once to `declare_queue(name)`/`get_queue(name)`, with its `bind(exchange, routing_key)` calls (the key defaults to the queue's name) |
 | FastStream (Kafka, RabbitMQ, NATS, Redis) | `broker.publish(message, ...)`, `publish` on a `broker.publisher(...)` object, `@broker.publisher(...)` | `@broker.subscriber(...)` |
+| Faust (`faust`, `faust-streaming`) | `send`/`send_soon` on an `app.topic(...)`, an agent's `send`/`cast`/`ask`/`map`/`join`..., `app.send(channel)`, an agent's `sink=[...]` | `@app.agent(channel)` |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
 | kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |
@@ -7474,6 +7495,33 @@ FastStream's own examples and docs give 113 consumed and 80 published
 destinations on all four brokers, 61 published ones with a consumer (the
 rest are examples of a publisher alone, or meet topic-exchange patterns),
 router prefixes and fanout exchanges included.
+
+A Faust stream processor (`service_contracts/faust_streams.py`, rules
+`service-contracts.faust-agent` and `faust-send`) consumes Kafka topics in
+agents. As Faust documents it, `app.topic(*names)` describes topics,
+`@app.agent(channel)` consumes a topic, a topic name, or, given no channel,
+the agent's own topic `<app id>-<agent name>` (the `name` keyword, else
+`<module>.<function>`), and `sink=[...]` publishes what the agent yields.
+Sends are `send`/`send_soon` on a topic, `app.send(channel)`, and an
+agent's `send`, `cast`, `ask`, `ask_nowait`, `send_soon`, `map`, `kvmap`,
+`join` and `kvjoin`. A table from `app.Table(name)` (or `GlobalTable`,
+`SetTable`, `SetGlobalTable`) publishes each write (`table[key] = value`,
+`+=`) to its changelog topic: `changelog_topic=`, else
+`<app id>-<name>-changelog`. Which call is Faust's and which topic or agent a name
+refers to, in any module, is the scip-python index's answer; the broker is
+`kafka`, so an agent meets any other Kafka client of the same topic. A
+`pattern=` topic is `consume:channel_not_read`; `app.channel()` is in
+memory and has no destination. Faust must be installed for the index to
+resolve its API; a project whose dependencies the indexer does not find
+gets no Faust sites. Untuned repositories: grillazz/fastapi-faust links the
+FastAPI service's `events.send` to the worker's agent; faust-streaming's
+examples give 32 agents and 34 sends (including six table changelogs and
+cross-module sends such as the FastAPI project's timer to its agent), with
+the topics named from configuration counted as unread; a Udacity streaming
+project's agent consumes `postgres-stations` and its table writes publish
+`transformed-stations`; Speccy-Rom/async_microservices_kafka_faust's four
+services read their topic names from YAML through their own loader, so
+their six sites are `destination_not_literal`.
 
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a

@@ -255,19 +255,21 @@ def compiler_modules(root, files, environ=None, timeout=1800):
 
 
 def _components(root, files, environ):
-    """{Vue component of ``files``: its script, as the compiler reads it}."""
-    from . import vue_sfc
+    """{Vue or Svelte component of ``files``: its script, as the compiler
+    reads it}."""
+    from .syntax import component_reader
 
-    components = sorted(f for f in files if vue_sfc.is_component(f))
-    sources = [(root / f).read_bytes() for f in components]
-    read = vue_sfc.read(sources, environ) if sources else []
-    return {
-        file: {
-            "text": vue_sfc.script_source(source, component).decode("utf-8"),
-            "jsx": component.jsx,
-        }
-        for file, source, component in zip(components, sources, read)
-    }
+    found = {}
+    for reader in {component_reader(f) for f in files} - {None}:
+        components = sorted(f for f in files if reader.is_component(f))
+        sources = [(root / f).read_bytes() for f in components]
+        read = reader.read(sources, environ) if sources else []
+        for file, source, component in zip(components, sources, read):
+            found[file] = {
+                "text": reader.script_source(source, component).decode("utf-8"),
+                "jsx": component.jsx,
+            }
+    return found
 
 
 def bind_imports(result, root, found):
