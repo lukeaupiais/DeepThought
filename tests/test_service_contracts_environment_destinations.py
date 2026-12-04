@@ -12,6 +12,7 @@ from deepthought.service_contracts.environment_reads import environment_value
 from deepthought.service_contracts.http import PLACEHOLDER
 
 from go_stubs import go_mod, go_stub_files, needs_go
+from typescript_ready import needs_typescript
 
 READY = all(
     importlib.util.find_spec(name)
@@ -85,6 +86,7 @@ class EnvironmentValueTests(unittest.TestCase):
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
 class EnvironmentDestinationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
