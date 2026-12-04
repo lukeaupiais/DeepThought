@@ -5283,6 +5283,42 @@ class GormTests(unittest.TestCase):
             metrics["gorm_access_resolution"], {"linked": 6, "not_a_model": 1}
         )
 
+    @needs_go
+    def test_a_table_name_method_outside_gorm_leaves_the_run_complete(self):
+        # A TableName() method is not GORM's alone (other Go SQL libraries
+        # read it too). In a module whose graph has no GORM, GORM names no
+        # columns of the type, and nothing is left unread.
+        with tempfile.TemporaryDirectory() as directory:
+            write(
+                directory,
+                {
+                    "go.mod": "module example.com/app\n\ngo 1.22\n",
+                    "store/rule.go": "package store\n\n"
+                    'import "database/sql"\n\n'
+                    "type Rule struct {\n\tID int64\n\tTitle string\n}\n\n"
+                    'func (Rule) TableName() string { return "alert_rule" }\n\n'
+                    "func Load(db *sql.DB) error {\n"
+                    '\t_, err := db.Exec("DELETE FROM alert_rule")\n'
+                    "\treturn err\n}\n",
+                },
+            )
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        maps = [
+            r.target_match["qualified_name"].rsplit("::", 1)[1]
+            for r in output.relationships
+            if r.type == "MAPS_TO"
+        ]
+        self.assertEqual(maps, ["alert_rule"])
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(metrics["gorm_naming_unread"], 0)
+        self.assertEqual(metrics["gorm_columns"]["module_without_gorm"], 1, metrics)
+        self.assertFalse(
+            [w for w in output.metadata.warnings if "gorm" in w],
+            output.metadata.warnings,
+        )
+
     def test_chains_through_table_and_variables(self):
         from deepthought.data_contracts import extract_gorm
         from deepthought.syntax import make_parser

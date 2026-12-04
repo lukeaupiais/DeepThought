@@ -125,7 +125,7 @@ def build(go, module_directory, timeout=600):
                 env=environment,
             )
         except subprocess.CalledProcessError as error:
-            return None, "the module graph selects no gorm.io/gorm: " + _first_line(
+            return None, NOT_SELECTED + ": " + _first_line(
                 error.stderr, str(error.returncode)
             )
         except (OSError, subprocess.SubprocessError) as error:
@@ -150,6 +150,11 @@ def build(go, module_directory, timeout=600):
         shutil.copy2(output, staged)
         os.replace(staged, binary)
     return binary, None
+
+
+# The reason a module whose graph has no gorm.io/gorm gives: none of its
+# code can call GORM, so it has no GORM names to read (not an unread one).
+NOT_SELECTED = "the module graph selects no gorm.io/gorm"
 
 
 def lookup(root, module_directory, tables=(), fields=(), *, go=None, timeout=600):
