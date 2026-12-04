@@ -62,6 +62,7 @@ from ..service_contracts import (
     aws_messaging,
     datastores,
     error_codes,
+    faststream_brokers,
     python_jobs,
     redis_lists,
     redis_pubsub,
@@ -1011,6 +1012,21 @@ MESSAGE_RULES = {
         "service-contracts.aiokafka-send",
         "send, send_and_wait or send_batch on a name bound once to "
         "aiokafka.AIOKafkaProducer names this topic." + _SAME_NAME,
+    ),
+    ("faststream", "publish"): _message_rule(
+        "service-contracts.faststream-publish",
+        "scip-python resolves the call to FastStream's publish (or "
+        "publish_batch, request) on a Kafka, RabbitMQ, NATS or Redis broker, "
+        "to a publisher object's publish, or the function's decorator to "
+        "@broker.publisher, and the destination its arguments name, with "
+        "the router's prefix, is this text." + _SAME_NAME,
+    ),
+    ("faststream", "consume"): _message_rule(
+        "service-contracts.faststream-subscriber",
+        "scip-python resolves the function's decorator to FastStream's "
+        "@broker.subscriber on a Kafka, RabbitMQ, NATS or Redis broker or "
+        "router, and the destination its arguments name, with the router's "
+        "prefix, is this text." + _SAME_NAME,
     ),
     ("aiokafka", "consume"): _message_rule(
         "service-contracts.aiokafka-consumer",
@@ -5918,6 +5934,37 @@ class ServiceContractTool(AnalysisTool):
                         content,
                         indexed,
                         jobs,
+                        repo_url,
+                        result.definitions,
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # FastStream services (scip-python): every file's schema objects,
+        # router prefixes and publisher objects first, then each file's
+        # subscribers, publishers and sends.
+        faststream_sources = [
+            (c, content, tree)
+            for c, content, tree in sources
+            if c.language == "python"
+            and c.file not in tests
+            and b"faststream" in content
+        ]
+        if faststream_sources:
+            faststream_declared = faststream_brokers.Declarations()
+            for c, content, tree in faststream_sources:
+                # Declared names fold as the declaring file runs them.
+                with environment_scope(c.file, c.language, tree, content):
+                    faststream_declared.read(c.file, tree, content, indexed)
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                with environment_scope(c.file, c.language, tree, content):
+                    found = faststream_brokers.endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        faststream_declared,
                         repo_url,
                         result.definitions,
                     )

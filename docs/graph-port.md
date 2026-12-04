@@ -7113,6 +7113,7 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | confluent-kafka (Python) | `produce(topic, ...)` on a name bound once to `Producer(...)` or `SerializingProducer(...)` | `subscribe([topics])` on a `Consumer`/`DeserializingConsumer` |
 | aiokafka | `send`/`send_and_wait`/`send_batch(topic, ...)` on an `AIOKafkaProducer` | `AIOKafkaConsumer(topic, ...)`, or `subscribe(topics=[...])` on one |
 | aio-pika | `publish(message, routing_key)` on `<channel>.default_exchange` or a name bound once to `declare_exchange(name)`/`get_exchange(name)` | `consume(...)` or `iterator()` on a name bound once to `declare_queue(name)`/`get_queue(name)`, with its `bind(exchange, routing_key)` calls (the key defaults to the queue's name) |
+| FastStream (Kafka, RabbitMQ, NATS, Redis) | `broker.publish(message, ...)`, `publish` on a `broker.publisher(...)` object, `@broker.publisher(...)` | `@broker.subscriber(...)` |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
 | kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |
@@ -7390,6 +7391,36 @@ enqueue sites, every one linked to its task (17 task names enqueued, none
 without a worker); fastapi-celery links its one `delay` to
 `@celery.task(name=...)`; redash links `Queue.enqueue(execute_query)` to
 the function, while its own `@job` wrapper around RQ's is not read.
+
+A FastStream service (`service_contracts/faststream_brokers.py`, rules
+`service-contracts.faststream-subscriber` and `faststream-publish`) has the
+same API on every broker it supports: `@broker.subscriber(...)` consumes,
+`@broker.publisher(...)` publishes what the function returns, a
+`broker.publisher(...)` object's `publish` sends, and `broker.publish`
+(`publish_batch`, `request`) sends one message. The arguments name Kafka
+topics (`faststream.kafka`, `faststream.confluent`), NATS subjects, Redis
+channels, lists (`list=`) or streams (`stream=`), or RabbitMQ queues,
+exchanges and routing keys, written as text or as schema objects
+(`RabbitQueue`, `RabbitExchange`, `PubSub`, `ListSub`, `StreamSub`) inline
+or bound once to a name. A RabbitMQ queue consumes `/queue` and, bound to
+an exchange, `exchange/key` (its routing key, else its name); a publish
+goes to `exchange/key` with the default exchange empty. A fanout exchange
+ignores keys, so its queues and publishes meet at `exchange/`; a headers
+exchange (`consume:headers_exchange`) and a binding key with `*` or `#`
+(`key_pattern`) are counted as unread. A FastStream router built with a
+prefix (its first argument, or `prefix=`) prefixes its names (the FastAPI integration's prefix is
+the HTTP one and is not). Which call, broker and object a name refers to is
+the scip-python index's answer, in any module. A Kafka subscriber by
+`pattern=` is `consume:destination_not_read`. Untuned repositories: two
+FastAPI services (orders and products) over RabbitMQ link both ways
+(`order_created` from orders to products, `order_items_reserved` and
+`order_items_unavailable` back); a notification service links its
+`@publisher("notifications.email")` handlers to its email subscriber; an
+aiogram bot's subscriber links to the FastAPI service publishing to it;
+FastStream's own examples and docs give 113 consumed and 80 published
+destinations on all four brokers, 61 published ones with a consumer (the
+rest are examples of a publisher alone, or meet topic-exchange patterns),
+router prefixes and fanout exchanges included.
 
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a
