@@ -60,6 +60,9 @@ class _Index:
         site = self.defined.get((line, column))
         return (site,) if site else ()
 
+    def symbols(self, file, line, column):
+        return ()
+
 
 def _parse(content):
     import tree_sitter_python
@@ -140,6 +143,82 @@ class ModuleConstantTests(unittest.TestCase):
                 return "jobs-v2" if name == "QUEUE" else ""
 
         self.assertEqual(dict(self.sent([Unit()]))[8], "jobs-v2")
+
+
+ENUMS = b"""import enum
+from enum import Enum, StrEnum
+
+
+class Queues(StrEnum):
+    ORDERS = "orders"
+
+
+class Kinds(str, enum.Enum):
+    PAID = "paid"
+
+
+class Levels(Enum):
+    HIGH = "high"
+"""
+
+USES = b"""from app.names import Queues, Kinds, Levels
+
+
+def send(producer):
+    producer.send(Queues.ORDERS)
+    producer.send(Kinds.PAID)
+    producer.send(Levels.HIGH)
+"""
+
+STDLIB = "scip-python python python-stdlib 3.11 "
+
+
+class _EnumIndex(_Index):
+    """Also the symbols scip-python gives the enum classes' bases."""
+
+    def __init__(self, defined, bases):
+        super().__init__(defined)
+        self.bases = bases
+
+    def definition_sites(self, file, line, column):
+        site = self.defined.get((file, line, column))
+        return (site,) if site else ()
+
+    def symbols(self, file, line, column):
+        return self.bases.get((file, line, column), ())
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
+class StringEnumTests(unittest.TestCase):
+    def test_members_of_string_enums_fold_to_their_string(self):
+        enums, uses = _parse(ENUMS), _parse(USES)
+        defined = {
+            ("app/main.py", *_at(USES, 5, "ORDERS")): ("app/names.py", 6, 4),
+            ("app/main.py", *_at(USES, 6, "PAID")): ("app/names.py", 10, 4),
+            ("app/main.py", *_at(USES, 7, "HIGH")): ("app/names.py", 14, 4),
+        }
+        bases = {
+            ("app/names.py", *_at(ENUMS, 5, "StrEnum")): (STDLIB + "enum/StrEnum#",),
+            ("app/names.py", *_at(ENUMS, 9, "str")): (STDLIB + "builtins/str#",),
+            ("app/names.py", *_at(ENUMS, 9, "Enum")): (STDLIB + "enum/Enum#",),
+            ("app/names.py", *_at(ENUMS, 13, "Enum")): (STDLIB + "enum/Enum#",),
+        }
+        modules = ModuleConstants(
+            _EnumIndex(defined, bases),
+            {"app/names.py": (enums, ENUMS), "app/main.py": (uses, USES)},
+        )
+        with module_constants({USES: modules}):
+            folder = Folder("python", uses.root_node, USES)
+            sent = []
+            stack = [uses.root_node]
+            while stack:
+                node = stack.pop()
+                if node.type == "call":
+                    argument = node.child_by_field_name("arguments").named_children[0]
+                    sent.append(folder.evaluate(argument))
+                stack.extend(reversed(node.named_children))
+        # A plain Enum member is the member, not its value.
+        self.assertEqual(sent, ["orders", "paid", PLACEHOLDER])
 
 
 SETTINGS = b"""from pydantic import Field
