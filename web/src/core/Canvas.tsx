@@ -122,7 +122,8 @@ export function Canvas({
 
   const nodes = useMemo<BoxNodeType[]>(
     () =>
-      boxes.map((box) => {
+      // Until a new layout arrives, draw only the boxes the last one placed.
+      boxes.filter((box) => placed.boxes.has(box.id)).map((box) => {
         const at = placed.boxes.get(box.id)!;
         return {
           id: box.id,
