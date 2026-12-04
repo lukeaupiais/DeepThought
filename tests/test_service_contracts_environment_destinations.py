@@ -11,6 +11,7 @@ from deepthought.analysis_tools import ServiceContractTool
 from deepthought.service_contracts.environment_reads import environment_value
 from deepthought.service_contracts.http import PLACEHOLDER
 
+from deploy_tools_ready import needs_deploy_tools
 from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript
 
@@ -87,6 +88,7 @@ class EnvironmentValueTests(unittest.TestCase):
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_typescript
+@needs_deploy_tools
 class EnvironmentDestinationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -174,6 +176,7 @@ GO_COMPOSE = """services:
 
 @unittest.skipUnless(GO_READY, "tree-sitter grammars are not installed")
 @needs_go
+@needs_deploy_tools
 class GoEnvironmentDestinationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
