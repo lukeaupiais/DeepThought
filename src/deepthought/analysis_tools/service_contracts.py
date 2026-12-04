@@ -1499,6 +1499,7 @@ MESSAGE_RULES = {
             ("celery", "delay, apply_async, s, si, signature, send_task"),
             ("rq", "delay, Queue.enqueue, enqueue_call, enqueue_in, enqueue_at"),
             ("dramatiq", "send, send_with_options"),
+            ("huey", "calling the task, schedule, s"),
         )
     },
     **{
@@ -1517,6 +1518,11 @@ MESSAGE_RULES = {
             ),
             ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
             ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
+            (
+                "huey",
+                "@huey.task, @huey.periodic_task, @huey.context_task, djhuey's",
+                "<module>.<the name keyword, else the function's name>",
+            ),
         )
     },
     ("go-redis", "publish"): _message_rule(
