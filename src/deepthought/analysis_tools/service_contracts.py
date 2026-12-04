@@ -2973,8 +2973,10 @@ def _symfony_scoped_clients(root, project, cache):
 
 
 def _go_modules(root, sources):
-    """{module path: directory} of the go.mod files above the Go sources."""
-    found = {}
+    """The directories of the go.mod files above the Go sources, sorted.
+    Several modules may declare the same path (examples each named
+    ``main``): each is its own module."""
+    found = set()
     directories = {
         PurePosixPath(c.file).parent for c, _, _ in sources if c.language == "go"
     }
@@ -2987,13 +2989,10 @@ def _go_modules(root, sources):
                 head = manifest.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 break
-            match = re.search(r"^module\s+(\S+)", head, re.MULTILINE)
-            if match:
-                found[match.group(1)] = (
-                    "" if path.as_posix() == "." else path.as_posix()
-                )
+            if re.search(r"^module\s+(\S+)", head, re.MULTILINE):
+                found.add("" if path.as_posix() == "." else path.as_posix())
             break
-    return found
+    return sorted(found)
 
 
 # The languages each contract family has a reader for in this tool, by
@@ -3214,7 +3213,7 @@ def _go_messaging_facts(root, sources):
     # requires apimachinery, since an object travels through the module's
     # own functions into files that import nothing of it.
     kubernetes_modules = []
-    for directory in _go_modules(root, sources).values():
+    for directory in _go_modules(root, sources):
         try:
             text = (root / directory / "go.mod").read_text(
                 encoding="utf-8", errors="replace"
@@ -3287,7 +3286,7 @@ def _go_messaging_facts(root, sources):
                 *listening,
             }
         ),
-        list(_go_modules(root, sources).values()),
+        list(_go_modules(root, sources)),
     )
     jsonrpc_files = set(jsonrpc)
     calls, literals = defaultdict(list), defaultdict(list)
@@ -3593,7 +3592,7 @@ def _go_servers(root, sources):
         )
     ]
     modules = []
-    for directory in _go_modules(root, sources).values():
+    for directory in _go_modules(root, sources):
         try:
             text = (root / directory / "go.mod").read_text(
                 encoding="utf-8", errors="replace"
@@ -3623,7 +3622,7 @@ def _go_servers(root, sources):
     facts = go_facts.collect(
         root,
         sorted({*files, *clients}),
-        list(_go_modules(root, sources).values()),
+        list(_go_modules(root, sources)),
     )
     client_files = set(clients)
     return (
@@ -3656,7 +3655,7 @@ def _go_grpc_carriers(root, sources, grpc, definitions):
     files = [
         c.file for c, _, _ in sources if c.language == "go" and c.file.endswith(".go")
     ]
-    facts = go_facts.collect(root, files, list(_go_modules(root, sources).values()))
+    facts = go_facts.collect(root, files, list(_go_modules(root, sources)))
     unchecked = set(facts.uncovered) | set(facts.partial)
     written = {}
     for call in facts.calls:
