@@ -6944,6 +6944,16 @@ file fixes, and Python reads `self.NAME` for a class attribute assigned
 once in the class body and never through an attribute assignment. A
 destination with unknown text is counted as unread.
 
+A Python destination that names another module's constant (`TOPIC` after
+`from app.config import TOPIC`, or `config.TOPIC`) takes the value that
+module gives it (`service_contracts.python_constants`): the scip-python
+index resolves the reference, and when its definition is a name another
+analyzed module binds exactly once at its top level by an assignment, the
+name folds to that assignment's value as it folds in that module (its own
+constants, and its environment reads resolved where the importing file
+runs, as below). Class attributes, names bound more than once and files no
+index covers are not followed.
+
 A destination read from an environment variable takes the value the
 deployments running the file set (Compose services and Kubernetes
 containers that build its directory, see "Environment variables deployments
