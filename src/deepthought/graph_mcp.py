@@ -347,6 +347,7 @@ def create_server(instructions=None):
         exclude_tests: bool = False,
         group: str | None = None,
         failure: bool | None = None,
+        guard: str | list[str] | None = None,
     ) -> dict:
         """Every place a change or a failure reaches, across files and services.
 
@@ -375,6 +376,14 @@ def create_server(instructions=None):
         ``completeness`` says whether the list is everything. One call
         answers the question: calling again with the same subject returns
         the same answer.
+
+        ``guard`` (an access, tenancy or feature check, named as a subject
+        is, or a list of them) lists only what reaches the subject without
+        passing through any of them: code that calls the guard, or a wrapper that calls it,
+        is not walked past. With the subject the protected data (a table,
+        a model, a store method), it answers "what reads this without the
+        check": jobs, notifications, search, commands and handlers that
+        skip it.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -383,6 +392,7 @@ def create_server(instructions=None):
             exclude_tests=exclude_tests,
             group=group,
             failure=failure,
+            guard=guard,
         )
 
     @server.tool()

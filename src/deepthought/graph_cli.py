@@ -367,6 +367,13 @@ def parser():
         help="Walk as a failure of the subject (default: for datastores, "
         "message destinations and services)",
     )
+    radius.add_argument(
+        "--guard",
+        action="append",
+        help="Repeatable. "
+        + "A check (qualified name or file:line): list only what reaches "
+        "the subject without passing through it",
+    )
     plan = commands.add_parser(
         "check-plan",
         help="What a plan of typed edits misses: places that must change that no edit covers",
@@ -793,6 +800,7 @@ async def _execute(args, scip_report, scip_indexes):
                 offset=args.offset,
                 view=args.view,
                 failure=args.failure,
+                guard=args.guard,
             )
         kwargs = dict(
             snapshot_id=args.snapshot,
