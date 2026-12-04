@@ -629,6 +629,7 @@ class PatternTests(unittest.TestCase):
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars or PyYAML are not installed")
+@needs_typescript
 class EventBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
