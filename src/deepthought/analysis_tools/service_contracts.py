@@ -45,20 +45,28 @@ from ..service_contracts.deployed import (
     deployed_units,
     locust_host,
 )
-from ..service_contracts.folding import Folder, compiler_values
+from ..service_contracts.folding import (
+    Folder,
+    compiler_values,
+    environment_values,
+)
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
+    aws_cdk,
+    aws_messaging,
     datastores,
     error_codes,
     python_jobs,
     redis_lists,
     redis_pubsub,
+    script_jobs,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
+from ..service_contracts import nats as nats_subjects
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
@@ -104,6 +112,8 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import litestar as litestar_routes
+from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
     php_wrapper_facts,
@@ -130,6 +140,7 @@ from ..service_contracts.web import (
     extract_web,
     nest_settings,
     python_routers,
+    python_router_parameters,
 )
 from ..syntax import identifier, make_parser, script_source
 from .base import AnalysisTool, ToolCapability, ToolMetadata
@@ -535,6 +546,27 @@ ROUTE_RULES = {
         )
         for framework, name in (("quart", "Quart"), ("sanic", "Sanic"))
     },
+    "aiohttp": register_rule(
+        EvidenceRule(
+            "service-contracts.aiohttp-route",
+            "pattern_matched",
+            "An aiohttp server route: a decorator of a RouteTableDef, a call of "
+            "app.router.add_get/add_post/.../add_route/add_view, or a route "
+            "definition (web.get(...), web.route(...), ...) given to "
+            "app.add_routes, on an Application or RouteTableDef imported from "
+            "aiohttp.web and bound once; joined with the prefixes add_subapp "
+            "mounts the application at.",
+        )
+    ),
+    "aiohttp-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.aiohttp-route-imported-router",
+            "pattern_matched",
+            "A route decorator whose receiver the scip-python index resolves to "
+            "an aiohttp RouteTableDef another module binds; the prefixes its "
+            "application is mounted at are joined.",
+        )
+    ),
     "fastapi-indexed": register_rule(
         EvidenceRule(
             "service-contracts.fastapi-route-imported-router",
@@ -729,6 +761,30 @@ ROUTE_RULES = {
             "handles the route.",
         )
     ),
+    "litestar": register_rule(
+        EvidenceRule(
+            "service-contracts.litestar-route",
+            "pattern_matched",
+            "A function decorated with Litestar's get, post, put, patch, delete, "
+            "head or route (imported from litestar) declares this path (each "
+            "of a list), under the path of the Controller class it is a "
+            "method of and of the Routers listing it in route_handlers, "
+            "resolved through the file's imports.",
+        )
+    ),
+    "hapi": register_rule(
+        EvidenceRule(
+            "service-contracts.hapi-route",
+            "pattern_matched",
+            "In a package depending on @hapi/hapi or hapi, a route call with an "
+            "object literal holding path and method (or a list of them) "
+            "declares this route; a named function of the file given as its "
+            "handler (or options/config handler) handles it, else the file. "
+            "The routes prefix a plugin of this file is registered with "
+            "(server.register or a glue manifest, the plugin a relative "
+            "module path) is joined.",
+        )
+    ),
     "nextjs": register_rule(
         EvidenceRule(
             "service-contracts.nextjs-route",
@@ -816,9 +872,100 @@ MESSAGE_RULES = {
         "send on a name bound once to kafka.KafkaProducer names this topic."
         + _SAME_NAME,
     ),
+    ("boto3", "publish"): _message_rule(
+        "service-contracts.aws-boto3-send",
+        "A boto3 SQS send_message/send_message_batch with QueueUrl, SNS "
+        "publish/publish_batch with TopicArn or TargetArn, or send on a Queue "
+        "or Topic of a boto3 sqs/sns resource, names this queue or topic: the "
+        "last segment of the queue URL or ARN, the QueueName/Name it is looked "
+        "up by, or the template value of the environment variable it reads "
+        "(see aws-lambda-consume)." + _SAME_NAME,
+    ),
+    ("boto3", "consume"): _message_rule(
+        "service-contracts.aws-boto3-receive",
+        "A boto3 SQS receive_message with QueueUrl, or receive_messages on a "
+        "Queue of a boto3 sqs resource, names this queue." + _SAME_NAME,
+    ),
+    ("aws-sdk-js", "publish"): _message_rule(
+        "service-contracts.aws-sdk-js-send",
+        "An AWS SDK for JavaScript SendMessageCommand, SendMessageBatchCommand "
+        "or PublishCommand (@aws-sdk/client-sqs, @aws-sdk/client-sns), or a "
+        "sendMessage/sendMessageBatch/publish/publishBatch call, with a "
+        "QueueUrl or TopicArn property that names this queue or topic." + _SAME_NAME,
+    ),
+    ("aws-sdk-js", "consume"): _message_rule(
+        "service-contracts.aws-sdk-js-receive",
+        "An AWS SDK for JavaScript ReceiveMessageCommand or receiveMessage "
+        "call with a QueueUrl property that names this queue." + _SAME_NAME,
+    ),
+    ("sqs-consumer", "consume"): _message_rule(
+        "service-contracts.sqs-consumer",
+        "sqs-consumer's Consumer.create with a queueUrl that names this queue."
+        + _SAME_NAME,
+    ),
+    ("aws-sdk-go", "publish"): _message_rule(
+        "service-contracts.aws-sdk-go-send",
+        "An aws-sdk-go (v1 or v2) sqs.SendMessageInput or SendMessageBatchInput "
+        "literal with a QueueUrl, or sns.PublishInput/PublishBatchInput with a "
+        "TopicArn or TargetArn, that names this queue or topic, as the Go type "
+        "checker reads it." + _SAME_NAME,
+    ),
+    ("aws-sdk-go", "consume"): _message_rule(
+        "service-contracts.aws-sdk-go-receive",
+        "An aws-sdk-go (v1 or v2) sqs.ReceiveMessageInput literal with a "
+        "QueueUrl that names this queue." + _SAME_NAME,
+    ),
+    ("aws-lambda", "consume"): _message_rule(
+        "service-contracts.aws-lambda-consume",
+        "A CloudFormation, SAM or Serverless Framework template subscribes "
+        "this Lambda handler to the queue or topic: an SQS or SNS event "
+        "source, an AWS::Lambda::EventSourceMapping or an AWS::SNS::"
+        "Subscription with protocol lambda. The handler is the function the "
+        "Handler names in the function's code directory (Go: the function "
+        "passed to lambda.Start). A queue or topic declared in the template is "
+        "named by its QueueName/TopicName, else its logical id." + _SAME_NAME,
+    ),
+    ("sns-subscription", "consume"): _message_rule(
+        "service-contracts.aws-sns-to-sqs",
+        "A template subscribes the queue this site consumes to the topic "
+        "(protocol sqs), so the site receives what the topic publishes." + _SAME_NAME,
+    ),
     ("kafka-python", "consume"): _message_rule(
         "service-contracts.kafka-python-consumer",
         "kafka.KafkaConsumer is constructed with this topic." + _SAME_NAME,
+    ),
+    ("confluent-kafka", "publish"): _message_rule(
+        "service-contracts.confluent-kafka-produce",
+        "produce on a name bound once to confluent_kafka.Producer (or "
+        "SerializingProducer) names this topic." + _SAME_NAME,
+    ),
+    ("confluent-kafka", "consume"): _message_rule(
+        "service-contracts.confluent-kafka-subscribe",
+        "subscribe on a name bound once to confluent_kafka.Consumer (or "
+        "DeserializingConsumer) lists this topic." + _SAME_NAME,
+    ),
+    ("aiokafka", "publish"): _message_rule(
+        "service-contracts.aiokafka-send",
+        "send, send_and_wait or send_batch on a name bound once to "
+        "aiokafka.AIOKafkaProducer names this topic." + _SAME_NAME,
+    ),
+    ("aiokafka", "consume"): _message_rule(
+        "service-contracts.aiokafka-consumer",
+        "aiokafka.AIOKafkaConsumer is constructed with this topic, or "
+        "subscribe on a name bound once to one lists it." + _SAME_NAME,
+    ),
+    ("aio-pika", "publish"): _message_rule(
+        "service-contracts.aio-pika-publish",
+        "publish on an aio-pika exchange (a channel's default_exchange, or a "
+        "name bound once to declare_exchange/get_exchange), in a file "
+        "importing aio_pika, names this exchange and routing key." + _SAME_NAME,
+    ),
+    ("aio-pika", "consume"): _message_rule(
+        "service-contracts.aio-pika-consume",
+        "consume or iterator on a name bound once to declare_queue/get_queue, "
+        "in a file importing aio_pika, consumes a queue that receives this "
+        "destination: the default exchange keyed with the queue name, or a "
+        "bind of that queue in the same file." + _SAME_NAME,
     ),
     ("pika", "publish"): _message_rule(
         "service-contracts.pika-publish",
@@ -1054,6 +1201,47 @@ MESSAGE_RULES = {
         "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
         "this list, used as a queue." + _SAME_NAME,
     ),
+    **{
+        (client, "publish"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-publish",
+            "The language's type facts resolve the call to a NATS client's "
+            "publish or request (nats.go Publish, PublishMsg with a Msg "
+            "literal's Subject, PublishRequest, PublishAsync, Request; nats-py "
+            "and nats.js publish and request by their SCIP index), and its "
+            "subject folds to this text (variable whole tokens read as *)."
+            + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
+    **{
+        (client, "consume"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-subscribe",
+            "The language's type facts resolve the call to a NATS client's "
+            "subscription (nats.go Subscribe, QueueSubscribe, ChanSubscribe, "
+            "PullSubscribe and their Sync forms; nats-py subscribe and "
+            "pull_subscribe; nats.js subscribe), and its subject folds to this "
+            "text; a wildcard subject also consumes each published subject it "
+            "matches." + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
+    ("redis-stream", "publish"): _message_rule(
+        "service-contracts.redis-stream-add",
+        "The language's type facts resolve the call to a Redis client's "
+        "stream append (XADD; go-redis by go/types with the key in "
+        "XAddArgs.Stream, ioredis and node-redis by scip-typescript, "
+        "redis-py by scip-python), and its key folds to this text: this "
+        "stream, used as a queue." + _SAME_NAME,
+    ),
+    ("redis-stream", "consume"): _message_rule(
+        "service-contracts.redis-stream-read",
+        "The language's type facts resolve the call to a Redis client's "
+        "stream read or consumer-group command (XREAD, XREADGROUP, XGROUP "
+        "CREATE, XACK, XCLAIM, XAUTOCLAIM), and the stream key it names (the "
+        "first half of the STREAMS keys and ids, a streams mapping's keys, "
+        "or the key argument) folds to this text: this stream, used as a "
+        "queue." + _SAME_NAME,
+    ),
     ("redis-list", "consume"): _message_rule(
         "service-contracts.redis-list-pop",
         "The language's type facts resolve the call to a Redis client's "
@@ -1086,6 +1274,28 @@ MESSAGE_RULES = {
         "function), and the name folds to this text: the function the worker "
         "runs for this task." + _SAME_NAME,
     ),
+    **{
+        (broker, role): _message_rule(
+            f"service-contracts.{broker}-{verb}",
+            f"The file imports {broker}'s API (or NestJS's module for it), and "
+            f"{how}, whose queue name folds to this text: this job queue." + _SAME_NAME,
+        )
+        for broker in ("bull", "bullmq")
+        for role, verb, how in (
+            (
+                "publish",
+                "add",
+                "add or addBulk is called on a Queue constructed in the file "
+                "or a field injected with @InjectQueue(name)",
+            ),
+            (
+                "consume",
+                "process",
+                "a Worker is constructed, a class is decorated "
+                "@Processor(name), or a Bull Queue's process is called",
+            ),
+        )
+    },
     **{
         (library, "publish"): _message_rule(
             f"service-contracts.{library}-enqueue",
@@ -2762,7 +2972,18 @@ def _python_mounts(sources):
         for file, (named, _, _) in found.items()
         for name, (framework, own) in named.items()
     }
-    return mounts, routers
+    # Routers reaching a function as an argument (``setup_routes(app)``).
+    parameters = {}
+    if found:
+        trees = {
+            coverage.file: (tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python"
+        }
+        held = python_router_parameters(trees, found, routers)
+        for (file, function, parameter), values in held.items():
+            parameters.setdefault(file, {})[(function, parameter)] = values
+    return mounts, routers, parameters
 
 
 # Registration methods of JavaScript router libraries, by the SCIP symbol
@@ -4613,7 +4834,7 @@ class ServiceContractTool(AnalysisTool):
             return lists[0]
 
         nest = _nest_applications(root, sources)
-        python_mounts, python_routers_found = _python_mounts(sources)
+        python_mounts, python_routers_found, python_parameters = _python_mounts(sources)
         indexed = ScipReferences(result, scip_indexes, root)
         python_router_of = _python_router_resolver(indexed, python_routers_found)
         script_route_of = _script_route_resolver(indexed)
@@ -4696,6 +4917,15 @@ class ServiceContractTool(AnalysisTool):
             Unread(file, line, "route", reason)
             for file, line, reason in go_route_unread
         )
+        # Litestar: the Routers and apps listing handlers, across files.
+        litestar_found = {
+            coverage.file: litestar_routes.registrations(tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python" and b"litestar" in content
+        }
+        litestar_prefixes = (
+            litestar_routes.compose(litestar_found) if litestar_found else {}
+        )
         next_apps = next_projects(
             root,
             [
@@ -4704,7 +4934,51 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        script_files = [
+            c.file for c, _, _ in sources if c.language in ("javascript", "typescript")
+        ]
+        hapi_apps = hapi.hapi_projects(root, script_files)
+        hapi_prefixes = (
+            hapi.plugin_prefixes(
+                [
+                    (c.file, content, tree)
+                    for c, content, tree in sources
+                    if c.language in ("javascript", "typescript")
+                    and hapi.project_of(c.file, hapi_apps) is not None
+                ],
+                hapi_apps,
+                set(script_files),
+            )
+            if hapi_apps
+            else {}
+        )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
+        deployments = Deployments(deployed_units(root))
+
+        def environment_of(file):
+            """The text an environment variable read holds where ``file``
+            runs (environment_reads.environment_value)."""
+            units = deployments.running(file)
+            return lambda name, fallback: environment_reads.environment_value(
+                name, fallback, units
+            )
+
+        def environment_scope(file, language, tree, content):
+            """Folders of the file fold its environment variable reads to
+            the values the deployments running it give (message and job
+            destinations)."""
+            if language not in ("python", "javascript", "typescript") or not (
+                b"environ" in content or b"getenv" in content or b".env" in content
+            ):
+                return contextlib.nullcontext()
+            return environment_values(
+                {
+                    content: environment_reads.EnvironmentValues(
+                        language, tree.root_node, content, environment_of(file)
+                    )
+                }
+            )
+
         scripts = _script_constants(root, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
@@ -4852,6 +5126,7 @@ class ServiceContractTool(AnalysisTool):
                     package=packages.get(coverage.file.rpartition("/")[0]),
                     nest=nest.get(_node_package(root, coverage.file)),
                     mounts=python_mounts.get(coverage.file),
+                    parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
                     script_route_of=script_route_of,
                     fastify_route_of=fastify.route_of,
@@ -4879,6 +5154,17 @@ class ServiceContractTool(AnalysisTool):
                     dataclasses.replace(r, test_source=True) for r in found[1]
                 )
                 continue
+            if coverage.language == "python" and litestar_found:
+                read, not_read = litestar_routes.extract_litestar(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    litestar_prefixes,
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             if coverage.language in ("javascript", "typescript") and next_apps:
                 next_route = route_of(coverage.file, next_apps)
                 if next_route is not None:
@@ -4892,6 +5178,22 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if (
+                coverage.language in ("javascript", "typescript")
+                and hapi_apps
+                and b".route(" in content
+                and hapi.project_of(coverage.file, hapi_apps) is not None
+            ):
+                read, not_read = hapi.extract_hapi(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    hapi_prefixes.get(coverage.file, [""]),
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             routes.extend(found[0])
             requests.extend(found[1])
             unread.extend(found[2])
@@ -4902,30 +5204,48 @@ class ServiceContractTool(AnalysisTool):
                 "javascript",
                 "typescript",
             ):
-                found = extract_messaging(
+                with environment_scope(coverage.file, coverage.language, tree, content):
+                    found = extract_messaging(
+                        tree,
+                        content,
+                        repo_url,
+                        coverage.file,
+                        result.definitions,
+                        coverage.language,
+                        constants=constants,
+                        template_exchange=(
+                            template_exchange(coverage.file)
+                            if coverage.language == "java"
+                            else None
+                        ),
+                        application_prefixes=(
+                            application_prefixes(coverage.file)
+                            if coverage.language == "java"
+                            else None
+                        ),
+                        calls_of=(
+                            functools.partial(calls.calls, coverage.file)
+                            if calls is not None and coverage.file in scripts.sources
+                            else None
+                        ),
+                        go_facts=go_messaging.get(coverage.file),
+                        environment=environment_of(coverage.file),
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            if coverage.language in ("javascript", "typescript") and (
+                b"bull" in content
+            ):
+                found = script_jobs.endpoints(
                     tree,
                     content,
                     repo_url,
                     coverage.file,
                     result.definitions,
                     coverage.language,
-                    constants=constants,
-                    template_exchange=(
-                        template_exchange(coverage.file)
-                        if coverage.language == "java"
-                        else None
-                    ),
-                    application_prefixes=(
-                        application_prefixes(coverage.file)
-                        if coverage.language == "java"
-                        else None
-                    ),
-                    calls_of=(
-                        functools.partial(calls.calls, coverage.file)
-                        if calls is not None and coverage.file in scripts.sources
-                        else None
-                    ),
-                    go_facts=go_messaging.get(coverage.file),
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -4964,14 +5284,19 @@ class ServiceContractTool(AnalysisTool):
                 and (
                     b"publish" in content
                     or b"subscribe" in content
-                    or b"push" in content.lower()
-                    or b"pop" in content.lower()
+                    or b"request" in content
+                    or any(
+                        word in content.lower()
+                        for word in (b"push", b"pop", b"xadd", b"xread", b"xack")
+                        + (b"xgroup", b"xclaim", b"xautoclaim")
+                    )
                 )
             ):
                 package = _node_package(root, coverage.file)
                 if package not in redis_packages:
                     redis_packages[package] = bool(
-                        _package_dependencies(root, package) & REDIS_PACKAGES
+                        _package_dependencies(root, package)
+                        & (REDIS_PACKAGES | nats_subjects.SCRIPT_PACKAGES)
                     )
                 if redis_packages[package]:
                     redis_candidates.extend(
@@ -5132,18 +5457,86 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
-        # Redis lists used as queues by Python code (scip-python).
+        # NATS subjects of Python code (scip-python).
         for c, content, tree in sources:
-            if (
-                c.language == "python"
-                and c.file not in tests
-                and (b"push" in content.lower() or b"pop" in content.lower())
-            ):
-                found = redis_lists.python_endpoints(
+            if c.language == "python" and c.file not in tests and b"nats" in content:
+                found = nats_subjects.python_endpoints(
                     c.file, tree, content, indexed.symbols, repo_url, result.definitions
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # Redis lists and streams used as queues by Python code (scip-python).
+        for c, content, tree in sources:
+            if (
+                c.language == "python"
+                and c.file not in tests
+                and any(
+                    word in content.lower()
+                    for word in (b"push", b"pop", b"xadd", b"xread", b"xack", b"xgroup")
+                )
+            ):
+                with environment_scope(c.file, c.language, tree, content):
+                    found = redis_lists.python_endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed.symbols,
+                        repo_url,
+                        result.definitions,
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # Amazon SQS queues and SNS topics: SDK requests in code, and the
+        # Lambda functions deployment templates subscribe to them.
+        aws_sites = []
+        for c, content, tree in sources:
+            if c.file in tests or not any(
+                m in content for m in aws_messaging.CODE_MARKERS
+            ):
+                continue
+            if c.language == "python":
+                aws_sites.extend(aws_messaging.python_sites(c.file, tree, content))
+            elif c.language in ("javascript", "typescript"):
+                aws_sites.extend(
+                    aws_messaging.script_sites(c.file, tree, content, c.language)
+                )
+        for file, facts in sorted(go_messaging.items()):
+            if file not in tests:
+                aws_sites.extend(aws_messaging.go_sites(file, facts[1]))
+        aws_templates = [
+            t
+            for t in (
+                aws_messaging.read_template(root, f)
+                for f in aws_messaging.template_files(root)
+                if f not in tests
+            )
+            if t is not None
+        ]
+        source_files = [c.file for c, _, _ in sources]
+        for file, tree, content, language in aws_cdk.stack_sources(sources):
+            if file in tests:
+                continue
+            stack = aws_cdk.read_stack(
+                root, file, tree, content, language, source_files
+            )
+            if stack is not None:
+                aws_templates.append(stack)
+        if aws_sites or aws_templates:
+            found = aws_messaging.endpoints(
+                root,
+                aws_sites,
+                aws_templates,
+                [c.file for c, _, _ in sources],
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in sources
+                    if c.language == "go" and b"aws-lambda-go" in content
+                },
+                result.definitions,
+                repo_url,
+            )
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
         # Background jobs of Python task queues (scip-python): every file's
         # job declarations first, then each file's enqueue calls.
         job_sources = [
@@ -5165,15 +5558,16 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
                     continue
-                found = python_jobs.endpoints(
-                    c.file,
-                    tree,
-                    content,
-                    indexed,
-                    jobs,
-                    repo_url,
-                    result.definitions,
-                )
+                with environment_scope(c.file, c.language, tree, content):
+                    found = python_jobs.endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        jobs,
+                        repo_url,
+                        result.definitions,
+                    )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
         if redis_candidates:
@@ -5187,6 +5581,11 @@ class ServiceContractTool(AnalysisTool):
                     if c.language in ("javascript", "typescript")
                 },
                 {(u.file, u.line, u.column): u.client for u in datastore_declared},
+                calls_of=(
+                    (lambda file: functools.partial(calls.calls, file))
+                    if calls is not None
+                    else None
+                ),
             )
             endpoints.extend(found[0])
             messaging_unread.extend(found[1])
@@ -5273,7 +5672,6 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         gateways, gateway_unread = _gateways(root, config, sources)
-        deployments = Deployments(deployed_units(root))
         routes, requests = _deployed(root, deployments, routes, requests)
         # A google.api.http route is served by the Go files that register
         # its service's generated HTTP handlers.
@@ -5304,6 +5702,9 @@ class ServiceContractTool(AnalysisTool):
             ),
             served=served,
         )
+        # A NATS subscription with wildcards receives each subject published
+        # in the graph that it matches.
+        endpoints = nats_subjects.expand_wildcards(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
         self.last_messages = (endpoints, messaging_unread)

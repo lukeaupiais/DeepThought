@@ -36,6 +36,18 @@ _PY_FRAMEWORKS = {
     ("quart", "Blueprint"): "quart",
     ("sanic", "Sanic"): "sanic",
     ("sanic", "Blueprint"): "sanic",
+    # aiohttp's server: an Application, and a RouteTableDef whose decorators
+    # (``@routes.get(path)``) declare routes.
+    ("aiohttp.web", "Application"): "aiohttp",
+    ("aiohttp.web", "RouteTableDef"): "aiohttp",
+}
+# aiohttp route registrations: ``app.router.add_get(path, handler)`` and
+# the route definitions ``web.get(path, handler)`` given to
+# ``app.add_routes([...])``; ``route`` takes the method first, ``view`` a
+# class-based view of any method.
+_AIOHTTP_ADD = {"add_" + verb: verb for verb in ("route", "view", *_VERBS)}
+_AIOHTTP_DEFINITIONS = {
+    f"aiohttp.web.{verb}": verb for verb in ("route", "view", *_VERBS)
 }
 # Frameworks that read routes, prefixes and path variables as Flask does.
 _FLASK_STYLE = frozenset({"flask", "quart", "sanic"})
@@ -95,6 +107,8 @@ class _Context:
         # Python and Express: {router name: full prefixes} of the file's
         # mounted routers.
         self.mounts = {}
+        # {(function, parameter): {(framework, prefixes)}} of the file.
+        self.parameter_routers = {}
         file_definitions = [d for d in definitions if d.file == file]
         self.spans = {
             (d.line, d.column, d.end_line, d.end_column): d for d in file_definitions
@@ -224,7 +238,44 @@ def _python_path(path, framework):
         # Flask's <path:rest>, Sanic's <rest:path>: several segments.
         path = re.sub(r"<path:[^>]*>|<[^>:]*:path>", "{*rest}", path)
         return re.sub(r"<[^>]*>", "{var}", path)
+    if framework == "aiohttp":
+        # aiohttp's {name:regex}: a variable.
+        return re.sub(r"\{([^{}:]+):[^{}]+\}", r"{\1}", path)
     return re.sub(r"\{[^{}:]*:path\}", "{*rest}", path)
+
+
+def _aiohttp_route(context, kind, positional, keywords):
+    """(methods, path node, handler node or None) of an aiohttp route
+    registration of ``kind`` (a verb, ``route`` or ``view``); None, with an
+    unread entry for a method that is not literal, when not readable."""
+    if kind == "route":
+        method_node = positional[0] if positional else keywords.get("method")
+        path_node = positional[1] if len(positional) > 1 else keywords.get("path")
+        handler = positional[2] if len(positional) > 2 else keywords.get("handler")
+        if method_node is None or path_node is None:
+            return None
+        method = context.folder.evaluate(method_node).upper()
+        if method == "*":
+            methods = [ANY_METHOD]
+        elif method in HTTP_METHODS:
+            methods = [method]
+        else:
+            context.unread.append(
+                Unread(
+                    context.file,
+                    method_node.start_point.row + 1,
+                    "route",
+                    "method_not_literal",
+                )
+            )
+            return None
+    else:
+        path_node = positional[0] if positional else keywords.get("path")
+        handler = positional[1] if len(positional) > 1 else keywords.get("handler")
+        if path_node is None:
+            return None
+        methods = [ANY_METHOD] if kind == "view" else [_VERBS[kind]]
+    return methods, path_node, handler
 
 
 def _express_path(path):
@@ -287,6 +338,9 @@ _PY_MOUNTS = {
     "register_blueprint": ("flask", "url_prefix"),
     # Sanic: app.blueprint(bp, url_prefix=...).
     "blueprint": ("sanic", "url_prefix"),
+    # aiohttp: app.add_routes(route_table), app.add_subapp(prefix, subapp).
+    "add_routes": ("aiohttp", None),
+    "add_subapp": ("aiohttp", 0),
 }
 
 
@@ -331,6 +385,11 @@ def python_routers(tree, content):
                 if positional
                 else keywords.get("router", keywords.get("blueprint"))
             )
+            prefix = keywords.get(mount[1])
+            if mount[1] == 0:
+                # aiohttp's add_subapp(prefix, subapp).
+                child = positional[1] if len(positional) > 1 else None
+                prefix = positional[0] if positional else None
             if child is None or child.type not in ("identifier", "attribute"):
                 continue
             written = text(child, content)
@@ -338,7 +397,6 @@ def python_routers(tree, content):
             if dot and head not in imports:
                 continue
             origin = imports[head] + dot + rest if head in imports else written
-            prefix = keywords.get(mount[1])
             mounts.append(
                 (
                     text(parent, content),
@@ -471,6 +529,162 @@ def compose_python_prefixes(found):
     return {key: sorted(full(key, frozenset())) for key in parents}
 
 
+def _python_parameters(function, content):
+    """The names of a Python function's parameters, in order (``*args``,
+    ``**kwargs`` and the bare ``*`` left out)."""
+    names = []
+    parameters = function.child_by_field_name("parameters")
+    for parameter in parameters.named_children if parameters is not None else ():
+        if parameter.type == "identifier":
+            names.append(text(parameter, content))
+        elif parameter.type in ("default_parameter", "typed_default_parameter"):
+            names.append(text(parameter.child_by_field_name("name"), content))
+        elif parameter.type == "typed_parameter":
+            first = parameter.named_children[0] if parameter.named_children else None
+            if first is not None and first.type == "identifier":
+                names.append(text(first, content))
+    return names
+
+
+def _module_functions(root, content):
+    """{name: function node} of the module-level functions of a file."""
+    found = {}
+    for node in root.named_children:
+        if node.type == "decorated_definition":
+            node = node.child_by_field_name("definition")
+        if node is not None and node.type == "function_definition":
+            found[text(node.child_by_field_name("name"), content)] = node
+    return found
+
+
+def _enclosing_function(node):
+    """The module-level function around ``node``, or None."""
+    current, function = node.parent, None
+    while current is not None:
+        if current.type == "function_definition":
+            function = current
+        elif current.type == "class_definition":
+            function = None if current.parent is None else function
+        current = current.parent
+    if function is None:
+        return None
+    holder = function.parent
+    if holder is not None and holder.type == "decorated_definition":
+        holder = holder.parent
+    return function if holder is not None and holder.type == "module" else None
+
+
+def python_router_parameters(trees, found, routers, rounds=3):
+    """The routers each parameter of a module-level function holds: those
+    the calls of the function pass it (``setup_routes(app)`` with ``app =
+    web.Application()``), in the function's module or one importing it,
+    followed through ``rounds`` functions passing a parameter on.
+
+    ``trees`` maps each Python file to (tree, content), ``found`` to its
+    ``python_routers`` result, ``routers`` maps (file, name) to (framework,
+    prefixes). Returns {(file, function, parameter): {(framework,
+    prefixes)}}."""
+    files = set(trees)
+    functions = {
+        file: _module_functions(tree.root_node, content)
+        for file, (tree, content) in trees.items()
+    }
+
+    def callee(file, function, content):
+        imports = found[file][2]
+        written = text(function, content)
+        if function.type == "identifier":
+            if written in functions[file] and written not in imports:
+                return file, written
+            origin = imports.get(written)
+            if origin is None or "." not in origin.lstrip("."):
+                return None
+            module, _, name = origin.rpartition(".")
+        elif function.type == "attribute":
+            head, _, name = written.rpartition(".")
+            if "." in head or head not in imports:
+                return None
+            module = imports[head]
+        else:
+            return None
+        target = _python_module_file(file, module, files)
+        return (target, name) if target is not None else None
+
+    def constructed(file, argument, content, folder):
+        """(framework, prefixes) of a router the name is bound to in its own
+        scope (``app = web.Application()`` in the calling function)."""
+        bound = folder.binding(argument)
+        if bound is None or bound[1] is None or bound[1].type != "call":
+            return None
+        value = bound[1]
+        origin = _python_origin(
+            value.child_by_field_name("function"), found[file][2], content
+        )
+        module, _, constructor = (origin or "").rpartition(".")
+        framework = _PY_FRAMEWORKS.get((module, constructor))
+        if framework is None:
+            return None
+        keywords, _ = _keyword_arguments(
+            value.child_by_field_name("arguments"), content
+        )
+        own = ""
+        if _PY_PREFIX.get(constructor) in keywords:
+            own = folder.evaluate(keywords[_PY_PREFIX[constructor]])
+        return framework, (own,)
+
+    folders = {
+        file: Folder("python", tree.root_node, content)
+        for file, (tree, content) in trees.items()
+    }
+    held = {}
+    for _ in range(rounds):
+        before = {k: frozenset(v) for k, v in held.items()}
+        for file, (tree, content) in trees.items():
+            for call in _walk(tree.root_node):
+                if call.type != "call":
+                    continue
+                target = callee(file, call.child_by_field_name("function"), content)
+                if target is None or target[1] not in functions.get(target[0], {}):
+                    continue
+                names = _python_parameters(
+                    functions[target[0]][target[1]], trees[target[0]][1]
+                )
+                keywords, positional = _keyword_arguments(
+                    call.child_by_field_name("arguments"), content
+                )
+                given = [
+                    (names[i], a) for i, a in enumerate(positional) if i < len(names)
+                ] + [(k, a) for k, a in keywords.items() if k in names]
+                for parameter, argument in given:
+                    if argument.type != "identifier":
+                        continue
+                    name = text(argument, content)
+                    values = set()
+                    made = constructed(file, argument, content, folders[file])
+                    if (file, name) in routers and made is not None:
+                        # Bound once in the file: its mounts are known.
+                        framework, prefixes = routers[(file, name)]
+                        values.add((framework, tuple(prefixes)))
+                    elif made is not None:
+                        values.add(made)
+                    else:
+                        around = _enclosing_function(argument)
+                        if around is not None:
+                            values = held.get(
+                                (
+                                    file,
+                                    text(around.child_by_field_name("name"), content),
+                                    name,
+                                ),
+                                set(),
+                            )
+                    if values:
+                        held.setdefault((*target, parameter), set()).update(values)
+        if before == {k: frozenset(v) for k, v in held.items()}:
+            break
+    return held
+
+
 def extract_python(context):
     content, root = context.content, context.root
     imports = _python_imports(root, content)
@@ -481,6 +695,23 @@ def extract_python(context):
         if owner.type != "identifier":
             return None
         found = context.folder.binding(owner)
+        if found is None and context.parameter_routers:
+            # A parameter holding the routers the calls of its function pass.
+            around = _enclosing_function(owner)
+            if around is not None:
+                held = context.parameter_routers.get(
+                    (
+                        text(around.child_by_field_name("name"), content),
+                        text(owner, content),
+                    ),
+                    (),
+                )
+                if len({framework for framework, _ in held}) == 1:
+                    return (
+                        next(iter(held))[0],
+                        sorted({p for _, prefixes in held for p in prefixes}),
+                    )
+            return None
         if found is None or found[1].type != "call":
             return None
         value = found[1]
@@ -589,6 +820,58 @@ def extract_python(context):
             else origin + "/" + url
         )
 
+    def aiohttp_route(node, kind, positional, keywords, prefixes):
+        read = _aiohttp_route(context, kind, positional, keywords)
+        if read is None:
+            return
+        methods, path_node, handler_node = read
+        handler = None
+        if handler_node is not None and handler_node.type == "identifier":
+            handler = context.named_function(text(handler_node, content))
+        for prefix in prefixes:
+            path, base_unknown = _unknown_base(
+                _python_path(prefix + context.folder.evaluate(path_node), "aiohttp")
+            )
+            context.route(node, methods, path, "aiohttp", handler, base_unknown)
+
+    def aiohttp_routes(node, verb, owner_node, keywords, positional):
+        """Read ``app.router.add_*(...)`` and ``app.add_routes([...])`` of an
+        aiohttp Application; whether the call was one."""
+        if verb in _AIOHTTP_ADD and owner_node.type == "identifier":
+            # router = app.router, then router.add_get(...)
+            bound = context.folder.binding(owner_node)
+            if bound is not None and bound[1] is not None:
+                owner_node = bound[1]
+        if (
+            verb in _AIOHTTP_ADD
+            and owner_node.type == "attribute"
+            and text(owner_node.child_by_field_name("attribute"), content) == "router"
+        ):
+            app = app_of(owner_node.child_by_field_name("object"))
+            if app is None or app[0] != "aiohttp":
+                return False
+            aiohttp_route(node, _AIOHTTP_ADD[verb], positional, keywords, app[1])
+            return True
+        if verb != "add_routes" or not positional or positional[0].type != "list":
+            return False
+        app = app_of(owner_node)
+        if app is None or app[0] != "aiohttp":
+            return False
+        for item in positional[0].named_children:
+            if item.type != "call":
+                continue
+            origin = _python_origin(
+                item.child_by_field_name("function"), imports, content
+            )
+            kind = _AIOHTTP_DEFINITIONS.get(origin or "")
+            if kind is None:
+                continue
+            given, listed = _keyword_arguments(
+                item.child_by_field_name("arguments"), content
+            )
+            aiohttp_route(item, kind, listed, given, app[1])
+        return True
+
     locust = any(origin.split(".")[0] == "locust" for origin in imports.values())
     for node in _walk(root):
         if node.type == "decorated_definition":
@@ -623,7 +906,13 @@ def extract_python(context):
                     if positional
                     else keywords.get("path", keywords.get("rule"))
                 )
-                if verb in _VERBS:
+                if framework == "aiohttp" and verb in ("route", "view"):
+                    # @routes.route(method, path), @routes.view(path)
+                    read = _aiohttp_route(context, verb, positional, keywords)
+                    if read is None:
+                        continue
+                    methods, path_node, _ = read
+                elif verb in _VERBS:
                     methods = [_VERBS[verb]]
                 elif verb in ("route", "api_route"):
                     listed = keywords.get("methods")
@@ -679,6 +968,8 @@ def extract_python(context):
             if arguments is None or arguments.type != "argument_list":
                 continue
             keywords, positional = _keyword_arguments(arguments, content)
+            if aiohttp_routes(node, verb, owner_node, keywords, positional):
+                continue
             client, base = None, ""
             if imports.get(owner) in _PY_CLIENTS:
                 client = imports[owner]
@@ -2728,6 +3019,7 @@ def extract_web(
     externals=None,
     calls_of=None,
     mounts=None,
+    parameter_routers=None,
     axios_imported=None,
     go_routes=None,
     python_router_of=None,
@@ -2768,6 +3060,7 @@ def extract_web(
     )
     context.calls_of = calls_of
     context.mounts = mounts or {}
+    context.parameter_routers = parameter_routers or {}
     context.python_router_of = python_router_of
     context.script_route_of = script_route_of
     context.fastify_route_of = fastify_route_of

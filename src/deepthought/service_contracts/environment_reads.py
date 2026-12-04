@@ -152,6 +152,133 @@ def go_sets(literals):
     return found
 
 
+# -- Values -------------------------------------------------------------
+
+
+def environment_value(name, fallback, units):
+    """The text a variable read holds where ``units`` run the code
+    (``deployed.Deployed``): what they all set it to, else ``fallback`` (the
+    code's own text for an unset or empty variable, None when it gives none)
+    where they leave it unset; with no unit, ``fallback``. PLACEHOLDER when
+    a unit sets it to text that is not literal, or the units disagree."""
+    if not _known(name):
+        return PLACEHOLDER
+    found = set()
+    for unit in units or (None,):
+        value = "" if unit is None else unit.env(name)
+        if value is None:
+            return PLACEHOLDER
+        found.add(value if value else fallback)
+    if len(found) != 1 or None in found:
+        return PLACEHOLDER
+    return found.pop()
+
+
+class EnvironmentValues:
+    """Folds the environment variable reads of one Python, JavaScript or
+    TypeScript file (``folding.environment_values``) to the text
+    ``resolve(name, fallback)`` gives (``environment_value``), the fallback
+    being the text the code gives for an unset variable, None if none:
+
+    - Python: ``os.getenv(name[, default])``, ``os.environ.get(name[,
+      default])`` and ``os.environ[name]``, as the file's imports bind
+      ``os``, ``environ`` or ``getenv``.
+    - JavaScript and TypeScript: ``process.env.NAME``,
+      ``process.env[name]`` and ``import.meta.env.NAME``, and those read
+      with a fallback, ``read || text`` or ``read ?? text``.
+    """
+
+    def __init__(self, language, root, content, resolve):
+        self.language = language
+        self.content = content
+        self.resolve = resolve
+        if language == "python":
+            self.imports = _python_imports(root, content)
+        else:
+            self.process_global = _process_is_global(root, content)
+
+    def value(self, node, folder, depth):
+        if self.language == "python":
+            return self._python(node, folder, depth)
+        return self._script(node, folder, depth)
+
+    def _origin(self, node):
+        if node is None or node.type not in ("identifier", "attribute"):
+            return None
+        head, _, rest = text(node, self.content).partition(".")
+        bound = self.imports.get(head)
+        if bound is None:
+            return None
+        return bound + ("." + rest if rest else "")
+
+    def _python(self, node, folder, depth):
+        content = self.content
+        if node.type == "subscript":
+            if self._origin(node.child_by_field_name("value")) != "os.environ":
+                return None
+            name = folder.evaluate(node.child_by_field_name("subscript"), depth)
+            return self.resolve(name, None)
+        if node.type != "call":
+            return None
+        if self._origin(node.child_by_field_name("function")) not in (
+            "os.getenv",
+            "os.environ.get",
+        ):
+            return None
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None or arguments.type != "argument_list":
+            return None
+        positional, keywords = [], {}
+        for argument in arguments.named_children:
+            if argument.type == "keyword_argument":
+                key = text(argument.child_by_field_name("name"), content)
+                keywords[key] = argument.child_by_field_name("value")
+            elif argument.type in ("list_splat", "dictionary_splat"):
+                return PLACEHOLDER
+            elif argument.type != "comment":
+                positional.append(argument)
+        name = positional[0] if positional else keywords.get("key")
+        default = positional[1] if len(positional) > 1 else keywords.get("default")
+        if name is None:
+            return PLACEHOLDER
+        fallback = None
+        if default is not None and default.type != "none":
+            fallback = folder.evaluate(default, depth)
+        return self.resolve(folder.evaluate(name, depth), fallback)
+
+    def _script_read(self, node, folder, depth):
+        """The name ``node`` reads from the environment object, PLACEHOLDER
+        when not folded, None when it is not such a read."""
+        if node is None or node.type not in (
+            "member_expression",
+            "subscript_expression",
+        ):
+            return None
+        if (
+            _env_object(
+                node.child_by_field_name("object"), self.content, self.process_global
+            )
+            is None
+        ):
+            return None
+        if node.type == "member_expression":
+            return text(node.child_by_field_name("property"), self.content)
+        return folder.evaluate(node.child_by_field_name("index"), depth)
+
+    def _script(self, node, folder, depth):
+        if node.type == "binary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is None or operator.type not in ("||", "??"):
+                return None
+            name = self._script_read(node.child_by_field_name("left"), folder, depth)
+            if name is None:
+                return None
+            fallback = folder.evaluate(node.child_by_field_name("right"), depth)
+            return self.resolve(name, fallback)
+        name = self._script_read(node, folder, depth)
+        return None if name is None else self.resolve(name, None)
+
+
 _PYTHON_SCOPES = ("function_definition", "lambda", "class_definition")
 
 

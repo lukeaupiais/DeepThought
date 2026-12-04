@@ -712,6 +712,68 @@ type StringCmd struct{}
 
 func (c cmdable) Get(ctx context.Context, key string) *StringCmd { return nil }
 func (c *StringCmd) Result() (string, error)                    { return "", nil }
+
+type XAddArgs struct {
+	Stream string
+	Values interface{}
+}
+type XReadGroupArgs struct {
+	Group    string
+	Consumer string
+	Streams  []string
+}
+type XStreamSliceCmd struct{}
+
+func (c cmdable) XAdd(ctx context.Context, a *XAddArgs) *StringCmd { return nil }
+func (c cmdable) XReadGroup(ctx context.Context, a *XReadGroupArgs) *XStreamSliceCmd {
+	return nil
+}
+func (c cmdable) XAck(ctx context.Context, stream, group string, ids ...string) *IntCmd {
+	return nil
+}
+func (c cmdable) XGroupCreateMkStream(ctx context.Context, stream, group, start string) *IntCmd {
+	return nil
+}
+""",
+}
+
+
+STUBS["github.com/nats-io/nats.go"] = {
+    "nats.go": """package nats
+
+import "context"
+
+type Msg struct {
+\tSubject string
+\tData    []byte
+}
+type MsgHandler func(msg *Msg)
+type Subscription struct{}
+type PubAck struct{}
+type PubOpt interface{}
+type SubOpt interface{}
+
+type Conn struct{}
+
+func Connect(url string) (*Conn, error) { return &Conn{}, nil }
+
+func (nc *Conn) Publish(subj string, data []byte) error  { return nil }
+func (nc *Conn) PublishMsg(m *Msg) error                  { return nil }
+func (nc *Conn) Subscribe(subj string, cb MsgHandler) (*Subscription, error) {
+\treturn nil, nil
+}
+func (nc *Conn) QueueSubscribe(subj, queue string, cb MsgHandler) (*Subscription, error) {
+\treturn nil, nil
+}
+func (nc *Conn) RequestWithContext(ctx context.Context, subj string, data []byte) (*Msg, error) {
+\treturn nil, nil
+}
+func (nc *Conn) JetStream() (JetStreamContext, error) { return nil, nil }
+
+type JetStreamContext interface {
+\tPublish(subj string, data []byte, opts ...PubOpt) (*PubAck, error)
+\tSubscribe(subj string, cb MsgHandler, opts ...SubOpt) (*Subscription, error)
+}
 """,
 }
 
@@ -793,5 +855,53 @@ type Signature struct {
 \tName string
 \tArgs []Arg
 }
+""",
+}
+
+
+STUBS["github.com/aws/aws-sdk-go-v2"] = {
+    "aws/aws.go": """package aws
+
+func String(v string) *string { return &v }
+""",
+}
+STUBS["github.com/aws/aws-sdk-go-v2/service/sqs"] = {
+    "sqs.go": """package sqs
+
+import "context"
+
+type Client struct{}
+type SendMessageInput struct {
+\tQueueUrl    *string
+\tMessageBody *string
+}
+type SendMessageOutput struct{}
+type ReceiveMessageInput struct {
+\tQueueUrl *string
+}
+type ReceiveMessageOutput struct{}
+
+func (c *Client) SendMessage(ctx context.Context, in *SendMessageInput) (*SendMessageOutput, error) {
+\treturn nil, nil
+}
+func (c *Client) ReceiveMessage(ctx context.Context, in *ReceiveMessageInput) (*ReceiveMessageOutput, error) {
+\treturn nil, nil
+}
+""",
+}
+STUBS["github.com/aws/aws-sdk-go-v2/service/sns"] = {
+    "sns.go": """package sns
+
+type PublishInput struct {
+\tTopicArn  *string
+\tTargetArn *string
+\tMessage   *string
+}
+""",
+}
+STUBS["github.com/aws/aws-lambda-go"] = {
+    "lambda/entry.go": """package lambda
+
+func Start(handler interface{}) {}
 """,
 }

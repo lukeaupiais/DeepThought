@@ -18,14 +18,36 @@ initializer of the instance field NAME of the enclosing class, or of a base
 class declared in the same file, when no class of the file assigns
 ``this.NAME``, no constructor parameter property is named NAME and no class
 of the file that extends the enclosing class declares NAME again (a
-subclass in another file is not seen). Everything else is unknown text
-(PLACEHOLDER).
+subclass in another file is not seen). Within ``environment_values``, a
+read of an environment variable folds to the value its reader gives.
+Everything else is unknown text (PLACEHOLDER).
 """
 
 from contextlib import contextmanager
 import re
 
 from .http import PLACEHOLDER
+
+# {id(file content): reader}: the files whose environment variable reads
+# fold to a value (``environment_values``).
+_ENVIRONMENT = {}
+
+
+@contextmanager
+def environment_values(readers):
+    """Within the block, folders of the files whose contents are keys of
+    ``readers`` ({content bytes: reader}) fold an expression that reads an
+    environment variable to ``reader.value(node, folder, depth)``, which is
+    None for an expression that is not such a read
+    (``environment_reads.EnvironmentValues``)."""
+    added = {id(content): reader for content, reader in readers.items()}
+    _ENVIRONMENT.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _ENVIRONMENT.pop(key, None)
+
 
 # {id(file content): {(start byte, end byte): value}}: the TypeScript
 # compiler's values (``ts_facts``) of names and member accesses in the
@@ -118,6 +140,7 @@ class Folder:
             if language in ("javascript", "typescript")
             else {}
         )
+        self.environment = _ENVIRONMENT.get(id(content))
         self._bindings = {}
         self._active = set()
         # JavaScript/TypeScript parameters: {function id: {index: value}}
@@ -185,10 +208,19 @@ class Folder:
                         else None
                     )
                     return [(text(left, content), value)]
-                return [(text(n, content), None) for n in _identifiers(left)]
+                return [(text(n, content), None) for n in _python_targets(left)]
+            if kind == "with_item":
+                # Only the target after ``as`` is bound, not the names the
+                # context expression reads.
+                value = node.child_by_field_name("value")
+                if value is None or value.type != "as_pattern":
+                    return []
+                target = value.child_by_field_name("alias")
+                if target is None:
+                    return []
+                return [(text(n, content), None) for n in _python_targets(target)]
             if kind in (
                 "for_statement",
-                "with_item",
                 "parameters",
                 "lambda_parameters",
             ):
@@ -708,6 +740,10 @@ class Folder:
         """The expression's text with PLACEHOLDER for what is not fixed."""
         if node is None:
             return PLACEHOLDER
+        if self.environment is not None:
+            value = self.environment.value(node, self, depth)
+            if value is not None:
+                return value
         content, kind = self.content, node.type
         if kind in ("identifier", "member_expression", "subscript_expression"):
             value = self.compiler.get((node.start_byte, node.end_byte))
@@ -888,6 +924,19 @@ def _declares_global(function, name, content):
             return True
         stack.extend(node.named_children)
     return False
+
+
+def _python_targets(node):
+    """The names a Python assignment target rebinds: ``a, b = ...`` binds
+    both, ``app[key] = ...`` and ``self.x = ...`` bind none."""
+    if node is None or node.type in ("subscript", "attribute"):
+        return []
+    if node.type == "identifier":
+        return [node]
+    found = []
+    for child in node.named_children:
+        found.extend(_python_targets(child))
+    return found
 
 
 def _single_parameter(function):

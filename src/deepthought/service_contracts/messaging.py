@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import redis_lists
+from . import nats, redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -108,6 +108,10 @@ class _Sites:
         self.endpoints, self.unread = [], []
         self._ordinals = {}
         self.calls_of = None
+        # environment(name, fallback): the text a read of the environment
+        # variable holds where the file runs (environment_reads.
+        # environment_value), None when not known.
+        self.environment = None
 
     def declaration(self, node, exact=False):
         start = (node.start_point.row + 1, node.start_point.column)
@@ -137,6 +141,15 @@ class _Sites:
             prefix = destination.split(PLACEHOLDER)[0]
             if len(prefix) > 1 and prefix[-1] in ":./-_#":
                 destination = prefix + "*"
+        if broker == "nats" and PLACEHOLDER in destination:
+            # A subject whose variable parts are whole tokens (orders.<id>,
+            # orders.<id>.created) is the family with * there, which a
+            # wildcard subscription of that text receives.
+            tokens = destination.split(".")
+            if all(t == PLACEHOLDER or PLACEHOLDER not in t for t in tokens) and any(
+                t != PLACEHOLDER for t in tokens
+            ):
+                destination = ".".join("*" if t == PLACEHOLDER else t for t in tokens)
         if PLACEHOLDER in destination:
             self.unread.append(
                 MessageUnread(self.file, line, role, "destination_not_literal")
@@ -648,6 +661,204 @@ def extract_python(sites, imports):
                 sites.add(node, "consume", "kafka", value(topic), "kafka-python")
 
 
+# Python clients whose producer or consumer is a name bound once to a
+# constructor call of the library: (module, class) -> (role, method names,
+# how topics are given).
+_PYTHON_KAFKA = {
+    "confluent_kafka.Producer": ("confluent-kafka", "publish"),
+    "confluent_kafka.Consumer": ("confluent-kafka", "consume"),
+    "confluent_kafka.DeserializingConsumer": ("confluent-kafka", "consume"),
+    "confluent_kafka.SerializingProducer": ("confluent-kafka", "publish"),
+    "aiokafka.AIOKafkaProducer": ("aiokafka", "publish"),
+    "aiokafka.AIOKafkaConsumer": ("aiokafka", "consume"),
+}
+
+
+def _unawaited(node):
+    while node is not None and node.type in ("await", "parenthesized_expression"):
+        node = node.named_children[0] if node.named_children else None
+    return node
+
+
+def _bound_call(folder, node):
+    """The call (awaited or not) the name ``node`` is bound to once."""
+    if node is None or node.type != "identifier":
+        return None
+    found = folder.binding(node)
+    value = _unawaited(found[1]) if found is not None else None
+    return value if value is not None and value.type == "call" else None
+
+
+def extract_python_clients(sites, imports):
+    """confluent-kafka and aiokafka producers and consumers, and aio-pika
+    channels, of a Python file importing the library.
+
+    - confluent-kafka: ``produce(topic, ...)`` on a name bound once to a
+      ``Producer``/``SerializingProducer``, ``subscribe([topics])`` on a
+      ``Consumer``/``DeserializingConsumer``.
+    - aiokafka: ``send``/``send_and_wait``/``send_batch(topic, ...)`` on an
+      ``AIOKafkaProducer``; the topics an ``AIOKafkaConsumer`` is constructed
+      with, or ``subscribe(topics=[...])`` on one.
+    - aio-pika: ``publish(message, routing_key)`` on an exchange, which is
+      ``<channel>.default_exchange`` or a name bound once to
+      ``declare_exchange(name)``/``get_exchange(name)``; ``consume`` or
+      ``iterator`` on a queue, a name bound once to ``declare_queue(name)``
+      or ``get_queue(name)``, which receives the default exchange keyed with
+      its name and each ``bind(exchange, routing_key)`` of it in the file (the
+      key defaults to the queue's name, as aio-pika binds).
+    """
+    content, root = sites.content, sites.root
+    modules = {origin.split(".")[0] for origin in imports.values()}
+    kafka = bool(modules & {"confluent_kafka", "aiokafka"})
+    pika = "aio_pika" in modules
+    if not kafka and not pika:
+        return
+    folder = Folder("python", root, content)
+
+    def value(node):
+        return PLACEHOLDER if node is None else folder.evaluate(node)
+
+    def topics(node):
+        """The texts of a list or tuple of topics, else of one topic."""
+        node = _unawaited(node)
+        if node is not None and node.type in ("list", "tuple"):
+            return [value(n) for n in node.named_children if n.type != "comment"]
+        if node is not None and node.type == "identifier":
+            found = folder.binding(node)
+            if found is not None and found[1].type in ("list", "tuple"):
+                return topics(found[1])
+        return [value(node)]
+
+    def client(owner):
+        call = _bound_call(folder, owner)
+        if call is None:
+            return None
+        return _PYTHON_KAFKA.get(_origin(call, imports, content)), call
+
+    def declared(owner, methods):
+        """(name node, call) of the declare/get call ``owner`` is bound to."""
+        call = _bound_call(folder, owner)
+        if call is None:
+            return None
+        function = call.child_by_field_name("function")
+        if (
+            function.type != "attribute"
+            or text(function.child_by_field_name("attribute"), content) not in methods
+        ):
+            return None
+        keywords, positional = _keywords(call.child_by_field_name("arguments"), content)
+        return _argument(keywords, positional, "name", 0), call
+
+    def queue_name(node):
+        """A queue's name; one not given, or empty, the broker chooses."""
+        name = PLACEHOLDER if node is None else value(node)
+        return PLACEHOLDER if name == "" else name
+
+    def exchange(node):
+        """The exchange name an aio-pika exchange expression is, or None."""
+        node = _unawaited(node)
+        if node is None:
+            return None
+        if node.type == "attribute":
+            if (
+                text(node.child_by_field_name("attribute"), content)
+                == "default_exchange"
+            ):
+                return ""
+            return None
+        if node.type == "string":
+            return value(node)
+        found = declared(node, ("declare_exchange", "get_exchange"))
+        return None if found is None else value(found[0])
+
+    calls = [n for n in _walk(root) if n.type == "call"]
+    bindings = []
+    if pika:
+        for node in calls:
+            function = node.child_by_field_name("function")
+            if (
+                function.type != "attribute"
+                or text(function.child_by_field_name("attribute"), content) != "bind"
+            ):
+                continue
+            queue = declared(
+                function.child_by_field_name("object"), ("declare_queue", "get_queue")
+            )
+            if queue is None:
+                continue
+            keywords, positional = _keywords(
+                node.child_by_field_name("arguments"), content
+            )
+            bound = exchange(_argument(keywords, positional, "exchange", 0))
+            if bound is None:
+                continue
+            name = queue_name(queue[0])
+            key = _argument(keywords, positional, "routing_key", 1)
+            key = name if key is None or key.type == "none" else value(key)
+            bindings.append((name, key, bound, queue[1].id))
+    for node in calls:
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None or arguments.type != "argument_list":
+            continue
+        keywords, positional = _keywords(arguments, content)
+        if function.type != "attribute":
+            found = _PYTHON_KAFKA.get(_origin(node, imports, content))
+            if found == ("aiokafka", "consume"):
+                for topic in positional:
+                    sites.add(node, "consume", "kafka", value(topic), "aiokafka")
+            continue
+        method = text(function.child_by_field_name("attribute"), content)
+        owner = function.child_by_field_name("object")
+        if kafka and method in (
+            "produce",
+            "send",
+            "send_and_wait",
+            "send_batch",
+            "subscribe",
+        ):
+            found = client(owner)
+            if found is None or found[0] is None:
+                continue
+            (name, role), _ = found
+            if role == "publish" and (
+                (name == "confluent-kafka" and method == "produce")
+                or (
+                    name == "aiokafka" and method != "produce" and method != "subscribe"
+                )
+            ):
+                topic = _argument(keywords, positional, "topic", 0)
+                sites.add(node, "publish", "kafka", value(topic), name)
+            elif role == "consume" and method == "subscribe":
+                given = _argument(keywords, positional, "topics", 0)
+                if given is None:
+                    sites.unread.append(
+                        MessageUnread(
+                            sites.file, node.start_point.row + 1, "consume", "no_topics"
+                        )
+                    )
+                    continue
+                for topic in topics(given):
+                    sites.add(node, "consume", "kafka", topic, name)
+        elif pika and method == "publish":
+            bound = exchange(owner)
+            if bound is None:
+                continue
+            key = value(_argument(keywords, positional, "routing_key", 1))
+            sites.add(node, "publish", "amqp", f"{bound}/{key}", "aio-pika")
+        elif pika and method in ("consume", "iterator"):
+            queue = declared(owner, ("declare_queue", "get_queue"))
+            if queue is None:
+                continue
+            sites.consume_queue(
+                node,
+                queue_name(queue[0]),
+                bindings,
+                "aio-pika",
+                identity=queue[1].id,
+            )
+
+
 def _origin(call, imports, content):
     written = text(call.child_by_field_name("function"), content)
     head, _, rest = written.partition(".")
@@ -701,6 +912,12 @@ GO_BROKER_IMPORTS = (
     "confluent-kafka-go",
     "redis/go-redis",
     "go-redis/redis",
+    "nats-io/nats.go",
+    # Amazon SQS and SNS (aws_messaging reads their request literals).
+    "github.com/aws/aws-sdk-go/service/sqs",
+    "github.com/aws/aws-sdk-go/service/sns",
+    "github.com/aws/aws-sdk-go-v2/service/sqs",
+    "github.com/aws/aws-sdk-go-v2/service/sns",
 )
 
 
@@ -749,6 +966,8 @@ def extract_go(sites, facts):
             return PLACEHOLDER
         if item.text is not None:
             return item.text
+        if item.env is not None and sites.environment is not None:
+            return sites.environment(item.env, item.default)
         if item.result is not None:
             # q.Name after q, err := ch.QueueDeclare(name, ...): the name;
             # for "" the broker names the queue, so it is not known.
@@ -863,12 +1082,19 @@ def extract_go(sites, facts):
                     node, "consume", "redis", value(argument(call, 1)), "go-redis"
                 )
             else:
-                # A list used as a queue: pushes and pops of its key.
-                for role, index in redis_lists.go_arguments(method):
+                # A list or a stream used as a queue: the commands taking its
+                # key after the context (stream arguments structs below).
+                for role, index, broker, client in [
+                    (role, index, redis_lists.BROKER, redis_lists.CLIENT)
+                    for role, index in redis_lists.go_arguments(method)
+                ] + [
+                    (role, index, redis_streams.BROKER, redis_streams.CLIENT)
+                    for role, index in redis_streams.go_arguments(method)
+                ]:
                     key = value(argument(call, index))
                     if PLACEHOLDER in key:
                         continue
-                    sites.add(node, role, redis_lists.BROKER, key, redis_lists.CLIENT)
+                    sites.add(node, role, broker, key, client)
             continue
         if call.declared == _ASYNQ:
             if method in ("NewTask", "NewTaskWithHeaders"):
@@ -884,6 +1110,11 @@ def extract_go(sites, facts):
                 sites.add(
                     node, "consume", "machinery", value(argument(call, 0)), "machinery"
                 )
+            continue
+        subject = nats.go_argument(call.declared, method)
+        if subject is not None:
+            role, index = subject
+            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -931,6 +1162,45 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        stream = (
+            redis_streams.GO_LITERALS.get(literal.type[1])
+            if _GO_REDIS.fullmatch(literal.type[0])
+            else None
+        )
+        if (
+            node is not None
+            and literal.type == (nats.GO_CORE, "Msg")
+            and "Subject" in dict(literal.elements)
+        ):
+            # PublishMsg(&nats.Msg{Subject: ...}).
+            sites.add(
+                node,
+                "publish",
+                nats.BROKER,
+                value(dict(literal.elements)["Subject"]),
+                "nats.go",
+            )
+            continue
+        if node is not None and stream is not None:
+            # go-redis stream arguments: Stream, or Streams (keys, then ids).
+            role, field = stream
+            item = dict(literal.elements).get(field)
+            if field == "Stream":
+                found = [value(item)] if item is not None else []
+            else:
+                found = redis_streams.first_half(
+                    list(item.strings) if item and item.strings else None
+                )
+            if not found or any(k is None or PLACEHOLDER in k for k in found):
+                sites.unread.append(
+                    MessageUnread(
+                        sites.file, literal.line, role, "destination_not_literal"
+                    )
+                )
+                continue
+            for key in dict.fromkeys(found):
+                sites.add(node, role, redis_streams.BROKER, key, redis_streams.CLIENT)
+            continue
         if (
             node is not None
             and _MACHINERY_TASKS.fullmatch(literal.type[0])
@@ -1735,6 +2005,7 @@ def extract_messaging(
     application_prefixes=None,
     calls_of=None,
     go_facts=None,
+    environment=None,
 ):
     """Publish and consume sites, and unread ones, of one source file.
 
@@ -1744,13 +2015,18 @@ def extract_messaging(
     ``name`` and their arguments (JavaScript/TypeScript), for destinations
     built from its parameters. ``go_facts`` is (calls, literals, reason) of
     a Go file that imports a broker client (``extract_go``).
+    ``environment(name, fallback)`` is the text an environment variable
+    read holds where the file runs, for a Go destination read from one.
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
+    sites.environment = environment
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":
-        extract_python(sites, _python_imports(sites.root, content))
+        imports = _python_imports(sites.root, content)
+        extract_python(sites, imports)
+        extract_python_clients(sites, imports)
     elif language == "go":
         if go_facts is not None:
             extract_go(sites, go_facts)

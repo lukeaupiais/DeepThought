@@ -2885,7 +2885,7 @@ failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
-beside its indexers, and waits for them before it ingests the indexes; the
+beside its indexers, and waits for them before it ingests the indexes. The kernel stops a call graph program first when memory runs out (`oom_score_adj` 1000), then an indexer (500), and the analysis last: a program it kills gives its memory back a moment later, and an indexer asking for memory in that moment is stopped instead of the analysis (coder's main process was lost that way beside a 5 GB program and scip-typescript). An indexer stopped by SIGKILL while the early call graph runs runs again once the call graph is done (`rerun_after_call_graph` on its run); the
 call graph stage then takes their result when the analysis found the same
 packages, and runs them itself otherwise. Started after the analysis had
 grown, they ran one at a time: coder's 375 packages, each program 4 to 6 GB
@@ -4937,11 +4937,39 @@ which only client requests are read:
   included (`<rest:path>` matches several segments); rules `quart-route`,
   `sanic-route`. Sanic examples: 49 of 63 decorators (the rest websockets
   and versioned blueprint groups); Quart examples 7 of 8. A decorator whose receiver is not bound in its file
+  `methods` is GET). aiohttp's server (rule `aiohttp-route`): decorators of
+  a `RouteTableDef` (`@routes.get(path)`, `@routes.route(method, path)`,
+  `@routes.view(path)` for any method), `app.router.add_get(path, handler)`
+  and the other `add_*` methods, and route definitions (`web.get(...)`,
+  `web.route(...)`) listed in `app.add_routes([...])`, on an `Application`
+  or `RouteTableDef` from `aiohttp.web` bound once in its scope;
+  `add_subapp(prefix, app)` prefixes the sub-application's routes, and
+  `{name:regex}` is a variable, and `router = app.router` is the
+  application's router. aio-libs/aiohttp's examples give 37 of 45
+  registrations. A router reaching a module-level function as an argument
+  (`def setup_routes(app)`, called with `app = web.Application()`, or a
+  Flask Blueprint passed to `register(bp)`) is that router inside the
+  function, for every framework above: the calls of the function in its
+  module or a module importing it pass it, followed through up to three
+  functions passing the parameter on; parameters given routers of
+  different frameworks are not read. aiohttp-demos: 28 of 34 registrations
+  (none before; the rest call a bound method held in a name). Assigning to
+  a subscript or attribute (`app["config"] = ...`) does not rebind the
+  name. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
   `flask-route-imported-router`, `fastapi-route-imported-router`). Without
-  an index those decorators are not read. A JavaScript or TypeScript call
+  an index those decorators are not read. Litestar handlers
+  (`service_contracts/litestar.py`, rule `litestar-route`) are functions
+  decorated with `get`/`post`/`put`/`patch`/`delete`/`head` or
+  `route(path, http_method=...)` imported from `litestar`; a path list is
+  one route per path. A method's class is a Controller (Litestar reads
+  handler methods only there, whatever base it reaches `Controller`
+  through), so its `path` attribute comes first. Handlers, Controllers and
+  Routers listed in `Router(path=..., route_handlers=[...])` take that
+  Router's path, joined through the Routers listing it in turn, across
+  imports; `{name:type}` is the variable `{name}`. A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,
@@ -5092,6 +5120,16 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  hapi routes (`service_contracts/hapi.py`, rule `hapi-route`): in a
+  package depending on `@hapi/hapi` or `hapi`, `x.route(config)` with an
+  object literal holding `path` and `method` (a verb, `*` or a list), or a
+  list of them. A named function of the file as `handler` (or
+  `options`/`config` `handler`) handles it, else the file. `{id}`/`{id?}`
+  are variables, `{rest*}` the rest of the path. A plugin registered with
+  `routes: {prefix}` (in `server.register` or a glue manifest, the plugin
+  a relative module path or a name bound to `require` of one) prefixes
+  its file's routes. Before, hapi was not read: jedireza/frame 0 -> 57
+  routes, rjmreis/hapi-api 0 -> 3 under its `/api` plugin prefix.
   Next.js API routes (rule `nextjs-route`) are files of a
   package whose `package.json` depends on `next`: `pages/api/**` (or
   `src/pages/api/**`) is one route for any method, handled by the default
@@ -6971,6 +7009,9 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | Spring AMQP | `convertAndSend`/`send(exchange, key, ...)`, or `(key, ...)` with the template's exchange | `@RabbitListener(queues = ...)` |
 | kafka-python | `send(topic, ...)` on a name bound once to `KafkaProducer(...)` | `KafkaConsumer(topic, ...)` |
 | pika | `basic_publish(exchange, routing_key)` | `basic_consume(queue)` |
+| confluent-kafka (Python) | `produce(topic, ...)` on a name bound once to `Producer(...)` or `SerializingProducer(...)` | `subscribe([topics])` on a `Consumer`/`DeserializingConsumer` |
+| aiokafka | `send`/`send_and_wait`/`send_batch(topic, ...)` on an `AIOKafkaProducer` | `AIOKafkaConsumer(topic, ...)`, or `subscribe(topics=[...])` on one |
+| aio-pika | `publish(message, routing_key)` on `<channel>.default_exchange` or a name bound once to `declare_exchange(name)`/`get_exchange(name)` | `consume(...)` or `iterator()` on a name bound once to `declare_queue(name)`/`get_queue(name)`, with its `bind(exchange, routing_key)` calls (the key defaults to the queue's name) |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
 | kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |
@@ -7000,6 +7041,28 @@ when exactly one file declares that class with a `static final String` the
 file fixes, and Python reads `self.NAME` for a class attribute assigned
 once in the class body and never through an attribute assignment. A
 destination with unknown text is counted as unread.
+
+A destination read from an environment variable takes the value the
+deployments running the file set (Compose services and Kubernetes
+containers that build its directory, see "Environment variables deployments
+set"), and, where they leave it unset or none runs the file, the code's own
+fallback; when the deployments set text that is not literal, or disagree,
+or the variable is unset with no fallback, the destination is unknown. The
+reads are those of `environment_reads`:
+
+- Python: `os.getenv(name, default)`, `os.environ.get(name, default)` and
+  `os.environ[name]`, also in Redis list queues and Python task queues.
+- JavaScript and TypeScript: `process.env.NAME`, `process.env[name]`,
+  `import.meta.env.NAME`, and those written `read || text` or
+  `read ?? text`.
+- Go: `os.Getenv(name)` (and `os.LookupEnv`, `syscall.Getenv`) given
+  directly; a call of a module function without parameters whose every
+  return gives either one variable's lookup (direct, or a local that the
+  lookup defines and nothing writes again) or one constant string, the
+  constant being the fallback (`func topic() string { if t :=
+  os.Getenv("TOPIC"); t != "" { return t }; return "orders" }`); or a
+  package variable such a call initializes that nothing in the module
+  assigns or takes the address of.
 
 In Node, the `Kafka` class must be imported from `kafkajs`, by `import` or
 by a `require` (destructured too). An amqplib channel is a name, in a file
@@ -7056,7 +7119,62 @@ client's method (go/types for Go, the SCIP index for JavaScript, TypeScript
 and Python). Go passes a context first and the blocking pops take the
 timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
-`service-contracts.redis-list-pop`. Redis Streams are not read.
+`service-contracts.redis-list-pop`.
+
+A Redis stream used as a queue is a destination of broker `redis-stream`,
+the stream's key (`service_contracts/redis_streams.py`). `XADD` publishes to
+it; `XREAD`, `XREADGROUP` and the consumer-group commands (`XGROUP CREATE`,
+`XACK`, `XCLAIM`, `XAUTOCLAIM`) consume from it, on calls the same type facts
+name as a Redis client's method. The key is read where each client's
+documentation puts it: go-redis `XAddArgs.Stream`, the first half of
+`XReadArgs`/`XReadGroupArgs.Streams` (keys, then ids) and the argument after
+the context of `XAck`/`XGroupCreate`; redis-py's first argument or the keys
+of the `streams` mapping; node-redis's first argument or the `key` of its
+`{key, id}` stream entries (after `commandOptions(...)` when given); ioredis's
+first argument, the key of `xgroup("CREATE", key, ...)` or the first half
+of the arguments after `"STREAMS"`. node-redis 4 clients are recognized by
+the index symbols of their command map
+(`.../commands.d.ts/_default.typeLiteralN:xAdd.`), for every Redis command
+read here. In JavaScript and TypeScript a Redis key built from parameters of
+the module-level function around the call takes each value the function's
+calls pass (as for requests). The rules are
+`service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
+
+A NATS subject is a destination of broker `nats`
+(`service_contracts/nats.py`). Publishing and requests publish to it:
+nats.go `Publish`, `PublishMsg` (the `Subject` of a `nats.Msg` literal),
+`PublishRequest`, `PublishAsync`, `Request`, `RequestWithContext` (subject
+after the context), the `jetstream` package's `Publish(ctx, subject, ...)`;
+nats-py and nats.js `publish` and `request`. Subscriptions consume from it:
+nats.go `Subscribe`, `QueueSubscribe`, `ChanSubscribe`, `ChanQueueSubscribe`,
+`PullSubscribe` and the Sync forms; nats-py `subscribe` (also by `subject=`)
+and `pull_subscribe`; nats.js `subscribe`. The calls are recognized by type
+facts, as for Redis: go/types for nats.go (`Conn`, `EncodedConn`,
+`JetStreamContext`, `jetstream`), scip-python for the nats-py, nats-core and
+nats-jetstream distributions, and scip-typescript for the `nats` and
+`@nats-io/*` packages. A subject whose variable parts are whole tokens
+(`"orders." + id`) is the family with `*` there (`orders.*`). A subscription
+with wildcards (`*` one token, a final `>` one or more) stays a destination
+as written and also consumes each subject published in the graph that it
+matches, as the server delivers. The rules are
+`service-contracts.nats-go-publish`/`-subscribe`, `nats-py-...` and
+`nats-js-...`.
+
+A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
+(the two store jobs differently, so never share one), named by the queue
+(`service_contracts/script_jobs.py`). These are the libraries' documented
+APIs, read where the file imports them: BullMQ `new Queue(name)` and its
+`add`/`addBulk` publish, `new Worker(name, processor)` consumes; Bull's
+default export `new Queue(name)` and its `add`/`addBulk` publish, its
+`process` consumes; through `@nestjs/bullmq` or `@nestjs/bull`, a class
+decorated `@Processor(name)` (or `{name}`) consumes, and a constructor
+parameter or field decorated `@InjectQueue(name)` is that queue, whose
+`this.<field>.add` publishes. A queue is one constructed in the file or
+injected there; the name folds with the TypeScript compiler's values of
+imported constants. Rules `service-contracts.bull-add`,
+`service-contracts.bull-process` and the `bullmq-` pair. Untuned: ghostfolio
+(`@nestjs/bull`, queue names imported from a shared library) links its 3
+queues, 4 `add` sites to their 3 processors.
 
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
@@ -7260,6 +7378,81 @@ not checked.
 | nestjs/nest `sample/03-microservices` | 1 pattern, 1 send | The send (a `const pattern = { cmd: 'sum' }`) meets its handler |
 
 No edge is wrong. On the corpora, nothing changes.
+
+#### Amazon SQS and SNS
+
+`deepthought.service_contracts.aws_messaging` reads SQS queues (protocol
+`sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
+request shapes, which every SDK names the same way:
+
+| Client | Publish | Consume |
+|---|---|---|
+| boto3, aioboto3 | `send_message`/`send_message_batch` with `QueueUrl=`; `publish`/`publish_batch` with `TopicArn=` or `TargetArn=`; `send_message`/`send_messages`/`publish` on a `Queue(url)`, `get_queue_by_name(QueueName=)`, `create_queue(QueueName=)`, `Topic(arn)` or `create_topic(Name=)` of a `resource("sqs")`/`resource("sns")` | `receive_message` with `QueueUrl=`; `receive_messages` on such a queue |
+| AWS SDK for JavaScript v3 and v2 | `new SendMessageCommand({QueueUrl})`, `SendMessageBatchCommand`, `PublishCommand({TopicArn})`, `PublishBatchCommand` imported from `@aws-sdk/client-sqs`/`client-sns`; `sendMessage`, `sendMessageBatch`, `publish`, `publishBatch` called with an object holding `QueueUrl`/`TopicArn` | `ReceiveMessageCommand`, `receiveMessage`; sqs-consumer's `Consumer.create({queueUrl})` |
+| aws-sdk-go v1 and v2 | `sqs.SendMessageInput`/`SendMessageBatchInput` literals with `QueueUrl`, `sns.PublishInput`/`PublishBatchInput` with `TopicArn`/`TargetArn` (gofacts; `aws.String(s)` and any other `func(string) *string` is read as `s`) | `sqs.ReceiveMessageInput` with `QueueUrl` |
+
+The destination is the queue's name, the last segment of its URL or the last
+field of its ARN, or the topic's name, the last field of its ARN. A request
+object passed by name (`const params = {QueueUrl}; new
+SendMessageCommand(params)`) is followed to its literal. A
+`get_queue_url(QueueName=n)["QueueUrl"]` names `n`.
+
+A value read from an environment variable (`os.environ`, `os.getenv`,
+`process.env`, `os.Getenv`) takes what the deployment template sets for the
+Lambda functions that run the file: the functions whose handler is in the
+file, else every function whose code directory holds it. Templates are
+CloudFormation and SAM (YAML with the short-form tags, or JSON) and the
+Serverless Framework's `serverless.yml`. A queue or topic the template
+declares (`AWS::SQS::Queue`, `AWS::SNS::Topic`) is named by its `QueueName`
+or `TopicName`, else its logical id; `Ref`, `Fn::GetAtt` and a `Fn::Sub` of
+only `${X}` refer to it. A variable the reader does not resolve keeps its
+text (`${sls:stage}`, `${AWS::StackName}`): within one deployment it has one
+value, so names written with the same variables are the same name.
+Serverless `${self:...}` references are resolved in the file, and
+serverless-lift `queue` constructs declare a queue, its worker function and
+`${construct:name.queueUrl}`.
+
+Each SQS or SNS event source of a function (SAM `Events` of type `SQS` or
+`SNS`, Serverless `sqs`/`sns` events, `AWS::Lambda::EventSourceMapping`,
+`AWS::SNS::Subscription` with protocol `lambda`) makes the handler a
+consumer (rule `service-contracts.aws-lambda-consume`). The handler is the
+function the `Handler` names in the code directory (`module.function`; a
+TypeScript re-export `export { default as h } from "./x"` is followed), and
+for Go the function passed to `lambda.Start`. A subscription with protocol
+`sqs` delivers its topic to the queue: every consumer of the queue consumes
+the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
+template setting is counted as `destination_from_environment`.
+
+AWS CDK apps in TypeScript, JavaScript and Python are read the same way
+(`deepthought.service_contracts.aws_cdk`): each stack file is one
+template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
+`topicName`, else the construct id. Functions are `aws_lambda.Function`
+(`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
+or `<stack file>.<id>.ts`), `PythonFunction` (`entry`, `index`, `handler`)
+and `GoFunction` (`entry`), with `environment` and `addEnvironment`. Event
+sources are `SqsEventSource`/`SnsEventSource` given to `addEventSource` or in
+`events`, `EventSourceMapping` and `addEventSourceMapping`; topics deliver
+through `addSubscription(new SqsSubscription(q))` or `LambdaSubscription`.
+References are names bound once (`const q = new Queue(...)`, `self.q =
+sqs.Queue(...)`) and their attributes (`queue.queueUrl`, `topic.topic_arn`).
+Paths are strings relative to the app (the directory holding `cdk.json`),
+`path.join`/`path.resolve` of `__dirname`, `os.path.join(os.path.dirname(
+__file__), ...)` and `Path(__file__).parent / "x"`. Constructs passed from
+one file to another (a stack's props, a path from `app.py`) and Go or Java
+CDK apps are not read.
+
+| Repository | Sites | Outcome |
+|---|---|---|
+| aws-samples/aws-serverless-shopping-cart | 1 boto3 resource send, 1 SQS event | `migrate_cart` sends to `CartDeleteSQSQueue` through `DELETE_FROM_CART_SQS_QUEUE`, which `delete_from_cart.lambda_handler` consumes |
+| serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
+| aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
+| aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/serverless-patterns (`sns-sqs-lambda`, `lambda-sns-lambda`, `apigw-sqs-lambda`, `apigw-sqs-lambda-ddb`, `cwlogs-lambda-sns-sqs`; CDK) | 3 sends, 5 event sources, 1 subscription | All read; senders reach their topics through `environment`, and the SQS subscription delivers the topic to the queue's consumer |
+| aws-samples/serverless-test-samples `apigw-lambda-sqs-sns-datadog` (CDK) | 1 send, 1 event source, 1 subscription | All read: the publisher's topic reaches the worker through the queue |
+| aws-samples/aws-cdk-examples (4 TypeScript and Python SQS/SNS apps) | 1 send, 3 event sources | 3 read; the Python chain takes its code path from `app.py` and is not read |
+| aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
+
+No edge is wrong.
 
 ### STOMP destinations
 
@@ -7675,6 +7868,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial. A module whose graph selects no gorm.io/gorm cannot call GORM, so its types (a `TableName` method serves other Go SQL libraries too) get no GORM names and the run stays complete: they are counted in `gorm_table_names.module_without_gorm` and `gorm_columns.module_without_gorm` |
+| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlc-model` | resolved | a struct sqlc generated for Go: a struct of the models file (`output_models_file_name`, `models.go` by default) in the `out` folder of a Go package of a sqlc config (`sqlc.yaml`, `sqlc.yml` or `sqlc.json`; version 1 `packages` or version 2 `sql` entries with `gen.go`), linked to the one table of that package's `schema` files or folders whose columns, replayed as `data-contracts.sql-column` says, give exactly the struct's fields: by each field's `db` tag when every field has one (`emit_db_tags`), else by sqlc's StructName of each column (the config's `rename` map first, then letters and digits only, compared without case). Neither name is compared: a struct two tables fit gets no link (`sqlc_models.ambiguous`), and one no table fits (views, sqlc's `Null<Enum>` types) gets none (`sqlc_models.no_table`) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.gorm-call` | pattern_matched | `First`, `Last`, `Take`, `Find`, `FirstOrInit` (READS), `Create`, `CreateInBatches`, `Save`, `Delete` (WRITES) or `FirstOrCreate`, or `Model(x)` (or `Table((&T{}).TableName())`, also inside `fmt.Sprintf`) chained with a reading (`Count`, `Pluck`, `Find`, ...) or writing (`Update`, `Updates`, `Delete`, ...) method before any `Association`, also when the chain is continued on a variable of the function that holds it (`q := db.Table(...).Where(...); q = q.Where(...); q.Find(&r)`: every chain on `q` has its model, and a chain that neither reads nor writes still names it for `gorm-column-key`), whose model argument is a GORM model: `&T{}`, `T{}`, `[]T{}`, `new(T)`, `make([]T, n)`, or a parameter or local of the function declared with such a type (a variadic `records ...T` and the element of `for _, r := range records` over a slice parameter or local too); a qualified `pkg.T` resolves through `go.mod` module paths; the receiver is not checked to be a `*gorm.DB` |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.gorm-column` | resolved | a field of a GORM model struct (one mapped by `gorm-table-name`, `-table-name-types` or `-default-table-name`), or of a struct it embeds, that GORM's schema parser stores. The Go type checker (gofacts' `struct` facts) gives each field's name, tag, embedding and type: a data type is a bool, number or string kind, `[]byte`, `time.Time` (or a type defined on it), or a type with a `Value` or `GormDataType` method; a `type:` or `serializer:` tag makes any field a column; other structs and slices of structs are relations. GORM's own `schema.ParseTagSetting` and `NamingStrategy{}.ColumnName`, built at the gorm.io/gorm version the module selects (`gorm_naming`, `gormnames/main.go`), give the column (`column:` tag, else the default name), `embedded` and `embeddedPrefix` (the prefix is put before every embedded column) and ignored fields (`-`, `-:all`). Unexported fields hold no column; `gorm.Model` gives `id`, `created_at`, `updated_at`, `deleted_at`. A NamingStrategy that is not a `schema.NamingStrategy{...}` literal, or that sets `NoLowerCase` or `NameReplacer`, leaves every column unread (`naming_strategy_configured`); table settings such as `SingularTable` do not. Columns are declared unless SQL migrations give the table's columns, which they then map to. Counted in `gorm_columns` |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.gorm-scip-column-access` | resolved | a field selector (`u.Name`) or composite literal key (`User{Name: x}`) the scip-go index resolves to a column field (`gorm-column`): an assignment (`=`) writes, `++`, `--` and `op=` read and write, and any other selector reads. A literal key writes, except in a literal passed to `Where`, `Not`, `Or` or `Having`, or after the destination of `First`, `Last`, `Take`, `Find`, `Delete` or `FirstOrInit` (inline conditions), where it reads; after the destination of `FirstOrCreate` it reads and writes. A field of a struct several models embed (`gorm.Model`'s fields, a shared base) is not attributed (`reads_unattributed`). `_test.go` files are not read |

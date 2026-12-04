@@ -25,6 +25,14 @@ FAKE = textwrap.dedent(
     from deepthought._scip import scip_pb2
     argv = sys.argv[1:]
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+    if os.environ.get("FAKE_ADJUST"):
+        with open("/proc/self/oom_score_adj") as adjust, open(os.environ["FAKE_ADJUST"], "a") as log:
+            log.write(adjust.read().strip() + "\\n")
+    if os.environ.get("FAKE_KILLED_ONCE") and not os.path.exists(os.environ["FAKE_KILLED_ONCE"]):
+        # As the kernel stops a process when memory runs out.
+        open(os.environ["FAKE_KILLED_ONCE"], "w").close()
+        import signal
+        os.kill(os.getpid(), signal.SIGKILL)
     output = argv[argv.index("--output") + 1]
     if "--infer-tsconfig" in argv:
         # As scip-typescript does: the inferred config lands in the workspace.
@@ -173,6 +181,43 @@ class IndexersTest(unittest.TestCase):
         )
         # Files inside a virtual environment are not workspace sources.
         self.assertNotIn("env/site.py", report["coverage"])
+
+    def test_an_indexer_killed_beside_the_call_graph_runs_again_after_it(self):
+        from deepthought import go_callgraph
+
+        self.fake("scip-python")
+        killed = Path(self.out) / "killed"
+        adjust = Path(self.out) / "adjust"
+        # A call graph started early for this workspace, still running.
+        program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+        self.addCleanup(program.wait)
+        key = str(Path(self.root).resolve())
+        go_callgraph._EARLY[key] = (os.getpid(), program, {}, os.devnull)
+        self.addCleanup(go_callgraph._EARLY.pop, key, None)
+        report = indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=("python",),
+            environ=self.environ(FAKE_KILLED_ONCE=str(killed), FAKE_ADJUST=str(adjust)),
+        )
+        run = report["runs"][0]
+        self.assertEqual(run["status"], "indexed", run)
+        self.assertTrue(killed.exists())
+        self.assertIsNotNone(program.poll())
+        # Both runs: below the call graph's programs, above the analysis.
+        self.assertEqual(adjust.read_text().split(), ["500", "500"])
+        # Without a call graph to wait for, a killed indexer fails.
+        killed.unlink()
+        (Path(self.out) / "again").mkdir()
+        report = indexers.index_workspace(
+            self.root,
+            Path(self.out) / "again",
+            languages=("python",),
+            environ=self.environ(
+                FAKE_KILLED_ONCE=str(killed), FAKE_DOCUMENTS="src/pkg/b.py"
+            ),
+        )
+        self.assertEqual(report["runs"][0]["reason"], "indexer_failed")
 
     def test_indexed_files_are_covered_and_others_say_why_not(self):
         self.fake("scip-python")
