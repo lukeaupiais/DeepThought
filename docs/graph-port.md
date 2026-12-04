@@ -977,6 +977,19 @@ the chat model. The port answers from stored edges only:
   message destination, else a deployed service, else a key. On Gitpod, G5's agent
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
+  A code subject's answer also lists, under `same_data`, the tables at
+  least half of its non-test callers go on to read (themselves, or
+  through what they call: two hops, an interface's implementations
+  included), up to 3, each with how many callers read it and the guarded
+  call that lists the code reading it without the subject:
+  "projects: read by 2 of the 2 callers; code reading it without allowed:
+  getBlastRadius(subject=<table>, guard=<subject>)". It is keyed on the
+  data, not on the subject's name or shape. Why: when the subject is a
+  check, the missed places are the jobs, notifications and handlers that
+  read the same data without it, and agents asked about the check did not
+  think to pass `guard`. On healthchecks a project-access check names
+  api_check and api_channel (33 of 38 callers); on immich an access check
+  names asset (39 of 70); a time helper with 155 callers names none.
 
   A Redis pub/sub channel lives on the datastore: service-contracts links
   each MessageDestination whose broker is a datastore it reads (`redis`) to

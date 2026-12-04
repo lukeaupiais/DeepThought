@@ -272,6 +272,51 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TaskService.find", moved)
         self.assertNotIn("TaskService.__init__", moved)
 
+    async def test_the_data_most_callers_read_offers_the_code_reading_it_without(
+        self,
+    ):
+        # Most callers of the check go on to read projects; a report reads
+        # them without it. Keyed on the data, whatever the check is named.
+        files = {
+            "app/models.py": (
+                "from sqlalchemy import Column, Integer\n"
+                "from sqlalchemy.orm import declarative_base\n"
+                "Base = declarative_base()\n"
+                "class Project(Base):\n"
+                '    __tablename__ = "projects"\n'
+                "    id = Column(Integer, primary_key=True)\n"
+                "    owner = Column(Integer)\n"
+            ),
+            "app/views.py": (
+                "from .models import Project\n"
+                "def allowed(user, project_id):\n"
+                "    return user.id > 0\n"
+                "def show(session, user, project_id):\n"
+                "    allowed(user, project_id)\n"
+                "    return session.query(Project).filter_by(id=project_id).all()\n"
+                "def edit(session, user, project_id):\n"
+                "    allowed(user, project_id)\n"
+                "    return session.query(Project).filter_by(owner=user.id).all()\n"
+                "def report(session):\n"
+                "    return session.query(Project).filter_by(owner=1).all()\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files, data=True)
+        radius = await self.service.get_blast_radius(
+            names["allowed"], repo, snapshot_id=snapshot, view="places"
+        )
+        self.assertEqual(len(radius["same_data"]), 1, radius.get("same_data"))
+        line = radius["same_data"][0]
+        self.assertTrue(line.startswith("projects: read by 2 of the 2 callers"), line)
+        self.assertIn(f"guard={names['allowed']!r}", line)
+        table = line.split("subject=")[1].split(",")[0].strip("'")
+        guarded = await self.service.get_blast_radius(
+            table, repo, snapshot_id=snapshot, guard=names["allowed"], view="places"
+        )
+        self.assertIn("report", guarded["paste"])
+        self.assertNotIn("app/views.py: show", guarded["paste"])
+        self.assertNotIn("same_data", guarded)
+
     async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
         # A class named like a table is not taken to be its store: without
         # a link from the code, no entity class moves with the table.
