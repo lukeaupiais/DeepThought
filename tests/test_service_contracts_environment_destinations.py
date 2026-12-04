@@ -161,6 +161,7 @@ SERVICE_COMPOSE = """services:
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_typescript
+@needs_deploy_tools
 class ConfigModuleDestinationTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
