@@ -31,6 +31,11 @@ default, and which calls enqueue it:
   of arq's ``Worker``, or the ``functions`` attribute of a worker settings
   class, arq's documented way to give a worker its keywords: a class whose
   body references arq). ``ArqRedis.enqueue_job(name)`` enqueues by name.
+- Huey: ``@huey.task``, ``@huey.periodic_task``, ``@huey.context_task`` and
+  Django's ``huey.contrib.djhuey`` decorators declare a task named
+  ``<module>.<name keyword, else the function's name>``; calling the task
+  (``f(...)``) enqueues it, as do ``f.schedule(...)`` and the signature
+  ``f.s(...)``.
 
 An enqueue whose name is a parameter of the function around it (a helper
 every caller passes the job's name to) takes the name each call passes, as
@@ -49,9 +54,10 @@ import re
 from .folding import PLACEHOLDER, Folder
 
 # The decorators declaring a job: (library, symbol pattern, name keyword or
-# None, the separator joining the function's module and name in the default
-# name, or None when it is the function's name alone, and the position of a
-# name given positionally, or None).
+# None, whether the default name is the function's dotted path; "module"
+# when the module prefixes the name keyword too; ":" when a colon joins the
+# module and the function), and the position of a name given positionally
+# (or None).
 _DECORATORS = (
     (
         "celery",
@@ -59,21 +65,31 @@ _DECORATORS = (
             r"scip-python python celery \S+ .*(?:Celery#task|shared_task)\(\)\.$"
         ),
         "name",
-        ".",
+        True,
         None,
     ),
     (
         "rq",
         re.compile(r"scip-python python rq \S+ `rq\.decorators`/job#"),
         None,
-        ".",
+        True,
         None,
     ),
     (
         "dramatiq",
         re.compile(r"scip-python python dramatiq \S+ .*/actor\(\)\.$"),
         "actor_name",
+        False,
         None,
+    ),
+    (
+        "huey",
+        re.compile(
+            r"scip-python python huey \S+ (?:.*Huey#(?:periodic_|context_)?task\(\)\."
+            r"|`huey\.contrib\.djhuey`/(?:db_|on_commit_)?(?:periodic_)?task(?:\(\))?\.)$"
+        ),
+        "name",
+        "module",
         None,
     ),
     (
@@ -99,8 +115,11 @@ JOB_METHODS = {
     "rq": frozenset({"delay"}),
     "dramatiq": frozenset({"send", "send_with_options"}),
     "arq": frozenset(),
+    "huey": frozenset({"schedule", "s"}),
     "taskiq": frozenset({"kiq", "kicker", "schedule_by_time", "schedule_by_cron"}),
 }
+# Libraries whose job, called, enqueues itself rather than running here.
+_CALL_ENQUEUES = frozenset({"huey"})
 # Library methods that enqueue the function (or dotted name) they are given:
 # library -> {method: (positional index, keyword)}.
 _ENQUEUE_METHODS = {
@@ -236,7 +255,7 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
             if named is None:
                 continue
             at = _at(indexed.symbols, file, named)
-            for library, pattern, keyword, separator, position in _DECORATORS:
+            for library, pattern, keyword, dotted, position in _DECORATORS:
                 if not any(pattern.match(s) for s in at):
                     continue
                 job = None
@@ -247,20 +266,21 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
                     if written is None and position is not None:
                         if position < len(positional):
                             written = positional[position]
+                module, function = function_name(own[0]) or (
+                    file_module(file, roots),
+                    _text(name, content),
+                )
                 if written is not None:
                     value = folder.evaluate(written)
                     if isinstance(value, str) and value and PLACEHOLDER not in value:
-                        job = value
+                        job = f"{module}.{value}" if dotted == "module" else value
                 else:
-                    module, function = function_name(own[0]) or (
-                        file_module(file, roots),
-                        _text(name, content),
-                    )
-                    job = f"{module}{separator}{function}" if separator else function
+                    separator = ":" if dotted == ":" else "."
+                    job = f"{module}{separator}{function}" if dotted else function
                 found[own[0]] = (library, job)
                 break
     _arq_jobs(file, tree, content, indexed, folder, found)
-    _taskiq_registered(file, tree, content, indexed, folder, roots, found)
+    _taskiq_registered(file, tree, content, indexed, folder, found)
     # A function RQ is given to enqueue is a job, whatever declares it.
     for node in _walk(tree.root_node):
         if node.type != "call":
@@ -361,7 +381,7 @@ def _arq_jobs(file, tree, content, indexed, folder, found):
                 listed(assigned)
 
 
-def _taskiq_registered(file, tree, content, indexed, folder, roots, found):
+def _taskiq_registered(file, tree, content, indexed, folder, found):
     """Add to ``found`` each function ``broker.register_task(f, task_name)``
     registers: named by ``task_name``, else ``<module>:<function>``."""
     for node in _walk(tree.root_node):
@@ -452,9 +472,9 @@ def endpoints(
         if node.type != "call":
             continue
         callee = node.child_by_field_name("function")
-        named = None if callee is None else _named(callee)
-        if named is not None and any(
-            _TASKIQ_KICKER.match(s) for s in _at(indexed.symbols, file, named)
+        called = None if callee is None else _named(callee)
+        if called is not None and any(
+            _TASKIQ_KICKER.match(s) for s in _at(indexed.symbols, file, called)
         ):
             # AsyncKicker(task_name, broker, labels): the task it names.
             positional, keywords = _arguments(node)
@@ -478,30 +498,36 @@ def endpoints(
                     folder,
                 )
             continue
-        if callee is None or callee.type != "attribute":
-            continue
-        method_node = callee.child_by_field_name("attribute")
-        method = _text(method_node, content)
-        owner = _named(callee.child_by_field_name("object"))
         published = None
-        if owner is not None and any(method in m for m in JOB_METHODS.values()):
-            for symbol in _at(indexed.symbols, file, owner):
-                library, job = jobs.get(symbol, (None, None))
-                if library is not None and method in JOB_METHODS[library]:
-                    published = (library, job)
-                    break
-        if published is None:
-            published = _enqueued(
-                file, node, method, method_node, indexed.symbols, jobs, folder
-            )
-        if published is None and method in JOB_METHODS["taskiq"]:
-            # A taskiq task's method on a task the index cannot name (a
-            # parameter, a task taken from a collection): an enqueue whose
-            # task is not known.
-            if any(
-                _TASKIQ_TASK.match(s) for s in _at(indexed.symbols, file, method_node)
-            ):
-                published = ("taskiq", None)
+        # A job of a library whose jobs enqueue themselves when called.
+        for symbol in () if called is None else _at(indexed.symbols, file, called):
+            library, job = jobs.get(symbol, (None, None))
+            if library in _CALL_ENQUEUES:
+                published = (library, job)
+                break
+        if published is None and callee is not None and callee.type == "attribute":
+            method_node = callee.child_by_field_name("attribute")
+            method = _text(method_node, content)
+            owner = _named(callee.child_by_field_name("object"))
+            if owner is not None and any(method in m for m in JOB_METHODS.values()):
+                for symbol in _at(indexed.symbols, file, owner):
+                    library, job = jobs.get(symbol, (None, None))
+                    if library is not None and method in JOB_METHODS[library]:
+                        published = (library, job)
+                        break
+            if published is None:
+                published = _enqueued(
+                    file, node, method, method_node, indexed.symbols, jobs, folder
+                )
+            if published is None and method in JOB_METHODS["taskiq"]:
+                # A taskiq task's method on a task the index cannot name (a
+                # parameter, a task taken from a collection): an enqueue
+                # whose task is not known.
+                if any(
+                    _TASKIQ_TASK.match(s)
+                    for s in _at(indexed.symbols, file, method_node)
+                ):
+                    published = ("taskiq", None)
         if published is None:
             continue
         library, job = published[:2]

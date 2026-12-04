@@ -1,5 +1,6 @@
 import type {
   DataView,
+  FieldView,
   LensImpactView,
   LensView,
   InsideEvidence,
@@ -28,6 +29,8 @@ export interface GraphClient {
   lens(repo: string, snapshot: string, path: string, line: number): Promise<LensView>;
   lensImpact(repo: string, snapshot: string, path: string, line: number): Promise<LensImpactView>;
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
+  fieldPath(repo: string, snapshot: string, field: string): Promise<FieldView>;
+  fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
   plans(): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string): Promise<InsideEvidence>;
@@ -88,6 +91,14 @@ export class HttpGraphClient implements GraphClient {
 
   dataEvidence(repo: string, snapshot: string, line: string) {
     return this.get<InsideEvidence>('/api/view/data', { repo, snapshot, line });
+  }
+
+  fieldPath(repo: string, snapshot: string, field: string) {
+    return this.get<FieldView>('/api/view/field', { repo, snapshot, field });
+  }
+
+  fieldEvidence(repo: string, snapshot: string, field: string, line: string) {
+    return this.get<InsideEvidence>('/api/view/field', { repo, snapshot, field, line });
   }
 
   async plans() {

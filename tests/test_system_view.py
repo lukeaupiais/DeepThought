@@ -231,6 +231,11 @@ class FakeViews:
     async def lens_impact(self, repo, snapshot, path, line):
         return {"impact": [path, line]}
 
+    async def field_path(self, repo, snapshot, field, line=None):
+        if field == "missing":
+            raise ValueError("no such field or column in this snapshot")
+        return {"level": "field", "start": field, "line": line}
+
     async def data_map(self, repo, snapshot, line=None):
         return {"data": [repo, snapshot, line]}
 
@@ -318,6 +323,22 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(
             self.request(
                 "GET /api/evidence?repo=r&snapshot=s&kind=NOPE&from=x&to=y HTTP/1.1"
+            )[0],
+            400,
+        )
+        status, _, body = self.request(
+            "GET /api/view/field?repo=r&snapshot=s&field=a.b&line=l2 HTTP/1.1"
+        )
+        self.assertEqual(
+            (status, json.loads(body)),
+            (200, {"level": "field", "start": "a.b", "line": "l2"}),
+        )
+        self.assertEqual(
+            self.request("GET /api/view/field?repo=r&snapshot=s HTTP/1.1")[0], 400
+        )
+        self.assertEqual(
+            self.request(
+                "GET /api/view/field?repo=r&snapshot=s&field=missing HTTP/1.1"
             )[0],
             400,
         )

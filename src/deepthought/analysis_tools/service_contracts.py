@@ -68,6 +68,7 @@ from ..service_contracts import (
     redis_lists,
     redis_pubsub,
     script_jobs,
+    temporal_queues,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import nats as nats_subjects
@@ -1392,15 +1393,21 @@ MESSAGE_RULES = {
     ("temporal", "publish"): _message_rule(
         "service-contracts.temporal-task-queue-send",
         "go/types types a struct literal as Temporal's StartWorkflowOptions, "
-        "ChildWorkflowOptions or ActivityOptions (go.temporal.io/sdk), and "
-        "its TaskQueue folds to this text: the workflow or activity is put "
-        "on this task queue." + _SAME_NAME,
+        "ChildWorkflowOptions or ActivityOptions (go.temporal.io/sdk), or "
+        "scip-python resolves a task_queue keyword to the parameter of a "
+        "temporalio callable other than Worker, or scip-typescript resolves a "
+        "taskQueue property to an @temporalio options type other than "
+        "WorkerOptions, and the task queue folds to this text: the workflow "
+        "or activity is put on this task queue." + _SAME_NAME,
     ),
     ("temporal", "consume"): _message_rule(
         "service-contracts.temporal-worker",
         "go/types resolves the call to Temporal's worker.New "
-        "(go.temporal.io/sdk/worker), and its task queue argument folds to "
-        "this text: the worker polls this task queue." + _SAME_NAME,
+        "(go.temporal.io/sdk/worker), scip-python resolves its task_queue "
+        "keyword to the parameter of temporalio's Worker, or scip-typescript "
+        "resolves a taskQueue property to @temporalio/worker's WorkerOptions, "
+        "and the task queue folds to this text: the worker polls this task "
+        "queue." + _SAME_NAME,
     ),
     ("asynq", "publish"): _message_rule(
         "service-contracts.asynq-new-task",
@@ -1493,6 +1500,7 @@ MESSAGE_RULES = {
             ("rq", "delay, Queue.enqueue, enqueue_call, enqueue_in, enqueue_at"),
             ("dramatiq", "send, send_with_options"),
             ("arq", "ArqRedis.enqueue_job"),
+            ("huey", "calling the task, schedule, s"),
             (
                 "taskiq",
                 "kiq, kicker, schedule_by_time, schedule_by_cron, AsyncKicker",
@@ -1520,6 +1528,11 @@ MESSAGE_RULES = {
                 "func(f), or the functions list of a Worker or of a worker "
                 "settings class that references arq",
                 "func's name keyword, else the function's name",
+            ),
+            (
+                "huey",
+                "@huey.task, @huey.periodic_task, @huey.context_task, djhuey's",
+                "<module>.<the name keyword, else the function's name>",
             ),
             (
                 "taskiq",
@@ -5825,6 +5838,25 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+            if (
+                coverage.language in ("javascript", "typescript")
+                and b"taskQueue" in content
+                and coverage.file not in tests
+            ):
+                found = temporal_queues.endpoints(
+                    coverage.file,
+                    tree,
+                    content,
+                    indexed,
+                    repo_url,
+                    result.definitions,
+                    coverage.language,
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
             if coverage.language in ("javascript", "typescript"):
                 package = _node_package(root, coverage.file)
                 if package not in datastore_packages:
@@ -6197,6 +6229,21 @@ class ServiceContractTool(AnalysisTool):
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # Temporal task queues (scip-python names the task_queue keyword as
+        # the parameter of the SDK callable it is given to).
+        for c, content, tree in sources:
+            if (
+                c.language != "python"
+                or c.file in tests
+                or b"temporalio" not in content
+            ):
+                continue
+            with environment_scope(c.file, c.language, tree, content):
+                found = temporal_queues.endpoints(
+                    c.file, tree, content, indexed, repo_url, result.definitions
+                )
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
         # FastStream services (scip-python): every file's schema objects,
         # router prefixes and publisher objects first, then each file's
         # subscribers, publishers and sends.

@@ -7550,6 +7550,23 @@ rocketship `test-workflows` (1 worker, 4 starts); csghub-server links one
 worker, and its other workers are created behind its own `NewWorker`
 wrapper, whose queue argument comes from callers and stays unread.
 
+In Python (`temporalio`, service_contracts/temporal_queues.py) every SDK call
+that names a task queue takes it as a `task_queue` keyword, and scip-python
+names that keyword as the parameter of the callable it resolves the call to:
+`Worker`'s constructor consumes the queue, every other callable
+(`Client.start_workflow`/`execute_workflow`, `workflow.execute_activity` and
+its forms, `start_child_workflow`, `continue_as_new`,
+`ScheduleActionStartWorkflow`, ...) publishes to it. For an overloaded
+callable whose keyword scip-python leaves unnamed, the temporalio class or
+function the call resolves to names it. In TypeScript and JavaScript the
+queue is a `taskQueue` property of an options object, and scip-typescript
+names it as the property of the options type an `@temporalio/*` package
+declares: `@temporalio/worker`'s `WorkerOptions` consumes, every other one
+(`WorkflowOptions`, `ActivityOptions` given to `proxyActivities`, child
+workflow and schedule options) publishes. A `taskQueue` of any other type is
+not read. Same broker `temporal` and rules as Go, so a starter in one
+language and a worker in another link.
+
 Watermill (`github.com/ThreeDotsLabs/watermill` and its Pub/Sub modules,
 `watermill-kafka`, `watermill-amqp`, `watermill-sql` and the rest) is read
 the same way. Every Pub/Sub implements `message.Publisher` and
@@ -7600,7 +7617,7 @@ topics they read from arguments or the environment are unread
 
 
 A background job of a Python task queue is a destination named by the job,
-of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
+of broker `celery`, `rq`, `dramatiq` or `huey` (`service_contracts/python_jobs.py`).
 A worker runs the function registered under the job's name, and code
 anywhere, often another service, enqueues it by that name; one model covers
 each library, whose documented API says which decorator declares a job, its
@@ -7611,7 +7628,12 @@ or by `app.send_task(name)`. RQ: `@job(queue)`, enqueued by `delay`, and any
 function given to `Queue.enqueue`, `enqueue_call`, `enqueue_in` or
 `enqueue_at` (or its dotted name there), named `<module>.<function>`.
 Dramatiq: `@actor`, named by `actor_name` or the function's name, enqueued by
-`send` and `send_with_options`. Which decorator, method and function a call
+`send` and `send_with_options`. Huey: `@huey.task`, `@huey.periodic_task`,
+`@huey.context_task` and `huey.contrib.djhuey`'s task decorators, named
+`<module>.<name keyword, else the function's name>` (Huey's registry key),
+enqueued by calling the task itself (a Huey task, called, enqueues rather
+than runs; `call_local` runs it and is not read), `schedule` and the
+signature `s`. Which decorator, method and function a call
 names is the scip-python index's answer (the symbol at the decorator, at the
 method, at the job reference), never the text, and a function's module is
 the one scip-python names it by. The worker's function consumes; the
@@ -7627,6 +7649,9 @@ enqueue sites, every one linked to its task (17 task names enqueued, none
 without a worker); fastapi-celery links its one `delay` to
 `@celery.task(name=...)`; redash links `Queue.enqueue(execute_query)` to
 the function, while its own `@job` wrapper around RQ's is not read.
+Huey, untuned: Hawkeye links 3 of its 5 tasks (2 are periodic, which nothing
+enqueues) through 3 calls and a `schedule`; filewizard links 8 tasks through
+19 calls; brightsky links its `process` task.
 
 arq (broker `arq`) has no decorator: a worker runs the functions it is
 given. `func(f, name=...)` names one by its `name` keyword, else by the
