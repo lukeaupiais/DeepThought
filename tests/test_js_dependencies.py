@@ -255,6 +255,54 @@ class ManagerTest(unittest.TestCase):
         )
         self.assertIn("--ignore-engines", js_dependencies.LOCKFILES[3][2])
 
+    def test_the_pnpm_release_engines_names_installs_through_corepack(self):
+        # umami's engines.pnpm names 12.3.4, and pnpm 10 refuses the
+        # project whatever engine-strict says.
+        self.assertEqual(
+            js_dependencies._engines_release(
+                self.scratch_with({"pnpm": "12.3.4"}), "pnpm"
+            ),
+            "12.3.4",
+        )
+        self.assertIsNone(
+            js_dependencies._engines_release(self.scratch_with({"pnpm": ">=9"}), "pnpm")
+        )
+        # A stand-in corepack recording how it is run.
+        root = Path(self.scratch_with({"pnpm": "12.3.4"}))
+        bin_ = root / "bin"
+        write(
+            bin_,
+            {
+                "corepack": (
+                    "#!/bin/sh\n"
+                    'echo "$1 $COREPACK_NPM_REGISTRY" > ran.txt\n'
+                    "mkdir -p node_modules\n"
+                ),
+            },
+        )
+        (bin_ / "corepack").chmod(0o755)
+        environ = {
+            **os.environ,
+            "PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}",
+            "npm_config_registry": "http://mirror.example/",
+        }
+        install = js_dependencies._install(
+            root, root, ".", "pnpm", ["install"], None, environ, 60
+        )
+        self.assertEqual(install["status"], "installed", install.get("detail"))
+        self.assertEqual(
+            (root / "ran.txt").read_text().split(),
+            ["pnpm@12.3.4", "http://mirror.example/"],
+        )
+
+    def scratch_with(self, engines):
+        scratch = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, scratch, True)
+        write(
+            scratch, {"package.json": json.dumps({"name": "app", "engines": engines})}
+        )
+        return scratch
+
 
 @unittest.skipUnless(
     indexers.locate(indexers.INDEXERS["scip-typescript"])
@@ -364,6 +412,103 @@ class InstalledPackagesTest(unittest.TestCase):
         )
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertIn('"sdk"', (self.root / "package.json").read_text())
+
+    def test_a_lockfile_behind_its_package_json_still_installs(self):
+        # A dependency added to package.json without relocking: npm ci
+        # refuses a lockfile out of sync with it, and nothing installed.
+        write(
+            self.root,
+            {
+                # Typed, so no @types package is fetched for it.
+                "vendor/other/package.json": json.dumps(
+                    {"name": "other", "version": "1.0.0", "types": "index.d.ts"}
+                ),
+                "vendor/other/index.d.ts": "export declare const other: number;\n",
+                "package-lock.json": json.dumps(
+                    {
+                        "name": "app",
+                        "lockfileVersion": 3,
+                        "requires": True,
+                        "packages": {
+                            "": {
+                                "name": "app",
+                                "dependencies": {"tinylib": "file:./vendor/tinylib"},
+                            },
+                            "node_modules/tinylib": {
+                                "resolved": "vendor/tinylib",
+                                "link": True,
+                            },
+                            "vendor/tinylib": {"version": "1.0.0"},
+                        },
+                    }
+                ),
+            },
+        )
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "other": "file:./vendor/other"}
+        )
+        install = run["dependencies"]["installs"][0]
+        self.assertEqual(run["dependencies"]["status"], "installed", install)
+        self.assertEqual(install["command"][:2], ["npm", "install"])
+        self.assertTrue(install["failed_attempts"])
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
+    def test_a_peer_range_no_release_meets_still_installs(self):
+        # npm 7 and later stop with ERESOLVE before installing anything.
+        write(
+            self.root,
+            {
+                # Typed, so no @types package is fetched for it.
+                "vendor/other/package.json": json.dumps(
+                    {"name": "other", "version": "1.0.0", "types": "index.d.ts"}
+                ),
+                "vendor/other/index.d.ts": "export declare const other: number;\n",
+                "vendor/tinylib/package.json": json.dumps(
+                    {
+                        "name": "tinylib",
+                        "version": "1.0.0",
+                        "types": "index.d.ts",
+                        "peerDependencies": {"other": "^2.0.0"},
+                    }
+                ),
+            },
+        )
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "other": "file:./vendor/other"}
+        )
+        # The root's install; vendor/tinylib, declaring a peer, is a
+        # directory of its own.
+        install = run["dependencies"]["installs"][0]
+        self.assertEqual(install["directory"], ".")
+        self.assertEqual(install["status"], "installed", install)
+        self.assertIn("--legacy-peer-deps", install["command"])
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
+    def test_a_package_never_links_an_output_its_own_project_searches(self):
+        # immich's server: tsconfig.json has no include (the whole
+        # directory), emits into dist and excludes it. Linked to src, dist
+        # took every source with it and the project had no input files.
+        (self.root / "app.ts").unlink()
+        write(
+            self.root,
+            {
+                "tsconfig.json": json.dumps(
+                    {
+                        "compilerOptions": {"strict": True, "outDir": "dist"},
+                        "exclude": ["dist", "node_modules", "vendor"],
+                    }
+                ),
+                "src/app.ts": (
+                    'import { Thing } from "tinylib";\n'
+                    "export function run() {\n  return new Thing().go();\n}\n"
+                ),
+            },
+        )
+        report, run, symbols = self.index({"tinylib": "file:./vendor/tinylib"})
+        self.assertEqual(run["status"], "indexed", run["detail"])
+        self.assertEqual(run["dependencies"]["linked_outputs"], [])
+        self.assertEqual(report["coverage"]["src/app.ts"]["status"], "covered")
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
 
     def test_a_link_dependency_installs_with_npm(self):
         # Hatchet's cloudflare-workers example has no lockfile and depends
