@@ -902,6 +902,28 @@ _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?
 _ASYNQ = "github.com/hibiken/asynq"
 _MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
 _MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
+# Watermill: its message package and its Pub/Sub modules (watermill-kafka,
+# watermill-amqp, watermill-nats, ...). Every Pub/Sub implements
+# message.Publisher's Publish(topic, messages...) and message.Subscriber's
+# Subscribe(ctx, topic); a message.Router handler subscribes to a topic and
+# may publish its results to another. A topic is Watermill's own name, which
+# each Pub/Sub maps to its broker in its own way (a Kafka topic, an AMQP
+# exchange and queue, a table), so the destination is Watermill's.
+_WATERMILL = re.compile(
+    r"github\.com/ThreeDotsLabs/watermill(?:-[\w-]+)?(?:/v\d+)?(?:/[\w./-]*)?"
+)
+_WATERMILL_MESSAGE = re.compile(
+    r"github\.com/ThreeDotsLabs/watermill(?:/v\d+)?/message"
+)
+# message.Router methods: (topic argument, role) pairs.
+_WATERMILL_ROUTER = {
+    "AddHandler": ((1, "consume"), (3, "publish")),
+    "AddNoPublisherHandler": ((1, "consume"),),
+    "AddConsumerHandler": ((1, "consume"),),
+}
+# The CQRS component's buses publish commands and events, whose topics a
+# function of the message's name generates: not a topic argument.
+_WATERMILL_CQRS = re.compile(r".*/components/cqrs")
 # Import paths whose files go_facts must check for messaging to be read.
 GO_BROKER_IMPORTS = (
     _ASYNQ,
@@ -910,6 +932,7 @@ GO_BROKER_IMPORTS = (
     _KAFKA_GO,
     *_SARAMA,
     "confluent-kafka-go",
+    "github.com/ThreeDotsLabs/watermill",
     "redis/go-redis",
     "go-redis/redis",
     "nats-io/nats.go",
@@ -1103,6 +1126,37 @@ def extract_go(sites, facts):
                 if call.receiver[1] == "ServeMux":
                     sites.add(
                         node, "consume", "asynq", value(argument(call, 0)), "asynq"
+                    )
+            continue
+        if call.declared and _WATERMILL.fullmatch(call.declared):
+            receiver = call.receiver[1] if call.receiver is not None else None
+            if receiver == "Router" and _WATERMILL_MESSAGE.fullmatch(call.declared):
+                for index, role in _WATERMILL_ROUTER.get(method, ()):
+                    sites.add(
+                        node,
+                        role,
+                        "watermill",
+                        value(argument(call, index)),
+                        "watermill",
+                    )
+            elif not _WATERMILL_CQRS.fullmatch(call.declared):
+                # Publish(topic, messages...) and Subscribe(ctx, topic) of
+                # any Pub/Sub, by its interface or its own type.
+                if method == "Publish":
+                    sites.add(
+                        node,
+                        "publish",
+                        "watermill",
+                        value(argument(call, 0)),
+                        "watermill",
+                    )
+                elif method == "Subscribe":
+                    sites.add(
+                        node,
+                        "consume",
+                        "watermill",
+                        value(argument(call, 1)),
+                        "watermill",
                     )
             continue
         if call.declared and _MACHINERY.fullmatch(call.declared):

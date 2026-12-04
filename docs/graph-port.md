@@ -7227,6 +7227,26 @@ passed in from a caller of a wrapper is not read: shellhub and convoy wrap
 both sides behind their own queue interface, so theirs stay unread
 (convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
 
+Watermill (`github.com/ThreeDotsLabs/watermill` and its Pub/Sub modules,
+`watermill-kafka`, `watermill-amqp`, `watermill-sql` and the rest) is read
+the same way. Every Pub/Sub implements `message.Publisher` and
+`message.Subscriber`, so a call go/types resolves to `Publish(topic,
+messages...)` or `Subscribe(ctx, topic)`, on the interface or on a Pub/Sub's
+own type, publishes to or consumes that topic; a `message.Router` handler
+consumes its subscribe topic (`AddHandler`, `AddNoPublisherHandler`,
+`AddConsumerHandler`) and publishes its results to `AddHandler`'s publish
+topic, the fourth argument (gofacts describes it for that method alone). The
+CQRS component's buses are left out: their topic is generated from the
+message's name. A topic is Watermill's own name, which each Pub/Sub maps to
+its broker in its own way (a Kafka topic, an AMQP exchange and queue, a SQL
+table), so the destination's broker is `watermill`: it does not meet a
+Kafka topic of the same name written by another client, and two Pub/Subs of
+one program that reuse a topic name share the destination. Rules
+`service-contracts.watermill-publish` and `watermill-subscribe`. Untuned:
+Watermill's own examples (one repository of 34 small modules) give 85
+links; the realtime feed's producer publishes `posts_published`, which the
+consumer's two handlers read, one publishing `posts_count`.
+
 
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
