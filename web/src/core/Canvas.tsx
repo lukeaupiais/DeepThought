@@ -13,7 +13,7 @@ import {
 } from '@xyflow/react';
 import { memo, useMemo } from 'react';
 import { routePath, type Placed } from './layout';
-import { boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
+import { badgeTexts, boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
 
 type BoxData = { box: Box; dimmed: boolean; marks?: Marks[string] };
 type LineData = { line: Line; route: { x: number; y: number }[]; dimmed: boolean };
@@ -24,7 +24,13 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
   <div
     className={`dt-box dt-box-${data.box.group}${selected ? ' is-selected' : ''}${
       data.dimmed ? ' is-dimmed' : ''
-    }${data.marks?.gap ? ' has-gap' : data.marks?.edit ? ' has-edit' : ''}`}
+    }${
+      data.marks?.gap || data.marks?.left || data.marks?.not_done
+        ? ' has-gap'
+        : data.marks?.edit || data.marks?.done
+          ? ' has-edit'
+          : ''
+    }`}
     title={
       (data.box.root ? `${boxLabel(data.box)} · ${data.box.root}/` : boxLabel(data.box)) +
       (data.box.open ? '\nDouble-click to open' : '')
@@ -43,13 +49,15 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
   </div>
 ));
 
-/** What a plan names in a box: edits, places it misses, places it covers. */
+/** What a plan, or a change reviewed against it, names in a box. */
 export function PlanBadges({ marks }: { marks: Marks[string] }) {
   return (
     <div className="dt-badges">
-      {marks.edit ? <span className="dt-badge dt-badge-edit">{marks.edit} edited</span> : null}
-      {marks.gap ? <span className="dt-badge dt-badge-gap">{marks.gap} not planned</span> : null}
-      {marks.covered ? <span className="dt-badge dt-badge-covered">{marks.covered} covered</span> : null}
+      {badgeTexts(marks).map((b) => (
+        <span key={b.text} className={`dt-badge dt-badge-${b.tone}`}>
+          {b.text}
+        </span>
+      ))}
     </div>
   );
 }

@@ -236,6 +236,7 @@ export function App({ client, bridge, elk }: AppProps) {
               <option key={plan.name} value={plan.name} disabled={plan.error !== null}>
                 {plan.title ?? plan.name}
                 {plan.edits ? ` (${plan.edits} edits)` : ''}
+                {plan.review ? ' · review of a change' : ''}
               </option>
             ))}
           </select>
