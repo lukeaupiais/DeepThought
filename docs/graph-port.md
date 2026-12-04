@@ -4966,7 +4966,15 @@ which only client requests are read:
   through), so its `path` attribute comes first. Handlers, Controllers and
   Routers listed in `Router(path=..., route_handlers=[...])` take that
   Router's path, joined through the Routers listing it in turn, across
-  imports; `{name:type}` is the variable `{name}`. A JavaScript or TypeScript call
+  imports; `{name:type}` is the variable `{name}`. Starlette routes
+  (`service_contracts/starlette.py`, rule `starlette-route`) are
+  `Route(path, endpoint, methods=...)` calls from `starlette.routing`: a
+  function endpoint without `methods` serves GET, an `HTTPEndpoint` class
+  the HTTP methods it defines (each its own handler). A route is under the
+  path of every `Mount` holding it, through `Router`/`Starlette(routes=...)`
+  apps, `Host`, lists and the names binding them (`routes = [...]`,
+  `.append`/`.extend`, `+=`, a function returning them), in the file and
+  across imports. A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,

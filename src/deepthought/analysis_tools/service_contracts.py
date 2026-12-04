@@ -114,6 +114,7 @@ from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
 from ..service_contracts import trpc as trpc_contracts
 from ..service_contracts import litestar as litestar_routes
+from ..service_contracts import starlette as starlette_routes
 from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
@@ -783,6 +784,17 @@ ROUTE_RULES = {
             "of a list), under the path of the Controller class it is a "
             "method of and of the Routers listing it in route_handlers, "
             "resolved through the file's imports.",
+        )
+    ),
+    "starlette": register_rule(
+        EvidenceRule(
+            "service-contracts.starlette-route",
+            "pattern_matched",
+            "A Route call (from starlette.routing) declares this path and its "
+            "methods (a function endpoint without methods serves GET, an "
+            "HTTPEndpoint class the methods it defines), under the paths of "
+            "the Mounts holding it through Router and Starlette apps, lists "
+            "and the names binding them, resolved through the file's imports.",
         )
     ),
     "hapi": register_rule(
@@ -4978,6 +4990,15 @@ class ServiceContractTool(AnalysisTool):
         litestar_prefixes = (
             litestar_routes.compose(litestar_found) if litestar_found else {}
         )
+        # Starlette: the Mounts and apps holding routes, across files.
+        starlette_found = {
+            coverage.file: starlette_routes.scan(tree, content, coverage.file)
+            for coverage, content, tree in sources
+            if coverage.language == "python" and b"starlette" in content
+        }
+        starlette_prefixes = (
+            starlette_routes.compose(starlette_found) if starlette_found else {}
+        )
         next_apps = next_projects(
             root,
             [
@@ -5221,6 +5242,18 @@ class ServiceContractTool(AnalysisTool):
                     coverage.file,
                     result.definitions,
                     litestar_prefixes,
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
+            if coverage.language == "python" and coverage.file in starlette_found:
+                read, not_read = starlette_routes.extract_starlette(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    starlette_found,
+                    starlette_prefixes,
                 )
                 found[0].extend(read)
                 found[2].extend(not_read)
