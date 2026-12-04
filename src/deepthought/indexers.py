@@ -2248,11 +2248,19 @@ def unify_workspace_versions(sources):
     if not own:
         return sources
 
+    memo = {}
+
     def unified(native):
+        # One string per symbol, as ingest_scip keeps them.
+        if native in memo:
+            return memo[native]
         found = _package_of(native)
         if found is None or found[0] not in own or found[1] == own[found[0]]:
-            return native
-        return " ".join((*found[0], own[found[0]], native.split(" ", 4)[4]))
+            result = native
+        else:
+            result = " ".join((*found[0], own[found[0]], native.split(" ", 4)[4]))
+        memo[native] = result
+        return result
 
     result = []
     for ingested, receipt in sources:

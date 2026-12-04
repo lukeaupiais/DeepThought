@@ -11,7 +11,9 @@ import re
 from pathlib import Path
 import stat
 
-from .canonical_json import json_sha256
+from dataclasses import fields as _dataclass_fields
+
+from .canonical_json import Records, json_sha256
 from .models import (
     AnalysisResult,
     Definition,
@@ -62,6 +64,7 @@ def ingest_scip(
             raise ValueError("Index exceeds max_index_bytes")
         index = wire.Index()
         index.ParseFromString(content)
+        del content
         if not index.metadata.tool_info.name:
             raise ValueError("Index is missing producing-tool metadata")
         versions["protobuf"] = version("protobuf")
@@ -70,7 +73,10 @@ def ingest_scip(
             versions["unspecified_position_encoding_fallback"] = (
                 default_position_encoding
             )
-        seen_files, seen_definitions = set(), set()
+        seen_files = set()
+        # One string per symbol: an index repeats each symbol at every
+        # occurrence, and the references keep it.
+        natives = {}
         for doc in sorted(index.documents, key=lambda item: item.relative_path):
             file = doc.relative_path
             if not is_relative_file(file):
@@ -91,6 +97,8 @@ def ingest_scip(
                 )
                 continue
             seen_files.add(file)
+            # Occurrence keys hold the file: they repeat only within one.
+            seen_definitions = set()
             infos = {item.symbol: item for item in doc.symbols}
             encoding = {1: "utf-8", 2: "utf-16", 3: "utf-32"}.get(
                 doc.position_encoding,
@@ -139,7 +147,7 @@ def ingest_scip(
                         )
                     )
                     continue
-                native = occurrence.symbol
+                native = natives.setdefault(occurrence.symbol, occurrence.symbol)
                 if not is_definition:
                     occurrence_key = (
                         file,
@@ -239,8 +247,8 @@ def ingest_scip(
         "repository_id": repository_id,
         "status": status,
         "diagnostics": [vars(item) for item in diagnostics],
-        "definitions": [vars(d) for d in definitions],
-        "references": [vars(r) for r in references],
+        "definitions": Records(definitions, _fields),
+        "references": Records(references, _fields),
         "coverage": [vars(c) for c in coverage],
         "versions": sorted(versions.items()),
         "analyzer_version": __version__,
@@ -266,6 +274,12 @@ def ingest_scip(
 # scip-python documents a local variable with the type pyright infers for
 # it, as one fenced block holding the type's qualified name.
 _PYTHON_VALUE_TYPE = re.compile(r"```python\n([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+)\n```")
+
+
+def _fields(record):
+    """The record's fields as vars() gives them for a dataclass without
+    slots, in declaration order."""
+    return {f.name: getattr(record, f.name) for f in _dataclass_fields(record)}
 
 
 def _implements(tool, info):
