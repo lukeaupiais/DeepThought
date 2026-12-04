@@ -108,6 +108,10 @@ class _Sites:
         self.endpoints, self.unread = [], []
         self._ordinals = {}
         self.calls_of = None
+        # environment(name, fallback): the text a read of the environment
+        # variable holds where the file runs (environment_reads.
+        # environment_value), None when not known.
+        self.environment = None
 
     def declaration(self, node, exact=False):
         start = (node.start_point.row + 1, node.start_point.column)
@@ -952,6 +956,8 @@ def extract_go(sites, facts):
             return PLACEHOLDER
         if item.text is not None:
             return item.text
+        if item.env is not None and sites.environment is not None:
+            return sites.environment(item.env, item.default)
         if item.result is not None:
             # q.Name after q, err := ch.QueueDeclare(name, ...): the name;
             # for "" the broker names the queue, so it is not known.
@@ -1970,6 +1976,7 @@ def extract_messaging(
     application_prefixes=None,
     calls_of=None,
     go_facts=None,
+    environment=None,
 ):
     """Publish and consume sites, and unread ones, of one source file.
 
@@ -1979,9 +1986,12 @@ def extract_messaging(
     ``name`` and their arguments (JavaScript/TypeScript), for destinations
     built from its parameters. ``go_facts`` is (calls, literals, reason) of
     a Go file that imports a broker client (``extract_go``).
+    ``environment(name, fallback)`` is the text an environment variable
+    read holds where the file runs, for a Go destination read from one.
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
+    sites.environment = environment
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":

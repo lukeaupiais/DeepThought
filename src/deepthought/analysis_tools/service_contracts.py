@@ -45,7 +45,11 @@ from ..service_contracts.deployed import (
     deployed_units,
     locust_host,
 )
-from ..service_contracts.folding import Folder, compiler_values
+from ..service_contracts.folding import (
+    Folder,
+    compiler_values,
+    environment_values,
+)
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 
@@ -4911,6 +4915,32 @@ class ServiceContractTool(AnalysisTool):
             else {}
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
+        deployments = Deployments(deployed_units(root))
+
+        def environment_of(file):
+            """The text an environment variable read holds where ``file``
+            runs (environment_reads.environment_value)."""
+            units = deployments.running(file)
+            return lambda name, fallback: environment_reads.environment_value(
+                name, fallback, units
+            )
+
+        def environment_scope(file, language, tree, content):
+            """Folders of the file fold its environment variable reads to
+            the values the deployments running it give (message and job
+            destinations)."""
+            if language not in ("python", "javascript", "typescript") or not (
+                b"environ" in content or b"getenv" in content or b".env" in content
+            ):
+                return contextlib.nullcontext()
+            return environment_values(
+                {
+                    content: environment_reads.EnvironmentValues(
+                        language, tree.root_node, content, environment_of(file)
+                    )
+                }
+            )
+
         scripts = _script_constants(root, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
@@ -5135,31 +5165,33 @@ class ServiceContractTool(AnalysisTool):
                 "javascript",
                 "typescript",
             ):
-                found = extract_messaging(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    coverage.language,
-                    constants=constants,
-                    template_exchange=(
-                        template_exchange(coverage.file)
-                        if coverage.language == "java"
-                        else None
-                    ),
-                    application_prefixes=(
-                        application_prefixes(coverage.file)
-                        if coverage.language == "java"
-                        else None
-                    ),
-                    calls_of=(
-                        functools.partial(calls.calls, coverage.file)
-                        if calls is not None and coverage.file in scripts.sources
-                        else None
-                    ),
-                    go_facts=go_messaging.get(coverage.file),
-                )
+                with environment_scope(coverage.file, coverage.language, tree, content):
+                    found = extract_messaging(
+                        tree,
+                        content,
+                        repo_url,
+                        coverage.file,
+                        result.definitions,
+                        coverage.language,
+                        constants=constants,
+                        template_exchange=(
+                            template_exchange(coverage.file)
+                            if coverage.language == "java"
+                            else None
+                        ),
+                        application_prefixes=(
+                            application_prefixes(coverage.file)
+                            if coverage.language == "java"
+                            else None
+                        ),
+                        calls_of=(
+                            functools.partial(calls.calls, coverage.file)
+                            if calls is not None and coverage.file in scripts.sources
+                            else None
+                        ),
+                        go_facts=go_messaging.get(coverage.file),
+                        environment=environment_of(coverage.file),
+                    )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
             if coverage.language in ("javascript", "typescript") and (
@@ -5394,9 +5426,15 @@ class ServiceContractTool(AnalysisTool):
                     for word in (b"push", b"pop", b"xadd", b"xread", b"xack", b"xgroup")
                 )
             ):
-                found = redis_lists.python_endpoints(
-                    c.file, tree, content, indexed.symbols, repo_url, result.definitions
-                )
+                with environment_scope(c.file, c.language, tree, content):
+                    found = redis_lists.python_endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed.symbols,
+                        repo_url,
+                        result.definitions,
+                    )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
         # Amazon SQS queues and SNS topics: SDK requests in code, and the
@@ -5462,15 +5500,16 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
                     continue
-                found = python_jobs.endpoints(
-                    c.file,
-                    tree,
-                    content,
-                    indexed,
-                    jobs,
-                    repo_url,
-                    result.definitions,
-                )
+                with environment_scope(c.file, c.language, tree, content):
+                    found = python_jobs.endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        jobs,
+                        repo_url,
+                        result.definitions,
+                    )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
         if redis_candidates:
@@ -5575,7 +5614,6 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         gateways, gateway_unread = _gateways(root, config, sources)
-        deployments = Deployments(deployed_units(root))
         routes, requests = _deployed(root, deployments, routes, requests)
         # A google.api.http route is served by the Go files that register
         # its service's generated HTTP handlers.

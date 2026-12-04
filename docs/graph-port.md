@@ -7031,6 +7031,28 @@ file fixes, and Python reads `self.NAME` for a class attribute assigned
 once in the class body and never through an attribute assignment. A
 destination with unknown text is counted as unread.
 
+A destination read from an environment variable takes the value the
+deployments running the file set (Compose services and Kubernetes
+containers that build its directory, see "Environment variables deployments
+set"), and, where they leave it unset or none runs the file, the code's own
+fallback; when the deployments set text that is not literal, or disagree,
+or the variable is unset with no fallback, the destination is unknown. The
+reads are those of `environment_reads`:
+
+- Python: `os.getenv(name, default)`, `os.environ.get(name, default)` and
+  `os.environ[name]`, also in Redis list queues and Python task queues.
+- JavaScript and TypeScript: `process.env.NAME`, `process.env[name]`,
+  `import.meta.env.NAME`, and those written `read || text` or
+  `read ?? text`.
+- Go: `os.Getenv(name)` (and `os.LookupEnv`, `syscall.Getenv`) given
+  directly; a call of a module function without parameters whose every
+  return gives either one variable's lookup (direct, or a local that the
+  lookup defines and nothing writes again) or one constant string, the
+  constant being the fallback (`func topic() string { if t :=
+  os.Getenv("TOPIC"); t != "" { return t }; return "orders" }`); or a
+  package variable such a call initializes that nothing in the module
+  assigns or takes the address of.
+
 In Node, the `Kafka` class must be imported from `kafkajs`, by `import` or
 by a `require` (destructured too). An amqplib channel is a name, in a file
 that imports `amqplib` or `amqplib/callback_api`, of one of these kinds:

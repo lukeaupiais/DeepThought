@@ -18,14 +18,36 @@ initializer of the instance field NAME of the enclosing class, or of a base
 class declared in the same file, when no class of the file assigns
 ``this.NAME``, no constructor parameter property is named NAME and no class
 of the file that extends the enclosing class declares NAME again (a
-subclass in another file is not seen). Everything else is unknown text
-(PLACEHOLDER).
+subclass in another file is not seen). Within ``environment_values``, a
+read of an environment variable folds to the value its reader gives.
+Everything else is unknown text (PLACEHOLDER).
 """
 
 from contextlib import contextmanager
 import re
 
 from .http import PLACEHOLDER
+
+# {id(file content): reader}: the files whose environment variable reads
+# fold to a value (``environment_values``).
+_ENVIRONMENT = {}
+
+
+@contextmanager
+def environment_values(readers):
+    """Within the block, folders of the files whose contents are keys of
+    ``readers`` ({content bytes: reader}) fold an expression that reads an
+    environment variable to ``reader.value(node, folder, depth)``, which is
+    None for an expression that is not such a read
+    (``environment_reads.EnvironmentValues``)."""
+    added = {id(content): reader for content, reader in readers.items()}
+    _ENVIRONMENT.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _ENVIRONMENT.pop(key, None)
+
 
 # {id(file content): {(start byte, end byte): value}}: the TypeScript
 # compiler's values (``ts_facts``) of names and member accesses in the
@@ -118,6 +140,7 @@ class Folder:
             if language in ("javascript", "typescript")
             else {}
         )
+        self.environment = _ENVIRONMENT.get(id(content))
         self._bindings = {}
         self._active = set()
         # JavaScript/TypeScript parameters: {function id: {index: value}}
@@ -717,6 +740,10 @@ class Folder:
         """The expression's text with PLACEHOLDER for what is not fixed."""
         if node is None:
             return PLACEHOLDER
+        if self.environment is not None:
+            value = self.environment.value(node, self, depth)
+            if value is not None:
+                return value
         content, kind = self.content, node.type
         if kind in ("identifier", "member_expression", "subscript_expression"):
             value = self.compiler.get((node.start_byte, node.end_byte))

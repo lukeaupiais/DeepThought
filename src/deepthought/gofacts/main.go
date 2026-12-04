@@ -119,6 +119,9 @@ type argument struct {
 	Field string `json:"field,omitempty"`
 	// An environment lookup (os.Getenv("REDIS_ADDR")): the variable's name.
 	Env string `json:"env,omitempty"`
+	// With Env: the text the code uses when the variable is unset or
+	// empty (environmentDefaults), when it gives one.
+	Default *string `json:"default,omitempty"`
 }
 
 // fieldPath is the configuration key path of a chain of at least two
@@ -909,6 +912,7 @@ func main() {
 	}
 	helpers := environmentHelpers(sources, key)
 	factories := literalFactories(sources, key, where)
+	defaults := environmentDefaults(sources, key, where)
 	ev := newObjectEval(func(pos token.Pos) string {
 		f, line, column := where(pos)
 		return fmt.Sprintf("%s:%d:%d", f, line, column)
@@ -945,7 +949,7 @@ func main() {
 		for _, file := range c.files {
 			f, _, _ := where(file.Pos())
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
-			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories)
+			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories, defaults)
 			configReads(file, c.info, emit, where)
 			metadataUses(file, c.info, emit, where, fixed)
 			jsonrpcHandles(file, c.info, emit, where, fixed)
@@ -1177,6 +1181,230 @@ func environmentHelpers(sources []environmentSource, key func(*types.Func) strin
 	return helpers
 }
 
+// environmentDefault is what a value read from the environment is: the
+// variable's name and the text used when the variable is unset or empty
+// (nil when the code gives none).
+type environmentDefault struct {
+	name     string
+	fallback *string
+}
+
+// environmentDefaults finds the module's functions without parameters that
+// return a string read from the environment, else a fixed text
+// (func topic() string { if t := os.Getenv("TOPIC"); t != "" { return t };
+// return "orders" }), keyed by their function reference (key), and the
+// package variables such a call initializes that nothing assigns again,
+// keyed "o:file:line:column". Every return statement must return either a
+// constant string or one variable's lookup: a direct call of a standard
+// library lookup with a constant name, or a local that such a call defines
+// and nothing writes again. At most one constant may be returned.
+func environmentDefaults(sources []environmentSource, key func(*types.Func) string, where func(token.Pos) (string, int, int)) map[string]environmentDefault {
+	found := map[string]environmentDefault{}
+	lookup := func(info *types.Info, e ast.Expr) (string, bool) {
+		call, ok := ast.Unparen(e).(*ast.CallExpr)
+		if !ok || len(call.Args) != 1 {
+			return "", false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return "", false
+		}
+		fn, ok := info.Uses[sel.Sel].(*types.Func)
+		if !ok || fn.Pkg() == nil || !environmentLookups[fn.Pkg().Path()+"."+fn.Name()] {
+			return "", false
+		}
+		c := info.Types[call.Args[0]].Value
+		if c == nil || c.Kind() != constant.String {
+			return "", false
+		}
+		return constant.StringVal(c), true
+	}
+	for _, source := range sources {
+		info := source.info
+		for _, file := range source.files {
+			for _, decl := range file.Decls {
+				declaration, ok := decl.(*ast.FuncDecl)
+				if !ok || declaration.Body == nil || declaration.Recv != nil {
+					continue
+				}
+				fn, _ := info.Defs[declaration.Name].(*types.Func)
+				k := key(fn)
+				if k == "" {
+					continue
+				}
+				signature := fn.Type().(*types.Signature)
+				if signature.Params().Len() != 0 || signature.Results().Len() != 1 {
+					continue
+				}
+				if b, ok := signature.Results().At(0).Type().Underlying().(*types.Basic); !ok || b.Kind() != types.String {
+					continue
+				}
+				// Locals a lookup defines, and locals written anywhere else.
+				defined, written := map[*types.Var]string{}, map[*types.Var]bool{}
+				ast.Inspect(declaration.Body, func(node ast.Node) bool {
+					switch n := node.(type) {
+					case *ast.AssignStmt:
+						if n.Tok == token.DEFINE && len(n.Rhs) == 1 && len(n.Lhs) >= 1 {
+							if name, ok := lookup(info, n.Rhs[0]); ok {
+								if id, ok := n.Lhs[0].(*ast.Ident); ok {
+									if v, ok := info.Defs[id].(*types.Var); ok {
+										defined[v] = name
+										return true
+									}
+								}
+							}
+						}
+						for _, left := range n.Lhs {
+							if id, ok := ast.Unparen(left).(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok {
+									written[v] = true
+								}
+							}
+						}
+					case *ast.UnaryExpr:
+						if n.Op == token.AND {
+							if id, ok := ast.Unparen(n.X).(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok {
+									written[v] = true
+								}
+							}
+						}
+					}
+					return true
+				})
+				name, fallback, every := "", (*string)(nil), true
+				ast.Inspect(declaration.Body, func(node ast.Node) bool {
+					if !every {
+						return false
+					}
+					switch n := node.(type) {
+					case *ast.FuncLit:
+						return false
+					case *ast.ReturnStmt:
+						if len(n.Results) != 1 {
+							every = false
+							return false
+						}
+						result := ast.Unparen(n.Results[0])
+						read, ok := lookup(info, result)
+						if !ok {
+							if id, isIdent := result.(*ast.Ident); isIdent {
+								if v, isVar := info.Uses[id].(*types.Var); isVar && !written[v] {
+									read, ok = defined[v]
+								}
+							}
+						}
+						if ok {
+							if name != "" && name != read {
+								every = false
+							}
+							name = read
+							return false
+						}
+						if c := info.Types[result].Value; c != nil && c.Kind() == constant.String {
+							text := constant.StringVal(c)
+							if fallback != nil && *fallback != text {
+								every = false
+							}
+							fallback = &text
+							return false
+						}
+						every = false
+						return false
+					}
+					return true
+				})
+				if every && name != "" {
+					found[k] = environmentDefault{name, fallback}
+				}
+			}
+		}
+	}
+	// Package variables initialized by a call of one of those functions.
+	reference := func(v *types.Var) string {
+		f, line, column := where(v.Pos())
+		if f == "" {
+			return ""
+		}
+		return fmt.Sprintf("o:%s:%d:%d", f, line, column)
+	}
+	variables := map[string]environmentDefault{}
+	for _, source := range sources {
+		info := source.info
+		for _, file := range source.files {
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok || gen.Tok != token.VAR {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					vs := spec.(*ast.ValueSpec)
+					if len(vs.Values) != len(vs.Names) {
+						continue
+					}
+					for i, id := range vs.Names {
+						call, ok := ast.Unparen(vs.Values[i]).(*ast.CallExpr)
+						if !ok || len(call.Args) != 0 {
+							continue
+						}
+						var fn *types.Func
+						switch x := ast.Unparen(call.Fun).(type) {
+						case *ast.Ident:
+							fn, _ = info.Uses[x].(*types.Func)
+						case *ast.SelectorExpr:
+							fn, _ = info.Uses[x.Sel].(*types.Func)
+						}
+						d, ok := found[key(fn)]
+						v, isVar := info.Defs[id].(*types.Var)
+						if !ok || !isVar {
+							continue
+						}
+						if r := reference(v); r != "" {
+							variables[r] = d
+						}
+					}
+				}
+			}
+		}
+	}
+	// A package variable written anywhere in the module (an assignment,
+	// or its address taken) holds what that writes too.
+	for _, source := range sources {
+		info := source.info
+		for _, file := range source.files {
+			drop := func(e ast.Expr) {
+				var obj types.Object
+				switch x := ast.Unparen(e).(type) {
+				case *ast.Ident:
+					obj = info.Uses[x]
+				case *ast.SelectorExpr:
+					obj = info.Uses[x.Sel]
+				}
+				if v, ok := obj.(*types.Var); ok {
+					delete(variables, reference(v))
+				}
+			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.AssignStmt:
+					for _, left := range n.Lhs {
+						drop(left)
+					}
+				case *ast.UnaryExpr:
+					if n.Op == token.AND {
+						drop(n.X)
+					}
+				}
+				return true
+			})
+		}
+	}
+	for k, d := range variables {
+		found[k] = d
+	}
+	return found
+}
+
 // netHTTP reports whether t is net/http's *Request or ResponseWriter, what
 // a net/http handler passes on to the functions that read the request body
 // or write the response.
@@ -1273,7 +1501,7 @@ func messagesIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 }
 
 // facts prints the call, signature and TableName facts of one file.
-func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string) {
+func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string, defaults map[string]environmentDefault) {
 	structs(file, info, emit, where)
 	protoFiles(file, info, emit, where, named)
 	for _, decl := range file.Decls {
@@ -1795,6 +2023,31 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 						a.Env = val.texts[0]
 					}
 				}
+			}
+		}
+		// A call of the module's function returning a variable's value or
+		// a fixed text, or a package variable it initializes
+		// (environmentDefaults).
+		if a.Env == "" && a.Texts == nil {
+			var ref string
+			switch x := ast.Unparen(arg).(type) {
+			case *ast.CallExpr:
+				if len(x.Args) == 0 {
+					if fn := called(x.Fun); fn != nil {
+						ref = functionRef(fn)
+					}
+				}
+			case *ast.Ident:
+				if v, ok := info.Uses[x].(*types.Var); ok {
+					ref = objectRef(v)
+				}
+			case *ast.SelectorExpr:
+				if v, ok := info.Uses[x.Sel].(*types.Var); ok {
+					ref = objectRef(v)
+				}
+			}
+			if d, ok := defaults[ref]; ok && ref != "" {
+				a.Env, a.Default = d.name, d.fallback
 			}
 		}
 		return a
