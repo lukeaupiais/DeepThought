@@ -267,6 +267,23 @@ class SettingsFieldTests(unittest.TestCase):
         # Unset where the worker runs, so the field's own default.
         self.assertEqual(self.sent([_Unit({"QUEUE": "x"})])[5], "jobs")
 
+    def test_fields_read_variables(self):
+        deployed = {"app_queue"}
+
+        def spelling(file, name):
+            match = [k for k in deployed if k.lower() == name.lower()]
+            return match[0] if match else name.upper()
+
+        reads = self.modules.settings_reads(spelling)
+        self.assertEqual(
+            [(r.file, r.line, r.name, r.function) for r in reads],
+            [
+                ("app/settings.py", 10, "app_queue", "pydantic-settings"),
+                ("app/settings.py", 11, "ORDERS_TOPIC", "pydantic-settings"),
+                ("app/settings.py", 12, "APP_REQUIRED", "pydantic-settings"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

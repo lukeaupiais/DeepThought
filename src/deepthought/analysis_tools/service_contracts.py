@@ -1944,6 +1944,20 @@ DATASTORE_ADDRESS_RULES = {
             "environment lookup with a constant name.",
         )
     ),
+    "python-env": register_rule(
+        EvidenceRule(
+            "service-contracts.datastore-address-python-env",
+            "resolved",
+            "scip-python resolves the call to building a Redis client "
+            "(redis-py, aioredis, coredis or valkey: a client or pool class, "
+            "or from_url), and the argument the library takes the address "
+            "from (from_url's url; host, port, unix_socket_path) is built "
+            "from this variable: an environment read in it, or in the value "
+            "of a name it uses (bound once in the file, or a module-level "
+            "assignment or settings field of another module the index "
+            "resolves it to).",
+        )
+    ),
 }
 ERROR_CODE_RULES = {
     "catch": register_rule(
@@ -2015,6 +2029,19 @@ ENV_READ_RULES = {
         )
         for function in environment_reads.GO_ENV_SETTERS.values()
     },
+    "pydantic-settings": register_rule(
+        EvidenceRule(
+            "service-contracts.env-python-pydantic-settings",
+            "resolved",
+            "A field of a pydantic settings class: the scip-python index names "
+            "pydantic's BaseSettings (pydantic v1 or pydantic-settings) among "
+            "the class's bases, directly or through the repository's own "
+            "classes, and the field reads the variable named by the class's "
+            "env_prefix and the field's name, or by its Field alias as written. "
+            "A class matching names without case reads the spelling the "
+            "deployments running the file set, else the name in upper case.",
+        )
+    ),
 }
 CONDITION_RULE = register_rule(
     EvidenceRule(
@@ -4626,6 +4653,7 @@ class ServiceContractTool(AnalysisTool):
         error_code_sites = []
         datastore_candidates, datastore_packages = [], {}
         python_datastore_candidates = []
+        python_datastore_constructions = []
         datastore_constructions = []
         graphql_resolvers = []
         graphql_declared = []
@@ -4916,6 +4944,19 @@ class ServiceContractTool(AnalysisTool):
                 if c.language == "python"
             },
         )
+
+        def deployed_spelling(file, name):
+            """A variable a settings class reads without case, as the
+            deployments running ``file`` spell it, else in upper case."""
+            spelled = {
+                key
+                for unit in deployments.running(file)
+                for key, _ in unit.environment
+                if key.lower() == name.lower()
+            }
+            return spelled.pop() if len(spelled) == 1 else name.upper()
+
+        environment_found += python_modules.settings_reads(deployed_spelling)
 
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
@@ -5228,6 +5269,10 @@ class ServiceContractTool(AnalysisTool):
                 python_datastore_candidates.extend(
                     datastores.python_candidates(tree, content, coverage.file)
                 )
+                if coverage.file not in tests:
+                    python_datastore_constructions.extend(
+                        datastores.python_constructions(tree, content, coverage.file)
+                    )
             if (
                 coverage.language in ("javascript", "typescript")
                 and coverage.file not in tests
@@ -5400,6 +5445,20 @@ class ServiceContractTool(AnalysisTool):
                 datastores.python_uses(python_datastore_candidates, indexed)
             )
             python_datastore_candidates = []
+        if python_datastore_constructions:
+            python_reads = defaultdict(list)
+            for read in environment_found:
+                if read.file in python_modules.sources:
+                    python_reads[read.file].append(read)
+            datastore_addresses.extend(
+                datastores.python_addresses(
+                    python_datastore_constructions,
+                    indexed,
+                    python_reads,
+                    python_modules.sources,
+                )
+            )
+            python_datastore_constructions = []
         if datastore_constructions:
             datastore_addresses.extend(
                 datastores.script_addresses(datastore_constructions, indexed)
