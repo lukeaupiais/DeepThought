@@ -303,7 +303,16 @@ _STEP = (
     "UNWIND $frontier AS id "
     "MATCH (t) WHERE elementId(t) = id "
     "CALL { WITH t "
-    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) RETURN d, r, type(r) AS kind "
+    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
+    "WHERE NOT elementId(d) IN $seen RETURN d, r, type(r) AS kind "
+    "UNION WITH t "
+    # Dependents the walk reached before only say whether the target is
+    # called, and by code in which files: one per file is enough.
+    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
+    "WHERE elementId(d) IN $seen "
+    "WITH t, type(r) AS kind, coalesce(d.file_path, d.path) AS file, "
+    "collect([d, r])[0] AS one "
+    "RETURN one[0] AS d, one[1] AS r, kind "
     "UNION WITH t "
     "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
@@ -1621,6 +1630,8 @@ async def _walk(
                 tx,
                 _STEP,
                 frontier=frontier[start : start + 2000],
+                # A guarded walk records each guarded dependent it meets.
+                seen=list(depth) if stops is None else [],
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
