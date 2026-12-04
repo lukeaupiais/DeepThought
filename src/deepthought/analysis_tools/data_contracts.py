@@ -3346,7 +3346,7 @@ class DataContractTool(AnalysisTool):
         checked_calls = {
             (c.file, c.name_line, c.name_column): c
             for c in facts.calls
-            if c.name_line is not None and c.declared == "gorm.io/gorm"
+            if c.name_line is not None and c.receiver == ("gorm.io/gorm", "DB")
         }
         for file, content, tree in go_trees:
             found = extract_gorm(tree, content, file, result.definitions, checked_calls)
