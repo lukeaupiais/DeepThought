@@ -31,7 +31,7 @@ def validate_location(file, line, column, end_line, end_column, encoding):
         raise ValueError("Unsupported source coordinate encoding")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Definition:
     id: str
     file: str
@@ -224,7 +224,7 @@ class Definition:
             raise ValueError("Invalid native symbol")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Reference:
     id: str
     file: str
