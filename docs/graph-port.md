@@ -2028,6 +2028,7 @@ set it to the code that reads it:
 | Go | `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, which go/types resolves to the standard library (`gofacts`), with the name as gofacts folds it (constants, locals assigned once); and calls of the module's environment helpers, functions that pass a parameter unchanged to a lookup or another helper (`mustMapEnv(&addr, "CART_ADDR")`, edge `via`: the helper; 8 in otel-demo's checkout and product-catalog) | `service-contracts.env-go-os-getenv`, `-os-lookupenv`, `-syscall-getenv` | resolved |
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
+| Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
 | Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
 
 Code also sets variables for the processes it starts: a Go keyed literal
@@ -2137,6 +2138,21 @@ whatever they are called; a password or database option is not read:
 |---------|------|------|----------|
 | a property chain, read whole without a method it calls, keyed by the chain after its root object (after `this` and its field), at least two keys, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-script-config` | name_matched: the key joins the deployed configuration's key of that name |
 | `process.env.NAME` | `EnvironmentVariable NAME` | `service-contracts.datastore-address-script-env` | name_matched: the variable joins the deployment's of that name |
+
+A Python client is built where the scip-python index resolves a call to a
+Redis client distribution's client or pool class (redis-py's `Redis`,
+`StrictRedis`, `RedisCluster`, `ConnectionPool`, `BlockingConnectionPool`,
+their asyncio forms, aioredis, coredis, valkey) or to `from_url`. The
+address is `from_url`'s URL or `url`, a client's positional host and port
+and its `host`, `port` and `unix_socket_path` keywords; a password or
+database is not read. Its variables are the environment reads in that value
+(`os.getenv`, `os.environ`, as above) and in the values of the names it
+uses: a name the file binds once, and a name the index resolves to another
+module's assignment or to a settings class field (whose read is the field's
+variable, see "Environment variables code reads"; a field whose alias is
+not literal gives none). The test of a conditional expression is not part
+of its value. Rule `service-contracts.datastore-address-python-env`,
+resolved, node `EnvironmentVariable NAME`.
 
 The components tool links each setting whose value names a service (the
 CONNECTS_TO links above) to that service with a NAMES_SERVICE edge, from
