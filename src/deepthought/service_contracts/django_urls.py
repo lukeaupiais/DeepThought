@@ -15,8 +15,13 @@ with Python's own regular expression parser, its named or numbered groups
 become parameters, anchors are dropped and an optional or zero-or-more
 part is left out, as ``django.utils.regex_helper.normalize`` takes the
 shortest form. A regex with any other construct (alternation, a character
-class outside a group) is not read. Django dispatches every method to the
-view, so each route takes any method.
+class outside a group) is not read. A function view takes every method. A
+class-based view (``View.as_view()``) dispatches each method to the
+handler named after it: one route per handler, read by
+``DrfRouters.view_methods`` from the class, its repository bases and the
+Django and DRF generic views among them (a generic view's handler calls
+an action such as ``retrieve``, which the class may override). A class
+with a base that is none of these takes every method, as before.
 
 Routes a Django REST framework router registers (``include(router.urls)``)
 come from ViewSet actions and are read by ``drf_routers``.
@@ -212,7 +217,15 @@ def django_routes(python_sources, references, definitions, repository_id):
                     yield from entries_of(value, prefix, depth + 1)
             elif node.type == "attribute" and drf.is_urls(file, node):
                 for path, view, call, methods, site in drf.routes_of(file, node):
-                    yield ("view", prefix + path, view, call, methods, site)
+                    yield (
+                        "view",
+                        prefix + path,
+                        view,
+                        call,
+                        methods,
+                        site,
+                        "django-rest-framework",
+                    )
             elif node.type == "call":
                 yield from entry(node, prefix, depth)
 
@@ -257,7 +270,7 @@ def django_routes(python_sources, references, definitions, repository_id):
                             Unread(file, line, "route", "include_not_resolved")
                         )
                     else:
-                        yield ("include", prefix + path, child, node, None, file)
+                        yield ("include", prefix + path, child, node, None, file, None)
                 elif first:
                     patterns = first[0]
                     if patterns.type == "tuple" and patterns.named_children:
@@ -276,7 +289,18 @@ def django_routes(python_sources, references, definitions, repository_id):
             if view is None:
                 unread.append(Unread(file, line, "route", "view_not_resolved"))
                 return
-            yield ("view", prefix + path, view, node, None, file)
+            handlers = drf.view_methods(view) if view.kind == "Class" else None
+            if not handlers:
+                yield ("view", prefix + path, view, node, None, file, "django")
+                return
+            # A class-based view: each HTTP method goes to its handler.
+            by_handler = {}
+            for http, handler in sorted(handlers.items()):
+                handler = handler or view
+                by_handler.setdefault(handler.id, (handler, []))[1].append(http)
+            for handler, verbs in by_handler.values():
+                methods = (ANY_METHOD,) if ANY_METHOD in verbs else tuple(verbs)
+                yield ("view", prefix + path, handler, node, methods, file, "django")
 
         found = []
         for value in bound.get("urlpatterns", ()):
@@ -304,13 +328,10 @@ def django_routes(python_sources, references, definitions, repository_id):
     routes, ordinals = [], {}
     for file in sorted(entries):
         outer = sorted(prefixes(file, frozenset({file})))
-        for kind, path, view, node, methods, site in entries[file]:
+        for kind, path, view, node, methods, site, framework in entries[file]:
             if kind != "view":
                 continue
             methods = methods or (ANY_METHOD,)
-            framework = (
-                "django" if methods == (ANY_METHOD,) else "django-rest-framework"
-            )
             for prefix in outer:
                 written = prefix + path
                 base_unknown = PLACEHOLDER in written
