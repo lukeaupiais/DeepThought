@@ -180,6 +180,8 @@ class SystemViews:
         # Inside views of a stored snapshot never change: the last few are
         # kept, since a large component can take a minute to read.
         self._inside_views = OrderedDict()
+        # The same for Lens impact walks, which take up to a minute there.
+        self._impacts = OrderedDict()
 
     def plans(self):
         """The plans the viewer can draw."""
@@ -789,6 +791,10 @@ class SystemViews:
         from .lens_view import lens_impact
 
         here = await self._lens_here(repo_url, snapshot_id, path, line)
+        key = (repo_url, snapshot_id, here["id"])
+        if key in self._impacts:
+            self._impacts.move_to_end(key)
+            return copy.deepcopy(self._impacts[key])
         radius = await blast_radius(
             GraphQueryService(self.driver, self.database),
             here["id"],
@@ -799,7 +805,11 @@ class SystemViews:
             max_groups=12,
             timeout=self.timeout,
         )
-        return lens_impact(repo_url, snapshot_id, here, radius)
+        answer = lens_impact(repo_url, snapshot_id, here, radius)
+        self._impacts[key] = answer
+        while len(self._impacts) > self.INSIDE_VIEWS_KEPT:
+            self._impacts.popitem(last=False)
+        return copy.deepcopy(answer)
 
     async def data_map(self, repo_url, snapshot_id, line=None):
         """The data-flow view (see ``data_view``); with ``line``, the stored
