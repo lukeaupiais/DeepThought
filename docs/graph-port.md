@@ -7248,6 +7248,24 @@ for Go the function passed to `lambda.Start`. A subscription with protocol
 the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
 template setting is counted as `destination_from_environment`.
 
+EventBridge events (protocol `eventbridge`) are named `source detail-type`.
+A PutEvents entry publishes: a dict or object literal holding `Source` and
+`DetailType` in a file that calls `put_events`, `PutEventsCommand` or
+`putEvents` (keys set later on the name the literal is bound to, as
+`entry["DetailType"] = ...`, count), and a Go `PutEventsRequestEntry`
+literal. A value is a string, or a variable of the function assigned only
+strings, each of which is published. A rule consumes the events its
+pattern names: a SAM `EventBridgeRule`/`CloudWatchEvent` event, a
+Serverless `eventBridge` (or `cloudwatchEvent`) event, an
+`AWS::Events::Rule` with a function target, or a CDK `events.Rule` with
+`targets.LambdaFunction`. Each pattern lists exact `source` and
+`detail-type` values; a field it leaves out is `*`, and such a consumer
+also consumes every published event it matches. A rule targeting a queue
+or topic delivers its events to that queue's or topic's consumers
+(`service-contracts.aws-eventbridge-target`). A pattern that matches by
+content (`prefix`, `anything-but`) or names neither field is unread. Event
+buses are not told apart.
+
 AWS CDK apps in TypeScript, JavaScript and Python are read the same way
 (`deepthought.service_contracts.aws_cdk`): each stack file is one
 template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
@@ -7275,7 +7293,8 @@ CDK apps are not read.
 | aws-samples/serverless-patterns (`sns-sqs-lambda`, `lambda-sns-lambda`, `apigw-sqs-lambda`, `apigw-sqs-lambda-ddb`, `cwlogs-lambda-sns-sqs`; CDK) | 3 sends, 5 event sources, 1 subscription | All read; senders reach their topics through `environment`, and the SQS subscription delivers the topic to the queue's consumer |
 | aws-samples/serverless-test-samples `apigw-lambda-sqs-sns-datadog` (CDK) | 1 send, 1 event source, 1 subscription | All read: the publisher's topic reaches the worker through the queue |
 | aws-samples/aws-cdk-examples (4 TypeScript and Python SQS/SNS apps) | 1 send, 3 event sources | 3 read; the Python chain takes its code path from `app.py` and is not read |
-| aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
+| aws-samples/aws-serverless-ecommerce-platform (EventBridge) | 3 publishing files (6 event types), 13 rule targets | The delivery, warehouse and users services' events are read, including detail types assigned in branches and set after the entry is built; 9 consumer links across services. The orders service builds its events in a shared helper from parameters and is not read; the platform listener matches every event of the account and is unread |
+| aws-samples/serverless-patterns (`eventbridge-lambda`, `eventbridge-sns-lambda`, `lambda-eventbridge`) | 2 sends, 3 rules | All read |
 
 No edge is wrong.
 

@@ -101,6 +101,7 @@ class _Reader:
         self.directory = "" if parent == "." else parent
         self.app = _app_directory(root, file)
         self.constructs = {}  # node id -> (service, class, node)
+        self.rules = {}  # node id of an events.Rule -> its template rule
         self.template = Template(file, {}, {}, {}, [], [])
 
     # -- syntax ----------------------------------------------------------------
@@ -376,11 +377,63 @@ class _Reader:
                             node.start_point.row + 1,
                         )
                     )
+            if (service, cls) == ("events", "Rule"):
+                rule = (
+                    self.literal(props.get("eventPattern")),
+                    [self.event_target(t) for t in self.items(props.get("targets"))],
+                    node.start_point.row + 1,
+                )
+                self.rules[node.id] = rule
+                template.rules.append(rule)
             if (service, cls) == ("lambda", "Function") or (service, cls) in _FUNCTIONS:
                 for item in self.items(props.get("events")):
                     self.event_source(self.key(node), item)
         self.calls()
         return template
+
+    def literal(self, node):
+        """An event pattern as data: objects, dicts and EventPattern(...)
+        with camelCase keys, lists, and strings (PLACEHOLDER where not
+        fixed)."""
+        node = self.bound(node)
+        if node is None:
+            return None
+        if node.type in ("object", "dictionary"):
+            return {_camel(k): self.literal(v) for k, v in self.object(node).items()}
+        if node.type in ("array", "list"):
+            return [self.literal(item) for item in self.items(node)]
+        created = self.creation(node)
+        if created is not None and self.cdk_class(created[0]) == (
+            "events",
+            "EventPattern",
+        ):
+            return {k: self.literal(v) for k, v in created[2].items()}
+        if (
+            self.python
+            and node.type == "call"
+            and created is not None
+            and not created[1]
+        ):
+            # EventPattern imported under another name: keyword arguments.
+            return {k: self.literal(v) for k, v in created[2].items()}
+        value = self.folder.evaluate(node)
+        return value
+
+    def event_target(self, node):
+        """The construct an events target (``LambdaFunction(fn)``,
+        ``SqsQueue(q)``, ``SnsTopic(t)``) delivers to, as a template value."""
+        node = self.bound(node)
+        created = self.creation(node) if node is not None else None
+        if created is None or not created[1]:
+            return None
+        kind = self.cdk_class(created[0])
+        if kind not in (
+            ("events-targets", "LambdaFunction"),
+            ("events-targets", "SqsQueue"),
+            ("events-targets", "SnsTopic"),
+        ):
+            return None
+        return self.reference(created[1][0])
 
     def items(self, node):
         if node is None or node.type not in ("array", "list"):
@@ -506,10 +559,17 @@ class _Reader:
                 "addEventSourceMapping",
                 "addEnvironment",
                 "addSubscription",
+                "addTarget",
             ):
                 continue
             owner = self.construct(callee.child_by_field_name("object"))
             if owner is None:
+                continue
+            if method == "addTarget":
+                created = self.creation(node)
+                rule = self.rules.get(owner[2].id)
+                if rule is not None and created and created[1]:
+                    rule[1].append(self.event_target(created[1][0]))
                 continue
             created = self.creation(node)
             arguments = created[1] if created else []

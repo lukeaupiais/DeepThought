@@ -784,7 +784,10 @@ MESSAGE_RULES = {
         "or Topic of a boto3 sqs/sns resource, names this queue or topic: the "
         "last segment of the queue URL or ARN, the QueueName/Name it is looked "
         "up by, or the template value of the environment variable it reads "
-        "(see aws-lambda-consume)." + _SAME_NAME,
+        "(see aws-lambda-consume). An EventBridge put_events entry (a dict "
+        "with Source and DetailType, in a file calling put_events) publishes "
+        "'source detail-type', each value a variable of the function may "
+        "hold." + _SAME_NAME,
     ),
     ("boto3", "consume"): _message_rule(
         "service-contracts.aws-boto3-receive",
@@ -796,7 +799,10 @@ MESSAGE_RULES = {
         "An AWS SDK for JavaScript SendMessageCommand, SendMessageBatchCommand "
         "or PublishCommand (@aws-sdk/client-sqs, @aws-sdk/client-sns), or a "
         "sendMessage/sendMessageBatch/publish/publishBatch call, with a "
-        "QueueUrl or TopicArn property that names this queue or topic." + _SAME_NAME,
+        "QueueUrl or TopicArn property that names this queue or topic. An "
+        "EventBridge entry (an object with Source and DetailType, in a file "
+        "calling PutEventsCommand or putEvents) publishes 'source "
+        "detail-type'." + _SAME_NAME,
     ),
     ("aws-sdk-js", "consume"): _message_rule(
         "service-contracts.aws-sdk-js-receive",
@@ -813,7 +819,8 @@ MESSAGE_RULES = {
         "An aws-sdk-go (v1 or v2) sqs.SendMessageInput or SendMessageBatchInput "
         "literal with a QueueUrl, or sns.PublishInput/PublishBatchInput with a "
         "TopicArn or TargetArn, that names this queue or topic, as the Go type "
-        "checker reads it." + _SAME_NAME,
+        "checker reads it; or an eventbridge PutEventsRequestEntry with Source "
+        "and DetailType." + _SAME_NAME,
     ),
     ("aws-sdk-go", "consume"): _message_rule(
         "service-contracts.aws-sdk-go-receive",
@@ -825,10 +832,20 @@ MESSAGE_RULES = {
         "A CloudFormation, SAM or Serverless Framework template subscribes "
         "this Lambda handler to the queue or topic: an SQS or SNS event "
         "source, an AWS::Lambda::EventSourceMapping or an AWS::SNS::"
-        "Subscription with protocol lambda. The handler is the function the "
+        "Subscription with protocol lambda; or to EventBridge events: a rule "
+        "(SAM EventBridgeRule/CloudWatchEvent, Serverless eventBridge, an "
+        "AWS::Events::Rule target, CDK events.Rule) whose pattern lists exact "
+        "sources and detail types, '*' where it leaves one open. The handler "
+        "is the function the "
         "Handler names in the function's code directory (Go: the function "
         "passed to lambda.Start). A queue or topic declared in the template is "
         "named by its QueueName/TopicName, else its logical id." + _SAME_NAME,
+    ),
+    ("eventbridge-target", "consume"): _message_rule(
+        "service-contracts.aws-eventbridge-target",
+        "A template's EventBridge rule targets the queue or topic this site "
+        "consumes, so the site receives the events the rule's pattern "
+        "matches (destination 'source detail-type')." + _SAME_NAME,
     ),
     ("sns-subscription", "consume"): _message_rule(
         "service-contracts.aws-sns-to-sqs",
@@ -5166,6 +5183,12 @@ class ServiceContractTool(AnalysisTool):
             elif c.language in ("javascript", "typescript"):
                 aws_sites.extend(
                     aws_messaging.script_sites(c.file, tree, content, c.language)
+                )
+            if c.language in ("python", "javascript", "typescript") and any(
+                m in content for m in (b"put_events", b"PutEventsCommand", b"putEvents")
+            ):
+                aws_sites.extend(
+                    aws_messaging.event_entries(c.file, tree, content, c.language)
                 )
         for file, facts in sorted(go_messaging.items()):
             if file not in tests:
