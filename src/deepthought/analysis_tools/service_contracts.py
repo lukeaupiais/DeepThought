@@ -3457,6 +3457,67 @@ def _trpc_reader(root, sources):
     return trpc_contracts.Trpc(root, scripts, resolve)
 
 
+def _indexed_handlers(routes, references):
+    """``routes`` with the handler and middleware written as names their
+    file does not declare (an imported controller's ``users.create``, an
+    imported ``auth`` check) resolved to the declarations the SCIP index
+    resolves those references to, where it resolves one. Which declaration
+    a name is, through imports and re-exports, is the index's answer."""
+
+    def declared(route, written):
+        """(declaration id, None) the name resolves to, else (None, the one
+        other file the index defines it in), else (None, None)."""
+        line, column, name = written
+        sites, seen = [(route.file, line, column)], set()
+        # An index may define the name where it is exported rather than
+        # declared (``module.exports = { create }``, ``export { create }``):
+        # the name written there refers on to the declaration.
+        for _ in range(3):
+            found = {}
+            for site in sites:
+                seen.add(site)
+                for d in references.declarations(*site, name) or ():
+                    found[d.id] = d
+            if found:
+                return (next(iter(found)) if len(found) == 1 else None), None
+            reached = [
+                s
+                for site in sites
+                for s in references.definition_sites(*site) or ()
+                if s not in seen
+            ]
+            if not reached:
+                break
+            sites = reached
+        files = {site[0] for site in seen} - {route.file}
+        return None, (files.pop() if len(files) == 1 else None)
+
+    resolved = []
+    for route in routes:
+        if route.handler_written is None and not route.middleware_written:
+            resolved.append(route)
+            continue
+        handler, handler_file = route.handler_id, None
+        if handler is None and route.handler_written is not None:
+            handler, handler_file = declared(route, route.handler_written)
+        middleware = list(route.middleware)
+        for written in route.middleware_written:
+            found = declared(route, written)[0]
+            if found is not None and found != handler and found not in middleware:
+                middleware.append(found)
+        resolved.append(
+            dataclasses.replace(
+                route,
+                handler_id=handler,
+                handler_file=handler_file,
+                middleware=tuple(middleware),
+                handler_written=None,
+                middleware_written=(),
+            )
+        )
+    return resolved
+
+
 def _python_router_resolver(references, routers):
     """``resolve(file, receiver)`` for Python route decorators whose
     receiver is not a router bound in their own file: the (framework, full
@@ -6208,6 +6269,7 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         gateways, gateway_unread = _gateways(root, config, sources)
+        routes = _indexed_handlers(routes, indexed)
         routes, requests = _deployed(root, deployments, routes, requests)
         # A google.api.http route is served by the Go files that register
         # its service's generated HTTP handlers.
@@ -6384,7 +6446,7 @@ class ServiceContractTool(AnalysisTool):
                 labels = ["GrpcMethod", "Contract"]
                 handler = f"{repo_url}::grpc::{route.rpc}"
             elif route.handler_id is None:
-                labels, handler = file_node(route.file)
+                labels, handler = file_node(route.handler_file or route.file)
             else:
                 labels, handler = symbol_node(route.handler_id)
             relationships.append(

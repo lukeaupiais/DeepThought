@@ -90,6 +90,21 @@ def _keyword_arguments(arguments, content):
     return found, positional
 
 
+def written_name(node, content, called=False):
+    """(line, UTF-8 byte column, name) of the name a handler or middleware
+    argument is written as: ``create`` or the member of ``users.create``,
+    and with ``called`` the function a call names (a middleware factory,
+    ``auth("admin")``); None for anything else (a function written in
+    place)."""
+    if called and node.type == "call_expression":
+        node = node.child_by_field_name("function")
+    if node is not None and node.type == "member_expression":
+        node = node.child_by_field_name("property")
+    if node is None or node.type not in ("identifier", "property_identifier"):
+        return None
+    return (node.start_point.row + 1, node.start_point.column, text(node, content))
+
+
 class _Context:
     def __init__(
         self, tree, content, repository_id, file, definitions, language, externals=None
@@ -162,7 +177,12 @@ class _Context:
         payloads=(),
         receiver_indexed=False,
         middleware=(),
+        handler_node=None,
     ):
+        """``middleware`` holds the ids of declarations in the file and the
+        (line, column, name) of names it does not declare (``written_name``);
+        ``handler_node`` is the handler argument, whose written name is kept
+        when ``handler_id`` is None."""
         line = node.start_point.row + 1
         if PLACEHOLDER in path:
             self.unread.append(Unread(self.file, line, "route", "path_not_literal"))
@@ -184,7 +204,15 @@ class _Context:
                 base_written=base_unknown,
                 payloads=tuple(payloads),
                 receiver_indexed=receiver_indexed,
-                middleware=tuple(middleware),
+                middleware=tuple(m for m in middleware if isinstance(m, str)),
+                handler_written=(
+                    written_name(handler_node, self.content)
+                    if handler_id is None and handler_node is not None
+                    else None
+                ),
+                middleware_written=tuple(
+                    m for m in middleware if not isinstance(m, str)
+                ),
             )
         )
 
@@ -1948,10 +1976,20 @@ def _fastify_route(context, node, positional, verb, prefixes):
         if path.startswith(PLACEHOLDER):
             rest = path.lstrip(PLACEHOLDER)
             path, base_unknown = (rest if rest.startswith("/") else "/" + rest), True
-        context.route(node, methods, path, "fastify", handler, base_unknown)
+        context.route(
+            node,
+            methods,
+            path,
+            "fastify",
+            handler,
+            base_unknown,
+            handler_node=handler_node,
+        )
 
 
-def _typed_script_route(context, node, function, positional, framework, method):
+def _typed_script_route(
+    context, node, function, positional, framework, method, run_before=None
+):
     """A route registered by a call whose method the SCIP index resolves to
     a router library's registration method (``script_route_of``). The path
     is the first argument, the second when koa-router names the route
@@ -1964,7 +2002,10 @@ def _typed_script_route(context, node, function, positional, framework, method):
         return
     owner = function.child_by_field_name("object")
     path_node = positional[0]
+    # The arguments between the path and the handler: middleware.
+    own = positional[1:-1]
     if framework == "express-route":
+        own = positional[:-1]
         # Walk the chain down to its ``route(path)`` call.
         while owner.type == "call_expression":
             inner = owner.child_by_field_name("function")
@@ -1987,6 +2028,7 @@ def _typed_script_route(context, node, function, positional, framework, method):
         and positional[1].type in ("string", "template_string")
     ):
         path_node = positional[1]
+        own = positional[2:-1]
     handler_node = positional[-1]
     handler = (
         context.named_function(text(handler_node, content))
@@ -2016,6 +2058,9 @@ def _typed_script_route(context, node, function, positional, framework, method):
         if named.type == "identifier"
         else text(named, content)
     )
+    middleware = (
+        run_before(node, mounted, own, handler) if run_before is not None else ()
+    )
     for prefix in context.mounts.get(mounted, [""]):
         path, base_unknown = _express_path(prefix + declared), False
         if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
@@ -2028,6 +2073,8 @@ def _typed_script_route(context, node, function, positional, framework, method):
             handler,
             base_unknown,
             receiver_indexed=True,
+            middleware=middleware,
+            handler_node=handler_node,
         )
 
 
@@ -2170,12 +2217,17 @@ def extract_javascript(context, nest=None, axios_imports=None):
 
     def middleware_of(argument):
         """The declaration an Express middleware argument names or calls
-        (``auth``, ``requireRole("admin")``), if one of the file's."""
+        (``auth``, ``requireRole("admin")``): its id when the file declares
+        it, else the name as written (``written_name``) for the SCIP index
+        to resolve, or None."""
+        written = written_name(argument, content, called=True)
+        if written is None:
+            return None
         if argument.type == "call_expression":
             argument = argument.child_by_field_name("function")
-        if argument is None or argument.type != "identifier":
-            return None
-        return context.named_function(text(argument, content))
+        if argument.type == "identifier":
+            return context.named_function(written[2]) or written
+        return written
 
     # The middleware each app or router's use calls add, by router: (line,
     # declarations). A use with a path first applies under that path only
@@ -2204,6 +2256,15 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     context.folder, function.child_by_field_name("object"), content
                 )
                 used[key].append((node.start_point.row + 1, ids))
+
+    def run_before(node, mounted, own, handler):
+        """What runs before a route's handler: the route's own middleware
+        arguments and its router's use calls written before it."""
+        line = node.start_point.row + 1
+        found = [i for i in map(middleware_of, own) if i is not None] + [
+            i for at, ids in used.get(mounted, ()) if at < line for i in ids
+        ]
+        return [i for n, i in enumerate(found) if i != handler and i not in found[:n]]
 
     stomp = stomp_names(root, content, modules) if b"tomp" in content else {}
     for node in _walk(root):
@@ -2259,7 +2320,9 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 else None
             )
             if typed is not None:
-                _typed_script_route(context, node, function, positional, *typed)
+                _typed_script_route(
+                    context, node, function, positional, *typed, run_before
+                )
                 continue
             if (
                 is_app(function.child_by_field_name("object"))
@@ -2277,17 +2340,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 mounted = router_key(
                     context.folder, function.child_by_field_name("object"), content
                 )
-                # Run before the handler: the route's own middleware
-                # arguments and its router's use calls written before it.
-                line = node.start_point.row + 1
-                middleware = [
-                    i for i in map(middleware_of, positional[1:-1]) if i is not None
-                ] + [i for at, ids in used.get(mounted, ()) if at < line for i in ids]
-                middleware = [
-                    i
-                    for n, i in enumerate(middleware)
-                    if i != handler and i not in middleware[:n]
-                ]
+                middleware = run_before(node, mounted, positional[1:-1], handler)
                 for prefix in context.mounts.get(mounted, [""]):
                     path, base_unknown = _express_path(prefix + declared), False
                     if prefix.startswith(PLACEHOLDER):
@@ -2301,6 +2354,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
                         handler,
                         base_unknown,
                         middleware=middleware,
+                        handler_node=handler_node,
                     )
                 continue
             if owner == "$http" and verb in _VERBS and positional:
