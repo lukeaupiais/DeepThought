@@ -2469,8 +2469,8 @@ gain an edge, each to one class.
 ### Pinned tools
 
 The engine installs the pinned tools it runs when they are not configured or
-installed at the pinned version: `@vue/compiler-sfc` 3.5.45 and
-`@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
+installed at the pinned version: `@vue/compiler-sfc` 3.5.45, `svelte`
+5.58.0 and `@cs-au-dk/jelly` 0.13.0 and Yarn 1.22.22 with `npm install --ignore-scripts`
 into `<cache>/tools` (`src/deepthought/tool_provisioning.py`); the Go
 programs it runs (gofacts, genfiles, gocallgraph) are built from their
 source into the cache with `go build`, downloading their pinned modules once. The cache is `$DEEPTHOUGHT_CACHE`,
@@ -2505,6 +2505,20 @@ component, and resolves the component's own imports with the options of the
 config that includes it. Every path the compiler writes names the component.
 scip-typescript does not index components, so their calls are bound as in any
 file no index covers.
+
+### Svelte components
+
+A Svelte component (`.svelte`) is read the same way, through Svelte's own
+parser, the `svelte` 5.58.0 compiler (`DEEPTHOUGHT_SVELTE` naming its
+package directory, else the global package beside node at that version, else
+the engine installs it; `src/deepthought/svelte_sfc.py`,
+`sveltesfc/blocks.js`). It finds the module script (`<script module>` or
+`context="module"`) and the instance `<script>` with their `lang`; every
+other byte is blanked, lines kept, and the source is read as TypeScript. The
+markup and styles are not read. The TypeScript compiler reads the script as
+`X.svelte.ts` beside the component, as for Vue, so `import Card from
+"./Card.svelte"` and aliases resolve to the component and the component's own
+imports resolve with its config's options.
 
 ## Go
 
@@ -5817,7 +5831,8 @@ linked by the usual HTTP resolution:
 
 A path that is not literal is `route:path_not_literal`. Scripts inside HTML
 pages are not parsed, so clients written there are not found; the script
-blocks of `.vue` components are read (Vue single-file components, above).
+blocks of `.vue` and `.svelte` components are read (Vue single-file
+components and Svelte components, above).
 
 Results on 15 repositories (13 cloned for this slice, plus the
 apssouza22/java-microservice corpus):

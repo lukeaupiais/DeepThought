@@ -1,8 +1,8 @@
 """Installing the engine's pinned tools into its cache.
 
 The engine needs some tools at exact versions: Vue's parser
-(``@vue/compiler-sfc``), Jelly (``@cs-au-dk/jelly``) and Yarn 1 (``yarn``, which
-lists and installs Yarn workspaces). Each module that runs one looks for
+(``@vue/compiler-sfc``), Svelte's (``svelte``), Jelly (``@cs-au-dk/jelly``) and
+Yarn 1 (``yarn``, which lists and installs Yarn workspaces). Each module that runs one looks for
 it where it is configured or installed; when it is not there at the pinned
 version, the engine installs it itself, with npm, into
 ``<cache>/tools`` (the cache is ``$DEEPTHOUGHT_CACHE``, else

@@ -50,11 +50,7 @@ from .syntax import (
     script_source,
     RustExpander,
 )
-from .vue_sfc import (
-    SUFFIX as VUE_SUFFIX,
-    VUE_COMPILER_SFC_VERSION,
-    prefetch as prefetch_components,
-)
+from . import svelte_sfc, vue_sfc
 from ._version import __version__
 
 # Diagnostics a parsed file can produce; any other diagnostic for a recorded
@@ -213,13 +209,26 @@ def reusable_files(previous, repository_id):
     return facts, None
 
 
-def _components_under(root):
-    """Every Vue component under ``root`` that the walk may read."""
+# The component formats read through their framework's own parser: suffix
+# -> (reading module, the parser package and its pinned version).
+_COMPONENTS = {
+    vue_sfc.SUFFIX: (
+        vue_sfc,
+        "@vue/compiler-sfc",
+        vue_sfc.VUE_COMPILER_SFC_VERSION,
+    ),
+    svelte_sfc.SUFFIX: (svelte_sfc, "svelte", svelte_sfc.SVELTE_VERSION),
+}
+
+
+def _components_under(root, suffix):
+    """Every component with ``suffix`` under ``root`` that the walk may
+    read."""
     found = []
     for directory, dirs, names in os.walk(root, followlinks=False):
         dirs[:] = kept_directories(directory, dirs)
         for name in names:
-            if name.endswith(VUE_SUFFIX):
+            if name.endswith(suffix):
                 found.append((Path(directory) / name).relative_to(root).as_posix())
     return sorted(found)
 
@@ -305,7 +314,7 @@ def analyze_repository(
             "deepthought-facts": FACTS_REVISION,
         },
     )
-    vue_read = False
+    components_read = set()
     if "rust" in languages:
         try:
             versions[RUST_ITEM_MACROS] = _rust_item_macros(
@@ -497,12 +506,13 @@ def analyze_repository(
                         )
                     imports.extend(facts)
                     continue
-                if suffix == VUE_SUFFIX and not vue_read:
-                    # Vue's parser reads every component in one run.
-                    vue_read = True
-                    versions["@vue/compiler-sfc"] = VUE_COMPILER_SFC_VERSION
-                    prefetch_components(root, _components_under(root))
-                # A Vue component is read as its script blocks: the tree
+                if suffix in _COMPONENTS and suffix not in components_read:
+                    # The framework's parser reads every component in one run.
+                    components_read.add(suffix)
+                    reader, package, pinned = _COMPONENTS[suffix]
+                    versions[package] = pinned
+                    reader.prefetch(root, _components_under(root, suffix))
+                # A component is read as its script blocks: the tree
                 # and every fact below read that source.
                 suffix, content = script_source(relative, content)
                 key = (language, suffix)
