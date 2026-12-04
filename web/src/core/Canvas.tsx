@@ -97,6 +97,8 @@ export interface CanvasProps {
   onSelectLine(id: string | undefined): void;
   /** Double-click on a box that opens into a view of its own. */
   onOpenBox(box: Box): void;
+  /** Boxes to keep in front instead of the selected box's neighbours. */
+  focusOn?: Set<string> | null;
 }
 
 export function Canvas({
@@ -108,9 +110,11 @@ export function Canvas({
   onSelectBox,
   onSelectLine,
   onOpenBox,
+  focusOn,
 }: CanvasProps) {
   // With a box selected, everything not touching it steps back.
   const focus = useMemo(() => {
+    if (focusOn) return focusOn;
     if (!selected.box) return null;
     const near = new Set([selected.box]);
     for (const l of lines) {
@@ -118,7 +122,7 @@ export function Canvas({
       if (l.to === selected.box) near.add(l.from);
     }
     return near;
-  }, [lines, selected.box]);
+  }, [lines, selected.box, focusOn]);
 
   const nodes = useMemo<BoxNodeType[]>(
     () =>
@@ -154,10 +158,12 @@ export function Canvas({
           data: {
             line,
             route: placed.routes.get(line.id)!,
-            dimmed: focus !== null && line.from !== selected.box && line.to !== selected.box,
+            dimmed: focusOn
+              ? !(focusOn.has(line.from) && focusOn.has(line.to))
+              : focus !== null && line.from !== selected.box && line.to !== selected.box,
           },
         })),
-    [lines, placed, focus, selected.box, selected.line],
+    [lines, placed, focus, focusOn, selected.box, selected.line],
   );
 
   return (
