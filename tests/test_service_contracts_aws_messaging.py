@@ -455,6 +455,7 @@ CDK_FILES = {
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars or PyYAML are not installed")
+@needs_typescript
 class AwsCdkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
