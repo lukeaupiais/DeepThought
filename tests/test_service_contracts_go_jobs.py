@@ -1,4 +1,5 @@
-"""Go job queues: asynq and machinery, read from go/types facts."""
+"""Go job queues: asynq, machinery and Temporal task queues, read from
+go/types facts."""
 
 import asyncio
 import importlib.util
@@ -60,6 +61,48 @@ func send() *tasks.Signature {
 }
 """
 
+TEMPORAL_STARTER = """package api
+
+import (
+\t"context"
+
+\t"go.temporal.io/sdk/client"
+\t"go.temporal.io/sdk/workflow"
+)
+
+const Orders = "orders-queue"
+
+func Fulfil() error { return nil }
+
+func start(c client.Client) {
+\toptions := client.StartWorkflowOptions{ID: "o-1", TaskQueue: Orders}
+\tc.ExecuteWorkflow(context.Background(), options, Fulfil)
+}
+
+func child() workflow.ActivityOptions {
+\treturn workflow.ActivityOptions{TaskQueue: "billing-queue"}
+}
+
+func same() workflow.ChildWorkflowOptions {
+\treturn workflow.ChildWorkflowOptions{}
+}
+"""
+
+TEMPORAL_WORKER = """package main
+
+import (
+\t"go.temporal.io/sdk/client"
+\t"go.temporal.io/sdk/worker"
+)
+
+func Fulfil() error { return nil }
+
+func run(c client.Client) {
+\tw := worker.New(c, "orders-queue", worker.Options{})
+\tw.RegisterWorkflow(Fulfil)
+}
+"""
+
 # Same names without the libraries mean nothing.
 PLAIN = """package plain
 
@@ -82,6 +125,10 @@ FILES = {
     "worker/mux.go": ASYNQ_WORKER,
     "jobs/go.mod": go_mod("jobs", "github.com/RichardKnop/machinery/v2"),
     "jobs/jobs.go": MACHINERY,
+    "starter/go.mod": go_mod("starter", "go.temporal.io/sdk"),
+    "starter/start.go": TEMPORAL_STARTER,
+    "temporalworker/go.mod": go_mod("temporalworker", "go.temporal.io/sdk"),
+    "temporalworker/main.go": TEMPORAL_WORKER,
     "plain/go.mod": "module plain\n",
     "plain/main.go": PLAIN,
 }
@@ -114,8 +161,13 @@ class GoJobTests(unittest.TestCase):
             [
                 ("add", "CONSUMES", "machinery", "jobs/jobs.go", 11),
                 ("add", "PUBLISHES", "machinery", "jobs/jobs.go", 15),
+                # An activity put on another task queue; a child workflow
+                # without one stays on its parent's.
+                ("billing-queue", "PUBLISHES", "temporal", "starter/start.go", 20),
                 ("email:welcome", "CONSUMES", "asynq", "worker/mux.go", 13),
                 ("email:welcome", "PUBLISHES", "asynq", "api/signup.go", 8),
+                ("orders-queue", "CONSUMES", "temporal", "temporalworker/main.go", 11),
+                ("orders-queue", "PUBLISHES", "temporal", "starter/start.go", 15),
             ],
         )
 

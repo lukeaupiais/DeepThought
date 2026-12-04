@@ -808,6 +808,61 @@ type JSONRPC2 interface {
 }
 
 
+STUBS["go.temporal.io/sdk"] = {
+    "internal/internal.go": """package internal
+
+import "context"
+
+type StartWorkflowOptions struct {
+\tID        string
+\tTaskQueue string
+}
+
+type ChildWorkflowOptions struct{ TaskQueue string }
+
+type ActivityOptions struct{ TaskQueue string }
+
+type Client interface {
+\tExecuteWorkflow(ctx context.Context, options StartWorkflowOptions, workflow interface{}, args ...interface{}) (interface{}, error)
+}
+
+type WorkerOptions struct{}
+
+type Worker struct{}
+
+func (w *Worker) RegisterWorkflow(w2 interface{}) {}
+
+func NewWorker(c Client, taskQueue string, options WorkerOptions) *Worker { return &Worker{} }
+""",
+    "client/client.go": """package client
+
+import "go.temporal.io/sdk/internal"
+
+type StartWorkflowOptions = internal.StartWorkflowOptions
+type Client = internal.Client
+""",
+    "workflow/workflow.go": """package workflow
+
+import "go.temporal.io/sdk/internal"
+
+type ActivityOptions = internal.ActivityOptions
+type ChildWorkflowOptions = internal.ChildWorkflowOptions
+""",
+    "worker/worker.go": """package worker
+
+import (
+\t"go.temporal.io/sdk/client"
+\t"go.temporal.io/sdk/internal"
+)
+
+type Options = internal.WorkerOptions
+
+func New(c client.Client, taskQueue string, options Options) *internal.Worker {
+\treturn internal.NewWorker(c, taskQueue, options)
+}
+""",
+}
+
 STUBS["github.com/hibiken/asynq"] = {
     "asynq.go": """package asynq
 
