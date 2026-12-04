@@ -346,6 +346,83 @@ def python_uses(found, indexed):
     return uses
 
 
+# scip-python's symbols of a Redis client being built: a client or pool
+# class of a Redis client distribution (its constructor or ``from_url``)
+# and the distributions' module-level ``from_url``.
+_PYTHON_CONSTRUCTOR = re.compile(
+    r"scip-python python (?:redis|aioredis|coredis|valkey) \S+ \S+/"
+    r"(?:(Redis|StrictRedis|RedisCluster|Valkey|ValkeyCluster|"
+    r"ConnectionPool|BlockingConnectionPool)#(?:(from_url)\(\)\.|__init__\(\)\.)?"
+    r"|(from_url)\(\)\.)$"
+)
+# Where the clients take the server's address, as redis-py documents it:
+# ``from_url(url)``; ``Redis(host, port, ...)`` and the keywords host, port
+# and unix_socket_path (RedisCluster's host and port; a pool's are its
+# connection keywords).
+_PYTHON_ADDRESS_KEYWORDS = ("url", "host", "port", "unix_socket_path", "path")
+_PYTHON_ADDRESS_POSITIONS = {"from_url": 1, "Redis": 2, "StrictRedis": 2, "Valkey": 2}
+
+
+def python_constructions(tree, content, file):
+    """(file, call node, callee name node, content) of each call of one
+    Python file: the sites that may build a Redis client."""
+    found = []
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is not None and callee.type == "attribute":
+            callee = callee.child_by_field_name("attribute")
+        if callee is not None and callee.type == "identifier":
+            found.append((file, node, callee, content))
+    return found
+
+
+def python_addresses(found, indexed, reads, sources):
+    """DatastoreAddresses of the Python calls the SCIP index resolves to
+    building a Redis client: each environment variable the address
+    arguments are read from (``python_constants.variables_of``)."""
+    from .python_constants import variables_of
+
+    addresses = []
+    for file, node, name, content in found:
+        symbols = indexed.symbols(file, name.start_point[0] + 1, name.start_point[1])
+        matched = next(
+            filter(None, map(_PYTHON_CONSTRUCTOR.match, symbols or ())), None
+        )
+        if matched is None:
+            continue
+        kind = "from_url" if matched.group(2) or matched.group(3) else matched.group(1)
+        arguments = node.child_by_field_name("arguments")
+        selected = []
+        positional = 0
+        for argument in arguments.named_children if arguments is not None else ():
+            if argument.type == "keyword_argument":
+                key = argument.child_by_field_name("name")
+                if key is not None and key.text.decode() in _PYTHON_ADDRESS_KEYWORDS:
+                    selected.append(argument.child_by_field_name("value"))
+            elif argument.type not in ("comment", "list_splat", "dictionary_splat"):
+                if positional < _PYTHON_ADDRESS_POSITIONS.get(kind, 0):
+                    selected.append(argument)
+                positional += 1
+        variables = set()
+        for value in selected:
+            if value is not None:
+                variables |= variables_of(file, value, indexed, reads, sources)
+        for variable in sorted(variables):
+            addresses.append(
+                DatastoreAddress(
+                    file,
+                    node.start_point[0] + 1,
+                    "redis",
+                    "redis-py",
+                    "python-env",
+                    variable,
+                )
+            )
+    return addresses
+
+
 def script_uses(found, indexed):
     """DatastoreUses of the candidates the SCIP index (``ScipReferences``)
     resolves to a Redis client package's method."""

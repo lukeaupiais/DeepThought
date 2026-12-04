@@ -93,10 +93,10 @@ def request_target(url: str) -> RequestTarget:
 
     ``scheme://host[:port]/path`` keeps the literal host (lowercased) and
     its literal port. A URL that starts with unknown text (a base URL variable) keeps
-    only the path that follows it, which must start with ``/``; the unknown
-    base is assumed to add no path segments. Query strings and fragments are
-    dropped, as are URI template variables (``{name}``), which become unknown
-    text.
+    only the path that follows it, which must start with ``/``, a port
+    (``:8080/`` or an unknown port) or an authority (``://host/``); the
+    unknown base is assumed to add no path segments. Query strings and fragments are dropped, as are URI
+    template variables (``{name}``), which become unknown text.
     """
     url = re.sub(r"\{[^{}/]*\}", PLACEHOLDER, url)
     url = re.split(r"[?#]", url, maxsplit=1)[0]
@@ -118,10 +118,16 @@ def request_target(url: str) -> RequestTarget:
             return RequestTarget(None, (), "no_literal_path")
         url = (slash + path) or "/"
     elif url.startswith(PLACEHOLDER):
-        base, slash, path = url.lstrip(PLACEHOLDER).partition("/")
-        if base:
+        # Only the rest of an authority may follow the unknown base:
+        # host + ":" + port + "/a" or scheme + "://" + host + "/a".
+        separated = re.fullmatch(
+            f"(?:://[^/]*|:[0-9{PLACEHOLDER}]*)?(/.*)?",
+            url.lstrip(PLACEHOLDER),
+            re.DOTALL,
+        )
+        if not separated:
             return RequestTarget(None, (), "base_not_separated")
-        url = slash + path
+        url = separated.group(1) or ""
     if not url.startswith("/"):
         return RequestTarget(None, (), "no_literal_path")
     # Adjacent unknown parts are one unknown text.

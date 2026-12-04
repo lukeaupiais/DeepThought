@@ -738,6 +738,46 @@ func (c cmdable) XGroupCreateMkStream(ctx context.Context, stream, group, start 
 }
 
 
+STUBS["github.com/nats-io/nats.go"] = {
+    "nats.go": """package nats
+
+import "context"
+
+type Msg struct {
+\tSubject string
+\tData    []byte
+}
+type MsgHandler func(msg *Msg)
+type Subscription struct{}
+type PubAck struct{}
+type PubOpt interface{}
+type SubOpt interface{}
+
+type Conn struct{}
+
+func Connect(url string) (*Conn, error) { return &Conn{}, nil }
+
+func (nc *Conn) Publish(subj string, data []byte) error  { return nil }
+func (nc *Conn) PublishMsg(m *Msg) error                  { return nil }
+func (nc *Conn) Subscribe(subj string, cb MsgHandler) (*Subscription, error) {
+\treturn nil, nil
+}
+func (nc *Conn) QueueSubscribe(subj, queue string, cb MsgHandler) (*Subscription, error) {
+\treturn nil, nil
+}
+func (nc *Conn) RequestWithContext(ctx context.Context, subj string, data []byte) (*Msg, error) {
+\treturn nil, nil
+}
+func (nc *Conn) JetStream() (JetStreamContext, error) { return nil, nil }
+
+type JetStreamContext interface {
+\tPublish(subj string, data []byte, opts ...PubOpt) (*PubAck, error)
+\tSubscribe(subj string, cb MsgHandler, opts ...SubOpt) (*Subscription, error)
+}
+""",
+}
+
+
 STUBS["github.com/sourcegraph/jsonrpc2"] = {
     "jsonrpc2.go": """package jsonrpc2
 
@@ -863,5 +903,123 @@ STUBS["github.com/aws/aws-lambda-go"] = {
     "lambda/entry.go": """package lambda
 
 func Start(handler interface{}) {}
+""",
+}
+
+
+STUBS["github.com/ThreeDotsLabs/watermill"] = {
+    "message/message.go": """package message
+
+import "context"
+
+type Message struct{}
+
+func NewMessage(uuid string, payload []byte) *Message { return &Message{} }
+
+type Publisher interface {
+\tPublish(topic string, messages ...*Message) error
+\tClose() error
+}
+
+type Subscriber interface {
+\tSubscribe(ctx context.Context, topic string) (<-chan *Message, error)
+\tClose() error
+}
+
+type HandlerFunc func(msg *Message) ([]*Message, error)
+type NoPublishHandlerFunc func(msg *Message) error
+
+type Handler struct{}
+
+type Router struct{}
+
+func (r *Router) AddHandler(
+\thandlerName string,
+\tsubscribeTopic string,
+\tsubscriber Subscriber,
+\tpublishTopic string,
+\tpublisher Publisher,
+\thandlerFunc HandlerFunc,
+) *Handler {
+\treturn nil
+}
+
+func (r *Router) AddNoPublisherHandler(
+\thandlerName string,
+\tsubscribeTopic string,
+\tsubscriber Subscriber,
+\thandlerFunc NoPublishHandlerFunc,
+) *Handler {
+\treturn nil
+}
+
+func (r *Router) AddConsumerHandler(
+\thandlerName string,
+\tsubscribeTopic string,
+\tsubscriber Subscriber,
+\thandlerFunc NoPublishHandlerFunc,
+) *Handler {
+\treturn nil
+}
+""",
+    "components/cqrs/cqrs.go": """package cqrs
+
+import "context"
+
+type EventBus struct{}
+
+func (b *EventBus) Publish(ctx context.Context, event any) error { return nil }
+""",
+}
+
+
+STUBS["github.com/ThreeDotsLabs/watermill-kafka/v3"] = {
+    "pkg/kafka/kafka.go": """package kafka
+
+type Publisher struct{}
+
+func NewPublisher() (*Publisher, error) { return &Publisher{}, nil }
+
+func (p *Publisher) Publish(topic string, msgs ...any) error {
+\treturn nil
+}
+""",
+}
+
+
+STUBS["github.com/dapr/go-sdk"] = {
+    "client/client.go": """package client
+
+import "context"
+
+type Client interface {
+\tPublishEvent(ctx context.Context, pubsubName, topicName string, data interface{}) error
+\tPublishEvents(ctx context.Context, pubsubName, topicName string, events []interface{}) error
+}
+
+type SubscriptionOptions struct {
+\tPubsubName string
+\tTopic      string
+}
+
+func NewClient() (Client, error) { return nil, nil }
+""",
+    "service/common/type.go": """package common
+
+import "context"
+
+type Subscription struct {
+\tPubsubName string
+\tTopic      string
+\tRoute      string
+}
+
+type TopicEvent struct{}
+
+type TopicEventHandler func(ctx context.Context, e *TopicEvent) (bool, error)
+
+type Service interface {
+\tAddTopicEventHandler(sub *Subscription, fn TopicEventHandler) error
+}
 """,
 }

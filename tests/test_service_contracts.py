@@ -46,6 +46,13 @@ class HttpTemplateTests(unittest.TestCase):
         self.assertIsNone(request_target("http://" + U + "/a").host)
         self.assertEqual(request_target("http://" + U + "/a").segments, ("a",))
         self.assertEqual(request_target(U + "a").reason, "base_not_separated")
+        self.assertEqual(request_target(U + ":" + U + "/a").segments, ("a",))
+        self.assertEqual(request_target(U + ":8080/a/b").segments, ("a", "b"))
+        self.assertIsNone(request_target(U + ":8080/a").host)
+        self.assertEqual(request_target(U + ":a/b").reason, "base_not_separated")
+        self.assertEqual(
+            request_target(U + "://" + U + ":" + U + "/q/s").segments, ("q", "s")
+        )
         self.assertEqual(request_target("a/b").reason, "no_literal_path")
         self.assertEqual(request_target("http:///a").reason, "no_host")
         self.assertEqual(request_target(U).reason, "no_literal_path")

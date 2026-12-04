@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import redis_lists, redis_streams
+from . import nats, redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -108,6 +108,10 @@ class _Sites:
         self.endpoints, self.unread = [], []
         self._ordinals = {}
         self.calls_of = None
+        # environment(name, fallback): the text a read of the environment
+        # variable holds where the file runs (environment_reads.
+        # environment_value), None when not known.
+        self.environment = None
 
     def declaration(self, node, exact=False):
         start = (node.start_point.row + 1, node.start_point.column)
@@ -137,6 +141,15 @@ class _Sites:
             prefix = destination.split(PLACEHOLDER)[0]
             if len(prefix) > 1 and prefix[-1] in ":./-_#":
                 destination = prefix + "*"
+        if broker == "nats" and PLACEHOLDER in destination:
+            # A subject whose variable parts are whole tokens (orders.<id>,
+            # orders.<id>.created) is the family with * there, which a
+            # wildcard subscription of that text receives.
+            tokens = destination.split(".")
+            if all(t == PLACEHOLDER or PLACEHOLDER not in t for t in tokens) and any(
+                t != PLACEHOLDER for t in tokens
+            ):
+                destination = ".".join("*" if t == PLACEHOLDER else t for t in tokens)
         if PLACEHOLDER in destination:
             self.unread.append(
                 MessageUnread(self.file, line, role, "destination_not_literal")
@@ -846,6 +859,111 @@ def extract_python_clients(sites, imports):
             )
 
 
+# -- Dapr ---------------------------------------------------------------------
+#
+# Dapr publishes and subscribes through a pub/sub component named in each
+# call, so a topic is "<component>/<topic>" on the broker "dapr", whichever
+# SDK (Python, JavaScript, Go) sends or receives it.
+
+_DAPR_PYTHON_CLIENT = re.compile(
+    r"dapr(?:\.aio)?\.clients(?:\.grpc\.client)?\.(?:DaprClient|DaprGrpcClient(?:Async)?)"
+)
+_DAPR_PYTHON_APPS = frozenset(
+    {"dapr.ext.grpc.App", "dapr.ext.fastapi.DaprApp", "dapr.ext.flask.DaprApp"}
+)
+# Client methods: (role, pubsub keyword, topic keyword).
+_DAPR_PYTHON_METHODS = {
+    "publish_event": ("publish", "pubsub_name", "topic_name"),
+    "publish_events": ("publish", "pubsub_name", "topic_name"),
+    "subscribe": ("consume", "pubsub_name", "topic"),
+    "subscribe_with_handler": ("consume", "pubsub_name", "topic"),
+}
+
+
+def _python_bound_origins(root, content, imports):
+    """{name: origin} for the names every assignment and ``with ... as`` in
+    the file binds to a call of the same imported callable."""
+    found = {}
+    for node in _walk(root):
+        if node.type == "assignment":
+            name, value = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            )
+        elif node.type == "as_pattern":
+            name, value = node.child_by_field_name("alias"), node.named_children[0]
+            if name is not None and name.type == "as_pattern_target":
+                name = name.named_children[0] if name.named_children else None
+        else:
+            continue
+        if name is None or name.type != "identifier" or value is None:
+            continue
+        value = _unawaited(value)
+        origin = (
+            _origin(value, imports, content)
+            if value is not None and value.type == "call"
+            else None
+        )
+        found.setdefault(text(name, content), set()).add(origin)
+    return {
+        name: next(iter(origins))
+        for name, origins in found.items()
+        if len(origins) == 1 and None not in origins
+    }
+
+
+def extract_python_dapr(sites, imports):
+    """Dapr pub/sub of a Python file: ``publish_event(s)`` and the streaming
+    ``subscribe(_with_handler)`` on a name bound to a ``DaprClient``, and
+    ``@app.subscribe(pubsub, topic)`` on a name bound to the gRPC ``App`` or
+    the FastAPI or Flask ``DaprApp`` extension."""
+    content, root = sites.content, sites.root
+    if not any(origin.startswith("dapr.") for origin in imports.values()):
+        return
+    folder = Folder("python", root, content)
+    bound = _python_bound_origins(root, content, imports)
+    for node in _walk(root):
+        if node.type != "call":
+            continue
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if (
+            function.type != "attribute"
+            or arguments is None
+            or arguments.type != "argument_list"
+        ):
+            continue
+        owner = function.child_by_field_name("object")
+        method = text(function.child_by_field_name("attribute"), content)
+        origin = bound.get(text(owner, content)) if owner.type == "identifier" else None
+        if origin is None:
+            continue
+        keywords, positional = _keywords(arguments, content)
+        if _DAPR_PYTHON_CLIENT.fullmatch(origin) and method in _DAPR_PYTHON_METHODS:
+            role, pubsub, topic = _DAPR_PYTHON_METHODS[method]
+        elif origin in _DAPR_PYTHON_APPS and method == "subscribe":
+            # The gRPC App names it pubsub_name, the HTTP extensions pubsub.
+            role = "consume"
+            pubsub = "pubsub_name" if origin == "dapr.ext.grpc.App" else "pubsub"
+            topic = "topic"
+        else:
+            continue
+        given = (
+            _argument(keywords, positional, pubsub, 0),
+            _argument(keywords, positional, topic, 1),
+        )
+        sites.add_folded(
+            node,
+            role,
+            "dapr",
+            lambda f, given=given: "/".join(
+                PLACEHOLDER if g is None else f.evaluate(g) for g in given
+            ),
+            "dapr",
+            folder,
+        )
+
+
 def _origin(call, imports, content):
     written = text(call.child_by_field_name("function"), content)
     head, _, rest = written.partition(".")
@@ -889,6 +1007,28 @@ _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?
 _ASYNQ = "github.com/hibiken/asynq"
 _MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
 _MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
+# Watermill: its message package and its Pub/Sub modules (watermill-kafka,
+# watermill-amqp, watermill-nats, ...). Every Pub/Sub implements
+# message.Publisher's Publish(topic, messages...) and message.Subscriber's
+# Subscribe(ctx, topic); a message.Router handler subscribes to a topic and
+# may publish its results to another. A topic is Watermill's own name, which
+# each Pub/Sub maps to its broker in its own way (a Kafka topic, an AMQP
+# exchange and queue, a table), so the destination is Watermill's.
+_WATERMILL = re.compile(
+    r"github\.com/ThreeDotsLabs/watermill(?:-[\w-]+)?(?:/v\d+)?(?:/[\w./-]*)?"
+)
+_WATERMILL_MESSAGE = re.compile(
+    r"github\.com/ThreeDotsLabs/watermill(?:/v\d+)?/message"
+)
+# message.Router methods: (topic argument, role) pairs.
+_WATERMILL_ROUTER = {
+    "AddHandler": ((1, "consume"), (3, "publish")),
+    "AddNoPublisherHandler": ((1, "consume"),),
+    "AddConsumerHandler": ((1, "consume"),),
+}
+# The CQRS component's buses publish commands and events, whose topics a
+# function of the message's name generates: not a topic argument.
+_WATERMILL_CQRS = re.compile(r".*/components/cqrs")
 # Import paths whose files go_facts must check for messaging to be read.
 GO_BROKER_IMPORTS = (
     _ASYNQ,
@@ -897,8 +1037,11 @@ GO_BROKER_IMPORTS = (
     _KAFKA_GO,
     *_SARAMA,
     "confluent-kafka-go",
+    "github.com/ThreeDotsLabs/watermill",
+    "github.com/dapr/go-sdk",
     "redis/go-redis",
     "go-redis/redis",
+    "nats-io/nats.go",
     # Amazon SQS and SNS (aws_messaging reads their request literals).
     "github.com/aws/aws-sdk-go/service/sqs",
     "github.com/aws/aws-sdk-go/service/sns",
@@ -928,6 +1071,20 @@ _GO_KAFKA_LITERALS = {
 }
 
 
+_DAPR_GO_CLIENT = "github.com/dapr/go-sdk/client"
+_DAPR_GO_PUBLISH = frozenset(
+    {"PublishEvent", "PublishEventfromCustomContent", "PublishEvents"}
+)
+# Struct literals that subscribe: a service's AddTopicEventHandler takes a
+# common.Subscription, the client's streaming Subscribe SubscriptionOptions.
+_DAPR_GO_SUBSCRIPTIONS = frozenset(
+    {
+        ("github.com/dapr/go-sdk/service/common", "Subscription"),
+        (_DAPR_GO_CLIENT, "SubscriptionOptions"),
+    }
+)
+
+
 def go_broker_file(content):
     """Whether a Go source imports one of the broker clients read here."""
     return any(path.encode() in content for path in GO_BROKER_IMPORTS)
@@ -952,6 +1109,8 @@ def extract_go(sites, facts):
             return PLACEHOLDER
         if item.text is not None:
             return item.text
+        if item.env is not None and sites.environment is not None:
+            return sites.environment(item.env, item.default)
         if item.result is not None:
             # q.Name after q, err := ch.QueueDeclare(name, ...): the name;
             # for "" the broker names the queue, so it is not known.
@@ -1089,11 +1248,58 @@ def extract_go(sites, facts):
                         node, "consume", "asynq", value(argument(call, 0)), "asynq"
                     )
             continue
+        if call.declared and _WATERMILL.fullmatch(call.declared):
+            receiver = call.receiver[1] if call.receiver is not None else None
+            if receiver == "Router" and _WATERMILL_MESSAGE.fullmatch(call.declared):
+                for index, role in _WATERMILL_ROUTER.get(method, ()):
+                    sites.add(
+                        node,
+                        role,
+                        "watermill",
+                        value(argument(call, index)),
+                        "watermill",
+                    )
+            elif not _WATERMILL_CQRS.fullmatch(call.declared):
+                # Publish(topic, messages...) and Subscribe(ctx, topic) of
+                # any Pub/Sub, by its interface or its own type.
+                if method == "Publish":
+                    sites.add(
+                        node,
+                        "publish",
+                        "watermill",
+                        value(argument(call, 0)),
+                        "watermill",
+                    )
+                elif method == "Subscribe":
+                    sites.add(
+                        node,
+                        "consume",
+                        "watermill",
+                        value(argument(call, 1)),
+                        "watermill",
+                    )
+            continue
+        if call.declared == _DAPR_GO_CLIENT:
+            if method in _DAPR_GO_PUBLISH:
+                # (ctx, pubsubName, topicName, data, ...)
+                sites.add(
+                    node,
+                    "publish",
+                    "dapr",
+                    value(argument(call, 1)) + "/" + value(argument(call, 2)),
+                    "dapr",
+                )
+            continue
         if call.declared and _MACHINERY.fullmatch(call.declared):
             if method == "RegisterTask":
                 sites.add(
                     node, "consume", "machinery", value(argument(call, 0)), "machinery"
                 )
+            continue
+        subject = nats.go_argument(call.declared, method)
+        if subject is not None:
+            role, index = subject
+            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -1146,6 +1352,20 @@ def extract_go(sites, facts):
             if _GO_REDIS.fullmatch(literal.type[0])
             else None
         )
+        if (
+            node is not None
+            and literal.type == (nats.GO_CORE, "Msg")
+            and "Subject" in dict(literal.elements)
+        ):
+            # PublishMsg(&nats.Msg{Subject: ...}).
+            sites.add(
+                node,
+                "publish",
+                nats.BROKER,
+                value(dict(literal.elements)["Subject"]),
+                "nats.go",
+            )
+            continue
         if node is not None and stream is not None:
             # go-redis stream arguments: Stream, or Streams (keys, then ids).
             role, field = stream
@@ -1176,6 +1396,16 @@ def extract_go(sites, facts):
                 sites.add(
                     node, "publish", "machinery", value(elements["Name"]), "machinery"
                 )
+            continue
+        if node is not None and tuple(literal.type) in _DAPR_GO_SUBSCRIPTIONS:
+            elements = dict(literal.elements)
+            sites.add(
+                node,
+                "consume",
+                "dapr",
+                value(elements.get("PubsubName")) + "/" + value(elements.get("Topic")),
+                "dapr",
+            )
             continue
         client = _go_kafka_client(literal.type[0])
         rule = _GO_KAFKA_LITERALS.get((client, literal.type[1]))
@@ -1575,6 +1805,72 @@ def extract_javascript_brokers(sites, language):
                 sites.consume_queue(node, queue, bindings, "amqplib")
 
 
+_DAPR_JS = "@dapr/dapr"
+_DAPR_JS_CLASSES = {
+    (_DAPR_JS, "DaprClient"): "client",
+    (_DAPR_JS, "DaprServer"): "server",
+}
+# pubsub methods by the kind of object they are called on: the client
+# publishes, the server (and the client's streaming API) subscribes.
+_DAPR_JS_METHODS = {
+    "publish": ("client", "publish"),
+    "publishBulk": ("client", "publish"),
+    "subscribe": (None, "consume"),
+    "subscribeWithOptions": ("server", "consume"),
+    "subscribeToRoute": ("server", "consume"),
+    "subscribeBulk": ("server", "consume"),
+}
+
+
+def extract_javascript_dapr(sites, language):
+    """Dapr pub/sub of a JavaScript or TypeScript file importing
+    ``@dapr/dapr``: ``X.pubsub.publish(pubsub, topic, ...)`` on a
+    ``DaprClient`` and ``X.pubsub.subscribe(pubsub, topic, ...)`` (and its
+    variants) on a ``DaprServer`` or a client, where X is a name or
+    ``this.NAME`` every assignment binds to ``new`` of that class."""
+    content, root = sites.content, sites.root
+    modules = {**_required_members(root, content), **_js_modules(root, content)}
+    if not any(m and m.split(".")[0] == _DAPR_JS for m in modules.values()):
+        return
+
+    def classify(value):
+        value = _awaited(value)
+        for (module, name), kind in _DAPR_JS_CLASSES.items():
+            if _constructed(value, content, modules, ((module, name),)):
+                return kind
+        return None
+
+    kinds = bound_kinds(root, content, modules, classify, _DAPR_JS_CLASSES)
+    if not kinds:
+        return
+    folder = Folder(language, root, content)
+    for node in _walk(root):
+        found = _member_call(node, content) if node.type == "call_expression" else None
+        if found is None or found[1] not in _DAPR_JS_METHODS:
+            continue
+        owner, _, member = found[0].rpartition(".")
+        kind = kinds.get(owner)
+        wanted, role = _DAPR_JS_METHODS[found[1]]
+        if member != "pubsub" or kind is None or wanted not in (None, kind):
+            continue
+        positional = [
+            c
+            for c in node.child_by_field_name("arguments").named_children
+            if c.type != "comment"
+        ]
+        given = tuple(positional[:2]) + (None,) * (2 - len(positional[:2]))
+        sites.add_folded(
+            node,
+            role,
+            "dapr",
+            lambda f, given=given: "/".join(
+                PLACEHOLDER if g is None else f.evaluate(g) for g in given
+            ),
+            "dapr",
+            folder,
+        )
+
+
 _NEST_MICROSERVICES = "@nestjs/microservices"
 _NEST_CLIENTS = {
     "ClientProxy",
@@ -1970,6 +2266,7 @@ def extract_messaging(
     application_prefixes=None,
     calls_of=None,
     go_facts=None,
+    environment=None,
 ):
     """Publish and consume sites, and unread ones, of one source file.
 
@@ -1979,15 +2276,19 @@ def extract_messaging(
     ``name`` and their arguments (JavaScript/TypeScript), for destinations
     built from its parameters. ``go_facts`` is (calls, literals, reason) of
     a Go file that imports a broker client (``extract_go``).
+    ``environment(name, fallback)`` is the text an environment variable
+    read holds where the file runs, for a Go destination read from one.
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
+    sites.environment = environment
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":
         imports = _python_imports(sites.root, content)
         extract_python(sites, imports)
         extract_python_clients(sites, imports)
+        extract_python_dapr(sites, imports)
     elif language == "go":
         if go_facts is not None:
             extract_go(sites, go_facts)
@@ -1995,4 +2296,5 @@ def extract_messaging(
         extract_javascript(sites, language)
         extract_javascript_brokers(sites, language)
         extract_nest_microservices(sites, language)
+        extract_javascript_dapr(sites, language)
     return sites.endpoints, sites.unread

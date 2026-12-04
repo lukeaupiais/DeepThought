@@ -21,7 +21,7 @@ from pathlib import Path
 import re
 
 from ..syntax import make_parser
-from . import redis_lists, redis_streams
+from . import nats, redis_lists, redis_streams
 from .http import PLACEHOLDER
 from .messaging import MessageUnread, _Sites, _walk
 
@@ -66,6 +66,7 @@ def candidates(tree, content, repository_id, file, definitions):
             method in _METHODS
             or redis_lists.script_arguments(method)
             or redis_streams.is_command(method)
+            or nats.script_role(method)
         ):
             found.append((node, name, method, sites))
     return found
@@ -520,6 +521,11 @@ def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
         at = (sites.file, node.start_point[0] + 1, node.start_point[1])
         if matched and any((m.group(2) or m.group(3)) == method for m in matched):
             client = "ioredis" if matched[0].group(1) == "ioredis" else "node-redis"
+        elif nats.script_role(method) and any(
+            m and m.group(1) == method
+            for m in map(nats.SCRIPT_METHOD.match, symbols or ())
+        ):
+            client = "nats.js"
         elif at in declared:
             client = declared[at] + "-declared"
         else:
@@ -541,7 +547,16 @@ def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
                 found = _through_calls(sites, node, calls_of(sites.file))
             return found
 
-        if method in _METHODS:
+        if client == "nats.js":
+            wanted = [
+                (
+                    nats.script_role(method),
+                    nats.BROKER,
+                    client,
+                    values(given[0]) if given else None,
+                )
+            ]
+        elif method in _METHODS:
             wanted = [
                 (
                     _METHODS[method],
