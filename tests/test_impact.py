@@ -1088,6 +1088,56 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Clean.Run > Lock", "Other > Lock", "Runner > Lock", "Sync.Run > Lock"],
         )
 
+    async def test_a_guarded_walk_lists_only_paths_that_skip_the_check(self):
+        files = {
+            "app.py": "def load(key):\n    return key\n\n"
+            "def check(user):\n    return user\n\n"
+            "def require(user):\n    check(user)\n\n"
+            "def helper():\n    return load(4)\n\n"
+            "def view_a(user):\n    check(user)\n    return load(1)\n\n"
+            "def view_b(user):\n    require(user)\n    return load(2)\n\n"
+            "def view_c(user):\n    check(user)\n    return helper()\n\n"
+            "def job():\n    return load(3)\n\n"
+            "def notify():\n    return helper()\n",
+            # Called only by a test, the job is still an entry point.
+            "test_app.py": "from app import job\n\n\ndef test_job():\n    job()\n",
+        }
+
+        class PythonTool(TreeSitterTool):
+            async def analyze(self, repo_url, **options):
+                return await super().analyze(repo_url, languages=("python",))
+
+        repo, snapshot, names = await self.write(PythonTool, files, "tree-sitter")
+        options = dict(
+            snapshot_id=snapshot,
+            max_entries=10,
+            view="entry_points",
+            exclude_tests=True,
+        )
+        whole = await self.service.get_blast_radius(names["load"], repo, **options)
+        self.assertNotIn("guard", whole)
+        radius = await self.service.get_blast_radius(
+            names["load"], repo, guard=names["check"], **options
+        )
+        chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
+        # view_a and view_c call the check, view_b calls a wrapper of it
+        # (require reaches no data): only the job and notify skip it.
+        self.assertEqual(chains, ["job > load", "notify > helper > load"])
+        self.assertEqual(radius["guard"]["guard"], ["check"])
+        self.assertEqual(radius["guard"]["guarded_declarations"], 3)
+        self.assertEqual(
+            [e.split(" ", 1)[1] for e in radius["guard"]["guarded_examples"]],
+            ["view_a (calls check)", "view_b (calls require)", "view_c (calls check)"],
+        )
+        places = await self.service.get_blast_radius(
+            names["load"], repo, snapshot_id=snapshot, guard=names["check"]
+        )
+        self.assertEqual(places["guard"]["guarded_declarations"], 3)
+        with self.assertRaises(ValueError):
+            await self.service.get_blast_radius(
+                names["load"], repo, guard=" ", **options
+            )
+
     async def test_blast_radius_reaches_jobs_run_inside_a_method_call(self):
         # The lock is a method (m.Using(...)): its CALLS edge sits at
         # `Using`, where runs_in must name it too.

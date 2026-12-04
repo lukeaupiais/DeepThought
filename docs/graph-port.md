@@ -1095,6 +1095,44 @@ the chat model. The port answers from stored edges only:
   `group=<id>` (from `groups` or `by_component`) answers with that group's
   entry points instead, `max_entries` from `offset`, and how many remain.
 
+  `guard=<check>` (MCP `guard`, CLI `--guard`, repeatable: one or more
+  declarations named as a subject is) answers "what reaches the subject
+  without passing through the check": with the subject the protected data
+  (a table, a model, a store method), the jobs, commands, notifications,
+  search paths and handlers that skip an access, tenancy or feature check,
+  which a walk from the check itself never reaches. The walk does not go
+  past a declaration that calls a guard (directly, or through an interface
+  method that dispatches to it) or calls one of its check wrappers: a
+  caller of the guard that the walk from the subject, stopping at the
+  guard's callers, does not reach (it checks and returns, so whoever calls
+  it checks). Past the subject's own users it follows only code hops
+  (CALLS, DISPATCHES_TO, REFERENCES_FUNCTION, fixtures and dependencies,
+  REQUESTS, HANDLES, PUBLISHES and CONSUMES, RUNS): what reads data the
+  reaching code writes, or receives a value from it, does not reach the
+  subject. The answer's `guard` names the guards and counts and lists the
+  guarded declarations met. The order of calls inside a declaration is not
+  read, so one that calls the guard anywhere counts as guarding all it
+  calls; a check applied by a decorator or middleware, with no call, is not
+  seen. Validated on an untuned Django app (healthchecks, guards
+  `_get_check_for_user` and `_get_project_for_user`, subject the
+  `api_check` table): 92 API entry points reach the table, 11 skip both
+  checks, and every one is real by reading the code (public ping and badge
+  URLs, API-key views, the user's own project listings, a channel view
+  using the channel check), besides management commands, migrations and
+  admin actions; 37 guarded declarations were met. On an untuned NestJS
+  server (immich, guards the access utilities `requireAccess` and
+  `checkAccess`, which the services reach through their base class's
+  wrappers): of the asset lookup's callers, 7 guarded declarations stop
+  the walk, and 9 entry points still reach it, all real (thumbnail,
+  migration, duplicate and storage-template jobs, the job runner's
+  completion hook, an admin route checked by a decorator); the album
+  lookup is reached unguarded only by the album invite and update
+  notification handlers.
+
+  Production code that only tests call is an entry point too (beside the
+  tests): a job or framework callback that a test drives is still run from
+  outside the graph.
+
   `completeness` says:
   - whether the depth or size limit cut the walk;
   - how many ambiguous calls list one of the reached declarations as a

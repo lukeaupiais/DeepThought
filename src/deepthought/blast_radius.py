@@ -403,6 +403,7 @@ async def blast_radius(
     timeout=30,
     view="places",
     failure=None,
+    guard=None,
 ):
     """What depends on ``subject``, transitively, grouped by entry point.
 
@@ -430,6 +431,17 @@ async def blast_radius(
     is counted, not listed. By default a datastore, a message destination
     or a deployed service is walked as a failure, other subjects as a
     change.
+
+    ``guard`` (a declaration, as ``subject`` names one, or a list of them:
+    an access, tenancy or feature check) walks only the paths that pass
+    none of them: a
+    declaration that calls the guard (directly, through an interface that
+    dispatches to it, or through a check wrapper: a caller of the guard
+    that the walk from the subject does not reach) is not walked past.
+    What is still reached reaches the subject without the check; the
+    answer's ``guard`` counts the guarded declarations met. The order of
+    calls inside a declaration is not read: one that calls the guard
+    anywhere guards everything it calls.
     """
     if view not in ("places", "entry_points"):
         raise ValueError("view must be places or entry_points")
@@ -449,6 +461,14 @@ async def blast_radius(
         raise ValueError("group must be a group id from an earlier answer")
     if not isinstance(subject, str) or not subject.strip():
         raise ValueError("subject must be a nonempty string")
+    if isinstance(guard, str):
+        guard = [guard]
+    if guard is not None and (
+        not isinstance(guard, (list, tuple))
+        or not guard
+        or not all(isinstance(g, str) and g.strip() for g in guard)
+    ):
+        raise ValueError("guard must be a nonempty string or list of strings")
     if _PLACE.fullmatch(subject):
         subject = await service._anchor(subject, repo_url, snapshot_id, 5)
     async with service.driver.session(
@@ -461,6 +481,25 @@ async def blast_radius(
         tx = await session.begin_transaction(timeout=timeout)
         try:
             await service._marker(tx, repo_url, snapshot_id)
+            stops = None
+            if guard is not None:
+                guard = [
+                    await service._anchor(g, repo_url, snapshot_id, 5)
+                    if _PLACE.fullmatch(g)
+                    else g
+                    for g in guard
+                ]
+                stops = await _guard_stops(
+                    tx,
+                    guard,
+                    subject,
+                    repo_url,
+                    snapshot_id,
+                    max_depth,
+                    max_nodes,
+                    exclude_tests,
+                    failure,
+                )
             return await _walk(
                 tx,
                 subject,
@@ -475,6 +514,7 @@ async def blast_radius(
                 offset,
                 view,
                 failure,
+                stops,
             )
         finally:
             await tx.rollback()
@@ -1242,6 +1282,137 @@ def _reads_changed_data(node, parent):
     return False
 
 
+# The hops a guarded walk takes past the subject's own users: the code
+# that runs on the way to it, in this service and from others.
+_GUARD_HOPS = (
+    "CALLS",
+    "DISPATCHES_TO",
+    "REFERENCES_FUNCTION",
+    "USES_FIXTURE",
+    "USES_DEPENDENCY",
+    "REQUESTS",
+    "CONSUMES",
+    "HANDLES",
+    "PUBLISHES",
+    RUNS,
+)
+
+
+class _Guard(dict):
+    """The declarations a guarded walk does not walk past: {id: the guard
+    or wrapper it calls}; ``names`` are the guard's, ``wrappers`` the check
+    wrappers found."""
+
+    def __init__(self, names, wrappers=()):
+        super().__init__()
+        self.names = names
+        self.wrappers = list(wrappers)
+        self.guards = set()
+
+
+async def _guard_callers(tx, ids, repo_url, snapshot_id):
+    """{caller id: name of what it calls} of the declarations that call
+    one of ``ids``, directly or through an interface or base method that
+    dispatches to it."""
+    rows = await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
+        "OPTIONAL MATCH (i)-[:DISPATCHES_TO]->(g) "
+        "WITH g, [g] + collect(i) AS targets UNWIND targets AS t "
+        "MATCH (d)-[:CALLS]->(t) "
+        "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+        "RETURN DISTINCT elementId(d) AS id, g.name AS name "
+        "ORDER BY id, name",
+        ids=list(ids),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    found = {}
+    for row in rows:
+        found.setdefault(row["id"], row["name"])
+    return found
+
+
+async def _guard_stops(
+    tx,
+    guard,
+    subject,
+    repo_url,
+    snapshot_id,
+    max_depth,
+    max_nodes,
+    exclude,
+    failure,
+):
+    """The ``_Guard`` of guard subjects: the guards' declarations, their
+    callers, and the callers of its check wrappers, the callers of the
+    guard that the walk from ``subject`` (stopping at the guard's callers)
+    does not reach: they check and return, so whoever calls them checks."""
+    guards = {}
+    for name in guard:
+        _, found = await _seeds(tx, name, repo_url, snapshot_id)
+        own = {
+            id: node
+            for id, node in found.items()
+            if not node.get("contract") and not node.get("file_node")
+        }
+        if not own:
+            raise ValueError(f"guard {name} names no declaration")
+        guards.update(own)
+    callers = await _guard_callers(tx, sorted(guards), repo_url, snapshot_id)
+    stops = _Guard(sorted({node.get("name") or "" for node in guards.values()}))
+    stops.update({id: node.get("name") for id, node in guards.items()})
+    stops.guards = set(guards)
+    for id, name in callers.items():
+        stops.setdefault(id, name)
+    reached, stopped = await _walk(
+        tx,
+        subject,
+        repo_url,
+        snapshot_id,
+        max_depth,
+        max_nodes,
+        0,
+        exclude,
+        1,
+        None,
+        0,
+        "entry_points",
+        failure,
+        stops,
+        reached_only=True,
+    )
+    wrappers = sorted(c for c in callers if c not in stopped and c not in reached)
+    for id, name in (await _guard_callers(tx, wrappers, repo_url, snapshot_id)).items():
+        stops.setdefault(id, name)
+    stops.wrappers = wrappers
+    return stops
+
+
+def _guard_answer(stops, stopped, subject):
+    """What a guarded walk left out: the guarded declarations it met."""
+    met = sorted(
+        f"{node.get('file')}:{node.get('start_line')} {node.get('name')} "
+        f"(calls {stops.get(id) or 'the guard'})"
+        for id, (_, node) in stopped.items()
+        if id not in stops.guards
+    )
+    names = ", ".join(stops.names)
+    return {
+        "guard": stops.names,
+        "says": (
+            f"Only paths that skip {names} are walked: {len(met)} declarations "
+            f"on the way call it (or one of {len(stops.wrappers)} check "
+            "wrappers that call it) and are not walked past. Every place "
+            f"listed reaches {subject} without passing through the check. "
+            "The order of calls inside a declaration is not read: one that "
+            "calls the guard anywhere counts as guarding all it calls."
+        ),
+        "guarded_declarations": len(met),
+        "guarded_examples": met[:12],
+    }
+
+
 async def _walk(
     tx,
     subject,
@@ -1256,17 +1427,24 @@ async def _walk(
     offset,
     view="entry_points",
     failure=None,
+    stops=None,
+    reached_only=False,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     if failure is None:
         failure = _fails_by_default(root)
+    # Guarded declarations met (``stops``): each with the one it was
+    # reached from, not walked past.
+    stopped = {}
     nodes = dict(seeds)
     # A declaration (or a file) that changes changes what it produces: what
     # it and the declarations it calls write, publish and set, whose
     # readers and consumers depend on it though they never call it. They
     # are its first hops, as if it wrote them itself.
     produced = []
-    if not root.get("contract"):
+    # A guarded walk asks what reaches the subject, not what reads its
+    # output.
+    if not root.get("contract") and stops is None:
         (first,) = [id for id, node in seeds.items() if node is root][:1] or [None]
         own = {
             id
@@ -1465,8 +1643,25 @@ async def _walk(
             ):
                 if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
                     handles[target].append(row["node"])
-            else:
+            elif not _is_test(row["node"].get("file")) or _is_test(
+                nodes[target].get("file")
+            ):
+                # Called only by tests, production code is still run from
+                # outside the graph (a job, a framework callback): an entry
+                # point beside the tests.
                 called.add(target)
+            if (
+                stops is not None
+                and target not in seeds
+                and row["type"] not in _GUARD_HOPS
+            ):
+                # A guarded walk follows the code that reaches the subject:
+                # what reads data the reaching code writes, or receives a
+                # value from it, does not reach the subject.
+                continue
+            if stops is not None and dependent in stops and dependent not in seeds:
+                stopped.setdefault(dependent, (target, row["node"]))
+                continue
             if dependent in depth:
                 if _takes_value(row, dependent, target, parent, received, upgraded):
                     # Reached before only as code depending on code (a
@@ -1527,6 +1722,8 @@ async def _walk(
         if capped:
             break
         frontier = sorted(found)
+    if reached_only:
+        return set(depth), stopped
     frontier = cut_frontier
     if frontier and not capped:
         # Whether the last level still had dependents the limit left out.
@@ -1633,6 +1830,8 @@ async def _walk(
                     f"subject={row['subject']!r}) lists them"
                     for row in shared
                 ]
+        if stops is not None:
+            answer["guard"] = _guard_answer(stops, stopped, subject)
         return answer
     view = _View(nodes, depth, parent, owners, components)
     answer = view.answer(
@@ -1676,6 +1875,8 @@ async def _walk(
                 }
                 for row in shared
             ]
+    if stops is not None:
+        answer["guard"] = _guard_answer(stops, stopped, subject)
     return answer
 
 
