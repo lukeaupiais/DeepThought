@@ -2898,25 +2898,30 @@ def extract_go(context, package, go_routes):
         if operand_text not in http_names:
             continue
         if field in ("Get", "Head") and positional:
-            context.request(
+            context.request_folded(
                 node,
-                field.upper(),
-                context.folder.evaluate(positional[0]),
+                lambda f, field=field, url=positional[0]: (
+                    field.upper(),
+                    f.evaluate(url),
+                ),
                 "go-net-http",
             )
         elif field in ("Post", "PostForm") and positional:
-            context.request(
-                node, "POST", context.folder.evaluate(positional[0]), "go-net-http"
+            context.request_folded(
+                node,
+                lambda f, url=positional[0]: ("POST", f.evaluate(url)),
+                "go-net-http",
             )
         elif field in ("NewRequest", "NewRequestWithContext"):
             offset = 1 if field == "NewRequestWithContext" else 0
             if len(positional) < offset + 2:
                 continue
-            method = _go_method(context.folder, positional[offset], content)
-            context.request(
+            context.request_folded(
                 node,
-                method,
-                context.folder.evaluate(positional[offset + 1]),
+                lambda f, method=positional[offset], url=positional[offset + 1]: (
+                    _go_method(f, method, content),
+                    f.evaluate(url),
+                ),
                 "go-net-http",
             )
 

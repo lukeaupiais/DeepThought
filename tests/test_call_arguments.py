@@ -1,5 +1,5 @@
-"""Python request URLs built from a function's parameters take what each
-call of the function passes, as the scip-python index resolves the calls."""
+"""Python and Go request URLs built from a function's parameters take what
+each call of the function passes, as the SCIP index resolves the calls."""
 
 import functools
 import importlib.util
@@ -7,7 +7,7 @@ import unittest
 
 from deepthought.service_contracts.folding import Folder
 from deepthought.service_contracts.http import PLACEHOLDER
-from deepthought.service_contracts.python_calls import PythonCalls
+from deepthought.service_contracts.indexed_calls import IndexedCalls
 from deepthought.service_contracts.web import extract_web
 from deepthought.syntax import make_parser
 
@@ -100,7 +100,7 @@ class PythonCallArgumentTests(unittest.TestCase):
         for file, source in (("app/client.py", CLIENT), ("app/other.py", OTHER)):
             content = source.encode()
             self.sources[file] = (make_parser("python", ".py").parse(content), content)
-        self.calls = PythonCalls(_Index(self.sources), self.sources)
+        self.calls = IndexedCalls(_Index(self.sources), self.sources)
 
     def requests(self, file="app/client.py"):
         tree, content = self.sources[file]
@@ -132,7 +132,7 @@ class PythonCallArgumentTests(unittest.TestCase):
         )
 
     def test_test_files_give_values_only_to_test_sites(self):
-        self.calls = PythonCalls(
+        self.calls = IndexedCalls(
             _Index(self.sources), self.sources, tests=["app/other.py"]
         )
         self.assertNotIn(
@@ -181,3 +181,98 @@ class PythonFoldingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GO_CLIENT = """package client
+
+import (
+\t"fmt"
+\t"net/http"
+)
+
+const base = "http://orders:8000"
+
+func get(path string) (*http.Response, error) {
+\treturn http.Get(base + path)
+}
+
+func send(method, url string) {
+\treq, _ := http.NewRequest(method, url, nil)
+\t_ = req
+}
+
+type Client struct{}
+
+func (c *Client) do(method, path string, args ...string) {
+\thttp.NewRequest(method, fmt.Sprintf("%s/api%s", base, path), nil)
+}
+
+func use(c *Client, id string) {
+\tget("/orders/" + id)
+\tsend(http.MethodPost, base+"/orders")
+\tc.do("DELETE", fmt.Sprintf("/orders/%s", id))
+\tc.do("GET", "/x", "a", "b")
+}
+"""
+
+
+class _GoIndex:
+    """A written callee resolves to the function or method of that name."""
+
+    def __init__(self, tree, content):
+        self.content = content
+        self.defined = {}
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type in ("function_declaration", "method_declaration"):
+                name = node.child_by_field_name("name")
+                self.defined[content[name.start_byte : name.end_byte].decode()] = (
+                    "client.go",
+                    name.start_point.row + 1,
+                    name.start_point.column,
+                )
+            stack.extend(node.named_children)
+
+    def definition_sites(self, file, line, column):
+        text = self.content.decode().splitlines()[line - 1]
+        site = self.defined.get(text[column:].split("(")[0])
+        return (site,) if site else ()
+
+
+@unittest.skipUnless(
+    READY and importlib.util.find_spec("tree_sitter_go"),
+    "tree-sitter grammars are not installed",
+)
+class GoCallArgumentTests(unittest.TestCase):
+    def test_calls_give_the_url(self):
+        content = GO_CLIENT.encode()
+        tree = make_parser("go", ".go").parse(content)
+        calls = IndexedCalls(
+            _GoIndex(tree, content), {"client.go": (tree, content)}, language="go"
+        )
+        _, found, _ = extract_web(
+            tree,
+            content,
+            "r",
+            "client.go",
+            [],
+            "go",
+            calls_of=functools.partial(calls.calls, "client.go"),
+        )
+        self.assertEqual(
+            sorted((r.line, r.method, r.url, r.argument_from) for r in found),
+            [
+                (11, "GET", "http://orders:8000/orders/" + U, ("client.go:26",)),
+                (15, "POST", "http://orders:8000/orders", ("client.go:27",)),
+                # A method: its receiver is not a parameter; a variadic
+                # parameter after the others does not shift them.
+                (
+                    22,
+                    "DELETE",
+                    "http://orders:8000/api/orders/" + U,
+                    ("client.go:28",),
+                ),
+                (22, "GET", "http://orders:8000/api/x", ("client.go:29",)),
+            ],
+        )

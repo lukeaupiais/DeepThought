@@ -7368,9 +7368,17 @@ instead, each value a call of that function passes:
 | Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
-Python HTTP request sites (requests, httpx, aiohttp and the other clients
-above) are followed the same way, with the scip-python index saying which
-calls reach the function (`service_contracts.python_calls`). When a
+Python and Go HTTP request sites (requests, httpx, aiohttp and the other
+Python clients above; net/http's `Get`, `Head`, `Post`, `PostForm`,
+`NewRequest` and `NewRequestWithContext`) are followed the same way, with
+the language's SCIP index (scip-python, scip-go) saying which calls reach
+the function (`service_contracts.indexed_calls`). A Go function or method
+declaration takes its calls' arguments in order (a method's receiver is not
+a parameter; arguments from a variadic parameter on, or after a spread
+`args...`, are not read); a function literal is not followed. Go folding
+also fills `fmt.Sprintf`'s plain `%s`, `%v` and `%d` with the argument each
+consumes (others stay unknown) and reads net/http's `http.MethodPost`-style
+constants as their method. For Python: when a
 request's URL (or `request`'s method) is built from parameters of the `def`
 around the site, each call whose callee name the index resolves to that
 `def` gives its arguments: positional ones in order, keyword ones by
@@ -7394,6 +7402,10 @@ file assigns an item of it or calls `update`, `setdefault`, `pop`,
 | getredash/redash | `self._get(path)`-style helpers in 5 query runners | 5 request sites become 12 URLs from 14 calls, every one the path the caller builds (all external APIs, so unresolved) |
 | Haidra-Org/AI-Horde | request helpers in its load and stress tests, and f-string URLs | 13 test and tool request sites take the Horde API paths their callers pass or their f-strings build; 5 more requests linked to the Horde's own routes, none lost |
 | full-stack-fastapi-template, ycc140/fastapi_messaging, otel-demo (Python services), KERELKO/microservices, Sprint-Log backend | no request built from a parameter | Unchanged |
+| frain-dev/convoy (Go) | `makeRequest[T](ctx, client, config, method, path, body)` in its billing client, and e2e test helpers | The billing requests take each caller's method (the path is rewritten inside the helper, so the URL stays unknown); 3 e2e helper requests take the query URLs their tests build |
+| shellhub-io/shellhub (Go) | request helpers in its gateway and end-to-end tests | 33 request sites become 53: the helpers take the paths each test passes (`/info`, `/api/namespaces`, `/healthz`), and one more request links to the gateway's own `/healthz` route |
+| ory/keto (Go) | the generated client's `prepareRequest(ctx, path, method, ...)` and the e2e REST client helpers | The generated client's two request sites take each operation's method (its paths are built by `strings.Replace`, so they stay unknown); the e2e helpers take `/namespaces` and the methods their callers pass. No link changes |
+| GoogleCloudPlatform/microservices-demo, ThreeDotsLabs/wild-workouts, go-microservices, distributedJobscheduler (Go) | no request built from a parameter | Unchanged |
 
 Go is read from the type checker's facts (see "Go facts from the type
 checker"), not from import patterns: a call counts when go/types resolves

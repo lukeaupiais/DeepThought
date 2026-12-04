@@ -1,12 +1,14 @@
-"""The values Python calls pass to a function's parameters.
+"""The values Python and Go calls pass to a function's parameters.
 
 A request or message site whose URL or destination is built from a
 parameter of the function around it (``def send_request(url):
-requests.get(url)``) is fixed only where the function is called. The
-scip-python index says which calls those are: a call whose callee name
-(``send_request(...)``, ``module.send_request(...)``, ``self.send(...)``)
-the index resolves to the function's own definition. Each call's arguments
-are folded in the calling file, positionally and by keyword against the
+requests.get(url)``, ``func get(path string) { http.Get(base + path) }``)
+is fixed only where the function is called. The language's SCIP index
+(scip-python, scip-go) says which calls those are: a call whose callee
+name (``send_request(...)``, ``module.send_request(...)``,
+``self.send(...)``, ``c.get(...)``, ``do[T](...)``) the index resolves to
+the function's own definition. Each call's arguments are folded in the
+calling file, positionally (and, in Python, by keyword) against the
 function's parameters; an argument built from parameters of the calling
 function takes, in turn, what calls of that function pass, up to
 ``_CALL_DEPTH`` levels (``script_constants.fold_through_calls``).
@@ -25,6 +27,30 @@ def _walk(node):
         current = stack.pop()
         yield current
         stack.extend(current.named_children)
+
+
+def _go_callee(call):
+    """The name node a Go call is written with: ``f``, ``pkg.f``,
+    ``x.method``, ``f[T]``; or None."""
+    callee = call.child_by_field_name("function")
+    if callee is not None and callee.type == "generic_type":
+        callee = callee.child_by_field_name("type")
+    if callee is not None and callee.type == "index_expression":
+        callee = callee.child_by_field_name("operand")
+    if callee is not None and callee.type == "selector_expression":
+        callee = callee.child_by_field_name("field")
+    if callee is None or callee.type not in ("identifier", "field_identifier"):
+        return None
+    return callee
+
+
+def _python_callee(call):
+    callee = call.child_by_field_name("function")
+    if callee is not None and callee.type == "attribute":
+        callee = callee.child_by_field_name("attribute")
+    if callee is None or callee.type != "identifier":
+        return None
+    return callee
 
 
 def _receiver_offset(function, content):
@@ -51,13 +77,15 @@ def _receiver_offset(function, content):
     return None
 
 
-class PythonCalls:
-    """Calls of the module's Python functions and methods, resolved by a
-    scip-python index (``indexed``, a ``ScipReferences``). ``sources`` is
-    {file: (tree, content)} of the analyzed Python files; a call in one of
-    ``tests`` gives values only to sites in test files."""
+class IndexedCalls:
+    """Calls of the module's ``language`` (``python`` or ``go``) functions
+    and methods, resolved by its SCIP index (``indexed``, a
+    ``ScipReferences``). ``sources`` is {file: (tree, content)} of the
+    analyzed files of that language; a call in one of ``tests`` gives values
+    only to sites in test files."""
 
-    def __init__(self, indexed, sources, tests=()):
+    def __init__(self, indexed, sources, tests=(), language="python"):
+        self.language = language
         self.indexed = indexed
         self.sources = sources
         self.tests = frozenset(tests)
@@ -71,13 +99,16 @@ class PythonCalls:
         if self._by_name is None:
             self._by_name = {}
             for file, (tree, content) in self.sources.items():
+                kind, callee_of = (
+                    ("call", _python_callee)
+                    if self.language == "python"
+                    else ("call_expression", _go_callee)
+                )
                 for node in _walk(tree.root_node):
-                    if node.type != "call":
+                    if node.type != kind:
                         continue
-                    callee = node.child_by_field_name("function")
-                    if callee is not None and callee.type == "attribute":
-                        callee = callee.child_by_field_name("attribute")
-                    if callee is None or callee.type != "identifier":
+                    callee = callee_of(node)
+                    if callee is None:
                         continue
                     self._by_name.setdefault(text(callee, content), []).append(
                         (file, node, callee)
@@ -87,12 +118,13 @@ class PythonCalls:
     def _folder(self, file):
         if file not in self._folders:
             tree, content = self.sources[file]
-            self._folders[file] = Folder("python", tree.root_node, content)
+            self._folders[file] = Folder(self.language, tree.root_node, content)
         return self._folders[file]
 
     def calls(self, file, function, depth=0):
-        """[({index: value}, "file:line")] for each call of the Python
-        ``def`` node ``function`` of ``file`` that the index resolves."""
+        """[({index: value}, "file:line")] for each call of the function
+        node ``function`` of ``file`` (a Python ``def``, a Go function or
+        method declaration) that the index resolves."""
         key = (file, function.id, depth)
         if key in self._found:
             return self._found[key]
@@ -104,13 +136,19 @@ class PythonCalls:
         if self.indexed is None or file not in self.sources:
             return []
         content = self.sources[file][1]
-        offset = _receiver_offset(function, content)
+        if self.language == "go":
+            # A Go method's receiver is not among its parameters.
+            if function.type not in ("function_declaration", "method_declaration"):
+                return []
+            offset, index_of = 0, {}
+        else:
+            offset = _receiver_offset(function, content)
+            parameters = python_parameters(function, content)
+            index_of = {p[0]: i for i, p in enumerate(parameters) if p is not None}
         name = function.child_by_field_name("name")
         if offset is None or name is None:
             return []
         site = (file, name.start_point.row + 1, name.start_point.column)
-        parameters = python_parameters(function, content)
-        index_of = {p[0]: i for i, p in enumerate(parameters) if p is not None}
         found = []
         for caller, call, callee in self._calls_named(text(name, content)):
             if caller in self.tests and file not in self.tests:
@@ -121,7 +159,9 @@ class PythonCalls:
             if not resolved or site not in resolved:
                 continue
             through = (
-                call.child_by_field_name("function").type == "attribute" and offset == 1
+                self.language == "python"
+                and call.child_by_field_name("function").type == "attribute"
+                and offset == 1
             )
             arguments = self._arguments(call, caller, index_of, 1 if through else 0)
             if arguments is None:
@@ -136,6 +176,15 @@ class PythonCalls:
         arguments = call.child_by_field_name("arguments")
         if arguments is None or arguments.type != "argument_list":
             return None
+        if self.language == "go":
+            placed = {}
+            for index, argument in enumerate(
+                a for a in arguments.named_children if a.type != "comment"
+            ):
+                if argument.type == "variadic_argument":
+                    break  # f(args...): not one value per parameter
+                placed[index] = argument
+            return placed
         content = self.sources[caller][1]
         placed, index = {}, start
         for argument in arguments.named_children:
