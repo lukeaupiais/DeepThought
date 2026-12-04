@@ -1112,8 +1112,19 @@ the chat model. The port answers from stored edges only:
   subject. The answer's `guard` names the guards and counts and lists the
   guarded declarations met. The order of calls inside a declaration is not
   read, so one that calls the guard anywhere counts as guarding all it
-  calls; a check applied by a decorator or middleware, with no call, is not
-  seen. Validated on an untuned Django app (healthchecks, guards
+  calls. A check applied without a call from the body is seen two ways:
+  as a decorator, called or named on a line of the declaration's head
+  before its own line (Python, whose head holds its decorators), or on a
+  line of the holding class's source written `@...` (TypeScript, the next
+  declaration in the class), a decorated class guarding all inside it; and
+  as wrapping or route middleware, called or passed on the same line where
+  the same code passes a handler as a value (Go's `auth(handler)`,
+  `app.get(path, requireAuth, handler)`), which guards that handler.
+  Middleware added to a router apart from its handlers (`r.Use(auth)`) is
+  not read. Naming healthchecks' API decorators `authorize` and
+  `authorize_read` as guards too cuts its API entry points from 11 to 9
+  (the decorated check views drop out); naming immich's `@Authenticated`
+  guards the admin route below. Validated on an untuned Django app (healthchecks, guards
   `_get_check_for_user` and `_get_project_for_user`, subject the
   `api_check` table): 92 API entry points reach the table, 11 skip both
   checks, and every one is real by reading the code (public ping and badge
@@ -1340,6 +1351,11 @@ the chat model. The port answers from stored edges only:
   once; `added` lists each, `must_change` and `paste` hold every new
   place), and `next` says so when an edit adds more than one new place.
   Why: on Sol twenty runs made 80 to 106 addPlanEdit calls, one per place.
+  addPlanEdit also takes `edits`, several edits of any ops in one call
+  (each as for checkPlan), and answers briefly: the edit ids `added`,
+  `not_added`, `new_places`, `open_places`, `complete` and `next`; getPlan
+  lists the open places. Why: traced Sol runs added edits of different
+  ops one call each and got the whole open list back every time.
   Removing, moving, replacing or renaming a target also lists up to four
   other declarations or contracts with the same name in any case ("also
   named alike: Task (class, entity.ts:1); target one of these if it is

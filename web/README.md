@@ -17,6 +17,16 @@ children, and to the nearest sibling folder, file, declaration or other
 component they reach outside. Links to contracts end at contract boxes. The
 path at the top leads back up to the service map.
 
+Start the viewer with `--plans DIR` to draw a change plan on it. A plan is
+the JSON file `deepthought-graph check-plan` reads (typed edits such as
+`change_signature`, `rename` or `remove` on declarations, files and
+contracts). Pick one in the header: every view then marks each box with the
+places it holds that the plan edits, the places that must change with an edit
+and no edit covers (**not planned**), and the places another edit covers. The
+details panel lists the verdict, each edit and every place with its file and
+line. The plan is checked against the snapshot in view and never written to
+it.
+
 Nothing is inferred in the browser. Lines are drawn only from links the engine
 stored, and their dash shows the strongest evidence behind them:
 
@@ -70,4 +80,5 @@ extension in [`vscode/`](vscode/README.md) is the VS Code host.
 | `GET /api/evidence?repo=&snapshot=&kind=&from=&to=` | the stored links behind one line |
 | `GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=]` | one component, folder, file or declaration from the inside |
 | `GET /api/view/inside?...&line=` | the stored links behind one line of that view |
+| `GET /api/plans`, `GET /api/plan?repo=&snapshot=&plan=` | the plans in `--plans DIR`, and one checked against a snapshot (`plan=` on either view marks its places) |
 | `GET /api/locate?repo=&snapshot=&path=[&line=]` | the component, file and top-level declaration a file and line are drawn in |

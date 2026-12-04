@@ -1333,6 +1333,85 @@ async def _guard_callers(tx, ids, repo_url, snapshot_id):
     return found
 
 
+async def _guard_decorated(tx, ids, repo_url, snapshot_id):
+    """{declaration id: name of the check} of the declarations one of
+    ``ids`` is applied to as a decorator (Python, TypeScript), called or
+    named from the file or class that holds them: on a line of a
+    declaration's head before its own line (a head that holds its
+    decorators), or on a line of the holder's source written as a
+    decorator (``@...``), which applies to the next declaration inside
+    the holder. A decorated class passes the check to every declaration
+    inside it."""
+    rows = await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
+        "MATCH (c)-[r:CALLS|REFERENCES_FUNCTION]->(g) "
+        "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+        "UNWIND coalesce(r.lines, [r.line]) AS l "
+        "WITH DISTINCT g, c, coalesce(c.file_path, c.path) AS path, l "
+        "MATCH (f:File {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "path: path})-[:DEFINES]->(d) "
+        "WHERE d <> c AND d.source_start_line IS NOT NULL "
+        "AND d.start_line > l "
+        "AND (l >= d.source_start_line OR (c.source_code IS NOT NULL "
+        "AND d.start_line <= c.end_line AND trim(split(c.source_code, "
+        "'\\n')[l - c.source_start_line]) STARTS WITH '@')) "
+        "WITH g, f, l, d ORDER BY d.start_line "
+        "WITH g, f, l, collect(d)[0] AS d "
+        "OPTIONAL MATCH (f)-[:DEFINES]->(m) "
+        "WHERE m <> d AND m.start_line > d.start_line "
+        "AND m.start_line <= d.end_line "
+        "WITH g, d, collect(m) AS inner "
+        "UNWIND [d] + inner AS t "
+        "RETURN DISTINCT elementId(t) AS id, '@' + g.name AS name "
+        "ORDER BY id, name",
+        ids=list(ids),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    found = {}
+    for row in rows:
+        found.setdefault(row["id"], row["name"])
+    return found
+
+
+async def _guard_wrapped(tx, ids, repo_url, snapshot_id):
+    """{declaration id: name of the check} of the declarations passed as a
+    value on the line where the same code calls or passes one of ``ids``:
+    a handler wrapped by a check (Go's ``auth(handler)``) or registered
+    beside a middleware check (``app.get(path, requireAuth, handler)``,
+    ``r.Get(path, signedIn, handler)``)."""
+    rows = await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
+        "MATCH (c)-[r:CALLS|REFERENCES_FUNCTION]->(g) "
+        "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+        "UNWIND coalesce(r.lines, [r.line]) AS l "
+        "WITH DISTINCT g, c, l "
+        "MATCH (c)-[v:REFERENCES_FUNCTION]->(h) "
+        "WHERE h <> g AND l IN coalesce(v.lines, [v.line]) "
+        "RETURN DISTINCT elementId(h) AS id, g.name AS name "
+        "ORDER BY id, name",
+        ids=list(ids),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    found = {}
+    for row in rows:
+        found.setdefault(row["id"], row["name"])
+    return found
+
+
+async def _guard_applied(tx, ids, repo_url, snapshot_id):
+    """The declarations ``ids`` are applied to without a call from their
+    body: as decorators (``_guard_decorated``) or wrapping middleware
+    (``_guard_wrapped``)."""
+    found = await _guard_decorated(tx, ids, repo_url, snapshot_id)
+    for id, name in (await _guard_wrapped(tx, ids, repo_url, snapshot_id)).items():
+        found.setdefault(id, name)
+    return found
+
+
 async def _guard_stops(
     tx,
     guard,
@@ -1365,6 +1444,10 @@ async def _guard_stops(
     stops.guards = set(guards)
     for id, name in callers.items():
         stops.setdefault(id, name)
+    for id, name in (
+        await _guard_applied(tx, sorted(guards), repo_url, snapshot_id)
+    ).items():
+        stops.setdefault(id, name)
     reached, stopped = await _walk(
         tx,
         subject,
@@ -1384,6 +1467,8 @@ async def _guard_stops(
     )
     wrappers = sorted(c for c in callers if c not in stopped and c not in reached)
     for id, name in (await _guard_callers(tx, wrappers, repo_url, snapshot_id)).items():
+        stops.setdefault(id, name)
+    for id, name in (await _guard_applied(tx, wrappers, repo_url, snapshot_id)).items():
         stops.setdefault(id, name)
     stops.wrappers = wrappers
     return stops
@@ -1406,7 +1491,12 @@ def _guard_answer(stops, stopped, subject):
             "wrappers that call it) and are not walked past. Every place "
             f"listed reaches {subject} without passing through the check. "
             "The order of calls inside a declaration is not read: one that "
-            "calls the guard anywhere counts as guarding all it calls."
+            "calls the guard anywhere counts as guarding all it calls. A "
+            "check applied as a decorator (@check) guards what it decorates; "
+            "one called or passed on the line where a handler is passed "
+            "(check(handler), get(path, check, handler)) guards that handler. "
+            "Middleware added to a router apart from the handler (Use) is "
+            "not read."
         ),
         "guarded_declarations": len(met),
         "guarded_examples": met[:12],
@@ -1660,7 +1750,9 @@ async def _walk(
                 # value from it, does not reach the subject.
                 continue
             if stops is not None and dependent in stops and dependent not in seeds:
-                stopped.setdefault(dependent, (target, row["node"]))
+                if not (exclude and _is_test(row["node"].get("file"))):
+                    # Tests left out are not counted as guarded either.
+                    stopped.setdefault(dependent, (target, row["node"]))
                 continue
             if dependent in depth:
                 if _takes_value(row, dependent, target, parent, received, upgraded):

@@ -347,6 +347,12 @@ def parser():
     view.add_argument(
         "--open", action="store_true", help="Open the viewer in the default browser"
     )
+    view.add_argument(
+        "--plans",
+        type=Path,
+        default=None,
+        help="Directory of plan files (*.json, as check-plan reads) to draw on the map",
+    )
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -990,7 +996,7 @@ async def _serve_view(args, driver, database):
 
     try:
         await serve(
-            SystemViews(driver, database=database),
+            SystemViews(driver, database=database, plans=args.plans),
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,

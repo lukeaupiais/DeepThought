@@ -111,6 +111,30 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(status["edits"]), 2)
         self.assertNotIn("app.py:4 use", answer.get("paste") or "")
 
+    async def test_edits_of_several_ops_answer_briefly(self):
+        repo, snapshot, names, plan = await self.open()
+        answer = await self.service.add_plan_edits(
+            plan,
+            [
+                {"id": "sig", "op": "change_signature", "target": names["helper"]},
+                {"op": "change_behaviour", "target": "app.py:4"},
+                {"op": "remove", "target": "no_such_thing_anywhere"},
+            ],
+            brief=True,
+        )
+        self.assertEqual(answer["added"], ["sig", "e1"])
+        self.assertEqual(len(answer["not_added"]), 1)
+        self.assertEqual(answer["open_places"], 2)
+        self.assertEqual(answer["new_places"], 2)
+        self.assertIn("Added 2 edit(s)", answer["says"])
+        self.assertIn("getPlan(", answer["says"])
+        self.assertIn("Base.run", answer["next"])
+        for long in ("must_change", "paste", "plan_now", "retest"):
+            self.assertNotIn(long, answer)
+        status = self.service.plan_status(plan)
+        self.assertEqual(len(status["edits"]), 2)
+        self.assertIn("2 more must change", status["says"])
+
     async def test_check_plan_reads_like_the_session(self):
         repo, snapshot, names, _ = await self.open()
         sessions = len(self.service._plan_sessions)
@@ -324,6 +348,13 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("weigh", listed)
         # The plan does not take them.
         self.assertNotIn("describe", str(self.service.plan_status(plan)))
+        # Added with others in one call, the short answer offers them too.
+        brief = await self.service.add_plan_edits(
+            plan,
+            [{"op": "change_signature", "target": names["View"], "parts": ["title"]}],
+            brief=True,
+        )
+        self.assertIn("describe", str(brief["copied_from"]["places"]))
         # A field nothing is copied into offers nothing.
         answer = await self.service.add_plan_edit(
             plan, {"op": "change_behaviour", "target": names["Row"]}
