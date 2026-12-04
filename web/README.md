@@ -57,8 +57,9 @@ npm test               # layout tests
 ```
 
 `src/core` holds the host-independent viewer (React, `@xyflow/react`, ELK
-layout in a worker). Hosts supply a `GraphClient` and a `HostBridge`;
-`src/shells/standalone` is the browser host. Other hosts reuse the same core.
+layout in a worker). Hosts supply a `GraphClient` and a `HostBridge`:
+`src/shells/standalone` is the browser host, and `src/shells/vscode` with the
+extension in [`vscode/`](vscode/README.md) is the VS Code host.
 
 ## API
 
@@ -69,3 +70,4 @@ layout in a worker). Hosts supply a `GraphClient` and a `HostBridge`;
 | `GET /api/evidence?repo=&snapshot=&kind=&from=&to=` | the stored links behind one line |
 | `GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=]` | one component, folder, file or declaration from the inside |
 | `GET /api/view/inside?...&line=` | the stored links behind one line of that view |
+| `GET /api/locate?repo=&snapshot=&path=[&line=]` | the component, file and top-level declaration a file and line are drawn in |
