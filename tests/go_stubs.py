@@ -865,3 +865,83 @@ STUBS["github.com/aws/aws-lambda-go"] = {
 func Start(handler interface{}) {}
 """,
 }
+
+
+STUBS["github.com/ThreeDotsLabs/watermill"] = {
+    "message/message.go": """package message
+
+import "context"
+
+type Message struct{}
+
+func NewMessage(uuid string, payload []byte) *Message { return &Message{} }
+
+type Publisher interface {
+\tPublish(topic string, messages ...*Message) error
+\tClose() error
+}
+
+type Subscriber interface {
+\tSubscribe(ctx context.Context, topic string) (<-chan *Message, error)
+\tClose() error
+}
+
+type HandlerFunc func(msg *Message) ([]*Message, error)
+type NoPublishHandlerFunc func(msg *Message) error
+
+type Handler struct{}
+
+type Router struct{}
+
+func (r *Router) AddHandler(
+\thandlerName string,
+\tsubscribeTopic string,
+\tsubscriber Subscriber,
+\tpublishTopic string,
+\tpublisher Publisher,
+\thandlerFunc HandlerFunc,
+) *Handler {
+\treturn nil
+}
+
+func (r *Router) AddNoPublisherHandler(
+\thandlerName string,
+\tsubscribeTopic string,
+\tsubscriber Subscriber,
+\thandlerFunc NoPublishHandlerFunc,
+) *Handler {
+\treturn nil
+}
+
+func (r *Router) AddConsumerHandler(
+\thandlerName string,
+\tsubscribeTopic string,
+\tsubscriber Subscriber,
+\thandlerFunc NoPublishHandlerFunc,
+) *Handler {
+\treturn nil
+}
+""",
+    "components/cqrs/cqrs.go": """package cqrs
+
+import "context"
+
+type EventBus struct{}
+
+func (b *EventBus) Publish(ctx context.Context, event any) error { return nil }
+""",
+}
+
+
+STUBS["github.com/ThreeDotsLabs/watermill-kafka/v3"] = {
+    "pkg/kafka/kafka.go": """package kafka
+
+type Publisher struct{}
+
+func NewPublisher() (*Publisher, error) { return &Publisher{}, nil }
+
+func (p *Publisher) Publish(topic string, msgs ...any) error {
+\treturn nil
+}
+""",
+}

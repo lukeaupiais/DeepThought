@@ -1235,6 +1235,21 @@ MESSAGE_RULES = {
         "ServeMux, and the pattern argument folds to this text: the handler "
         "of jobs of this type (matched exactly)." + _SAME_NAME,
     ),
+    ("watermill", "publish"): _message_rule(
+        "service-contracts.watermill-publish",
+        "go/types resolves the call to Publish(topic, messages...) of a "
+        "Watermill Pub/Sub (message.Publisher or a type of a Watermill "
+        "module), or to a message.Router handler's publish topic "
+        "(AddHandler), and the topic folds to this text: this Watermill "
+        "topic." + _SAME_NAME,
+    ),
+    ("watermill", "consume"): _message_rule(
+        "service-contracts.watermill-subscribe",
+        "go/types resolves the call to Subscribe(ctx, topic) of a Watermill "
+        "Pub/Sub, or to a message.Router handler's subscribe topic "
+        "(AddHandler, AddNoPublisherHandler, AddConsumerHandler), and the "
+        "topic folds to this text: this Watermill topic." + _SAME_NAME,
+    ),
     ("machinery", "publish"): _message_rule(
         "service-contracts.machinery-signature",
         "go/types gives a composite literal the type tasks.Signature of "
