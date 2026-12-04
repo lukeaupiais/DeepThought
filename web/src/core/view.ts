@@ -32,6 +32,9 @@ export interface Box {
   links_within?: number;
   /** Contracts behind a box that stands for every contract of one kind. */
   contracts?: number;
+  /** Data-flow view: how many components touch this contract, and whether more than one does. */
+  components?: number;
+  shared?: boolean;
 }
 
 export interface ContractRef {
@@ -165,7 +168,29 @@ export interface InsideView {
   reading: string;
 }
 
-export type View = ServiceMap | InsideView;
+export interface DataView {
+  format: string;
+  level: 'data';
+  repo_url: string;
+  snapshot_id: string;
+  boxes: Box[];
+  lines: Line[];
+  summary: {
+    boxes: number;
+    lines: number;
+    links: number;
+    contracts: number;
+    shared_contracts: number;
+    unconnected_boxes: number;
+    links_left_out: number;
+  };
+  complete: boolean;
+  reading: string;
+  plan?: undefined;
+  marks?: undefined;
+}
+
+export type View = ServiceMap | InsideView | DataView;
 
 export interface Site {
   name: string | null;
@@ -274,7 +299,9 @@ export function boxLabel(box: Box): string {
 
 /** What kind of thing a box is, in words. */
 export function boxKindWords(box: Box): string {
-  return box.group === 'contract' ? contractKindWords(box.kind) : kindWords(box.kind);
+  const words = box.group === 'contract' ? contractKindWords(box.kind) : kindWords(box.kind);
+  if (box.components === undefined) return words;
+  return `${words} · ${box.components} component${box.components === 1 ? '' : 's'}`;
 }
 
 /** The small line under a box's name: kind, size, place and links inside. */

@@ -252,6 +252,7 @@ export function InsideLineInspector({
   repo,
   snapshot,
   at,
+  load,
 }: {
   line: Line;
   names: Map<string, string>;
@@ -259,23 +260,24 @@ export function InsideLineInspector({
   bridge: HostBridge;
   repo: string;
   snapshot: string;
-  at: Opening;
+  at?: Opening;
+  /** Where the links come from, when not from an inside view. */
+  load?: (line: string) => Promise<InsideEvidence>;
 }) {
   const [evidence, setEvidence] = useState<InsideEvidence | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { component, path, symbol } = at;
+  const { component, path, symbol } = at ?? {};
   useEffect(() => {
     let live = true;
     setEvidence(null);
     setError(null);
-    client
-      .insideEvidence(repo, snapshot, { component, path, symbol }, line.id)
+    (load ? load(line.id) : client.insideEvidence(repo, snapshot, { component, path, symbol }, line.id))
       .then((e) => live && setEvidence(e))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [client, repo, snapshot, component, path, symbol, line.id]);
+  }, [client, repo, snapshot, component, path, symbol, line.id, load]);
 
   return (
     <div className="dt-inspector-body">
