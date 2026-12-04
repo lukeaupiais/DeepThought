@@ -27,6 +27,10 @@ from .. import ts_modules
 from .. import grammar_gaps
 from ..gorm_naming import NOT_SELECTED as GORM_NOT_SELECTED
 from ..gorm_naming import lookup as gorm_lookup
+from ..sqlc_models import find_configs as find_sqlc_configs
+from ..sqlc_models import match_models as match_sqlc_models
+from ..sqlc_models import model_structs as sqlc_model_structs
+from ..sqlc_models import read_config as read_sqlc_config
 from ..gorm_naming import table_names as gorm_table_names
 from ..django_naming import column_names as django_column_names
 from ..typeorm_naming import column_names as typeorm_column_names
@@ -880,6 +884,22 @@ GORM_DEFAULT_RULE = register_rule(
         "configures a NamingStrategy gets no default names; a module whose "
         "GORM cannot be built gets none either, with a gorm_naming_unread "
         "warning.",
+    )
+)
+SQLC_MODEL_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlc-model",
+        "resolved",
+        "The Go struct is one sqlc generated: a struct of the models file "
+        "(output_models_file_name, models.go by default) in the output folder "
+        "of a Go package of the repository's sqlc config (sqlc.yaml, sqlc.yml "
+        "or sqlc.json, version 1 packages or version 2 sql entries), and this "
+        "is the one table of that package's schema files whose replayed "
+        "columns give exactly the struct's fields: by each field's db tag "
+        "when every field has one (emit_db_tags), else by sqlc's StructName "
+        "of each column (the config's rename map first, then letters and "
+        "digits only, compared without case). Neither the struct's nor the "
+        "table's name is compared; a struct two tables fit gets no link.",
     )
 )
 GORM_COLUMN_RULE = register_rule(
@@ -3415,6 +3435,40 @@ class DataContractTool(AnalysisTool):
                     GORM_DEFAULT_RULE,
                     {"line": declared.line, "column": declared.column},
                 )
+        # sqlc's generated models: each struct of a package's models file
+        # stands for the table of the package's schema with its columns.
+        sqlc_packages = [
+            package
+            for path, text in find_sqlc_configs(root, kept_directories, _is_test_source)
+            for package in read_sqlc_config(path, text)
+        ]
+        sqlc_counts = {"configs": len(sqlc_packages)}
+        if sqlc_packages:
+            models_files = {p.models_file for p in sqlc_packages}
+            structs = {
+                file: sqlc_model_structs(tree, content, file)
+                for file, content, tree in go_trees
+                if file in models_files
+            }
+            sqlc_links, found = match_sqlc_models(
+                sqlc_packages, structs, [d for d in ddl if d.columns_read]
+            )
+            sqlc_counts.update(found)
+            for struct, item in sqlc_links:
+                found = go_types.get((struct.file.rpartition("/")[0], struct.name), [])
+                declared = next((d for d in found if d.file == struct.file), None)
+                if declared is None:
+                    sqlc_counts["type_not_found"] = (
+                        sqlc_counts.get("type_not_found", 0) + 1
+                    )
+                    continue
+                link(
+                    "MAPS_TO",
+                    symbol(declared.id),
+                    table(item.file, item.name),
+                    SQLC_MODEL_RULE,
+                    {"line": struct.line, "column": struct.column},
+                )
         gorm_access = {"linked": 0, "not_a_model": 0}
         # Each call chain's model tables, by where the chain starts (every
         # call of a chain starts there), and the chains that write.
@@ -5925,6 +5979,7 @@ class DataContractTool(AnalysisTool):
                     "gorm_default_table_names": gorm_defaults,
                     "gorm_naming_unread": len(gorm_naming_unread),
                     "gorm_access_resolution": gorm_access,
+                    "sqlc_models": sqlc_counts,
                     "prisma_models": len(prisma),
                     "foreign_keys": {
                         "sql": len(set(foreign_keys)),

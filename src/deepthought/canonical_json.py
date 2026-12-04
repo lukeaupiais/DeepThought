@@ -20,12 +20,39 @@ _SPLIT_DEPTH = 4
 _CHUNK = 1 << 20
 
 
+class Records:
+    """A list of records json.dumps would encode as their dicts, made one at
+    a time as the text is produced: ``Records(items, as_dict)`` hashes as
+    ``[as_dict(i) for i in items]`` without holding every dict at once."""
+
+    __slots__ = ("items", "as_dict")
+
+    def __init__(self, items, as_dict):
+        self.items, self.as_dict = items, as_dict
+
+    def __len__(self):
+        return len(self.items)
+
+    def __iter__(self):
+        return map(self.as_dict, self.items)
+
+
+def _records(value):
+    """Records left inside a container encoded whole, as their list."""
+    if isinstance(value, Records):
+        return list(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
 def _worth_splitting(value):
+    if isinstance(value, Records):
+        return True
     if isinstance(value, (list, tuple)):
         return len(value) > _SPLIT_LENGTH
     if isinstance(value, dict):
         return len(value) > _SPLIT_LENGTH or any(
-            isinstance(item, (list, tuple, dict)) and len(item) > _SPLIT_LENGTH
+            isinstance(item, Records)
+            or (isinstance(item, (list, tuple, dict)) and len(item) > _SPLIT_LENGTH)
             for item in value.values()
         )
     return False
@@ -51,7 +78,11 @@ def json_chunks(value, *, ensure_ascii=True, allow_nan=True, _depth=0):
 
     def dumps(item):
         return json.dumps(
-            item, sort_keys=True, ensure_ascii=ensure_ascii, allow_nan=allow_nan
+            item,
+            sort_keys=True,
+            ensure_ascii=ensure_ascii,
+            allow_nan=allow_nan,
+            default=_records,
         )
 
     if _depth >= _SPLIT_DEPTH or not _worth_splitting(value):
