@@ -348,6 +348,7 @@ jobs:
           test -f ../src/deepthought/view_app/index.html
           npm run build:vscode
           test -f vscode/media/main.js && test -f vscode/media/main.css && test -f vscode/out/extension.js
+          npm run test:vscode
 
   ci-ok:
     name: ${{ needs.attribution.outputs.gate || 'ci-ok' }}
