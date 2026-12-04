@@ -7376,8 +7376,7 @@ aiogram bot's subscriber links to the FastAPI service publishing to it;
 FastStream's own examples and docs give 113 consumed and 80 published
 destinations on all four brokers, 61 published ones with a consumer (the
 rest are examples of a publisher alone, or meet topic-exchange patterns),
-router prefixes and fanout exchanges included. A service naming its queues
-by a `StrEnum` member of another module is `destination_not_literal`.
+router prefixes and fanout exchanges included.
 
 A channel passed in from another file is not read. A kafkajs topic given as
 a regular expression is `consume:topic_pattern`. A `Kafka` may also be a

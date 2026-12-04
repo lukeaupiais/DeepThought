@@ -5841,7 +5841,9 @@ class ServiceContractTool(AnalysisTool):
         if faststream_sources:
             faststream_declared = faststream_brokers.Declarations()
             for c, content, tree in faststream_sources:
-                faststream_declared.read(c.file, tree, content, indexed)
+                # Declared names fold as the declaring file runs them.
+                with environment_scope(c.file, c.language, tree, content):
+                    faststream_declared.read(c.file, tree, content, indexed)
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
                     continue
