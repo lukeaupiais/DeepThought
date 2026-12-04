@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
@@ -48,6 +49,7 @@ export async function remove(id: string) {
 
 
 @unittest.skipUnless(READY, "tree-sitter-typescript is not installed")
+@needs_typescript
 class SvelteKitRouteTests(unittest.TestCase):
     def test_routes(self):
         with tempfile.TemporaryDirectory() as directory:
