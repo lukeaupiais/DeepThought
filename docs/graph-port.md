@@ -5154,7 +5154,19 @@ which only client requests are read:
   path of every `Mount` holding it, through `Router`/`Starlette(routes=...)`
   apps, `Host`, lists and the names binding them (`routes = [...]`,
   `.append`/`.extend`, `+=`, a function returning them), in the file and
-  across imports. A JavaScript or TypeScript call
+  across imports. Django Ninja routes (rule `django-ninja-route`, and
+  `django-ninja-route-imported-router` for a receiver another module
+  binds) are functions decorated with `get`/`post`/`put`/`patch`/`delete`
+  of a `NinjaAPI` or `Router` imported from `ninja`. A Router takes the
+  prefixes `add_router(prefix, router)` mounts it at, the router given or
+  named by its dotted path (`"app.api.router"`, which Ninja imports);
+  `{int:id}` is the variable `{id}` and `{path:name}` several segments. The
+  Django URL that includes `api.urls` is not read, so every Ninja route's
+  base is unknown, as is that of a Router mounted on an API the reader does
+  not know (a parameter, a subclass from another library). On the untuned
+  ArchiveBox all 66 Ninja endpoints are read with their router prefixes
+  (none before); on django-nextjs-backend-api 5 of 7 (the other two are on
+  a `NinjaExtraAPI`, a subclass from django-ninja-extra). A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,

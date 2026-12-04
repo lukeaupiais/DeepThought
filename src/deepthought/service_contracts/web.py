@@ -41,6 +41,11 @@ _PY_FRAMEWORKS = {
     # (``@routes.get(path)``) declare routes.
     ("aiohttp.web", "Application"): "aiohttp",
     ("aiohttp.web", "RouteTableDef"): "aiohttp",
+    # Django Ninja: a NinjaAPI and its Routers, whose decorators
+    # (``@router.get(path)``) declare routes; add_router(prefix, router)
+    # mounts a Router, given or named by its dotted path.
+    ("ninja", "NinjaAPI"): "ninja",
+    ("ninja", "Router"): "ninja",
 }
 # aiohttp route registrations: ``app.router.add_get(path, handler)`` and
 # the route definitions ``web.get(path, handler)`` given to
@@ -279,6 +284,11 @@ def _python_path(path, framework):
     if framework == "aiohttp":
         # aiohttp's {name:regex}: a variable.
         return re.sub(r"\{([^{}:]+):[^{}]+\}", r"{\1}", path)
+    if framework == "ninja":
+        # Django Ninja's {converter:name}; a path converter takes several
+        # segments.
+        path = re.sub(r"\{path:[^{}]*\}", "{*rest}", path)
+        return re.sub(r"\{[^{}:]+:([^{}]+)\}", r"{\1}", path)
     return re.sub(r"\{[^{}:]*:path\}", "{*rest}", path)
 
 
@@ -379,6 +389,8 @@ _PY_MOUNTS = {
     # aiohttp: app.add_routes(route_table), app.add_subapp(prefix, subapp).
     "add_routes": ("aiohttp", None),
     "add_subapp": ("aiohttp", 0),
+    # Django Ninja: api.add_router(prefix, router).
+    "add_router": ("ninja", 0),
 }
 
 
@@ -428,6 +440,18 @@ def python_routers(tree, content):
                 # aiohttp's add_subapp(prefix, subapp).
                 child = positional[1] if len(positional) > 1 else None
                 prefix = positional[0] if positional else None
+            if child is not None and child.type == "string" and mount[0] == "ninja":
+                # A router named by its dotted path, which Django Ninja imports.
+                dotted = folder.evaluate(child)
+                if re.fullmatch(r"[A-Za-z_]\w*(\.[A-Za-z_]\w*)+", dotted):
+                    mounts.append(
+                        (
+                            text(parent, content),
+                            dotted,
+                            None if prefix is None else folder.evaluate(prefix),
+                        )
+                    )
+                continue
             if child is None or child.type not in ("identifier", "attribute"):
                 continue
             written = text(child, content)
@@ -457,6 +481,10 @@ def python_routers(tree, content):
         own = ""
         if _PY_PREFIX.get(constructor) in keywords:
             own = folder.evaluate(keywords[_PY_PREFIX[constructor]])
+        if (module, constructor) == ("ninja", "NinjaAPI"):
+            # Served under the Django URLconf path that includes api.urls,
+            # which is not followed: the base is unknown.
+            own = PLACEHOLDER
         routers[name] = (framework, own)
     return routers, mounts, imports
 
@@ -508,6 +536,9 @@ def _python_module_file(file, module, files):
     return None
 
 
+_UNKNOWN_BASE = ("", "")
+
+
 def compose_python_prefixes(found):
     """Full route prefixes of mounted Python routers.
 
@@ -548,6 +579,10 @@ def compose_python_prefixes(found):
                 continue
             framework = found[child[0]][0][child[1]][0]
             key = (file, parent) if parent in routers else None
+            if key is None and framework == "ninja":
+                # A Ninja API this reader does not know (a subclass, a
+                # parameter) is served under a Django URL it does not follow.
+                key = _UNKNOWN_BASE
             parents.setdefault(child, []).append((key, framework, prefix))
 
     def full(key, active):
@@ -556,7 +591,10 @@ def compose_python_prefixes(found):
             return {own}
         prefixes = set()
         for parent, framework, prefix in parents[key]:
-            outer = full(parent, active | {key}) if parent is not None else {""}
+            if parent is _UNKNOWN_BASE:
+                outer = {PLACEHOLDER}
+            else:
+                outer = full(parent, active | {key}) if parent is not None else {""}
             if framework in _FLASK_STYLE:
                 tail = own if prefix is None else prefix
             else:
@@ -767,6 +805,9 @@ def extract_python(context):
         prefix = ""
         if _PY_PREFIX.get(constructor) in keywords:
             prefix = context.folder.evaluate(keywords[_PY_PREFIX[constructor]])
+        if (module, constructor) == ("ninja", "NinjaAPI"):
+            # Served under the Django URL that includes api.urls.
+            prefix = PLACEHOLDER
         return framework, [prefix]
 
     def session(value):
