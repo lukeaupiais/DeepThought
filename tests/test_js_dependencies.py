@@ -413,6 +413,77 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertIn('"sdk"', (self.root / "package.json").read_text())
 
+    def test_a_lockfile_behind_its_package_json_still_installs(self):
+        # A dependency added to package.json without relocking: npm ci
+        # refuses a lockfile out of sync with it, and nothing installed.
+        write(
+            self.root,
+            {
+                # Typed, so no @types package is fetched for it.
+                "vendor/other/package.json": json.dumps(
+                    {"name": "other", "version": "1.0.0", "types": "index.d.ts"}
+                ),
+                "vendor/other/index.d.ts": "export declare const other: number;\n",
+                "package-lock.json": json.dumps(
+                    {
+                        "name": "app",
+                        "lockfileVersion": 3,
+                        "requires": True,
+                        "packages": {
+                            "": {
+                                "name": "app",
+                                "dependencies": {"tinylib": "file:./vendor/tinylib"},
+                            },
+                            "node_modules/tinylib": {
+                                "resolved": "vendor/tinylib",
+                                "link": True,
+                            },
+                            "vendor/tinylib": {"version": "1.0.0"},
+                        },
+                    }
+                ),
+            },
+        )
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "other": "file:./vendor/other"}
+        )
+        install = run["dependencies"]["installs"][0]
+        self.assertEqual(run["dependencies"]["status"], "installed", install)
+        self.assertEqual(install["command"][:2], ["npm", "install"])
+        self.assertTrue(install["failed_attempts"])
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
+    def test_a_peer_range_no_release_meets_still_installs(self):
+        # npm 7 and later stop with ERESOLVE before installing anything.
+        write(
+            self.root,
+            {
+                # Typed, so no @types package is fetched for it.
+                "vendor/other/package.json": json.dumps(
+                    {"name": "other", "version": "1.0.0", "types": "index.d.ts"}
+                ),
+                "vendor/other/index.d.ts": "export declare const other: number;\n",
+                "vendor/tinylib/package.json": json.dumps(
+                    {
+                        "name": "tinylib",
+                        "version": "1.0.0",
+                        "types": "index.d.ts",
+                        "peerDependencies": {"other": "^2.0.0"},
+                    }
+                ),
+            },
+        )
+        _, run, symbols = self.index(
+            {"tinylib": "file:./vendor/tinylib", "other": "file:./vendor/other"}
+        )
+        # The root's install; vendor/tinylib, declaring a peer, is a
+        # directory of its own.
+        install = run["dependencies"]["installs"][0]
+        self.assertEqual(install["directory"], ".")
+        self.assertEqual(install["status"], "installed", install)
+        self.assertIn("--legacy-peer-deps", install["command"])
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
     def test_a_package_never_links_an_output_its_own_project_searches(self):
         # immich's server: tsconfig.json has no include (the whole
         # directory), emits into dist and excludes it. Linked to src, dist

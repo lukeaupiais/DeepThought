@@ -365,7 +365,6 @@ def prepare(root, scratch, *, environ=None, timeout=600):
     # A file: dependency on what nothing in the workspace provides (a
     # build's tarball) is left out, so the rest installs.
     outcome["dropped_dependencies"] = drop_missing_file_dependencies(copy)
-    dropped_in = {d["package"] for d in outcome["dropped_dependencies"]}
     for relative in directories:
         installed = root / relative / "node_modules"
         if installed.is_dir():
@@ -389,19 +388,28 @@ def prepare(root, scratch, *, environ=None, timeout=600):
             continue
         attempts = []
         managers = _managers(root / relative)
-        if any(
-            relative == "." or d == relative or d.startswith(relative + "/")
-            for d in dropped_in
-        ):
-            # The lockfile still names what was left out: a frozen install
-            # refuses, so the last try updates the copy's lockfile.
-            managers = managers + [
-                (manager, _unfrozen(manager, arguments), lockfile)
-                for manager, arguments, lockfile in managers[:1]
-                if manager in _UNFROZEN
-                and not (lockfile == "yarn.lock" and _yarn_berry(root / relative))
-            ]
-        for manager, arguments, lockfile in managers:
+        # A frozen install refuses a lockfile that no longer matches its
+        # package.json (a dependency added without relocking, or one left
+        # out above), so the last try updates the copy's lockfile, keeping
+        # every version it still pins.
+        frozen = len(managers)
+        managers = managers + [
+            (manager, _unfrozen(manager, arguments), lockfile)
+            for manager, arguments, lockfile in managers[:1]
+            if lockfile is not None
+            and manager in _UNFROZEN
+            and not (lockfile == "yarn.lock" and _yarn_berry(root / relative))
+        ]
+        if managers[-1][0] == "npm":
+            # npm 7 and later stop on a peer dependency range no installed
+            # release meets (ERESOLVE) before installing anything; npm 6
+            # warned and installed, as --legacy-peer-deps does.
+            manager, arguments, lockfile = managers[-1]
+            managers.append((manager, [*arguments, "--legacy-peer-deps"], lockfile))
+        for tried, (manager, arguments, lockfile) in enumerate(managers):
+            if tried >= frozen and any(a.get("timed_out") for a in attempts):
+                # An install that timed out fetching would time out again.
+                break
             install = _install(
                 root, copy, relative, manager, arguments, lockfile, env, timeout
             )
@@ -558,6 +566,7 @@ def _install(root, copy, relative, manager, arguments, lockfile, env, timeout):
         )
     except subprocess.TimeoutExpired:
         install["detail"] = f"{manager} timed out after {timeout} seconds"
+        install["timed_out"] = True
         return install
     if result.returncode or not (copy / relative / "node_modules").is_dir():
         output = result.stdout + result.stderr
