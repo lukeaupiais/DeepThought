@@ -196,9 +196,21 @@ class FoldingTests(unittest.TestCase):
         )
         self.assertEqual(
             self.fold("python", source, ".py"),
-            # f-string and %-format fields are unknown text, as is d (bound
-            # after its use) and B (bound twice); b"raw" is not text.
-            sorted([U, U, U, U, U + "/" + U, U + "/" + U, U + "/z", "http://a/c/" + U]),
+            # An f-string field takes its expression's value; %-format
+            # fields are unknown text, as is d (bound after its use) and B
+            # (bound twice); b"raw" is not text.
+            sorted(
+                [
+                    U,
+                    U,
+                    U,
+                    U,
+                    U + "/" + U,
+                    U + "/z",
+                    "http://a/" + U,
+                    "http://a/c/" + U,
+                ]
+            ),
         )
 
     def test_global_rebinding_is_unknown(self):

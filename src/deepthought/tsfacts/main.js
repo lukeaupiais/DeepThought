@@ -279,6 +279,42 @@ function analyze(program, checker, file, seen) {
     return null;
   }
   function named(node, depth) {
+    const symbol = resolved(node);
+    if (symbol === null) return null;
+    const declaration = symbol && (symbol.valueDeclaration || (symbol.declarations || [])[0]);
+    if (declaration) {
+      if (ts.isEnumMember(declaration)) {
+        const value = checker.getConstantValue(declaration);
+        return typeof value === "string" ? value : null;
+      }
+      if (
+        ts.isVariableDeclaration(declaration) &&
+        ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const &&
+        declaration.initializer &&
+        ts.isIdentifier(declaration.name)
+      ) {
+        return valueOf(declaration.initializer, depth + 1);
+      }
+      if (
+        ts.isVariableDeclaration(declaration) &&
+        !declaration.initializer &&
+        ts.isIdentifier(declaration.name) &&
+        ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient
+      ) {
+        const value = defined(relative(node.getSourceFile().fileName), declaration.name.text);
+        if (value !== null) return value;
+      }
+      if (ts.isPropertyAssignment(declaration) && constObject(declaration.parent)) {
+        return valueOf(declaration.initializer, depth + 1);
+      }
+    }
+    const type = checker.getTypeAtLocation(node);
+    return type && type.isStringLiteral() ? type.value : null;
+  }
+  // The symbol a name or member access refers to, through imports and
+  // re-exports; null for a name a module's export * gives ambiguously
+  // (which has no value), undefined when the checker gives none.
+  function resolved(node) {
     let symbol = checker.getSymbolAtLocation(
       ts.isElementAccessExpression(node) ? node.argumentExpression : node,
     );
@@ -312,35 +348,107 @@ function analyze(program, checker, file, seen) {
         symbol = undefined;
       }
     }
-    const declaration = symbol && (symbol.valueDeclaration || (symbol.declarations || [])[0]);
-    if (declaration) {
-      if (ts.isEnumMember(declaration)) {
-        const value = checker.getConstantValue(declaration);
-        return typeof value === "string" ? value : null;
-      }
+    return symbol;
+  }
+  // The name an environment read gives (process.env.NAME,
+  // process.env["NAME"], import.meta.env.NAME), else null. process is
+  // Node's global: no declaration of it in the repository's own files.
+  function environmentName(node) {
+    node = unwrap(node);
+    let owner, name;
+    if (ts.isPropertyAccessExpression(node)) {
+      owner = node.expression;
+      name = node.name.text;
+    } else if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
+      owner = node.expression;
+      name = node.argumentExpression.text;
+    } else {
+      return null;
+    }
+    owner = unwrap(owner);
+    if (!ts.isPropertyAccessExpression(owner) || owner.name.text !== "env") return null;
+    const object = owner.expression;
+    if (ts.isMetaProperty(object)) return name;
+    if (!ts.isIdentifier(object) || object.text !== "process") return null;
+    const symbol = checker.getSymbolAtLocation(object);
+    const own = ((symbol && symbol.declarations) || []).some((d) => {
+      const where = relative(d.getSourceFile().fileName);
+      return !where.startsWith("..") && !where.split("/").includes("node_modules");
+    });
+    return own ? null : name;
+  }
+  // The single expression a function without parameters returns: an
+  // arrow's expression body, or the one return statement of a body with
+  // no other statements than declarations before it.
+  function returned(declaration) {
+    if (!declaration) return null;
+    if (ts.isVariableDeclaration(declaration)) {
+      if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const)) return null;
+      declaration = declaration.initializer && unwrap(declaration.initializer);
+    }
+    if (
+      !declaration ||
+      !(
+        ts.isFunctionDeclaration(declaration) ||
+        ts.isArrowFunction(declaration) ||
+        ts.isFunctionExpression(declaration)
+      ) ||
+      declaration.parameters.length > 0 ||
+      !declaration.body
+    ) {
+      return null;
+    }
+    if (!ts.isBlock(declaration.body)) return declaration.body;
+    const statements = declaration.body.statements;
+    if (statements.length !== 1 || !ts.isReturnStatement(statements[0])) return null;
+    return statements[0].expression || null;
+  }
+  // What an expression reads from the environment: {env, fallback} for a
+  // read, or a read with a fallback (read || text, read ?? text), through
+  // const names, imports and calls of functions without parameters that
+  // return one; null otherwise. fallback is null when the code gives none.
+  function environmentOf(node, depth) {
+    if (!node || depth > MAX_DEPTH) return null;
+    node = unwrap(node);
+    const name = environmentName(node);
+    if (name !== null) return { env: name, fallback: null };
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      const left = environmentName(node.left);
+      if (left === null) return null;
+      const fallback = valueOf(node.right, depth + 1);
+      return fallback === null ? null : { env: left, fallback };
+    }
+    if (ts.isCallExpression(node) && node.arguments.length === 0) {
+      const target = called(node);
+      return target ? environmentOf(target, depth + 1) : null;
+    }
+    if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+      const symbol = resolved(node);
+      const declaration = symbol && (symbol.valueDeclaration || (symbol.declarations || [])[0]);
       if (
+        declaration &&
         ts.isVariableDeclaration(declaration) &&
         ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const &&
         declaration.initializer &&
         ts.isIdentifier(declaration.name)
       ) {
-        return valueOf(declaration.initializer, depth + 1);
-      }
-      if (
-        ts.isVariableDeclaration(declaration) &&
-        !declaration.initializer &&
-        ts.isIdentifier(declaration.name) &&
-        ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Ambient
-      ) {
-        const value = defined(relative(node.getSourceFile().fileName), declaration.name.text);
-        if (value !== null) return value;
-      }
-      if (ts.isPropertyAssignment(declaration) && constObject(declaration.parent)) {
-        return valueOf(declaration.initializer, depth + 1);
+        return environmentOf(declaration.initializer, depth + 1);
       }
     }
-    const type = checker.getTypeAtLocation(node);
-    return type && type.isStringLiteral() ? type.value : null;
+    return null;
+  }
+  // The expression a call of a function without parameters returns, for a
+  // call with no arguments of a function the compiler resolves.
+  function called(call) {
+    const callee = unwrap(call.expression);
+    if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return null;
+    const symbol = resolved(callee);
+    if (!symbol) return null;
+    return returned(symbol.valueDeclaration || (symbol.declarations || [])[0]);
   }
   function constObject(literal) {
     // An object literal initializing a const (nested literals too).
@@ -365,7 +473,43 @@ function analyze(program, checker, file, seen) {
     }
     return false;
   }
+  function emitEnvironment(node) {
+    let found = null;
+    try {
+      found = environmentOf(node, 0);
+    } catch (error) {
+      failures += 1;
+    }
+    if (found !== null && environmentName(node) === null) {
+      emit({
+        file: out,
+        start: offset(node.getStart(file)),
+        end: offset(node.end),
+        env: found.env,
+        fallback: found.fallback,
+      });
+    }
+  }
   function visit(node) {
+    if (ts.isCallExpression(node) && node.arguments.length === 0) {
+      // A getter: a function without parameters returning one value.
+      const key = `${node.getStart(file)}:${node.end}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        let value = null;
+        try {
+          const target = called(node);
+          value = target ? valueOf(target, 1) : null;
+        } catch (error) {
+          failures += 1;
+        }
+        if (value !== null) {
+          emit({ file: out, start: offset(node.getStart(file)), end: offset(node.end), value });
+        } else {
+          emitEnvironment(node);
+        }
+      }
+    }
     if (
       (ts.isIdentifier(node) && isValue(node)) ||
       ts.isPropertyAccessExpression(node) ||
@@ -384,6 +528,8 @@ function analyze(program, checker, file, seen) {
         }
         if (value !== null) {
           emit({ file: out, start: offset(node.getStart(file)), end: offset(node.end), value });
+        } else {
+          emitEnvironment(node);
         }
       }
       if (ts.isPropertyAccessExpression(node)) {
