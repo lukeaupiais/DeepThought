@@ -365,6 +365,32 @@ class InstalledPackagesTest(unittest.TestCase):
         self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
         self.assertIn('"sdk"', (self.root / "package.json").read_text())
 
+    def test_a_package_never_links_an_output_its_own_project_searches(self):
+        # immich's server: tsconfig.json has no include (the whole
+        # directory), emits into dist and excludes it. Linked to src, dist
+        # took every source with it and the project had no input files.
+        (self.root / "app.ts").unlink()
+        write(
+            self.root,
+            {
+                "tsconfig.json": json.dumps(
+                    {
+                        "compilerOptions": {"strict": True, "outDir": "dist"},
+                        "exclude": ["dist", "node_modules", "vendor"],
+                    }
+                ),
+                "src/app.ts": (
+                    'import { Thing } from "tinylib";\n'
+                    "export function run() {\n  return new Thing().go();\n}\n"
+                ),
+            },
+        )
+        report, run, symbols = self.index({"tinylib": "file:./vendor/tinylib"})
+        self.assertEqual(run["status"], "indexed", run["detail"])
+        self.assertEqual(run["dependencies"]["linked_outputs"], [])
+        self.assertEqual(report["coverage"]["src/app.ts"]["status"], "covered")
+        self.assertTrue(any(s.endswith("Thing#go().") for s in symbols), symbols)
+
     def test_a_link_dependency_installs_with_npm(self):
         # Hatchet's cloudflare-workers example has no lockfile and depends
         # on "link:../sdk": npm, the manager without a lockfile, stops on

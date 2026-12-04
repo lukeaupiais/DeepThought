@@ -154,6 +154,10 @@ class Folder:
             return self._bindings[scope.id]
         found = {}
         functions = _FUNCTIONS[self.language]
+        single = _single_parameter(scope)
+        if single is not None:
+            # ``url => ...``: one parameter without parentheses
+            found[text(single, self.content)] = [(single, None)]
         stack = list(scope.named_children)
         while stack:
             node = stack.pop()
@@ -282,9 +286,11 @@ class Folder:
             scope = self._scope_of(scope)
 
     def parameter(self, node):
-        """(function, index) when the JavaScript/TypeScript identifier
+        """(function, index, key) when the JavaScript/TypeScript identifier
         ``node`` names a parameter of its function that nothing in the
-        function assigns again, else None."""
+        function assigns again, else None. ``key`` is the property a
+        destructured object parameter (``{ method, path }``) takes the name
+        from, None for a plain parameter."""
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
@@ -294,6 +300,9 @@ class Folder:
         bindings = self._collect(scope).get(name)
         if not bindings or len(bindings) != 1:
             return None
+        single = _single_parameter(scope)
+        if single is not None and bindings[0][0].id == single.id:
+            return scope, 0, None
         if bindings[0][0].type != "formal_parameters":
             return None
         positional = [p for p in bindings[0][0].named_children if p.type != "comment"]
@@ -306,11 +315,17 @@ class Folder:
                 and target.type == "identifier"
                 and (text(target, self.content) == name)
             ):
-                return scope, index
+                return scope, index, None
+            if target is not None and target.type == "object_pattern":
+                key = _pattern_key(target, name, self.content)
+                if key is not None:
+                    return scope, index, key
         return None
 
     def _default(self, function, index):
         """The default value node of parameter ``index`` of ``function``."""
+        if _single_parameter(function) is not None:
+            return None
         parameters = function.child_by_field_name("parameters")
         if parameters is None:
             return None
@@ -329,11 +344,20 @@ class Folder:
         parameter = self.parameter(node)
         if parameter is None:
             return None
-        function, index = parameter
+        function, index, key = parameter
         if function.id not in self.substitutions:
             self.parameters_seen[function.id] = function
             return None
         passed = self.substitutions[function.id]
+        if key is not None:
+            # A destructured property of the object the call passes.
+            fields = passed.get(index)
+            if not isinstance(fields, Fields):
+                return None
+            if key in fields:
+                return fields[key]
+            default = _pattern_default(function, index, key, self.content)
+            return None if default is None else self.argument(default, depth + 1)
         if index in passed:
             return passed[index]
         # An argument the call leaves out takes the default.
@@ -837,10 +861,19 @@ class Folder:
 def _identifiers(node):
     if node is None:
         return []
-    if node.type == "identifier":
+    if node.type in ("identifier", "shorthand_property_identifier_pattern"):
         return [node]
     found = []
     for child in node.named_children:
+        if child.type == "assignment_pattern" or (
+            child.type == "object_assignment_pattern"
+        ):
+            # A default value binds nothing.
+            found.extend(_identifiers(child.child_by_field_name("left")))
+            continue
+        if child.type in ("required_parameter", "optional_parameter"):
+            found.extend(_identifiers(child.child_by_field_name("pattern")))
+            continue
         found.extend(_identifiers(child))
     return found
 
@@ -868,3 +901,69 @@ def _python_targets(node):
     for child in node.named_children:
         found.extend(_python_targets(child))
     return found
+
+
+def _single_parameter(function):
+    """The parameter of a JavaScript/TypeScript arrow function written
+    without parentheses (``url => ...``), or None."""
+    if function.type != "arrow_function":
+        return None
+    parameter = function.child_by_field_name("parameter")
+    if parameter is None or parameter.type != "identifier":
+        return None
+    return parameter
+
+
+def _pattern_entries(pattern, content):
+    """(key, local name node, default node or None) of the properties an
+    object pattern destructures by plain name."""
+    for item in pattern.named_children:
+        if item.type == "shorthand_property_identifier_pattern":
+            yield text(item, content), item, None
+        elif item.type == "object_assignment_pattern":
+            left = item.child_by_field_name("left")
+            if (
+                left is not None
+                and left.type == "shorthand_property_identifier_pattern"
+            ):
+                yield text(left, content), left, item.child_by_field_name("right")
+        elif item.type == "pair_pattern":
+            key = item.child_by_field_name("key")
+            value = item.child_by_field_name("value")
+            default = None
+            if value is not None and value.type == "assignment_pattern":
+                default = value.child_by_field_name("right")
+                value = value.child_by_field_name("left")
+            if (
+                key is not None
+                and key.type == "property_identifier"
+                and value is not None
+                and value.type == "identifier"
+            ):
+                yield text(key, content), value, default
+
+
+def _pattern_key(pattern, name, content):
+    """The property of an object pattern that binds ``name``, or None."""
+    for key, local, _ in _pattern_entries(pattern, content):
+        if text(local, content) == name:
+            return key
+    return None
+
+
+def _pattern_default(function, index, key, content):
+    """The default of property ``key`` of the object pattern that is
+    parameter ``index`` of ``function``, or None."""
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None:
+        return None
+    positional = [p for p in parameters.named_children if p.type != "comment"]
+    if index >= len(positional):
+        return None
+    pattern = positional[index].child_by_field_name("pattern") or positional[index]
+    if pattern.type != "object_pattern":
+        return None
+    for found, _, default in _pattern_entries(pattern, content):
+        if found == key:
+            return default
+    return None

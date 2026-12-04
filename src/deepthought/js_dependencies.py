@@ -971,6 +971,13 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
     if isinstance(rows, str):
         return [{"config": None, "error": rows}]
     copy_root = copy.resolve()
+    # The directories each package's tsconfig.json, the project indexed,
+    # searches recursively.
+    walked = {
+        configs[row["config"]].resolve(): [Path(w) for w in row.get("walked") or ()]
+        for row in rows
+        if Path(row["config"]).name == "tsconfig.json"
+    }
     links = []
     # tsconfig.json's rows first: its outDir wins over another config's.
     rows.sort(key=lambda r: (Path(r["config"]).name != "tsconfig.json", r["config"]))
@@ -995,6 +1002,11 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
             or not source.is_dir()
             or os.path.lexists(out)
             or os.path.lexists(root / out.relative_to(copy_root))
+            # The package's own project would search the link: the compiler
+            # reads each file once, by its real path, and the link (dist/
+            # before src/, and excluded as the outDir) takes every source
+            # with it, so the project would have no input files.
+            or any(out.is_relative_to(w) for w in walked.get(package, ()))
         ):
             continue
         out.parent.mkdir(parents=True, exist_ok=True)
