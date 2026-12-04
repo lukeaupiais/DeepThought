@@ -5798,8 +5798,9 @@ only new edge is apssouza22's `/socket-todos` endpoint.
 Each root field (`Query.x`, `Mutation.x`, `Subscription.x`) of a GraphQL
 server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 `protocol` `graphql`), scoped to the Node package (the nearest
-`package.json`) of the files that declare or resolve it
-(`deepthought.service_contracts.graphql`):
+`package.json`) of the files that declare or resolve it, or, for a Python
+server or a schema file outside any Node package, to its project (the
+nearest directory with a build manifest) (`deepthought.service_contracts.graphql`):
 
 - Schema files (`*.graphql`, `*.gql`) declare the fields of `type Query`,
   `type Mutation` and `type Subscription`, including `extend type` blocks.
@@ -5839,6 +5840,38 @@ server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 - In those packages, GraphQL templates declare fields as schema files do:
   templates tagged `gql` or `graphql`, marked by a `/* GraphQL */` comment,
   or starting with `#graphql`. A substitution (`${fragment}`) is not read.
+- Python servers (`deepthought.service_contracts.python_graphql`).
+  Strawberry and Graphene build the schema from classes, and the schema
+  call says which class is which root: `strawberry.Schema(query=Query,
+  mutation=Mutation)` (and Strawberry's federation `Schema`),
+  `graphene.Schema(query=Query, ...)`. The fields of the root class and of
+  every class it inherits from (`class Query(UsersQuery, PostsQuery)`) are
+  root fields; a class named in another module is followed to its
+  definition as the scip-python index resolves the name, a name bound to
+  Strawberry's `merge_types(name, (A, B))` merges its classes, and bases
+  given as `*list` are unread (`bases_not_read`). Strawberry: a method
+  decorated `field`, `mutation`, `subscription` or `connection` of
+  `strawberry` or another `strawberry*` package (`strawberry_django`), and
+  an attribute assigned one of those calls or only annotated; the edge
+  anchors to the method or the `resolver=` function. Graphene: an attribute
+  assigned a call (`users = graphene.List(User)`, `create_user =
+  CreateUser.Field()`), resolved by the `resolve_<name>` method of the class
+  or a base, else the `resolver=` function, else the mutation class's
+  `mutate`. Both libraries name a field by camel-casing its Python name
+  (their `to_camel_case`: `all_users` is `allUsers`) unless the schema
+  turns it off (`auto_camelcase=False`, `auto_camel_case=False`); a literal
+  `name=` wins. Ariadne: `@query.field("name")` and `query.set_field("name",
+  fn)` on a name bound once to `QueryType()`, `MutationType()`,
+  `SubscriptionType()` or `ObjectType("Query")` (and the other roots); its
+  `gql("...")` schema text declares fields. Rules
+  `service-contracts.strawberry-resolver`, `graphene-resolver` and
+  `ariadne-resolver` (pattern_matched). Untuned: dagster's
+  `dagster-graphql` server (Graphene, with the scip-python index) resolves
+  its 65 query, 41 mutation and 3 subscription fields, each anchored to its
+  `resolve_*` method or its mutation class's `mutate`, and the 220 root
+  fields its TypeScript UI (`js_modules/ui-core`, Apollo Client) selects now
+  link to those resolvers; before, the only server they could reach was the
+  UI's own copy of the schema, which resolves nothing.
 
 Clients: in a Node package that depends on a GraphQL client
 (`@apollo/client`, `apollo-client`, `apollo-boost`, `react-apollo`,

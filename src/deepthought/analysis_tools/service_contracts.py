@@ -131,6 +131,7 @@ from ..service_contracts.spring import (
     java_constructions,
 )
 from ..service_contracts.indexed_calls import IndexedCalls
+from ..service_contracts.python_graphql import PythonGraphql
 from ..service_contracts.script_constants import (
     ScriptCalls,
     ScriptConstants,
@@ -1883,6 +1884,42 @@ GRAPHQL_RESOLVER_RULES = {
             "Mutation or Subscription key resolves that root field.",
         )
     ),
+    "strawberry": register_rule(
+        EvidenceRule(
+            "service-contracts.strawberry-resolver",
+            "pattern_matched",
+            "A class passed to strawberry.Schema as query, mutation or "
+            "subscription (or merged into one by merge_types, or inherited by "
+            "one, as the scip-python index resolves the names) has a method "
+            "decorated with a Strawberry field, mutation, subscription or "
+            "connection, or an attribute assigned or annotated as one; the "
+            "root field is its literal name= or the camel-cased Python name, "
+            "in the GraphQL server of the file's project.",
+        )
+    ),
+    "graphene": register_rule(
+        EvidenceRule(
+            "service-contracts.graphene-resolver",
+            "pattern_matched",
+            "A class passed to graphene.Schema as query, mutation or "
+            "subscription (or inherited by one, as the scip-python index "
+            "resolves the names) has an attribute assigned a call; the root "
+            "field is its literal name= or the camel-cased Python name, "
+            "resolved by the class's resolve_<name> method, the resolver= "
+            "function, or the mutation class's mutate, in the GraphQL server "
+            "of the file's project.",
+        )
+    ),
+    "ariadne": register_rule(
+        EvidenceRule(
+            "service-contracts.ariadne-resolver",
+            "pattern_matched",
+            "A literal field name given to field() or set_field() of a name "
+            "bound once to Ariadne's QueryType, MutationType, SubscriptionType "
+            "or ObjectType of a root name: that root field, in the GraphQL "
+            "server of the file's project.",
+        )
+    ),
 }
 
 GRAPHQL_DOCUMENT_RULE = register_rule(
@@ -3428,7 +3465,7 @@ CONTRACT_READERS = {
     ("REQUESTS", "http"): _WEB_LANGUAGES,
     ("HANDLES", "grpc"): frozenset(grpc_contracts.SERVER_LANGUAGES),
     ("REQUESTS", "grpc"): frozenset(grpc_contracts.CALL_LANGUAGES),
-    ("HANDLES", "graphql"): frozenset({"javascript", "typescript"}),
+    ("HANDLES", "graphql"): frozenset({"javascript", "typescript", "python"}),
     ("REQUESTS", "graphql"): frozenset({"javascript", "typescript"}),
     ("PUBLISHES", "messaging"): _MESSAGING_LANGUAGES,
     ("CONSUMES", "messaging"): _MESSAGING_LANGUAGES,
@@ -5669,6 +5706,19 @@ class ServiceContractTool(AnalysisTool):
         )
         graphql_resolvers.extend(found[0])
         unread.extend(found[1])
+        found = PythonGraphql(
+            {
+                c.file: (tree, content)
+                for c, content, tree in sources
+                if c.language == "python"
+            },
+            indexed,
+            repo_url,
+            result.definitions,
+        ).read()
+        graphql_resolvers.extend(found[0])
+        graphql_declared.extend(found[1])
+        unread.extend(found[2])
         found = _stream_endpoints(root, config, stream_sites, repo_url)
         endpoints.extend(found[0])
         messaging_unread.extend(found[1])
@@ -6447,8 +6497,16 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         graphql_fields = {}
+        graphql_project = _projects(root, sources)
+
+        def graphql_scope(file):
+            """A server's scope: its Node package, else (a Python server or
+            a schema outside any Node package) its project."""
+            package = None if file.endswith(".py") else _node_package(root, file)
+            return package or graphql_project(file) or "."
+
         for item in graphql_declared + graphql_resolvers:
-            scope = _node_package(root, item.file) or "."
+            scope = graphql_scope(item.file)
             graphql_fields.setdefault((scope, item.operation, item.field), [[], []])
             index = 0 if isinstance(item, GraphqlDeclaration) else 1
             graphql_fields[(scope, item.operation, item.field)][index].append(item)
@@ -6460,7 +6518,7 @@ class ServiceContractTool(AnalysisTool):
         # A package with a resolver map the tool cannot list may resolve any
         # field: its declared fields without a read resolver are unknown.
         opaque_scopes = {
-            _node_package(root, u.file) or "."
+            graphql_scope(u.file)
             for u in unread
             if u.kind == "graphql"
             and u.reason
