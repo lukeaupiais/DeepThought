@@ -4032,3 +4032,22 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReachedThroughTests(unittest.TestCase):
+    def test_what_is_reached_only_through_a_left_out_node_goes_with_it(self):
+        from deepthought.blast_radius import _reached_through
+
+        # seed <- fake <- table <- reader; seed <- real; a <-> b loop.
+        parent = {
+            "fake": ("seed", "RECEIVES_VALUE"),
+            "table": ("fake", "WRITES"),
+            "reader": ("table", "READS"),
+            "real": ("seed", "CALLS"),
+            "a": ("b", "CALLS"),
+            "b": ("a", "CALLS"),
+        }
+        self.assertEqual(
+            _reached_through({"fake"}, parent), {"fake", "table", "reader"}
+        )
+        self.assertEqual(_reached_through(set(), parent), set())
