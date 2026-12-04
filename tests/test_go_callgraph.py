@@ -591,6 +591,24 @@ class CallgraphWorkersTest(unittest.TestCase):
         if memory is not None:
             self.assertGreater(memory, 0)
 
+    def test_memory_in_swap_is_not_available(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        meminfo = root / "meminfo"
+        meminfo.write_text(
+            "MemTotal:       15000000 kB\n"
+            "MemAvailable:    5000000 kB\n"
+            "SwapTotal:       8000000 kB\n"
+            "SwapFree:        5000000 kB\n"
+        )
+        with mock.patch.object(go_callgraph, "_cgroup_v1_room", return_value=None):
+            free = go_callgraph.available_memory(meminfo)
+        # 3 GB in swap is memory the programs take back as they run.
+        if not Path("/sys/fs/cgroup/memory.max").exists():
+            self.assertEqual(free, 2_000_000 * 1024)
+        else:
+            self.assertLessEqual(free, 2_000_000 * 1024)
+
     def test_a_cgroup_v1_limit_bounds_the_memory_available(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)

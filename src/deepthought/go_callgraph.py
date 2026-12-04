@@ -134,19 +134,25 @@ WORKER_MEMORY_BYTES = 4_000_000_000
 WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
 
 
-def available_memory():
+def available_memory(meminfo="/proc/meminfo"):
     """Bytes this process may still use: the smaller of the kernel's
     MemAvailable and the room left under a cgroup v2 or v1 memory limit
     (page cache counted as free, as MemAvailable counts it); None when none
-    can be read."""
+    can be read. Memory swapped out is not free: what processes hold in swap
+    they take back as they run, so MemAvailable is less the swap in use (a
+    box with swap otherwise seems to have room while it pages programs and
+    the analysis out)."""
     limits = []
     try:
-        with open("/proc/meminfo") as meminfo:
-            for line in meminfo:
-                if line.startswith("MemAvailable:"):
-                    limits.append(int(line.split()[1]) * 1024)
-                    break
-    except (OSError, ValueError, IndexError):
+        with open(meminfo) as lines:
+            found = {
+                fields[0].rstrip(":"): int(fields[1]) * 1024
+                for fields in (line.split() for line in lines)
+                if len(fields) >= 2 and fields[1].isdigit()
+            }
+        swapped = found.get("SwapTotal", 0) - found.get("SwapFree", 0)
+        limits.append(max(0, found["MemAvailable"] - max(0, swapped)))
+    except (OSError, ValueError, KeyError):
         pass
     try:
         maximum = Path("/sys/fs/cgroup/memory.max").read_text().strip()
@@ -219,13 +225,21 @@ def callgraph_workers(environ=None, cpus=None):
 
 
 def resident_bytes(pid):
-    """The resident memory of process ``pid``, or None when it cannot be
-    read."""
+    """The memory process ``pid`` holds, resident or swapped out (it takes
+    the swapped pages back as it runs), or None when it cannot be read."""
     try:
         pages = int(Path(f"/proc/{pid}/statm").read_text().split()[1])
     except (OSError, ValueError, IndexError):
         return None
-    return pages * os.sysconf("SC_PAGE_SIZE")
+    swapped = 0
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmSwap:"):
+                swapped = int(line.split()[1]) * 1024
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    return pages * os.sysconf("SC_PAGE_SIZE") + swapped
 
 
 def admits(free, resident, share=WORKER_MEMORY_BYTES):

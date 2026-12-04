@@ -2854,10 +2854,13 @@ program (its tests and all they import) the peak resident size fell from
 edges. Programs run side by side, one per CPU
 (`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
 while free memory (the kernel's `MemAvailable`, or less under a
-container's cgroup v1 or v2 memory limit, page cache counted as free)
-holds 4 GB for it and the room each running one may still
+container's cgroup v1 or v2 memory limit, page cache counted as free,
+less the swap in use) holds 4 GB for it and the room each running one
+(what it holds, resident or swapped out) may still
 grow into up to 4 GB, which is also each one's Go memory limit
-(`GOMEMLIMIT`). The kernel is told to stop a call graph program before the
+(`GOMEMLIMIT`). Swapped-out memory counts as held, not free: on a 15 GB
+box with 8 GB of swap, counting only resident memory let three programs of
+4 to 6.5 GB each run at once and paged the analysis itself out. The kernel is told to stop a call graph program before the
 analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
 signal it did not ask for (not its timeout) runs again alone, so a crowded
 moment costs time, not edges: reserving 6 GB for each running program on
