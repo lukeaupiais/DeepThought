@@ -1,6 +1,6 @@
 """A small local HTTP server for the system viewer.
 
-``deepthought-graph view`` serves the built viewer app and four read-only
+``deepthought-graph view`` serves the built viewer app and five read-only
 JSON endpoints over ``SystemViews``:
 
 - ``GET /api/repositories``: each repository's latest complete snapshot;
@@ -8,7 +8,9 @@ JSON endpoints over ``SystemViews``:
 - ``GET /api/evidence?repo=&snapshot=&kind=&from=&to=``: one line's evidence;
 - ``GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=][&line=]``:
   one component, folder, file or declaration from the inside, or with
-  ``line`` the stored links behind one of its lines.
+  ``line`` the stored links behind one of its lines;
+- ``GET /api/locate?repo=&snapshot=&path=[&line=]``: the component, file and
+  top-level declaration that a file and line are drawn in.
 
 It listens on the loopback interface only, answers GET and HEAD, and uses no
 web framework, so it adds no dependency to the package. The database password
@@ -104,6 +106,19 @@ class ViewServer:
                         _required(query, "kind"),
                         _required(query, "from"),
                         _required(query, "to"),
+                    ),
+                )
+            if path == "/api/locate":
+                line = query.get("line")
+                if line is not None and not line.isdigit():
+                    raise ValueError("line must be a positive number")
+                return _json(
+                    200,
+                    await self.views.locate(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "path"),
+                        int(line) if line else None,
                     ),
                 )
             if path == "/api/view/inside":

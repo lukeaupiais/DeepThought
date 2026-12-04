@@ -381,3 +381,14 @@ class StoredInsideTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(b["group"] == "inside" for b in inside["boxes"]))
         with self.assertRaises(ValueError):
             await self.views.inside(self.repo, self.snapshot, "missing")
+
+    async def test_a_file_and_line_locate_their_box(self):
+        located = await self.views.locate(
+            self.repo, self.snapshot, "web/src/main/java/w/StatsReader.java", 5
+        )
+        self.assertEqual(
+            located["component"], self.repo + "::web/pom.xml::maven_module::component"
+        )
+        self.assertIn("StatsReader", located["box"])
+        with self.assertRaises(ValueError):
+            await self.views.locate(self.repo, self.snapshot, "nowhere.java")

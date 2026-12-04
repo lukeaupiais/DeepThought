@@ -2947,7 +2947,13 @@ three programs of 4 to 6.5 GB each run at once and paged the analysis
 itself out. The analysis's own swap does not count: it waits while the
 programs run and takes nothing back, and counting it held a 15 GB box whose
 analysis sat 4 GB in swap to one program at a time (16 hours for a prep
-that took under 4 before). The kernel is told to stop a call graph program before the
+that took under 4 before). A program can still outgrow its share after it
+starts (two of one repository's packages reached 7 GB each on a 14 GB box
+and paged each other for hours): while several run and free memory (less
+the running programs' swap) is under 512 MB, the youngest is stopped
+(`SIGSTOP`), its pages swap out once and stay out, and no other program
+starts; the oldest stopped one continues when no other runs. Its timeout
+counts only the time it runs. The kernel is told to stop a call graph program before the
 analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
 signal it did not ask for (not its timeout) runs again alone, so a crowded
 moment costs time, not edges: reserving 6 GB for each running program on
