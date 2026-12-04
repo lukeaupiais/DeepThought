@@ -5407,6 +5407,42 @@ class GormTests(unittest.TestCase):
             metrics["gorm_access_resolution"], {"linked": 6, "not_a_model": 1}
         )
 
+    @needs_go
+    def test_a_table_name_method_outside_gorm_leaves_the_run_complete(self):
+        # A TableName() method is not GORM's alone (other Go SQL libraries
+        # read it too). In a module whose graph has no GORM, GORM names no
+        # columns of the type, and nothing is left unread.
+        with tempfile.TemporaryDirectory() as directory:
+            write(
+                directory,
+                {
+                    "go.mod": "module example.com/app\n\ngo 1.22\n",
+                    "store/rule.go": "package store\n\n"
+                    'import "database/sql"\n\n'
+                    "type Rule struct {\n\tID int64\n\tTitle string\n}\n\n"
+                    'func (Rule) TableName() string { return "alert_rule" }\n\n'
+                    "func Load(db *sql.DB) error {\n"
+                    '\t_, err := db.Exec("DELETE FROM alert_rule")\n'
+                    "\treturn err\n}\n",
+                },
+            )
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        maps = [
+            r.target_match["qualified_name"].rsplit("::", 1)[1]
+            for r in output.relationships
+            if r.type == "MAPS_TO"
+        ]
+        self.assertEqual(maps, ["alert_rule"])
+        metrics = output.metadata.custom_metrics
+        self.assertEqual(metrics["gorm_naming_unread"], 0)
+        self.assertEqual(metrics["gorm_columns"]["module_without_gorm"], 1, metrics)
+        self.assertFalse(
+            [w for w in output.metadata.warnings if "gorm" in w],
+            output.metadata.warnings,
+        )
+
     def test_chains_through_table_and_variables(self):
         from deepthought.data_contracts import extract_gorm
         from deepthought.syntax import make_parser
@@ -7923,6 +7959,9 @@ SELECT a.* FROM authors a JOIN books b ON b.author_id = a.id WHERE b.id = $1;
 
 -- :name purge :! :n
 delete from sessions where created < now();
+
+--name:archive<!
+insert into archive select * from sessions;
 """,
         )
         self.assertEqual(
@@ -7932,6 +7971,7 @@ delete from sessions where created < now();
                 ("add-user", 6, (), ("users",)),
                 ("GetAuthor", 9, ("authors", "books"), ()),
                 ("purge", 12, (), ("sessions",)),
+                ("archive", 15, ("sessions",), ("archive",)),
             ],
         )
 
@@ -7997,6 +8037,82 @@ delete from sessions where created < now();
                 ),
             ],
         )
+
+
+QUERY_LIBRARY = {
+    "schema.sql": "CREATE TABLE users (id int, name text);\n"
+    "CREATE TABLE audit (id int);\nCREATE TABLE jobs (id int);\n",
+    "app/db/sql/users.sql": "-- name: get-user^\nselect name from users;\n"
+    "-- name: rename!\nupdate users set name = :n;\n",
+    "app/db/sql/admin/audit.sql": "--name:log_event!\ninsert into audit values (1);\n",
+    "pg/jobs.sql": "-- :name next_job :1\nselect * from jobs;\n",
+    "app/db/paths.py": "import os\n\n"
+    "HERE = os.path.dirname(os.path.abspath(__file__))\n",
+    "app/db/queries.py": """import os
+import aiosql
+from app.db.paths import HERE
+
+queries = aiosql.from_path(os.path.join(HERE, "sql"), "asyncpg")
+""",
+    "app/repo.py": """from app.db.queries import queries as q
+
+
+async def find(conn):
+    user = await q.get_user(conn)
+    await q.admin.log_event(conn)
+    await q.missing(conn)
+    return user, q.rename.sql
+""",
+    "app/jobs/worker.py": """import pugsql
+
+
+class Worker:
+    def __init__(self):
+        self.queries = pugsql.module("pg/")
+        self.queries.connect("postgresql://")
+
+    def take(self):
+        return self.queries.next_job()
+
+
+def other(queries):
+    return queries.get_user()
+""",
+}
+
+
+@unittest.skipUnless(PYTHON, "tree-sitter Python grammar is not installed")
+class QueryLibraryTests(unittest.TestCase):
+    def test_calls_of_loaded_queries_reach_their_tables(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, QUERY_LIBRARY)
+            output = asyncio.run(DataContractTool(directory).analyze("r"))
+        rule = "data-contracts.query-library-call"
+        edges = sorted(
+            (
+                r.type,
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES") and r.properties["rule_id"] == rule
+        )
+        # q.missing and connect() name no query; other() takes a parameter.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "jobs", 10),
+                ("READS", "users", 5),
+                ("WRITES", "audit", 6),
+                ("WRITES", "users", 8),
+            ],
+        )
+        sources = {
+            r.source_match["qualified_name"]
+            for r in output.relationships
+            if r.properties.get("rule_id") == rule
+        }
+        self.assertTrue(all("app/repo.py" in s or "worker.py" in s for s in sources))
 
 
 ALEMBIC = {

@@ -2871,6 +2871,14 @@ failure ("stopped for memory"). Run again in no more room it is killed
 again, and the kernel may then stop the analysis too: on grafana's backend
 (a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
 then its rerun, and the analysis with it.
+A program killed again when it runs alone runs once more without its test
+files (`GOCALLGRAPH_TESTS=0`): a package whose tests import most of the
+module is a far larger program than the package, and its own dynamic calls
+(within what it imports) are kept; `go_dynamic_calls.without_tests` and a
+warning name each such package. Killed that way too, its failure says so
+(`killed by signal 9 when run alone, and again without its test files`):
+a killed program writes nothing, and three of coder's largest packages had
+failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
@@ -4163,7 +4171,10 @@ it; hono pins `pnpm@12.6.0`, and where that download failed all 460 of its
 files were `indexer_failed`. scip-typescript and every package install run
 with `npm_config_manage_package_manager_versions=false`, so the pnpm on PATH
 answers, except the package install described below, which tries the pinned
-pnpm first. A workspace with neither
+pnpm first. When the root's `engines.pnpm` names an exact release, `pnpm ls`
+runs that release through corepack, as the install does, since any other
+release refuses the project (umami: `ERR_PNPM_UNSUPPORTED_ENGINE`, every
+file `indexer_failed`; now indexed). A workspace with neither
 and no root `tsconfig.json` (JavaScript) is indexed as a project the engine
 writes in a scratch directory: `allowJs`, every file outside
 `node_modules`, recorded in the receipt as `project`. scip-typescript's own
@@ -4367,7 +4378,10 @@ install --frozen-lockfile --ignore-scripts --ignore-engines` (a Yarn 1
 --ignore-scripts` (`npm-shrinkwrap.json`, `package-lock.json`). A `yarn.lock`
 with `__metadata` is Yarn 2 or later: the project's own release runs (the
 `yarnPath` of `.yarnrc.yml`, else the `packageManager` version through
-corepack, which reads `COREPACK_NPM_REGISTRY`) as `yarn install --immutable
+corepack, given the configured npm registry as `COREPACK_NPM_REGISTRY`, so
+the release comes from the registry rather than `repo.yarnpkg.com`, which a
+network serving the registry may not reach: outline's yarn@4.18.0 failed
+with ENOTFOUND, and now its 1504 packages install) as `yarn install --immutable
 --mode=skip-build`, with `YARN_ENABLE_SCRIPTS=false` and the `node-modules`
 linker, since the compiler cannot read Plug'n'Play. A repository's own
 policy never stops an install: Yarn 2+ runs with
@@ -4384,7 +4398,11 @@ later write a lockfile of two YAML documents that pnpm 10 rejects as
 other release. pnpm 11 and later read only `pnpm_config_*` settings, so each
 `npm_config_*` setting is also given under that prefix. coder (pnpm@12.16.1)
 installed no package before; now its four package directories install (184
-packages). A directory inside a workspace root (`workspaces` in its
+packages). Without a `packageManager` pin, an exact `engines.pnpm` release
+(`"12.3.4"`) runs through corepack (`corepack pnpm@12.3.4`), since pnpm
+refuses a project whose `engines.pnpm` its own release does not meet,
+whatever engine-strict says: umami installed nothing under pnpm 10 and now
+installs. A directory inside a workspace root (`workspaces` in its
 package.json, or a `pnpm-workspace.yaml` with `packages`) installs from
 there, and one inside a directory with a lockfile does too unless it has a
 lockfile of its own; a `pnpm-workspace.yaml` without `packages` (coder's
@@ -4430,6 +4448,18 @@ install record names the lockfile used and the `failed_attempts` before it.
 pinned tarball comes from the configured registry and is still checked
 against the lockfile's integrity hash; if that fails, it runs again with the
 hosts the lockfile names, for packages only a private host serves.
+When every frozen install fails and none timed out, the directory's first
+manager installs once more without a frozen lockfile, keeping each version
+the lockfile still pins: a lockfile behind its package.json (a dependency
+added without relocking) makes `npm ci` stop with EUSAGE before installing
+anything. nestjs-boilerplate (brocoders, `Missing: gcp-metadata@7.0.1 from
+lock file`) installed nothing and its TypeORM entities were untyped; now it
+installs.
+An npm directory's last try adds `--legacy-peer-deps`: npm 7 and later stop
+with ERESOLVE, before installing anything, on a peer dependency range no
+installed release meets, where npm 6 warned and installed.
+domain-driven-hexagon (no lockfile; ERESOLVE) installed nothing; now its
+880 packages install.
 nestjs-realworld-example-app (c1c2cc4) pins 194 tarballs to a third-party
 mirror (`npm.styque.de`) the test environment cannot reach; npm retried it until the install timed out
 after 15 minutes, and all 35 files were covered with
@@ -4977,7 +5007,21 @@ which only client requests are read:
   its `detail`, `methods` and `url_path`), the actions read from the class,
   its repository bases and the DRF ViewSet and mixin classes the index
   resolves among them. A ViewSet with any other base is
-  `viewset_base_not_resolved`. Express `get`/`post`/.../`all` calls on an app or Router
+  `viewset_base_not_resolved`. Flask routes registered in code
+  (`service_contracts/flask_views.py`, rules `flask-add-url-rule`,
+  `flask-restful-resource`, `flask-restx-resource`): an `add_url_rule`
+  the index resolves to Flask's, on an app or Blueprint, with a view
+  function or `View.as_view()` class; and Flask-RESTful / RESTX /
+  RESTPlus `add_resource` calls and class `route` decorators on an `Api`
+  or `Namespace`. A class view has one route per handler (`get`, `post`,
+  ... of the class or a repository base), else the `methods` given, its
+  `methods` attribute or GET. Prefixes join the Blueprint's (as composed
+  for decorators), the `Api` prefix and the Namespace path (`/name`, or
+  the `path` of `Namespace` or `add_namespace`), followed through names
+  bound to other names (`api = UserDto.api`); an unknown part leaves the
+  base unknown. Before, none of these were read: AI-Horde 0 -> 106 routes
+  (72 of 73 resources), flask-restplus-boilerplate 0 -> 5 with full
+  prefixes. Express `get`/`post`/.../`all` calls on an app or Router
   made from the `express` module and bound once; Go `HandleFunc`/`Handle` in a
   file importing `net/http` or `gorilla/mux`, with the methods of a chained
   `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. A first argument
@@ -7624,9 +7668,10 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:WRITES]-> DbTable | `data-contracts.jdbc-insert-table` | pattern_matched | `withTableName(...)` of a `SimpleJdbcInsert` in such a file |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-mapper-xml` | pattern_matched | a `<select>`, `<insert>`, `<update>` or `<delete>` of a MyBatis mapper XML file (root `<mapper namespace>`), with every dynamic branch (`<if>`, `<choose>`, `<foreach>`, `<where>`, `<set>`, `<trim>`) kept, `<sql>` fragments of the same mapper included and `<selectKey>` left out; `#{}` is a bind marker and `${}` text the code does not fix; the edge starts at the mapper interface method that the namespace and id name, else at the XML file |
 | File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sql-file-query` | pattern_matched | a `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `WITH` statement of a SQL file (rollback migrations left out), read by sqlglot. In a file of named queries, a `-- name: x` (aiosql, sqlc, yesql) or `-- :name x` (HugSQL, PugSQL) comment names the statement below it, which a query library turns into one function for code, and the edge's `statement` is that name; the file is cut at each such comment, so a query needs no semicolon. One edge per file, name, kind and table (a seed or dump file inserting many rows has one, at its first line). Before, a SQL file's queries read and wrote nothing: simplebank's sqlc queries now give 20 edges, each the table the query uses; harbor's migrations 101 (their data inserts and updates); domain-driven-hexagon's seeds 2 |
+| Symbol -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.query-library-call` | pattern_matched | code using a query of an aiosql or PugSQL query object: `x = aiosql.from_path(path, ...)` or `x = pugsql.module(path)` assigned to a module name (visible where it is imported from that module), a function's local, or `self.x` (visible in the class), and `x.name` (called or not, `x.ns.name` for a query in subdirectory `ns`) naming a query of the SQL files the path holds, hyphens read as underscores. The path is evaluated from `__file__`, string literals (relative to the module's directory or an ancestor, the working directory it runs from), `Path()`, `.parent`, `/`, `os.path.join`/`dirname`/`abspath`, and the module, local or imported constants they name. The edge belongs to the innermost declaration holding the use; columns resolve as for code SQL. Before, such code reached no table: fastapi-realworld-example-app 24 uses, LambdaIITH Dashboard 44, disinfoRG ZeroScraper 38, AbsaOSS EventGate 5, midir99 fastproject 8 |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
-| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial |
+| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial. A module whose graph selects no gorm.io/gorm cannot call GORM, so its types (a `TableName` method serves other Go SQL libraries too) get no GORM names and the run stays complete: they are counted in `gorm_table_names.module_without_gorm` and `gorm_columns.module_without_gorm` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlc-model` | resolved | a struct sqlc generated for Go: a struct of the models file (`output_models_file_name`, `models.go` by default) in the `out` folder of a Go package of a sqlc config (`sqlc.yaml`, `sqlc.yml` or `sqlc.json`; version 1 `packages` or version 2 `sql` entries with `gen.go`), linked to the one table of that package's `schema` files or folders whose columns, replayed as `data-contracts.sql-column` says, give exactly the struct's fields: by each field's `db` tag when every field has one (`emit_db_tags`), else by sqlc's StructName of each column (the config's `rename` map first, then letters and digits only, compared without case). Neither name is compared: a struct two tables fit gets no link (`sqlc_models.ambiguous`), and one no table fits (views, sqlc's `Null<Enum>` types) gets none (`sqlc_models.no_table`) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.gorm-call` | pattern_matched | `First`, `Last`, `Take`, `Find`, `FirstOrInit` (READS), `Create`, `CreateInBatches`, `Save`, `Delete` (WRITES) or `FirstOrCreate`, or `Model(x)` (or `Table((&T{}).TableName())`, also inside `fmt.Sprintf`) chained with a reading (`Count`, `Pluck`, `Find`, ...) or writing (`Update`, `Updates`, `Delete`, ...) method before any `Association`, also when the chain is continued on a variable of the function that holds it (`q := db.Table(...).Where(...); q = q.Where(...); q.Find(&r)`: every chain on `q` has its model, and a chain that neither reads nor writes still names it for `gorm-column-key`), whose model argument is a GORM model: `&T{}`, `T{}`, `[]T{}`, `new(T)`, `make([]T, n)`, or a parameter or local of the function declared with such a type (a variadic `records ...T` and the element of `for _, r := range records` over a slice parameter or local too); a qualified `pkg.T` resolves through `go.mod` module paths; the receiver is not checked to be a `*gorm.DB` |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.gorm-column` | resolved | a field of a GORM model struct (one mapped by `gorm-table-name`, `-table-name-types` or `-default-table-name`), or of a struct it embeds, that GORM's schema parser stores. The Go type checker (gofacts' `struct` facts) gives each field's name, tag, embedding and type: a data type is a bool, number or string kind, `[]byte`, `time.Time` (or a type defined on it), or a type with a `Value` or `GormDataType` method; a `type:` or `serializer:` tag makes any field a column; other structs and slices of structs are relations. GORM's own `schema.ParseTagSetting` and `NamingStrategy{}.ColumnName`, built at the gorm.io/gorm version the module selects (`gorm_naming`, `gormnames/main.go`), give the column (`column:` tag, else the default name), `embedded` and `embeddedPrefix` (the prefix is put before every embedded column) and ignored fields (`-`, `-:all`). Unexported fields hold no column; `gorm.Model` gives `id`, `created_at`, `updated_at`, `deleted_at`. A NamingStrategy that is not a `schema.NamingStrategy{...}` literal, or that sets `NoLowerCase` or `NameReplacer`, leaves every column unread (`naming_strategy_configured`); table settings such as `SingularTable` do not. Columns are declared unless SQL migrations give the table's columns, which they then map to. Counted in `gorm_columns` |
