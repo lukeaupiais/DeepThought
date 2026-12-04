@@ -1339,13 +1339,13 @@ class _Guard(dict):
 async def _guard_callers(tx, ids, repo_url, snapshot_id):
     """{caller id: name of what it calls} of the declarations that call
     one of ``ids``, directly or through an interface or base method that
-    dispatches to it."""
+    dispatches to it, or inject it as a FastAPI dependency."""
     rows = await _rows(
         tx,
         "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
         "OPTIONAL MATCH (i)-[:DISPATCHES_TO]->(g) "
         "WITH g, [g] + collect(i) AS targets UNWIND targets AS t "
-        "MATCH (d)-[:CALLS]->(t) "
+        "MATCH (d)-[:CALLS|USES_DEPENDENCY]->(t) "
         "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
         "RETURN DISTINCT elementId(d) AS id, g.name AS name "
         "ORDER BY id, name",
@@ -1371,7 +1371,7 @@ async def _guard_decorated(tx, ids, repo_url, snapshot_id):
     rows = await _rows(
         tx,
         "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
-        "MATCH (c)-[r:CALLS|REFERENCES_FUNCTION]->(g) "
+        "MATCH (c)-[r:CALLS|REFERENCES_FUNCTION|USES_DEPENDENCY]->(g) "
         "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
         "UNWIND coalesce(r.lines, [r.line]) AS l "
         "WITH DISTINCT g, c, coalesce(c.file_path, c.path) AS path, l "
@@ -1425,6 +1425,29 @@ async def _guard_wrapped(tx, ids, repo_url, snapshot_id):
     found = {}
     for row in rows:
         found.setdefault(row["id"], row["name"])
+    return found
+
+
+async def _guard_middleware(tx, ids, repo_url, snapshot_id):
+    """{handler id: name of the check} of the route handlers one of ``ids``
+    runs before as middleware (the ``middleware`` a route reader stores on
+    the HANDLES link: a router's Use, its groups', the route's own)."""
+    rows = await _rows(
+        tx,
+        "MATCH (h)-[r:HANDLES]->() "
+        "WHERE h.repo_url = $repo_url AND h.snapshot_id = $snapshot_id "
+        "AND r.middleware IS NOT NULL "
+        "UNWIND r.middleware AS name "
+        "MATCH (m {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "qualified_name: name}) WHERE elementId(m) IN $ids "
+        "RETURN DISTINCT elementId(h) AS id, m.name AS name ORDER BY id, name",
+        ids=list(ids),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    found = {}
+    for row in rows:
+        found.setdefault(row["id"], "middleware " + row["name"])
     return found
 
 
@@ -1497,6 +1520,10 @@ async def _guard_stops(
     for id, name in (await _guard_applied(tx, wrappers, repo_url, snapshot_id)).items():
         stops.setdefault(id, name)
     stops.wrappers = wrappers
+    for id, name in (
+        await _guard_middleware(tx, sorted(stops), repo_url, snapshot_id)
+    ).items():
+        stops.setdefault(id, name)
     return stops
 
 
@@ -1521,8 +1548,8 @@ def _guard_answer(stops, stopped, subject):
             "check applied as a decorator (@check) guards what it decorates; "
             "one called or passed on the line where a handler is passed "
             "(check(handler), get(path, check, handler)) guards that handler. "
-            "Middleware added to a router apart from the handler (Use) is "
-            "not read."
+            "Middleware a route reader ties to the route (a router's Use, its "
+            "groups', the route's own) guards the route's handler."
         ),
         "guarded_declarations": len(met),
         "guarded_examples": met[:12],

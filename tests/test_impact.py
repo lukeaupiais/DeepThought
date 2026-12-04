@@ -1445,6 +1445,73 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
     @unittest.skipUnless(GO_READY, "Provision the go grammar")
     @needs_go
+    async def test_router_middleware_guards_the_routes_it_runs_before(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+        from go_stubs import go_mod, go_stub_files
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("app", "github.com/gin-gonic/gin"),
+            "app/main.go": "package main\n\n"
+            'import "github.com/gin-gonic/gin"\n\n'
+            "func load() int { return 1 }\n\n"
+            "func check(c *gin.Context) bool { return true }\n\n"
+            "func auth() gin.HandlerFunc {\n"
+            "\treturn func(c *gin.Context) { check(c) }\n}\n\n"
+            "func Private(c *gin.Context) { load() }\n\n"
+            "func Admin(c *gin.Context) { load() }\n\n"
+            "func Public(c *gin.Context) { load() }\n\n"
+            "func main() {\n"
+            "\tr := gin.Default()\n"
+            '\tr.GET("/public", Public)\n'
+            '\tapi := r.Group("/api", auth())\n'
+            '\tapi.GET("/private", Private)\n'
+            '\tadmin := r.Group("/admin")\n'
+            "\tadmin.Use(auth())\n"
+            '\tadmin.GET("/x", Admin)\n'
+            "}\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"go"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            "load",
+            repo,
+            snapshot_id=snapshot,
+            max_entries=10,
+            view="entry_points",
+            guard="check",
+        )
+        entries = sorted(
+            e.get("chain").split(" > ")[0]
+            for g in radius["groups"]
+            for e in g["examples"]
+        )
+        # The group's middleware and the Use call guard Private and Admin.
+        self.assertNotIn("Private", " ".join(entries))
+        self.assertNotIn("Admin", " ".join(entries))
+        self.assertIn("Public", " ".join(entries))
+        self.assertEqual(
+            sorted(
+                e.split(" ", 1)[1]
+                for e in radius["guard"]["guarded_examples"]
+                if "middleware" in e
+            ),
+            ["Admin (calls middleware auth)", "Private (calls middleware auth)"],
+        )
+
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    @needs_go
     async def test_a_datastore_failure_stops_where_go_code_handles_the_error(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
         from go_stubs import go_mod, go_stub_files

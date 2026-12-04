@@ -5175,6 +5175,9 @@ class ServiceContractTool(AnalysisTool):
                     definition.id
                 )
         go_routes = defaultdict(dict)
+        # The declarations run as middleware before each route's handler, by
+        # the (file, line, column) of the route call.
+        route_middleware = {}
         # The first parameter of each Go route's func literal handler, by the
         # (file, line, column) of the route call.
         go_literals = {}
@@ -5196,6 +5199,15 @@ class ServiceContractTool(AnalysisTool):
             if function is not None:
                 ids = go_declarations.get(function[1:3], [])
                 handler = ids[0] if len(ids) == 1 else None
+            middleware = []
+            for reference in route.middleware:
+                ids = go_declarations.get(reference[1:3], [])
+                if len(ids) == 1 and ids[0] != handler and ids[0] not in middleware:
+                    middleware.append(ids[0])
+            if middleware:
+                route_middleware[(route.file, route.line, route.column)] = tuple(
+                    middleware
+                )
             go_routes[route.file][(route.line, route.column, route.method)] = (
                 route,
                 handler,
@@ -6386,6 +6398,16 @@ class ServiceContractTool(AnalysisTool):
                         "route_id": route.id,
                         "line": route.line,
                         "column": route.column,
+                        **(
+                            {"middleware": [symbol_node(m)[1] for m in run_before]}
+                            if (
+                                run_before := route.middleware
+                                or route_middleware.get(
+                                    (route.file, route.line, route.column), ()
+                                )
+                            )
+                            else {}
+                        ),
                         **_evidence(
                             ROUTE_RULES[
                                 route.framework
