@@ -239,7 +239,7 @@ def admits(free, resident, share=WORKER_MEMORY_BYTES):
     return free >= share + growth
 
 
-def dynamic_calls(root, packages, binary, go="go", timeout=1200):
+def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=None):
     """(dynamic call edges, failures) for ``packages``, {module directory
     relative to ``root`` ("" for the root): package directories relative to
     the module ("." for its own)}.
@@ -253,7 +253,12 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
     program, deduplicated and sorted. Failures are {package directory
     relative to ``root``: the tool's error} for each package it could not
     load (a dependency missing from the module cache, a type error), which
-    yields no edges."""
+    yields no edges.
+
+    A program the kernel killed again when it ran alone runs once more
+    without its test files, a far smaller program: its package's own
+    dynamic calls are kept, and ``without_tests`` (a dict, when given)
+    gets {package directory: why} for each such program."""
     from concurrent.futures import ThreadPoolExecutor
     import tempfile
     import threading
@@ -307,10 +312,13 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
             if free is not None and held is not None:
                 rooms[program] = free + held
 
-    def run(program):
+    def run(program, tests=True):
         """(exit status, dynamic edges, stderr tail, timed out): the tool's
         output is read line by line, never held whole."""
         module, package = program
+        settings = module_environment(environment, root / module)
+        if not tests:
+            settings = {**settings, "GOCALLGRAPH_TESTS": "0"}
         with tempfile.TemporaryFile(mode="w+") as errors:
             process = subprocess.Popen(
                 [str(binary), str(root), "./" + package if package != "." else "."],
@@ -318,7 +326,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
-                env=module_environment(environment, root / module),
+                env=settings,
                 preexec_fn=_first_to_go,
             )
             started(process.pid)
@@ -415,7 +423,35 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200):
                     False,
                 )
                 continue
-            results[number] = kept(program, run(program))
+            result = run(program)
+            if result[0] < 0 and not result[3]:
+                # Killed again alone: with its tests it does not fit.
+                alone = rooms.get(program)
+                again = run(program, tests=False)
+                if again[0] == 0:
+                    if without_tests is not None:
+                        name = Path(
+                            os.path.normpath(
+                                os.path.join(program[0] or ".", program[1])
+                            )
+                        )
+                        without_tests[name.as_posix()] = (
+                            "loaded without its test files: with them it was "
+                            "killed for memory when run alone"
+                            + (f" ({alone / 1e9:.1f} GB to grow into)" if alone else "")
+                        )
+                    result = again
+                else:
+                    result = (
+                        result[0],
+                        set(),
+                        f"killed by signal {-result[0]} when run alone, and "
+                        "again without its test files: the kernel stops a "
+                        "program for memory"
+                        + (f" ({alone / 1e9:.1f} GB to grow into)" if alone else ""),
+                        False,
+                    )
+            results[number] = kept(program, result) if result[0] == 0 else result
     found, failures = set(), {}
     for (module, package), (status, edges_, errors, _) in zip(programs, results):
         if status != 0:
@@ -718,7 +754,7 @@ def wait_early(root):
 
 
 def early_result(root, packages):
-    """(calls, failures) the early start found for exactly ``packages`` of
+    """(calls, failures, without_tests) the early start found for exactly ``packages`` of
     ``root``, waiting for it to finish; None when none was started for
     them, or it failed. A process forked from the one that started it
     waits too."""
@@ -746,6 +782,7 @@ def early_result(root, packages):
         return (
             [DynamicCall(*row) for row in found["calls"]],
             found["failures"],
+            found.get("without_tests", {}),
         )
     except (OSError, ValueError, TypeError, KeyError):
         return None
@@ -762,10 +799,17 @@ def _running(pid):
 def _main(argv):
     root, output = argv
     packages = json.loads(sys.stdin.read())
-    calls, failures = dynamic_calls(root, packages, locate_go_callgraph())
+    without_tests = {}
+    calls, failures = dynamic_calls(
+        root, packages, locate_go_callgraph(), without_tests=without_tests
+    )
     Path(output).write_text(
         json.dumps(
-            {"calls": [list(vars(c).values()) for c in calls], "failures": failures}
+            {
+                "calls": [list(vars(c).values()) for c in calls],
+                "failures": failures,
+                "without_tests": without_tests,
+            }
         )
     )
 

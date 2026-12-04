@@ -146,7 +146,13 @@ class LocateTests(unittest.TestCase):
             )
         self.assertEqual(
             output.metadata.custom_metrics["go_dynamic_calls"],
-            {"sites": 0, "edges": 0, "packages": 0, "failed_packages": {}},
+            {
+                "sites": 0,
+                "edges": 0,
+                "packages": 0,
+                "failed_packages": {},
+                "without_tests": {},
+            },
         )
 
 
@@ -181,6 +187,37 @@ class FailureTests(unittest.TestCase):
         calls, failures = dynamic_calls(root, {"": ["."]}, binary)
         self.assertEqual(failures, {})
         self.assertEqual(calls, [DynamicCall("a.go", 1, 1, "b.go", 3, 3, "M")])
+
+    def test_a_program_killed_alone_runs_again_without_its_tests(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Killed for memory whenever it loads the tests, as a package whose
+        # tests import the whole module may be.
+        binary.write_text(
+            "#!/bin/sh\n"
+            'if [ "$GOCALLGRAPH_TESTS" != 0 ]; then kill -9 $$; fi\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        without_tests = {}
+        calls, failures = dynamic_calls(
+            root, {"": ["."]}, binary, without_tests=without_tests
+        )
+        self.assertEqual(failures, {})
+        self.assertEqual(calls, [DynamicCall("a.go", 1, 1, "b.go", 3, 3, "M")])
+        self.assertIn("without its test files", without_tests["."])
+
+    def test_a_program_killed_every_time_says_so(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        binary.write_text("#!/bin/sh\nkill -9 $$\n")
+        binary.chmod(0o755)
+        calls, failures = dynamic_calls(root, {"": ["."]}, binary)
+        self.assertEqual(calls, [])
+        # Never an empty reason: a killed program writes nothing.
+        self.assertIn("killed by signal 9", failures["."])
 
     @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
     def test_a_killed_program_is_not_run_again_in_no_more_room(self):
