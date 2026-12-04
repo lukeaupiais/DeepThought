@@ -5821,7 +5821,9 @@ class ServiceContractTool(AnalysisTool):
             faust_declared = faust_streams.Declarations()
             faust_roots = python_source_roots(Path(root))
             for c, content, tree in faust_sources:
-                faust_declared.read(c.file, tree, content, indexed, faust_roots)
+                # Declared names fold as the declaring file runs them.
+                with environment_scope(c.file, c.language, tree, content):
+                    faust_declared.read(c.file, tree, content, indexed, faust_roots)
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
                     continue
