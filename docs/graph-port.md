@@ -432,11 +432,14 @@ the name), `scip_external` (a symbol defined outside the index),
 as a variable) or `multiple_declarations` (more than one target, with the
 candidates). In a Go file, a call with no reference is named for why:
 `go_builtin` (a predeclared function or conversion such as `len`, `append`
-or `string(b)`, or `Error()` of the predeclared `error` interface: the
-universe scope has no package, so scip-go records nothing there, and is
-counted as external), `scip_package_not_loaded` (`pkg.Name` where the index
-names the package at `pkg` but nothing at `Name`: scip-go could not load
-the package's types). In any non-Python file whose indexer ran without some
+or `string(b)`, `Error()` of the predeclared `error` interface, or a member
+of the standard library's `unsafe`, which the compiler implements with no
+source: the universe scope and `unsafe` have no declarations, so scip-go
+records nothing there, and is counted as external), `scip_package_not_loaded`
+(`pkg.Name` where the index names the package at `pkg`, a package of a module
+the workspace's indexes define, but nothing at `Name`: scip-go could not load
+the package's types). A package of any other module is outside the
+workspace's code whether or not it loaded: such a call is `scip_external`. In any non-Python file whose indexer ran without some
 of the project's dependencies (`go mod download` failed or was partial, the
 run's `dependencies` record), the reason is `scip_dependencies_unavailable`;
 the index carries a `dependencies_unavailable` diagnostic naming the module
