@@ -19,6 +19,7 @@ from deepthought.analysis_tools import (
     TreeSitterTool,
 )
 from deepthought.analysis_tools.evidence import get_rule
+from deepthought import indexers
 from deepthought.go_facts import GoFacts, GoMissing
 from deepthought.data_contracts import (
     extract_sql_queries,
@@ -1444,6 +1445,12 @@ class SqlAlchemyTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 0,
                 "instance_type_unknown": 0,
+                "generic": {
+                    "lookups": 0,
+                    "lookups_unbound": 0,
+                    "classes": 0,
+                    "calls": 0,
+                },
             },
         )
 
@@ -1647,6 +1654,12 @@ class SqlModelTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 0,
                 "instance_type_unknown": 0,
+                "generic": {
+                    "lookups": 0,
+                    "lookups_unbound": 0,
+                    "classes": 0,
+                    "calls": 0,
+                },
             },
         )
 
@@ -1685,7 +1698,118 @@ class SqlModelTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 1,
                 "instance_type_unknown": 1,
+                "generic": {
+                    "lookups": 0,
+                    "lookups_unbound": 0,
+                    "classes": 0,
+                    "calls": 0,
+                },
             },
+        )
+
+
+SQLALCHEMY_GENERIC = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/__init__.py": "",
+    "app/models.py": "from sqlalchemy.orm import DeclarativeBase\n"
+    "class Base(DeclarativeBase):\n"
+    "    pass\n"
+    "class User(Base):\n"
+    '    __tablename__ = "users"\n'
+    "class Note(Base):\n"
+    '    __tablename__ = "notes"\n'
+    "class Tag(Base):\n"
+    '    __tablename__ = "tags"\n'
+    "class Label(Base):\n"
+    '    __tablename__ = "labels"\n',
+    # Repositories that take their model as a value and query it.
+    "app/repo.py": "from typing import Generic, Type, TypeVar\n"
+    "from sqlalchemy import delete, select\n"
+    "from .models import Label, Note, Tag, User\n"
+    "class Repo[M]:\n"
+    "    def __init__(self, session, model: type[M]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def all(self):\n"
+    "        return self.session.scalars(select(self.model))\n"
+    "    def purge(self):\n"
+    "        self.session.execute(delete(self.model))\n"
+    "class Scoped[M](Repo[M]):\n"
+    "    pass\n"
+    "class Users(Scoped[User]):\n"
+    "    pass\n"
+    "def notes(session):\n"
+    "    return Repo(session, model=Note)\n"
+    "T = TypeVar('T')\n"
+    "class Store(Generic[T]):\n"
+    "    def __init__(self, session, model: Type[T]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def first(self):\n"
+    "        return self.session.query(self.model).first()\n"
+    "class Tags(Store[Tag]):\n"
+    "    pass\n"
+    # The model held in a class attribute.
+    "class Holder[M]:\n"
+    "    model: type[M]\n"
+    "    def first(self, session):\n"
+    "        return session.scalars(select(self.model)).first()\n"
+    "class Labels(Holder[Label]):\n"
+    "    model = Label\n",
+}
+
+
+@unittest.skipUnless(
+    PYTHON
+    and indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-python, the python grammar and the scip extra",
+)
+class SqlAlchemyGenericTests(unittest.TestCase):
+    def test_lookups_through_a_model_parameter(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(root, SQLALCHEMY_GENERIC)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+            ingested = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                DataContractTool(str(root)).analyze(
+                    "r", languages=["python"], scip_indexes=ingested
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        edges = sorted(
+            (
+                r.type,
+                names.get(r.source_match["qualified_name"]),
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["generic"],
+                r.properties["bound_by"],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.sqlalchemy-generic-binding"
+        )
+        # Scoped passes its parameter on and binds nothing; Repo and Store
+        # name no model of their own.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "Labels", "labels", "Holder", "class"),
+                ("READS", "Tags", "tags", "Store", "class"),
+                ("READS", "Users", "users", "Repo", "class"),
+                ("READS", "notes", "notes", "Repo", "call"),
+                ("WRITES", "Users", "users", "Repo", "class"),
+                ("WRITES", "notes", "notes", "Repo", "call"),
+            ],
+        )
+        self.assertEqual(
+            output.metadata.custom_metrics["sqlalchemy_access_resolution"]["generic"],
+            {"lookups": 4, "lookups_unbound": 0, "classes": 4, "calls": 2},
         )
 
 

@@ -657,6 +657,22 @@ SA_STATEMENT_RULE = register_rule(
     )
 )
 
+SA_GENERIC_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlalchemy-generic-binding",
+        "resolved",
+        "A generic class takes a model as a value (an __init__ parameter "
+        "annotated type[M] for its type parameter M), keeps it on self and "
+        "queries it with SQLAlchemy's select (READS) or insert, update or "
+        "delete (WRITES), or .query or .get; this class binds M to a mapped "
+        "class by extending the generic class, directly or through generic "
+        "bases (Users(Repo[UserOut, User])), or this function constructs it "
+        "with the mapped class as that argument (Repo(session, User)). The "
+        "attribute, the parameter, the bases and the model resolved through "
+        "a SCIP index.",
+    )
+)
+
 FSA_MODEL_QUERY_RULE = register_rule(
     EvidenceRule(
         "data-contracts.flask-sqlalchemy-model-query",
@@ -2894,6 +2910,8 @@ class DataContractTool(AnalysisTool):
             "instance_type_unknown": 0,
         }
         for access in sa_accesses:
+            if access.model.startswith(("self.", "cls.")):
+                continue  # A held model: deepthought.sa_generic reads it.
             if access.how == "instance":
                 called = references.symbols(
                     access.file, access.method_line, access.method_column
@@ -2995,6 +3013,32 @@ class DataContractTool(AnalysisTool):
                     "model": access.model,
                     "line": access.model_line,
                     "column": access.model_column,
+                },
+            )
+        # A generic class's lookups of the model it holds, through each
+        # class or call binding it.
+        from ..sa_generic import generic_uses
+
+        sa_generic, sa_counts["generic"] = generic_uses(
+            python_trees, result, references, sa_accesses
+        )
+        for use in sa_generic:
+            target = sa_by_model.get(use.model.id)
+            if target is None:
+                continue
+            tool, receipt = references.tool(use.file)
+            link(
+                "WRITES" if use.writes else "READS",
+                code(use.file, use.source_id),
+                target,
+                SA_GENERIC_RULE,
+                {
+                    "generic": use.generic,
+                    "bound_by": use.how,
+                    "line": use.line,
+                    "column": use.column,
+                    "indexer": tool,
+                    "receipt": receipt,
                 },
             )
         # Mapped(attribute=...) default constructors the index resolves.

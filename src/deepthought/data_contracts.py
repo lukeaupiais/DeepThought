@@ -3265,12 +3265,12 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 )
             )
 
-    def access(node, model, writes, how, method=None, keys=False):
+    def access(node, model, writes, how, method=None, keys=False, written=None):
         accesses.append(
             SaAccess(
                 file,
                 _innermost(definitions, file, node),
-                _text(model, content),
+                written or _text(model, content),
                 writes,
                 how,
                 node.start_point.row + 1,
@@ -3368,8 +3368,26 @@ def extract_sqlalchemy(tree, content, file, definitions):
             continue
         for argument in considered:
             while argument.type == "attribute":
-                argument = argument.child_by_field_name("object")
-            if argument.type == "identifier":
+                held = argument.child_by_field_name("object")
+                if held.type == "identifier" and _text(held, content) in (
+                    "self",
+                    "cls",
+                ):
+                    # ``self.model``: the model an attribute holds, named
+                    # ``self.model`` and written at ``model`` (see
+                    # ``deepthought.sa_generic``).
+                    name = argument.child_by_field_name("attribute")
+                    access(
+                        node,
+                        name,
+                        writes,
+                        how,
+                        written=f"{_text(held, content)}.{_text(name, content)}",
+                    )
+                    argument = None
+                    break
+                argument = held
+            if argument is not None and argument.type == "identifier":
                 # Keys are read for a chain on one class: filter_by names
                 # the last entity, so several are ambiguous.
                 access(node, argument, writes, how, keys=len(considered) == 1)
