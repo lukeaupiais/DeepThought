@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import redis_lists
+from . import redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -684,8 +684,17 @@ _CONFLUENT = re.compile(r"github\.com/confluentinc/confluent-kafka-go(?:/v\d+)?/
 # go-redis, by its module paths (github.com/redis/go-redis/v9,
 # github.com/go-redis/redis/v8).
 _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?")
+# Job queues: asynq names a job by its type (asynq.NewTask(type, payload)
+# creates one, ServeMux.HandleFunc/Handle(type, handler) processes it);
+# machinery by its task name (a tasks.Signature literal's Name is sent,
+# Server.RegisterTask(name, function) processes it).
+_ASYNQ = "github.com/hibiken/asynq"
+_MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
+_MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
 # Import paths whose files go_facts must check for messaging to be read.
 GO_BROKER_IMPORTS = (
+    _ASYNQ,
+    "RichardKnop/machinery",
     *_GO_AMQP,
     _KAFKA_GO,
     *_SARAMA,
@@ -854,12 +863,34 @@ def extract_go(sites, facts):
                     node, "consume", "redis", value(argument(call, 1)), "go-redis"
                 )
             else:
-                # A list used as a queue: pushes and pops of its key.
-                for role, index in redis_lists.go_arguments(method):
+                # A list or a stream used as a queue: the commands taking its
+                # key after the context (stream arguments structs below).
+                for role, index, broker, client in [
+                    (role, index, redis_lists.BROKER, redis_lists.CLIENT)
+                    for role, index in redis_lists.go_arguments(method)
+                ] + [
+                    (role, index, redis_streams.BROKER, redis_streams.CLIENT)
+                    for role, index in redis_streams.go_arguments(method)
+                ]:
                     key = value(argument(call, index))
                     if PLACEHOLDER in key:
                         continue
-                    sites.add(node, role, redis_lists.BROKER, key, redis_lists.CLIENT)
+                    sites.add(node, role, broker, key, client)
+            continue
+        if call.declared == _ASYNQ:
+            if method in ("NewTask", "NewTaskWithHeaders"):
+                sites.add(node, "publish", "asynq", value(argument(call, 0)), "asynq")
+            elif method in ("HandleFunc", "Handle") and call.receiver is not None:
+                if call.receiver[1] == "ServeMux":
+                    sites.add(
+                        node, "consume", "asynq", value(argument(call, 0)), "asynq"
+                    )
+            continue
+        if call.declared and _MACHINERY.fullmatch(call.declared):
+            if method == "RegisterTask":
+                sites.add(
+                    node, "consume", "machinery", value(argument(call, 0)), "machinery"
+                )
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -907,6 +938,42 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        stream = (
+            redis_streams.GO_LITERALS.get(literal.type[1])
+            if _GO_REDIS.fullmatch(literal.type[0])
+            else None
+        )
+        if node is not None and stream is not None:
+            # go-redis stream arguments: Stream, or Streams (keys, then ids).
+            role, field = stream
+            item = dict(literal.elements).get(field)
+            if field == "Stream":
+                found = [value(item)] if item is not None else []
+            else:
+                found = redis_streams.first_half(
+                    list(item.strings) if item and item.strings else None
+                )
+            if not found or any(k is None or PLACEHOLDER in k for k in found):
+                sites.unread.append(
+                    MessageUnread(
+                        sites.file, literal.line, role, "destination_not_literal"
+                    )
+                )
+                continue
+            for key in dict.fromkeys(found):
+                sites.add(node, role, redis_streams.BROKER, key, redis_streams.CLIENT)
+            continue
+        if (
+            node is not None
+            and _MACHINERY_TASKS.fullmatch(literal.type[0])
+            and literal.type[1] == "Signature"
+        ):
+            elements = dict(literal.elements)
+            if "Name" in elements:
+                sites.add(
+                    node, "publish", "machinery", value(elements["Name"]), "machinery"
+                )
+            continue
         client = _go_kafka_client(literal.type[0])
         rule = _GO_KAFKA_LITERALS.get((client, literal.type[1]))
         if node is None or rule is None:

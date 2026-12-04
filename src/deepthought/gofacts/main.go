@@ -908,6 +908,7 @@ func main() {
 		sources = append(sources, environmentSource{c.files, c.info})
 	}
 	helpers := environmentHelpers(sources, key)
+	factories := literalFactories(sources, key, where)
 	ev := newObjectEval(func(pos token.Pos) string {
 		f, line, column := where(pos)
 		return fmt.Sprintf("%s:%d:%d", f, line, column)
@@ -944,7 +945,7 @@ func main() {
 		for _, file := range c.files {
 			f, _, _ := where(file.Pos())
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
-			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers)
+			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories)
 			configReads(file, c.info, emit, where)
 			metadataUses(file, c.info, emit, where, fixed)
 			jsonrpcHandles(file, c.info, emit, where, fixed)
@@ -980,6 +981,69 @@ func main() {
 			objects.calls(file, c.info)
 		}
 	}
+}
+
+// literalFactories gives, for each module function whose every return
+// statement returns a func literal with a named first parameter, the
+// reference of that parameter in the first one: a function building the
+// callback a call is given (chi's r.Route("/x", routes(api)), where
+// routes returns func(r chi.Router) {...}). Keyed as key keys them.
+func literalFactories(sources []environmentSource, key func(*types.Func) string, where func(token.Pos) (string, int, int)) map[string]string {
+	found := map[string]string{}
+	for _, source := range sources {
+		for _, file := range source.files {
+			for _, decl := range file.Decls {
+				declaration, ok := decl.(*ast.FuncDecl)
+				if !ok || declaration.Body == nil {
+					continue
+				}
+				fn, _ := source.info.Defs[declaration.Name].(*types.Func)
+				k := key(fn)
+				if k == "" {
+					continue
+				}
+				parameter, every := "", true
+				ast.Inspect(declaration.Body, func(node ast.Node) bool {
+					if !every {
+						return false
+					}
+					switch n := node.(type) {
+					case *ast.FuncLit:
+						// Its own returns are not the function's.
+						return false
+					case *ast.ReturnStmt:
+						if len(n.Results) != 1 {
+							every = false
+							return false
+						}
+						literal, ok := ast.Unparen(n.Results[0]).(*ast.FuncLit)
+						if !ok || literal.Type.Params == nil || len(literal.Type.Params.List) == 0 || len(literal.Type.Params.List[0].Names) == 0 {
+							every = false
+							return false
+						}
+						if parameter == "" {
+							v, ok := source.info.Defs[literal.Type.Params.List[0].Names[0]].(*types.Var)
+							if !ok {
+								every = false
+								return false
+							}
+							f, line, column := where(v.Pos())
+							if f == "" {
+								every = false
+								return false
+							}
+							parameter = fmt.Sprintf("o:%s:%d:%d", f, line, column)
+						}
+					}
+					return true
+				})
+				if every && parameter != "" {
+					found[k] = parameter
+				}
+			}
+		}
+	}
+	return found
 }
 
 // environmentLookups are the standard library functions that read one
@@ -1209,7 +1273,7 @@ func messagesIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 }
 
 // facts prints the call, signature and TableName facts of one file.
-func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper) {
+func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string) {
 	structs(file, info, emit, where)
 	protoFiles(file, info, emit, where, named)
 	for _, decl := range file.Decls {
@@ -1477,8 +1541,12 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		return objectRef(info.Defs[literal.Type.Params.List[0].Names[0]])
 	}
 	callbackParameter := func(arg ast.Expr) string {
-		switch ast.Unparen(arg).(type) {
+		switch x := ast.Unparen(arg).(type) {
 		case *ast.Ident, *ast.SelectorExpr:
+		case *ast.CallExpr:
+			// A call of the module's function that returns a func literal
+			// (r.Route("/x", routes(api))): the literal's first parameter.
+			return factories[functionRef(called(x.Fun))]
 		default:
 			return ""
 		}
@@ -1881,6 +1949,19 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				return true
 			}
 		}
+		// Job queue constructors whose first argument names the job's
+		// type (asynq.NewTask(typename, payload)).
+		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
+			if pkg := function.Pkg(); pkg != nil && queueFunctions[pkg.Path()+"."+function.Name()] {
+				f, line, column := where(call.Pos())
+				emit(fact{
+					Kind: "call", File: f, Line: line, Column: column,
+					Method: function.Name(), Declared: pkg.Path(),
+					Arguments: []argument{describe(call.Args[0])},
+				})
+				return true
+			}
+		}
 		// go-chi/render's package functions that decode a request body
 		// into, or render a response from, their last argument.
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok {
@@ -1948,6 +2029,13 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 
 // chiRender names go-chi/render's functions whose last argument is the
 // request body decoded or the response rendered.
+// Package functions of job queue libraries that create a job of the type
+// their first argument names.
+var queueFunctions = map[string]bool{
+	"github.com/hibiken/asynq.NewTask":            true,
+	"github.com/hibiken/asynq.NewTaskWithHeaders": true,
+}
+
 var chiRender = map[string]bool{
 	"JSON": true, "Render": true, "Respond": true,
 	"Bind": true, "Decode": true, "DecodeJSON": true,

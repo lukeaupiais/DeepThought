@@ -287,7 +287,11 @@ bind to the declarations the repository holds. Where nothing joins two Go
 modules of the repository (the `go.work` that would is not committed),
 gofacts type-checks each module with a copy of its go.mod that replaces every
 other module of the repository it does not already replace with that
-module's directory, as the `go.work` would.
+module's directory, as the `go.work` would. Every go.mod directory is a
+module of its own even when several declare the same path (example
+programs each named `main`): before, the service-contract reader kept one
+directory per path, and gofiber/recipes lost the routes of 14 of its 15
+`main` modules (186 of 225 route calls read, now 224).
 
 | Rule | Evidence | Meaning |
 | --- | --- | --- |
@@ -1221,6 +1225,13 @@ the chat model. The port answers from stored edges only:
   the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
+  An edit's re-test list (a behaviour change's users, or the users of a
+  target's other parts) comes with `retest_paste`: every one of those
+  places, one per line, and a cut list points at it. Why: the cut list
+  pointed at getPlan's group, which lists the plan's open places, not an
+  edit's re-test places; on twenty a behaviour change of the workflow
+  version entity showed 40 of 79 users, and runs left out the 9 records
+  hooks behind the cut.
   The session keeps that start. Once an edit covers every contract group
   it named (or nothing is open), the next add or drop answer names, once,
   the start items no edit covers yet, ahead of its usual `next`. A
@@ -2860,6 +2871,14 @@ failure ("stopped for memory"). Run again in no more room it is killed
 again, and the kernel may then stop the analysis too: on grafana's backend
 (a 14.3 GB box, the analysis at 8.4 GB) one 5.2 GB program was killed alone,
 then its rerun, and the analysis with it.
+A program killed again when it runs alone runs once more without its test
+files (`GOCALLGRAPH_TESTS=0`): a package whose tests import most of the
+module is a far larger program than the package, and its own dynamic calls
+(within what it imports) are kept; `go_dynamic_calls.without_tests` and a
+warning name each such package. Killed that way too, its failure says so
+(`killed by signal 9 when run alone, and again without its test files`):
+a killed program writes nothing, and three of coder's largest packages had
+failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
@@ -4139,7 +4158,11 @@ for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
 installed by the engine into its cache, as is the Yarn that installs a
-Yarn 1 `yarn.lock`. An npm
+Yarn 1 `yarn.lock`. Yarn 1 refuses to run in a project whose
+`packageManager` names another manager or Yarn 2+ (the hono examples
+workspace says `npm@10.0.0`, and every file was `indexer_failed`), so the
+listing runs with `SKIP_YARN_COREPACK_CHECK=1`: it reads only the
+manifests, the same for any manager. An npm
 workspace root that is not private (apollographql/spotify-showcase, 417
 files that used to be `indexer_failed`) is indexed one tsconfig project at a
 time. `--pnpm-workspaces` runs `pnpm ls`, and pnpm 9.7 and later first
@@ -4148,7 +4171,10 @@ it; hono pins `pnpm@12.6.0`, and where that download failed all 460 of its
 files were `indexer_failed`. scip-typescript and every package install run
 with `npm_config_manage_package_manager_versions=false`, so the pnpm on PATH
 answers, except the package install described below, which tries the pinned
-pnpm first. A workspace with neither
+pnpm first. When the root's `engines.pnpm` names an exact release, `pnpm ls`
+runs that release through corepack, as the install does, since any other
+release refuses the project (umami: `ERR_PNPM_UNSUPPORTED_ENGINE`, every
+file `indexer_failed`; now indexed). A workspace with neither
 and no root `tsconfig.json` (JavaScript) is indexed as a project the engine
 writes in a scratch directory: `allowJs`, every file outside
 `node_modules`, recorded in the receipt as `project`. scip-typescript's own
@@ -4352,7 +4378,10 @@ install --frozen-lockfile --ignore-scripts --ignore-engines` (a Yarn 1
 --ignore-scripts` (`npm-shrinkwrap.json`, `package-lock.json`). A `yarn.lock`
 with `__metadata` is Yarn 2 or later: the project's own release runs (the
 `yarnPath` of `.yarnrc.yml`, else the `packageManager` version through
-corepack, which reads `COREPACK_NPM_REGISTRY`) as `yarn install --immutable
+corepack, given the configured npm registry as `COREPACK_NPM_REGISTRY`, so
+the release comes from the registry rather than `repo.yarnpkg.com`, which a
+network serving the registry may not reach: outline's yarn@4.18.0 failed
+with ENOTFOUND, and now its 1504 packages install) as `yarn install --immutable
 --mode=skip-build`, with `YARN_ENABLE_SCRIPTS=false` and the `node-modules`
 linker, since the compiler cannot read Plug'n'Play. A repository's own
 policy never stops an install: Yarn 2+ runs with
@@ -4369,7 +4398,11 @@ later write a lockfile of two YAML documents that pnpm 10 rejects as
 other release. pnpm 11 and later read only `pnpm_config_*` settings, so each
 `npm_config_*` setting is also given under that prefix. coder (pnpm@12.16.1)
 installed no package before; now its four package directories install (184
-packages). A directory inside a workspace root (`workspaces` in its
+packages). Without a `packageManager` pin, an exact `engines.pnpm` release
+(`"12.3.4"`) runs through corepack (`corepack pnpm@12.3.4`), since pnpm
+refuses a project whose `engines.pnpm` its own release does not meet,
+whatever engine-strict says: umami installed nothing under pnpm 10 and now
+installs. A directory inside a workspace root (`workspaces` in its
 package.json, or a `pnpm-workspace.yaml` with `packages`) installs from
 there, and one inside a directory with a lockfile does too unless it has a
 lockfile of its own; a `pnpm-workspace.yaml` without `packages` (coder's
@@ -4415,6 +4448,18 @@ install record names the lockfile used and the `failed_attempts` before it.
 pinned tarball comes from the configured registry and is still checked
 against the lockfile's integrity hash; if that fails, it runs again with the
 hosts the lockfile names, for packages only a private host serves.
+When every frozen install fails and none timed out, the directory's first
+manager installs once more without a frozen lockfile, keeping each version
+the lockfile still pins: a lockfile behind its package.json (a dependency
+added without relocking) makes `npm ci` stop with EUSAGE before installing
+anything. nestjs-boilerplate (brocoders, `Missing: gcp-metadata@7.0.1 from
+lock file`) installed nothing and its TypeORM entities were untyped; now it
+installs.
+An npm directory's last try adds `--legacy-peer-deps`: npm 7 and later stop
+with ERESOLVE, before installing anything, on a peer dependency range no
+installed release meets, where npm 6 warned and installed.
+domain-driven-hexagon (no lockfile; ERESOLVE) installed nothing; now its
+880 packages install.
 nestjs-realworld-example-app (c1c2cc4) pins 194 tarballs to a third-party
 mirror (`npm.styque.de`) the test environment cannot reach; npm retried it until the install timed out
 after 15 minutes, and all 35 files were covered with
@@ -4720,7 +4765,12 @@ and `rootDir`, `src` when it names no `rootDir`). When tsconfig.json emits
 nothing there, a build config beside it (`tsconfig.build.json`,
 `tsconfig.lib.json`, any `tsconfig.*.json`) gives the `outDir`, provided the
 package.json's entry points (`main`, `module`, `types`, `typings`,
-`exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
+`exports`) sit inside it; a test config's output is not linked. An
+`outDir` the package's own tsconfig.json searches (no `include`, so the
+whole directory) is not linked: the compiler reads each file once by its
+real path, and the excluded link (`dist/`, read before `src/`) took every
+source with it, so the package's own run indexed no file (immich's server:
+`no files got indexed`; now indexed). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
@@ -4878,7 +4928,23 @@ which only client requests are read:
   `post`, ...) on a `Flask`, `Blueprint`, `FastAPI` or `APIRouter` object
   imported from `flask` or `fastapi` and bound once in its scope, joined with a
   Blueprint's `url_prefix` or an APIRouter's `prefix` (Flask's `route` without
-  `methods` is GET). A decorator whose receiver is not bound in its file
+  `methods` is GET). Quart (`Quart`, `Blueprint`, `register_blueprint`) and
+  Sanic (`Sanic`, `Blueprint`, `app.blueprint(bp, url_prefix=...)`) keep
+  Flask's API and are read the same way, Sanic's `<name:type>` variables
+  included (`<rest:path>` matches several segments); rules `quart-route`,
+  `sanic-route`. Sanic examples: 49 of 63 decorators (the rest websockets
+  and versioned blueprint groups); Quart examples 7 of 8. A decorator whose receiver is not bound in its file
+  `methods` is GET). aiohttp's server (rule `aiohttp-route`): decorators of
+  a `RouteTableDef` (`@routes.get(path)`, `@routes.route(method, path)`,
+  `@routes.view(path)` for any method), `app.router.add_get(path, handler)`
+  and the other `add_*` methods, and route definitions (`web.get(...)`,
+  `web.route(...)`) listed in `app.add_routes([...])`, on an `Application`
+  or `RouteTableDef` from `aiohttp.web` bound once in its scope;
+  `add_subapp(prefix, app)` prefixes the sub-application's routes, and
+  `{name:regex}` is a variable. An application that reaches the
+  registrations only as an unannotated parameter (`def setup_routes(app)`)
+  is not read: aio-libs/aiohttp's examples give 37 of 45 registrations,
+  aiohttp-demos none. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
@@ -4916,7 +4982,9 @@ which only client requests are read:
   Hono's methods, under the app's `basePath` and the paths it is mounted
   at with `route(path, app)`, which the index resolves the same way; an
   app built as one chain of calls (`new Hono().get(...).post(...)`) is the
-  app the chain is bound to, and one mounted in place is at the root. Fastify routes
+  app the chain is bound to, and one mounted in place is at the root. A
+  parameter with a regular expression (`:id{[0-9]+}`) is a path variable
+  like `:id`. Fastify routes
   (`service_contracts/fastify.py`, rule `fastify-route`) are
   `get`/`post`/.../`all` and `route({method, url, handler})` calls on an
   instance the index resolves the method to Fastify's `FastifyInstance`
@@ -4930,14 +4998,27 @@ which only client requests are read:
   `autohooks`), adds the directory path below `dir` (unless
   `dirNameRoutePrefix: false`), a literal `autoPrefix` export in its place,
   and `options.prefix`. A prefix the code does not fix leaves the base
-  unknown; a `dir` other than `path.join(__dirname | import.meta.dirname,
+  unknown; a register call inside a function not (yet) known as a plugin
+  waits until the known prefixes settle, whatever order the files are
+  read in, so a plugin registered with a known prefix gets no unknown one
+  too. A `dir` other than `path.join(__dirname | import.meta.dirname,
   "...")` is `autoload_dir_not_literal`. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
   `+` and the module's own lists), a call the scip-python index resolves
   to Django's `path`, `re_path` or `url` whose view the index resolves to
   a function or class of the repository (`View.as_view()` names its
-  class) is a route for any method, and an `include` of a dotted module
+  class) is a route. A function view takes any method. A class-based
+  view has one route per handler, as `View.dispatch` sends each method to
+  the handler named after it: `get`, `post`, ... methods of the class or
+  its repository bases, the methods of Django's generic views
+  (`TemplateView` GET, `FormView` GET and POST, ...) and of DRF's generic
+  views among its bases, whose handler is the action the class overrides
+  (`RetrieveAPIView` GET goes to `retrieve`, PATCH to `partial_update` or
+  else `update`), else the class. A class with a base that is none of
+  these keeps one route for any method (django-realworld-example-app: 10
+  any-method routes on classes became 14 routes, each to its handler
+  method). An `include` of a dotted module
   or of a list joins its pattern before the included entries. `path`
   converters are parameters; a regex is read with Python's own regex
   parser the way Django reverses it (groups are parameters, anchors and
@@ -4954,7 +5035,21 @@ which only client requests are read:
   its `detail`, `methods` and `url_path`), the actions read from the class,
   its repository bases and the DRF ViewSet and mixin classes the index
   resolves among them. A ViewSet with any other base is
-  `viewset_base_not_resolved`. Express `get`/`post`/.../`all` calls on an app or Router
+  `viewset_base_not_resolved`. Flask routes registered in code
+  (`service_contracts/flask_views.py`, rules `flask-add-url-rule`,
+  `flask-restful-resource`, `flask-restx-resource`): an `add_url_rule`
+  the index resolves to Flask's, on an app or Blueprint, with a view
+  function or `View.as_view()` class; and Flask-RESTful / RESTX /
+  RESTPlus `add_resource` calls and class `route` decorators on an `Api`
+  or `Namespace`. A class view has one route per handler (`get`, `post`,
+  ... of the class or a repository base), else the `methods` given, its
+  `methods` attribute or GET. Prefixes join the Blueprint's (as composed
+  for decorators), the `Api` prefix and the Namespace path (`/name`, or
+  the `path` of `Namespace` or `add_namespace`), followed through names
+  bound to other names (`api = UserDto.api`); an unknown part leaves the
+  base unknown. Before, none of these were read: AI-Horde 0 -> 106 routes
+  (72 of 73 resources), flask-restplus-boilerplate 0 -> 5 with full
+  prefixes. Express `get`/`post`/.../`all` calls on an app or Router
   made from the `express` module and bound once; Go `HandleFunc`/`Handle` in a
   file importing `net/http` or `gorilla/mux`, with the methods of a chained
   `.Methods(...)` or a Go 1.22 `"METHOD /path"` pattern. A first argument
@@ -4997,8 +5092,9 @@ which only client requests are read:
   module), the call it is (`r.Group("/v1").GET(...)`), the parameter of a
   module function that callers pass it to (one route per distinct prefix,
   across packages), and the first parameter of a func literal, or of a
-  module function or method passed as a value (`api.ConfigureRouter`),
-  that chi's `Route(prefix, fn)`/`Group(fn)` or Fiber v2's
+  module function or method passed as a value (`api.ConfigureRouter`), or
+  of the func literal a called module function returns from every return
+  (`r.Route("/v3", routes(auth))`), that chi's `Route(prefix, fn)`/`Group(fn)` or Fiber v2's
   `Route(prefix, fn)` calls.
   `Group` (and chi/Fiber v3 `Route`) joins its prefix; Gin's and Fiber's `Use`, chi's
   `With`, chi's `Group` and a verb that returns a router keep it. A root
@@ -5021,6 +5117,16 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  hapi routes (`service_contracts/hapi.py`, rule `hapi-route`): in a
+  package depending on `@hapi/hapi` or `hapi`, `x.route(config)` with an
+  object literal holding `path` and `method` (a verb, `*` or a list), or a
+  list of them. A named function of the file as `handler` (or
+  `options`/`config` `handler`) handles it, else the file. `{id}`/`{id?}`
+  are variables, `{rest*}` the rest of the path. A plugin registered with
+  `routes: {prefix}` (in `server.register` or a glue manifest, the plugin
+  a relative module path or a name bound to `require` of one) prefixes
+  its file's routes. Before, hapi was not read: jedireza/frame 0 -> 57
+  routes, rjmreis/hapi-api 0 -> 3 under its `/api` plugin prefix.
   Next.js API routes (rule `nextjs-route`) are files of a
   package whose `package.json` depends on `next`: `pages/api/**` (or
   `src/pages/api/**`) is one route for any method, handled by the default
@@ -5082,8 +5188,12 @@ which only client requests are read:
   `self.NAME` in the class), and Locust `self.client` calls in files importing
   `locust`. A literal `base_url` prefixes the path: httpx appends it to the
   base path and aiohttp joins it as a relative reference; an absolute URL, or
-  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`), `axios`, `request` and
-  `superagent` (`.get(url)`, or `request({uri, method})`), and the same
+  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`; options
+  given as a name bound once to an object literal are read the same way,
+  and options that are no object literal leave the method unknown),
+  `axios`, `request` and `superagent` (`.get(url)`, `.del(url)` for DELETE,
+  or `request({uri, method})`; an agent made by `superagent-promise` is
+  superagent), and the same
   verb calls, `request({url, method})` or a call of the instance itself on an
   axios instance: a name bound once to `axios.create(config)`, `this.NAME`
   given that call as its one value in the class (a field initializer or a
@@ -6991,7 +7101,40 @@ client's method (go/types for Go, the SCIP index for JavaScript, TypeScript
 and Python). Go passes a context first and the blocking pops take the
 timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
-`service-contracts.redis-list-pop`. Redis Streams are not read.
+`service-contracts.redis-list-pop`.
+
+A Redis stream used as a queue is a destination of broker `redis-stream`,
+the stream's key (`service_contracts/redis_streams.py`). `XADD` publishes to
+it; `XREAD`, `XREADGROUP` and the consumer-group commands (`XGROUP CREATE`,
+`XACK`, `XCLAIM`, `XAUTOCLAIM`) consume from it, on calls the same type facts
+name as a Redis client's method. The key is read where each client's
+documentation puts it: go-redis `XAddArgs.Stream`, the first half of
+`XReadArgs`/`XReadGroupArgs.Streams` (keys, then ids) and the argument after
+the context of `XAck`/`XGroupCreate`; redis-py's first argument or the keys
+of the `streams` mapping; node-redis's first argument or the `key` of its
+`{key, id}` stream entries (after `commandOptions(...)` when given); ioredis's
+first argument, the key of `xgroup("CREATE", key, ...)` or the first half
+of the arguments after `"STREAMS"`. node-redis 4 clients are recognized by
+the index symbols of their command map
+(`.../commands.d.ts/_default.typeLiteralN:xAdd.`), for every Redis command
+read here. In JavaScript and TypeScript a Redis key built from parameters of
+the module-level function around the call takes each value the function's
+calls pass (as for requests). The rules are
+`service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
+
+Go job queues are read from go/types facts as the brokers above are. asynq
+(`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
+`NewTaskWithHeaders` publish a job of that type (gofacts reports these
+package functions' first argument), and `HandleFunc`/`Handle(type, ...)` on
+its `ServeMux` consume it, matched exactly (the mux also matches by
+prefix, which is not read). machinery (v1 and v2): a `tasks.Signature`
+literal's `Name` publishes, `Server.RegisterTask(name, function)` consumes.
+Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
+`asynq-handle`, `machinery-signature`, `machinery-register-task`. A type
+passed in from a caller of a wrapper is not read: shellhub and convoy wrap
+both sides behind their own queue interface, so theirs stay unread
+(convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
 
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
@@ -7037,14 +7180,18 @@ NestJS `ClientProxy`) and every JavaScript/TypeScript HTTP client site
 (fetch, axios, superagent, request, `$http`, Angular `HttpClient` and
 `httpResource`, WebSocket and SockJS handshakes). When the destination, URL
 or method at a site is built from parameters of the module-level function
-around it (a `function` declaration, or a top-level `const` whose value is
-the function) that the function never assigns again, the site takes,
+around it (a `function` declaration, a top-level `const` whose value is
+the function, or a member of an object literal a top-level `const` holds,
+`const requests = { get: url => ... }`) that the function never assigns
+again, the site takes,
 instead, each value a call of that function passes:
 
 - **Calls.** Calls in the function's own module, and in modules that import
   it by name (`import { publishEvent as send } from './broker'`) or as a
   namespace (`ns.publishEvent(...)`), resolved as for constants across
-  modules. A local name that shadows the function is not a call of it. A
+  modules. A member of an object literal takes `holder.key(...)` in its own
+  module and `local.key(...)` where the holder is imported by name. A local
+  name that shadows the function is not a call of it. A
   class method (not static, not an accessor) takes the calls
   `this.method(...)` in its own class body, where `this` is the instance:
   directly in a method or in an arrow function, not in a plain `function`
@@ -7058,7 +7205,14 @@ instead, each value a call of that function passes:
   literal argument with fixed keys gives its properties to `options.key`,
   and `options.key ?? fallback` (or `||`) takes the fallback when the
   literal has no such key (`api(path, { method: 'POST' })`,
-  `options.method ?? 'GET'`).
+  `options.method ?? 'GET'`). A destructured parameter (`send({ method,
+  path })`) takes the literal's property, or the pattern's default. A
+  parameter written without parentheses (`url => ...`) is a parameter too.
+- **Levels.** An argument that is itself built from parameters of one
+  function around the call takes, in turn, what calls of that function pass,
+  up to three levels (`api.get('articles')` → `get(path)` →
+  `send({ method: 'GET', path })` → `fetch`); `argument_from` names the
+  outermost calls.
 - **Edges.** One site is added per distinct value, with `argument_from`
   listing the calls (`file:line`) that give it. A message site takes rule
   `service-contracts.destination-argument` (its own rule is kept as
@@ -7548,7 +7702,7 @@ component roll-up like HTTP routes and message destinations:
 | File -[:DECLARES]-> DbTable, File -[:DECLARES]-> DbColumn | `data-contracts.alembic-create-table`, `data-contracts.alembic-column` | resolved | a table an Alembic revision creates: a Python module importing `alembic.op` and assigning `revision`, whose `upgrade()` (or a function of the module it calls) runs `op.create_table(name, Column(...), ...)`. Each `Column("name", ...)` argument is a column; a table given columns any other way (`*timestamps()`) is not complete (`columns_read` false). The revisions of one versions folder are replayed in the order their `down_revision` ids chain them (not by file name, which Alembic makes a hash), with `op.drop_table`, `op.rename_table`, `op.add_column`, `op.drop_column` and `op.alter_column(new_column_name=...)`, as SQL migrations are; `downgrade()` is not read. On fastapi-realworld-example-app (`app/db/migrations`) all 7 tables are read; on full-stack-fastapi-template its 5 revisions give `user` and `item` with the 12 columns its SQLModel models declare |
 | File -[:DECLARES]-> DbColumn, DbTable -[:HAS_COLUMN]-> DbColumn | `data-contracts.sql-column`, `data-contracts.table-has-column` | resolved | each column of a table read by `data-contracts.sql-create-table`, as a `["DbColumn", "Contract"]` node (`{table}::column::{column}`, named `table.column`). The columns are the `CREATE TABLE` column definitions sqlglot (else PostgreSQL's parser) reads, replayed with the tables through each migration set: `ALTER TABLE ... ADD [COLUMN]` adds one, `DROP COLUMN` removes it, and `RENAME COLUMN` and MySQL's `CHANGE` rename it in place, declared at the rename. An ALTER sqlglot does not parse (`ADD CONSTRAINT ... USING INDEX`, `ALTER COLUMN ... SET STATISTICS`) is read by PostgreSQL's parser. A `DO` block runs with its migration, so the statements its PL/pgSQL body runs, in every branch, are read from libpg_query's PL/pgSQL parse at their own lines; a column change in a function or procedure body is not applied (it runs only if called) and leaves its table unknown, and so does a dynamic `EXECUTE` whose expression holds `ALTER` (for the whole migration set). A table that takes columns from elsewhere (`AS SELECT`, `LIKE`, `INHERITS`, `PARTITION OF`, `OF type`) is not complete. A quoted name keeps its case, as PostgreSQL keeps it, and an unquoted one is folded to lower case; a drop or rename matches the exact name, else the one name equal to it ignoring case. A table whose `CREATE TABLE` neither parser reads, or that an `ALTER TABLE` neither parser reads may change (its words include ADD, DROP, RENAME, CHANGE, MODIFY or COLUMN), gets no columns and no `columns_read` property (`ddl_tables_columns_unknown`, `ddl_alter_unparsed`); an unparsed ALTER whose table cannot be read marks the whole migration set. Tables with `columns_read: true` list every column. On lobe-chat all 256 tables are read (7 by PostgreSQL's parser, whose identity sequence options sqlglot rejects), with 3,598 columns: 3,597 equal drizzle-kit's last snapshot and the extra one, `channel_jobs.delivery_key`, is a column migration 0197 keeps on purpose while the snapshot omits it. On simplebank the 74 columns equal the fields of the `models.go` sqlc writes. On Mattermost's PostgreSQL migrations all 88 tables are read, with the columns its migrations add inside `DO` blocks |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | the SQL rule of the statement (`data-contracts.go-sql-types`, `data-contracts.python-sql`, ...) | as that rule | the columns a SQL statement that code runs names, for the tables of it whose columns are all known (`columns_read`, see `data-contracts.sql-column`). sqlglot reads the statement in the dialect that parsed it and its optimizer (`qualify`, over the replayed columns as the schema) attributes each column reference to a table through aliases, joins, subqueries and common table expressions; a `*` expands to every column. UPDATE, DELETE and INSERT are read as the query their values, conditions and RETURNING make over the target: `SET c =` and an INSERT's column list (every column without one) and `ON CONFLICT ... DO UPDATE SET` write, everything else reads, and `EXCLUDED.c` is the inserted row. Code that may run one of several statements (one per path) uses the columns of each. The statement's READS or WRITES edge to a table carries `columns_resolved: true` when every column reference of the statement that could belong to that table resolved to one of its columns; a name that is no column of the table, a reference sqlglot cannot attribute to one table, a `*` over a table without known columns and a statement sqlglot does not parse leave it off. Counted in the `sql_columns` metric. On simplebank all 20 statements sqlc compiles resolve, with 142 column uses. JPQL, MyBatis and ORM calls name no columns here |
-| DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.sql-foreign-key` | resolved | a foreign key in a `.sql` file, parsed by sqlglot: a column's `REFERENCES t (c)` constraint or a `FOREIGN KEY (...) REFERENCES t (...)` constraint, in `CREATE TABLE` or added by `ALTER TABLE ... ADD [CONSTRAINT] FOREIGN KEY`, with `columns`, `referenced_columns` and `on_delete`. Temporary tables are left out. A statement with a REFERENCES token that no dialect parses is not read (no token fallback): it is named in a `foreign_key_not_parsed` warning and counted in `foreign_keys.sql_not_parsed`. Keys are the state after each migration set runs: the SQL files under one folder named `migrations`, `migration` or `migrate` apply in natural name order (V2 before V10), each file in line order, and `ALTER TABLE ... DROP CONSTRAINT` / `DROP FOREIGN KEY` (by the key's constraint name, or the `<table>_<columns>_fkey` name PostgreSQL gives an unnamed key) and `DROP TABLE` (the keys of and to the table) remove keys read before them (`foreign_keys.sql_dropped`); a file outside such a folder is its own set. The statements are replayed from sqlglot's parse because running the migrations against a database would run the project's code. Rollback migrations (`*.down.sql`, Diesel's `down.sql`, and any SQL file in a `down`, `rollback(s)` or `undo` folder of a migrations folder, as Umzug and plain SQL runners keep them) are not read for keys or tables (`sql_rollback_files`). A drop that names no key read before it (most are primary, unique or check constraints) is counted in `sql_drops_naming_no_key`. This holds except in two kinds of migration folder whose tool records the current schema: a drizzle-kit folder (`meta/_journal.json`, see `data-contracts.drizzle-foreign-key`) and a Prisma Migrate folder (`<dir>/migrations/migration_lock.toml` with a schema in `<dir>` that Prisma's engine read), whose keys `data-contracts.prisma-foreign-key` gives; those folders' SQL is not read for keys (`prisma_migration_files_superseded`) |
+| DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.sql-foreign-key` | resolved | a foreign key in a `.sql` file, parsed by sqlglot: a column's `REFERENCES t (c)` constraint or a `FOREIGN KEY (...) REFERENCES t (...)` constraint, in `CREATE TABLE` or added by `ALTER TABLE ... ADD [CONSTRAINT] FOREIGN KEY`, with `columns`, `referenced_columns` and `on_delete`. Temporary tables are left out. A statement with a REFERENCES token that no dialect parses is not read (no token fallback): it is named in a `foreign_key_not_parsed` warning and counted in `foreign_keys.sql_not_parsed`. Keys are the state after each migration set runs: the SQL files under one folder named `migrations`, `migration` or `migrate` apply in natural name order (V2 before V10), each file in line order, and `ALTER TABLE ... DROP CONSTRAINT` / `DROP FOREIGN KEY` (by the key's constraint name, or the `<table>_<columns>_fkey` name PostgreSQL gives an unnamed key) and `DROP TABLE` (the keys of and to the table) remove keys read before them (`foreign_keys.sql_dropped`); a file outside such a folder is its own set. The statements are replayed from sqlglot's parse because running the migrations against a database would run the project's code. Rollback migrations (`*.down.sql`, Diesel's `down.sql`, and any SQL file in a `down`, `rollback(s)` or `undo` folder of a migrations folder, as Umzug and plain SQL runners keep them) are not read for keys or tables (`sql_rollback_files`). Within a file, the undo section that runners keeping a migration's undo in the same file mark (goose `-- +goose Down`, sql-migrate `-- +migrate Down`, dbmate `-- migrate:down`, up to the next up marker, and tern's `---- create above / drop below ----` to the end of the file, the markers sqlc's own schema reader stops at) is blank, so its drops and renames do not undo the migration's tables, columns and keys. A drop that names no key read before it (most are primary, unique or check constraints) is counted in `sql_drops_naming_no_key`. This holds except in two kinds of migration folder whose tool records the current schema: a drizzle-kit folder (`meta/_journal.json`, see `data-contracts.drizzle-foreign-key`) and a Prisma Migrate folder (`<dir>/migrations/migration_lock.toml` with a schema in `<dir>` that Prisma's engine read), whose keys `data-contracts.prisma-foreign-key` gives; those folders' SQL is not read for keys (`prisma_migration_files_superseded`) |
 | DbTable -[:REFERENCES_TABLE]-> DbTable | `data-contracts.drizzle-foreign-key` | resolved | the `foreignKeys` of drizzle-kit's snapshot for the last entry of a migrations folder's `meta/_journal.json` (the schema after every migration), so a key a later migration drops is gone and one added inside a `DO $$ ... $$` block is present. The edge's `file_path` and `line` point at the key in the snapshot. When that snapshot cannot be read, the folder's migrations are read as any SQL file and a `drizzle_snapshot_unread` warning says so |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.jpa-table-annotation` | pattern_matched | a JPA `@Entity` (jakarta or javax.persistence) with `@Table(name = ...)`, folded like contract strings |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.jpa-default-table-name` | name_matched | an `@Entity` without a table name, named by Spring Boot's default physical naming (`LineItem` is `line_item`) |
@@ -7580,9 +7734,11 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.jpa-entity-manager` | pattern_matched | on a variable or field declared as a jakarta or javax `EntityManager`: `persist`, `merge` or `remove` (WRITES) of a parameter, local or field declared as a mapped entity, or `find`/`getReference` (READS) of its class literal |
 | Symbol\|File -[:WRITES]-> DbTable | `data-contracts.jdbc-insert-table` | pattern_matched | `withTableName(...)` of a `SimpleJdbcInsert` in such a file |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-mapper-xml` | pattern_matched | a `<select>`, `<insert>`, `<update>` or `<delete>` of a MyBatis mapper XML file (root `<mapper namespace>`), with every dynamic branch (`<if>`, `<choose>`, `<foreach>`, `<where>`, `<set>`, `<trim>`) kept, `<sql>` fragments of the same mapper included and `<selectKey>` left out; `#{}` is a bind marker and `${}` text the code does not fix; the edge starts at the mapper interface method that the namespace and id name, else at the XML file |
+| File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sql-file-query` | pattern_matched | a `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `WITH` statement of a SQL file (rollback migrations left out), read by sqlglot. In a file of named queries, a `-- name: x` (aiosql, sqlc, yesql) or `-- :name x` (HugSQL, PugSQL) comment names the statement below it, which a query library turns into one function for code, and the edge's `statement` is that name; the file is cut at each such comment, so a query needs no semicolon. One edge per file, name, kind and table (a seed or dump file inserting many rows has one, at its first line). Before, a SQL file's queries read and wrote nothing: simplebank's sqlc queries now give 20 edges, each the table the query uses; harbor's migrations 101 (their data inserts and updates); domain-driven-hexagon's seeds 2 |
+| Symbol -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.query-library-call` | pattern_matched | code using a query of an aiosql or PugSQL query object: `x = aiosql.from_path(path, ...)` or `x = pugsql.module(path)` assigned to a module name (visible where it is imported from that module), a function's local, or `self.x` (visible in the class), and `x.name` (called or not, `x.ns.name` for a query in subdirectory `ns`) naming a query of the SQL files the path holds, hyphens read as underscores. The path is evaluated from `__file__`, string literals (relative to the module's directory or an ancestor, the working directory it runs from), `Path()`, `.parent`, `/`, `os.path.join`/`dirname`/`abspath`, and the module, local or imported constants they name. The edge belongs to the innermost declaration holding the use; columns resolve as for code SQL. Before, such code reached no table: fastapi-realworld-example-app 24 uses, LambdaIITH Dashboard 44, disinfoRG ZeroScraper 38, AbsaOSS EventGate 5, midir99 fastproject 8 |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
-| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial |
+| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial. A module whose graph selects no gorm.io/gorm cannot call GORM, so its types (a `TableName` method serves other Go SQL libraries too) get no GORM names and the run stays complete: they are counted in `gorm_table_names.module_without_gorm` and `gorm_columns.module_without_gorm` |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.gorm-call` | pattern_matched | `First`, `Last`, `Take`, `Find`, `FirstOrInit` (READS), `Create`, `CreateInBatches`, `Save`, `Delete` (WRITES) or `FirstOrCreate`, or `Model(x)` (or `Table((&T{}).TableName())`, also inside `fmt.Sprintf`) chained with a reading (`Count`, `Pluck`, `Find`, ...) or writing (`Update`, `Updates`, `Delete`, ...) method before any `Association`, also when the chain is continued on a variable of the function that holds it (`q := db.Table(...).Where(...); q = q.Where(...); q.Find(&r)`: every chain on `q` has its model, and a chain that neither reads nor writes still names it for `gorm-column-key`), whose model argument is a GORM model: `&T{}`, `T{}`, `[]T{}`, `new(T)`, `make([]T, n)`, or a parameter or local of the function declared with such a type (a variadic `records ...T` and the element of `for _, r := range records` over a slice parameter or local too); a qualified `pkg.T` resolves through `go.mod` module paths; the receiver is not checked to be a `*gorm.DB` |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.gorm-column` | resolved | a field of a GORM model struct (one mapped by `gorm-table-name`, `-table-name-types` or `-default-table-name`), or of a struct it embeds, that GORM's schema parser stores. The Go type checker (gofacts' `struct` facts) gives each field's name, tag, embedding and type: a data type is a bool, number or string kind, `[]byte`, `time.Time` (or a type defined on it), or a type with a `Value` or `GormDataType` method; a `type:` or `serializer:` tag makes any field a column; other structs and slices of structs are relations. GORM's own `schema.ParseTagSetting` and `NamingStrategy{}.ColumnName`, built at the gorm.io/gorm version the module selects (`gorm_naming`, `gormnames/main.go`), give the column (`column:` tag, else the default name), `embedded` and `embeddedPrefix` (the prefix is put before every embedded column) and ignored fields (`-`, `-:all`). Unexported fields hold no column; `gorm.Model` gives `id`, `created_at`, `updated_at`, `deleted_at`. A NamingStrategy that is not a `schema.NamingStrategy{...}` literal, or that sets `NoLowerCase` or `NameReplacer`, leaves every column unread (`naming_strategy_configured`); table settings such as `SingularTable` do not. Columns are declared unless SQL migrations give the table's columns, which they then map to. Counted in `gorm_columns` |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.gorm-scip-column-access` | resolved | a field selector (`u.Name`) or composite literal key (`User{Name: x}`) the scip-go index resolves to a column field (`gorm-column`): an assignment (`=`) writes, `++`, `--` and `op=` read and write, and any other selector reads. A literal key writes, except in a literal passed to `Where`, `Not`, `Or` or `Having`, or after the destination of `First`, `Last`, `Take`, `Find`, `Delete` or `FirstOrInit` (inline conditions), where it reads; after the destination of `FirstOrCreate` it reads and writes. A field of a struct several models embed (`gorm.Model`'s fields, a shared base) is not attributed (`reads_unattributed`). `_test.go` files are not read |
