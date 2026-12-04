@@ -509,7 +509,11 @@ def create_server(instructions=None):
         one call, each as for checkPlan (op, target, replacement, parts,
         note, id), and answers with a short acknowledgement: the edit ids
         added, ``new_places`` and ``open_places`` (getPlan lists them),
-        ``complete`` and ``next``.
+        ``complete``, ``next`` and ``copied_from``.
+        ``copied_from`` (a retyped or changed field that holds a copy of
+        another field's value, as a converter makes it) lists the other
+        readers of that copied-from value: not in the plan, to check if the
+        datum itself changes.
         """
         service = ctx.request_context.lifespan_context
         if edits:

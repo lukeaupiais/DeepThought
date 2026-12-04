@@ -75,6 +75,38 @@ _CODEGEN = (
 )
 
 
+# The other readers of a value an edited field holds a copy of: a field
+# copied into it (``dto.Name = row.Name``: row.Name) and what reads that
+# field, besides the code that makes the copy. They read the same datum,
+# so they are offered as a hint, not as places the edit forces. A field
+# copied into more than _KEY_COPIES fields is a key many records refer to
+# (an id): its readers read the key, not the edited field's datum.
+_KEY_COPIES = 3
+# Edits that can change what a field's datum is (its type or meaning): a
+# removed or renamed copy leaves its source's readers as they are.
+_CHANGES_DATUM = ("change_signature", "change_behaviour")
+# Readers of a copied-from value shown per component: a hint, kept short.
+_COPY_READERS_SHOWN = 8
+_COPY_READERS = (
+    "UNWIND $ids AS id MATCH (t:Field) WHERE elementId(t) = id "
+    "AND ($parts = [] OR last(split(t.name, '.')) IN $parts) "
+    "MATCH (s:Field)-[:COPIES_FIELD]->(t) "
+    "WHERE s.repo_url = $repo_url AND s.snapshot_id = $snapshot_id "
+    "AND NOT elementId(s) IN $ids "
+    "AND COUNT { (s)-[:COPIES_FIELD]->() } <= $key_copies "
+    "MATCH (d)-[r:READS_FIELD]->(s) "
+    "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "AND NOT elementId(d) IN $ids AND NOT (d)-[:WRITES_FIELD]->(t) "
+    "RETURN DISTINCT elementId(d) AS dependent, s.qualified_name AS changed, "
+    "type(r) AS type, r.line AS line, r.evidence_type AS evidence, "
+    "r.rule_id AS rule, null AS via, "
+    "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
+    ".start_line, file_node: d:File, contract: d:Contract, "
+    "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node, "
+    "s.name AS source ORDER BY dependent, line"
+)
+
+
 def _codegen_names(contract):
     """``Dispatcher/Listen`` -> the service name its generated code
     carries, and the method's stream prefix."""
@@ -464,14 +496,40 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     repo_url,
                     snapshot_id,
                 )
+            copies = []
+            if edit["op"] in _CHANGES_DATUM:
+                copies = await _rows(
+                    tx,
+                    _COPY_READERS,
+                    ids=sorted(seeds),
+                    key_copies=_KEY_COPIES,
+                    parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    contract_kinds=_CONTRACT_KINDS,
+                )
+            copy_readers = {
+                k: v for k, v in _sites(copies, edit["id"]).items() if k not in found
+            }
+            if copy_readers:
+                copy_files = sorted(
+                    {s["file"] for s in copy_readers.values()} - set(files)
+                )
+                component.update(
+                    await _components(tx, copy_files, repo_url, snapshot_id)
+                )
         finally:
             await tx.rollback()
     made = set(generated[0]["paths"]) if generated else set()
     named = {n.get("qualified_name"): n.get("name") for n in seeds.values()}
+    sources = {r["changed"]: r["source"] for r in copies}
     for site in found.values():
         site["changed"] = {named.get(q) or q for q in site["depends_on"]}
         site["component"] = component.get(site["file"])
         site["generated"] = site["file"] in made
+    for site in copy_readers.values():
+        site["changed"] = {sources.get(q) or q for q in site["depends_on"]}
+        site["component"] = component.get(site["file"])
     return {
         "edit": edit,
         "target": target,
@@ -483,6 +541,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "retest": {} if edit["op"] in BREAKING else found,
         # Users of the parts of the target that stay: re-tested, not forced.
         "retest_parts": retest_parts,
+        # Readers of a value the target holds a copy of (a hint).
+        "copy_readers": copy_readers,
         "replacement": replacement,
         "alike": [dict(r) for r in alike],
         "members": [(r["name"] or "").rsplit(".", 1)[-1] for r in members if r["name"]],
@@ -1154,6 +1214,9 @@ async def add_edit(service, session_id, edit):
         answer["retest"] = fmt.grouped(retest, ask=ask_retest)
     if retest:
         answer["retest_paste"] = _paste(retest, session["id"])
+    copied = _copied_from(state, places)
+    if copied:
+        answer["copied_from"] = copied
     answer["complete"] = _complete(session)
     answer["next"] = _session_next(
         session, [s for s in places.values() if not s["covered_by"]], new_gaps
@@ -1161,6 +1224,36 @@ async def add_edit(service, session_id, edit):
     if new_gaps:
         answer["paste"] = _paste(_places(new_gaps), session["id"])
     return json.loads(json.dumps(answer))
+
+
+def _copied_from(state, places):
+    """The other readers of the values an edit's fields hold copies of, as
+    a hint: the plan does not need them, but they read the same datum."""
+    readers = [
+        s
+        for n, s in (state.get("copy_readers") or {}).items()
+        if n not in places and not _is_test(s["file"] or "")
+    ]
+    if not readers:
+        return None
+    listed = _places(readers)
+    sources = sorted({c for s in readers for c in s["changed"]})
+    shown = ", ".join(sources[:4])
+    more = f" and {len(sources) - 4} more" if len(sources) > 4 else ""
+    return {
+        "says": (
+            f"Other readers of the copied-from value: the edited field holds a "
+            f"copy of {shown}{more}, which {fmt.counted(listed)} also read "
+            "(besides the copy). They are not in the plan and need no change "
+            "unless the copied datum itself changes (its meaning, type or "
+            "source); check them if it does."
+        ),
+        "places": fmt.grouped(
+            listed,
+            ask=lambda group: "the others read the same fields",
+            per_group=_COPY_READERS_SHOWN,
+        ),
+    }
 
 
 async def add_edits(service, session_id, edits, *, brief=False):
@@ -1223,10 +1316,17 @@ async def add_edits(service, session_id, edits, *, brief=False):
     new_gaps = [
         st for n, st in places.items() if not st["covered_by"] and n not in before
     ]
+    readers = {}
+    for edit in parsed:
+        state = session["edits"].get(edit["id"])
+        if state is not None:
+            readers.update(state.get("copy_readers") or {})
+    copied = _copied_from({"copy_readers": readers}, places)
     if brief:
-        return json.loads(
-            json.dumps(_brief(session, answers, answer, places, new_gaps))
-        )
+        out = _brief(session, answers, answer, places, new_gaps)
+        if copied:
+            out["copied_from"] = copied
+        return json.loads(json.dumps(out))
     answer.pop("must_change", None)
     answer.pop("paste", None)
     if new_gaps:
@@ -1236,6 +1336,9 @@ async def add_edits(service, session_id, edits, *, brief=False):
         f"Added {len(answer['added'])} edit(s); {len(new_gaps)} new place(s) "
         "must change with them, listed."
     )
+    answer.pop("copied_from", None)
+    if copied:
+        answer["copied_from"] = copied
     return json.loads(json.dumps(answer))
 
 

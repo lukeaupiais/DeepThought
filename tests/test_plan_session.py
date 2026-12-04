@@ -304,6 +304,63 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("holds a copy", str(same))
 
+    async def test_an_edited_copy_offers_the_other_readers_of_its_source(self):
+        # to_view copies a row's title into a view's; describe and shout read
+        # the row's title too: the same datum, offered apart from the plan.
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "shop/__init__.py": "",
+            "shop/models.py": "class Row:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n"
+            "        self.size = 0\n\n\n"
+            "class View:\n"
+            "    def __init__(self):\n"
+            "        self.title = ''\n"
+            "        self.size = 0\n",
+            "shop/convert.py": "from shop.models import Row, View\n\n\n"
+            "def to_view(row: Row) -> View:\n"
+            "    view = View()\n"
+            "    view.title = row.title\n"
+            "    view.size = row.size\n"
+            "    return view\n",
+            "shop/report.py": "from shop.models import Row, View\n\n\n"
+            "def describe(row: Row) -> str:\n"
+            "    return row.title\n\n\n"
+            "def weigh(row: Row) -> int:\n"
+            "    return row.size\n\n\n"
+            "def show(view: View) -> str:\n"
+            "    return view.title\n",
+        }
+        repo, snapshot, names = await self.write(files)
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan,
+            {"op": "change_signature", "target": names["View"], "parts": ["title"]},
+        )
+        copied = answer["copied_from"]
+        self.assertIn("Other readers of the copied-from value", copied["says"])
+        self.assertIn("Row.title", copied["says"])
+        listed = str(copied["places"])
+        self.assertIn("describe: reads Row.title", listed)
+        # Not the copy itself, nor readers of a part that stays.
+        self.assertNotIn("to_view", listed)
+        self.assertNotIn("weigh", listed)
+        # The plan does not take them.
+        self.assertNotIn("describe", str(self.service.plan_status(plan)))
+        # Added with others in one call, the short answer offers them too.
+        brief = await self.service.add_plan_edits(
+            plan,
+            [{"op": "change_signature", "target": names["View"], "parts": ["title"]}],
+            brief=True,
+        )
+        self.assertIn("describe", str(brief["copied_from"]["places"]))
+        # A field nothing is copied into offers nothing.
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_behaviour", "target": names["Row"]}
+        )
+        self.assertNotIn("copied_from", answer)
+
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start
 
