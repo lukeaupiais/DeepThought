@@ -1660,7 +1660,9 @@ async def _walk(
                 # value from it, does not reach the subject.
                 continue
             if stops is not None and dependent in stops and dependent not in seeds:
-                stopped.setdefault(dependent, (target, row["node"]))
+                if not (exclude and _is_test(row["node"].get("file"))):
+                    # Tests left out are not counted as guarded either.
+                    stopped.setdefault(dependent, (target, row["node"]))
                 continue
             if dependent in depth:
                 if _takes_value(row, dependent, target, parent, received, upgraded):
