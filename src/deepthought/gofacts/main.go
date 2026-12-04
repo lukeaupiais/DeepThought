@@ -1676,6 +1676,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 	})
 	describe := func(arg ast.Expr) argument {
 		a := argument{}
+		arg = stringPointerArgument(arg, info)
 		if val := stringValue(arg, info, flows); val.known {
 			a.Texts = val.texts
 		} else if values, ok := stringsValue(arg, info, flows, literals); ok {
@@ -2604,6 +2605,28 @@ func stringValue(arg ast.Expr, info *types.Info, f *flow) value {
 		val, ok := f.uses[id]
 		return val, ok && val.known
 	}, 0)
+}
+
+// stringPointerArgument is the argument of a call that only takes the
+// address of a string (aws.String(s), proto.String(s), ptr.To(s)): a
+// function of one string parameter whose one result is a *string. The
+// pointer's target has the argument's value. Any other expression is
+// returned as it is.
+func stringPointerArgument(arg ast.Expr, info *types.Info) ast.Expr {
+	call, ok := ast.Unparen(arg).(*ast.CallExpr)
+	if !ok || len(call.Args) != 1 || call.Ellipsis.IsValid() {
+		return arg
+	}
+	signature, ok := info.TypeOf(call.Fun).(*types.Signature)
+	if !ok || signature.Params().Len() != 1 || signature.Results().Len() != 1 {
+		return arg
+	}
+	str := types.Typ[types.String]
+	pointer, ok := signature.Results().At(0).Type().(*types.Pointer)
+	if !ok || !types.Identical(pointer.Elem(), str) || !types.Identical(signature.Params().At(0).Type(), str) {
+		return arg
+	}
+	return call.Args[0]
 }
 
 func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, bool), depth int) value {

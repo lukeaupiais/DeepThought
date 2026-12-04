@@ -701,6 +701,11 @@ GO_BROKER_IMPORTS = (
     "confluent-kafka-go",
     "redis/go-redis",
     "go-redis/redis",
+    # Amazon SQS and SNS (aws_messaging reads their request literals).
+    "github.com/aws/aws-sdk-go/service/sqs",
+    "github.com/aws/aws-sdk-go/service/sns",
+    "github.com/aws/aws-sdk-go-v2/service/sqs",
+    "github.com/aws/aws-sdk-go-v2/service/sns",
 )
 
 

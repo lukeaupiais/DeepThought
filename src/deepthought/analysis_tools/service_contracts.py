@@ -51,6 +51,7 @@ from ..service_contracts import environment_reads
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
+    aws_messaging,
     datastores,
     error_codes,
     python_jobs,
@@ -743,6 +744,64 @@ MESSAGE_RULES = {
         "service-contracts.kafka-python-send",
         "send on a name bound once to kafka.KafkaProducer names this topic."
         + _SAME_NAME,
+    ),
+    ("boto3", "publish"): _message_rule(
+        "service-contracts.aws-boto3-send",
+        "A boto3 SQS send_message/send_message_batch with QueueUrl, SNS "
+        "publish/publish_batch with TopicArn or TargetArn, or send on a Queue "
+        "or Topic of a boto3 sqs/sns resource, names this queue or topic: the "
+        "last segment of the queue URL or ARN, the QueueName/Name it is looked "
+        "up by, or the template value of the environment variable it reads "
+        "(see aws-lambda-consume)." + _SAME_NAME,
+    ),
+    ("boto3", "consume"): _message_rule(
+        "service-contracts.aws-boto3-receive",
+        "A boto3 SQS receive_message with QueueUrl, or receive_messages on a "
+        "Queue of a boto3 sqs resource, names this queue." + _SAME_NAME,
+    ),
+    ("aws-sdk-js", "publish"): _message_rule(
+        "service-contracts.aws-sdk-js-send",
+        "An AWS SDK for JavaScript SendMessageCommand, SendMessageBatchCommand "
+        "or PublishCommand (@aws-sdk/client-sqs, @aws-sdk/client-sns), or a "
+        "sendMessage/sendMessageBatch/publish/publishBatch call, with a "
+        "QueueUrl or TopicArn property that names this queue or topic." + _SAME_NAME,
+    ),
+    ("aws-sdk-js", "consume"): _message_rule(
+        "service-contracts.aws-sdk-js-receive",
+        "An AWS SDK for JavaScript ReceiveMessageCommand or receiveMessage "
+        "call with a QueueUrl property that names this queue." + _SAME_NAME,
+    ),
+    ("sqs-consumer", "consume"): _message_rule(
+        "service-contracts.sqs-consumer",
+        "sqs-consumer's Consumer.create with a queueUrl that names this queue."
+        + _SAME_NAME,
+    ),
+    ("aws-sdk-go", "publish"): _message_rule(
+        "service-contracts.aws-sdk-go-send",
+        "An aws-sdk-go (v1 or v2) sqs.SendMessageInput or SendMessageBatchInput "
+        "literal with a QueueUrl, or sns.PublishInput/PublishBatchInput with a "
+        "TopicArn or TargetArn, that names this queue or topic, as the Go type "
+        "checker reads it." + _SAME_NAME,
+    ),
+    ("aws-sdk-go", "consume"): _message_rule(
+        "service-contracts.aws-sdk-go-receive",
+        "An aws-sdk-go (v1 or v2) sqs.ReceiveMessageInput literal with a "
+        "QueueUrl that names this queue." + _SAME_NAME,
+    ),
+    ("aws-lambda", "consume"): _message_rule(
+        "service-contracts.aws-lambda-consume",
+        "A CloudFormation, SAM or Serverless Framework template subscribes "
+        "this Lambda handler to the queue or topic: an SQS or SNS event "
+        "source, an AWS::Lambda::EventSourceMapping or an AWS::SNS::"
+        "Subscription with protocol lambda. The handler is the function the "
+        "Handler names in the function's code directory (Go: the function "
+        "passed to lambda.Start). A queue or topic declared in the template is "
+        "named by its QueueName/TopicName, else its logical id." + _SAME_NAME,
+    ),
+    ("sns-subscription", "consume"): _message_rule(
+        "service-contracts.aws-sns-to-sqs",
+        "A template subscribes the queue this site consumes to the topic "
+        "(protocol sqs), so the site receives what the topic publishes." + _SAME_NAME,
     ),
     ("kafka-python", "consume"): _message_rule(
         "service-contracts.kafka-python-consumer",
@@ -5062,6 +5121,48 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # Amazon SQS queues and SNS topics: SDK requests in code, and the
+        # Lambda functions deployment templates subscribe to them.
+        aws_sites = []
+        for c, content, tree in sources:
+            if c.file in tests or not any(
+                m in content for m in aws_messaging.CODE_MARKERS
+            ):
+                continue
+            if c.language == "python":
+                aws_sites.extend(aws_messaging.python_sites(c.file, tree, content))
+            elif c.language in ("javascript", "typescript"):
+                aws_sites.extend(
+                    aws_messaging.script_sites(c.file, tree, content, c.language)
+                )
+        for file, facts in sorted(go_messaging.items()):
+            if file not in tests:
+                aws_sites.extend(aws_messaging.go_sites(file, facts[1]))
+        aws_templates = [
+            t
+            for t in (
+                aws_messaging.read_template(root, f)
+                for f in aws_messaging.template_files(root)
+                if f not in tests
+            )
+            if t is not None
+        ]
+        if aws_sites or aws_templates:
+            found = aws_messaging.endpoints(
+                root,
+                aws_sites,
+                aws_templates,
+                [c.file for c, _, _ in sources],
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in sources
+                    if c.language == "go" and b"aws-lambda-go" in content
+                },
+                result.definitions,
+                repo_url,
+            )
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
         # Background jobs of Python task queues (scip-python): every file's
         # job declarations first, then each file's enqueue calls.
         job_sources = [
