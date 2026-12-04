@@ -265,6 +265,21 @@ def extract(
             # declares a method: its body's calls are the field's.
             kind = "Method"
             name_node = node.child_by_field_name(_JS_FIELDS[node.type])
+        if script and not scope and node.type == "assignment_expression":
+            # CommonJS exports a function by assigning it to a member of the
+            # module's exports (`exports.list = (req, res) => {}`,
+            # `module.exports.list = function () {}`): it declares `list`.
+            left = node.child_by_field_name("left")
+            owner = left.child_by_field_name("object") if left is not None else None
+            if (
+                owner is not None
+                and left.type == "member_expression"
+                and _js_function_value(node.child_by_field_name("right"))
+                and content[owner.start_byte : owner.end_byte]
+                in (b"exports", b"module.exports")
+            ):
+                kind = "Function"
+                name_node = left.child_by_field_name("property")
         if node.type == "property_signature" and _function_typed(node):
             # An interface member typed as a function (`run: () => void`)
             # declares a method: classes implement it with methods, and a

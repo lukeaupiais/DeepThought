@@ -533,11 +533,50 @@ function analyze(program, checker, file, seen) {
         }
       }
       if (ts.isPropertyAccessExpression(node)) {
+        emitAssigned(node);
         visit(node.expression);
         return;
       }
     }
     ts.forEachChild(node, visit);
+  }
+  // A member the compiler declares by an assignment in another file
+  // (CommonJS `exports.name = ...`, `module.exports.name = ...`): the line
+  // of that assignment, which an index may name only as a local.
+  function emitAssigned(node) {
+    let symbol;
+    try {
+      symbol = checker.getSymbolAtLocation(node.name);
+      for (let i = 0; symbol && symbol.flags & ts.SymbolFlags.Alias && i < MAX_DEPTH; i++) {
+        symbol = checker.getAliasedSymbol(symbol);
+      }
+    } catch (error) {
+      failures += 1;
+      return;
+    }
+    const declaration = symbol && symbol.valueDeclaration;
+    if (!declaration) return;
+    const assignment = ts.isBinaryExpression(declaration)
+      ? declaration
+      : ts.isPropertyAccessExpression(declaration) && ts.isBinaryExpression(declaration.parent)
+        ? declaration.parent
+        : null;
+    if (
+      !assignment ||
+      assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
+      ts.getAssignmentDeclarationKind(assignment) !== ts.AssignmentDeclarationKind.ExportsProperty
+    ) {
+      return;
+    }
+    const source = assignment.getSourceFile();
+    if (source === file) return;
+    const at = source.getLineAndCharacterOfPosition(assignment.getStart(source));
+    emit({
+      file: out,
+      start: offset(node.name.getStart(file)),
+      end: offset(node.name.end),
+      assigned: { file: relative(source.fileName), line: at.line + 1 },
+    });
   }
   function isValue(node) {
     const parent = node.parent;

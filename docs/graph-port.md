@@ -1137,9 +1137,16 @@ the chat model. The port answers from stored edges only:
   by the file the index defines it in. On the untuned
   node-express-boilerplate, 13 of its 15 routes now carry their imported
   `auth`/`validate` middleware (none before) and each is handled by its
-  controller's file rather than the route file. Controllers written as
-  `exports.name = ...` (hackathon-starter) stay unresolved: scip-typescript
-  indexes those names as locals. A FastAPI endpoint
+  controller's file rather than the route file. A function a CommonJS
+  module exports by assignment (`exports.name = ...`, `module.exports.name
+  = ...` at its top level) is a declaration of `name`; scip-typescript
+  indexes those names only as locals, so a route's member access to one
+  (`homeController.index`) takes the declaration on the line the
+  TypeScript compiler gives for the assignment (tsfacts `assigned`). On
+  the untuned hackathon-starter, 76 of 101 routes now have their
+  controller function as handler (none before) and 25 carry
+  `isAuthenticated` middleware; the rest are written in place or are
+  library handlers. A FastAPI endpoint
   injecting the check (`Depends(check)`, in its parameters or its
   decorator's `dependencies`) calls it. On the untuned gin realworld app
   every route behind `v1.Use(AuthMiddleware(...))` carries it and the
