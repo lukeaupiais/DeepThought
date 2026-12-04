@@ -3343,8 +3343,13 @@ class DataContractTool(AnalysisTool):
                 )
         # GORM models: TableName methods, default names and the calls.
         gorm_models, gorm_uses, gorm_naming = [], [], False
+        checked_calls = {
+            (c.file, c.name_line, c.name_column): c
+            for c in facts.calls
+            if c.name_line is not None and c.declared == "gorm.io/gorm"
+        }
         for file, content, tree in go_trees:
-            found = extract_gorm(tree, content, file, result.definitions)
+            found = extract_gorm(tree, content, file, result.definitions, checked_calls)
             gorm_models.extend(found[0])
             gorm_uses.extend(found[1])
             gorm_naming = gorm_naming or found[2]

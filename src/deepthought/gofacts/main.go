@@ -117,6 +117,9 @@ type argument struct {
 	Callback string `json:"callback,omitempty"`
 	// On a "pass" fact: the reference of the callee's parameter it fills.
 	Parameter string `json:"parameter,omitempty"`
+	// The type parameter the argument's static type is (through pointers,
+	// slices and arrays), by name: var m T; db.First(&m).
+	TypeParameter string `json:"type_parameter,omitempty"`
 	// A chain of struct fields (cfg.Redis.Address): their keys in the
 	// configuration file the struct is read from ("redis.address"), by
 	// json (else yaml) tag or name, lowercased.
@@ -2293,6 +2296,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				if t := info.TypeOf(arg); t != nil && types.IsInterface(t) {
 					a.Interface = true
 				}
+				a.TypeParameter = typeParameter(info.TypeOf(arg))
 			}
 			a.Ref = reference(arg)
 			a.Function = function(arg)
@@ -5487,4 +5491,24 @@ func instances(file *ast.File, info *types.Info, emit func(fact), where func(tok
 			}
 		}
 	}
+}
+
+// typeParameter is the name of the type parameter t is, through pointers,
+// slices and arrays; "" otherwise.
+func typeParameter(t types.Type) string {
+	for t != nil {
+		switch u := types.Unalias(t).(type) {
+		case *types.Pointer:
+			t = u.Elem()
+		case *types.Slice:
+			t = u.Elem()
+		case *types.Array:
+			t = u.Elem()
+		case *types.TypeParam:
+			return u.Obj().Name()
+		default:
+			return ""
+		}
+	}
+	return ""
 }

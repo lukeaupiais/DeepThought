@@ -7300,13 +7300,29 @@ def gorm_column_naming(tree, content):
     return False
 
 
-def extract_gorm(tree, content, file, definitions):
+def extract_gorm(tree, content, file, definitions, checked=None):
     """(models, uses, naming) of one Go file. In a file importing
     gorm.io/gorm: structs that embed ``gorm.Model``, types passed to
     ``AutoMigrate`` or ``Model``, and whether the file configures a
     ``NamingStrategy``. In any file: the GORM-named calls whose model
-    argument has a known type (the caller keeps those of GORM models)."""
+    argument has a known type (the caller keeps those of GORM models).
+    ``checked`` maps (file, line, column) of a method name to the Go type
+    checker's call fact (go_facts.GoCall): a model argument the syntax does
+    not type (a function's result, a field) takes its static type."""
     root = tree.root_node
+    checked = checked or {}
+
+    def checked_type(call, function):
+        name = function.child_by_field_name("field")
+        fact = checked.get((file, name.start_point.row + 1, name.start_point.column))
+        if fact is None:
+            return None
+        if fact.types and fact.types[0] is not None:
+            return GoType(*fact.types[0])
+        if fact.type_parameters and fact.type_parameters[0]:
+            return GoType(None, fact.type_parameters[0])
+        return None
+
     imports = _go_import_names(root, content)
     gorm = {n for n, p in imports.items() if p == "gorm.io/gorm"}
     models, uses = [], []
@@ -7622,6 +7638,7 @@ def extract_gorm(tree, content, file, definitions):
         elif method == "Model":
             kind = (
                 _go_value_type(values[0], content, imports, variables(call))
+                or checked_type(call, function)
                 if values
                 else None
             )
@@ -7644,6 +7661,7 @@ def extract_gorm(tree, content, file, definitions):
         elif method in GORM_READS | GORM_WRITES | GORM_READ_WRITES:
             kind = (
                 _go_value_type(values[0], content, imports, variables(call))
+                or checked_type(call, function)
                 if values
                 else None
             )

@@ -5354,6 +5354,13 @@ func Count[M any](db *gorm.DB) int64 {
 	db.Model(new(M)).Count(&n)
 	return n
 }
+
+func zero[M any]() *M { return new(M) }
+
+// Only the type checker types a model a call returns.
+func Purge[M any](db *gorm.DB) error {
+	return db.Delete(zero[M]()).Error
+}
 """,
     "app/app.go": """package app
 
@@ -5369,7 +5376,14 @@ type Users struct {
 
 func Notes(db *gorm.DB) int64 {
 	_ = store.NewRepo[models.Note](db)
+	_ = store.Purge[models.Note](db)
 	return store.Count[*models.Note](db)
+}
+
+func fresh() *models.User { return &models.User{} }
+
+func Signup(db *gorm.DB) error {
+	return db.Create(fresh()).Error
 }
 """,
 }
@@ -5396,21 +5410,32 @@ class GormGenericTests(unittest.TestCase):
                 if r.properties["rule_id"] == "data-contracts.gorm-generic-binding"
             }
         )
-        # NewRepo passes its parameter on to Repo; Repo, NewRepo and Count
-        # name no model of their own.
+        # NewRepo passes its parameter on to Repo; Repo, NewRepo, Count and
+        # Purge name no model of their own.
         self.assertEqual(
             edges,
             [
                 ("READS", "Notes", "notes", "Count"),
                 ("READS", "Notes", "notes", "Repo"),
                 ("READS", "Users", "users", "Repo"),
+                ("WRITES", "Notes", "notes", "Purge"),
                 ("WRITES", "Notes", "notes", "Repo"),
                 ("WRITES", "Users", "users", "Repo"),
             ],
         )
+        calls = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.gorm-call"
+        )
+        self.assertEqual(calls, [("WRITES", "Signup", "users")])
         metrics = output.metadata.custom_metrics["gorm_access_resolution"]
-        self.assertEqual(metrics["generic"], 3)
-        self.assertEqual(metrics["generic_bindings"], 5)
+        self.assertEqual(metrics["generic"], 4)
+        self.assertEqual(metrics["generic_bindings"], 6)
 
 
 class GormTests(unittest.TestCase):
