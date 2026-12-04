@@ -4898,7 +4898,12 @@ which only client requests are read:
   `post`, ...) on a `Flask`, `Blueprint`, `FastAPI` or `APIRouter` object
   imported from `flask` or `fastapi` and bound once in its scope, joined with a
   Blueprint's `url_prefix` or an APIRouter's `prefix` (Flask's `route` without
-  `methods` is GET). A decorator whose receiver is not bound in its file
+  `methods` is GET). Quart (`Quart`, `Blueprint`, `register_blueprint`) and
+  Sanic (`Sanic`, `Blueprint`, `app.blueprint(bp, url_prefix=...)`) keep
+  Flask's API and are read the same way, Sanic's `<name:type>` variables
+  included (`<rest:path>` matches several segments); rules `quart-route`,
+  `sanic-route`. Sanic examples: 49 of 63 decorators (the rest websockets
+  and versioned blueprint groups); Quart examples 7 of 8. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
@@ -5005,8 +5010,9 @@ which only client requests are read:
   module), the call it is (`r.Group("/v1").GET(...)`), the parameter of a
   module function that callers pass it to (one route per distinct prefix,
   across packages), and the first parameter of a func literal, or of a
-  module function or method passed as a value (`api.ConfigureRouter`),
-  that chi's `Route(prefix, fn)`/`Group(fn)` or Fiber v2's
+  module function or method passed as a value (`api.ConfigureRouter`), or
+  of the func literal a called module function returns from every return
+  (`r.Route("/v3", routes(auth))`), that chi's `Route(prefix, fn)`/`Group(fn)` or Fiber v2's
   `Route(prefix, fn)` calls.
   `Group` (and chi/Fiber v3 `Route`) joins its prefix; Gin's and Fiber's `Use`, chi's
   `With`, chi's `Group` and a verb that returns a router keep it. A root
