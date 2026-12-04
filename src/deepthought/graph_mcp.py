@@ -467,6 +467,7 @@ def create_server(instructions=None):
     @server.tool()
     async def addPlanEdit(
         session_id: str,
+        ctx: Context,
         op: Literal[
             "change_signature",
             "remove",
@@ -476,14 +477,15 @@ def create_server(instructions=None):
             "change_behaviour",
             "deprecate",
             "add",
-        ],
-        ctx: Context,
+        ]
+        | None = None,
         target: str | None = None,
         targets: list[str] | None = None,
         replacement: str | None = None,
         id: str | None = None,
         note: str | None = None,
         parts: list[str] | None = None,
+        edits: list[dict] | None = None,
     ) -> dict:
         """Add one typed edit to an open plan and get its effect at once.
 
@@ -503,8 +505,25 @@ def create_server(instructions=None):
         answers ``did_you_mean``. ``parts`` (with an op that breaks users)
         names the members, fields or columns of the target that change:
         only their users must change, and users of the other parts are
-        listed under ``retest``.
+        listed under ``retest``. ``edits`` adds several edits of any ops in
+        one call, each as for checkPlan (op, target, replacement, parts,
+        note, id), and answers with a short acknowledgement: the edit ids
+        added, ``new_places`` and ``open_places`` (getPlan lists them),
+        ``complete`` and ``next``.
         """
+        service = ctx.request_context.lifespan_context
+        if edits:
+            if op or target or targets:
+                return {
+                    "status": "invalid_input",
+                    "error": "pass edits, or op with target or targets, not both",
+                }
+            try:
+                return await service.add_plan_edits(session_id, edits, brief=True)
+            except ValueError as error:
+                return {"status": "invalid_input", "error": str(error)[:500]}
+        if not op:
+            return {"status": "invalid_input", "error": "pass op, or edits"}
         names = [t for t in ([target] if target else []) + list(targets or []) if t]
         if not names:
             return {"status": "invalid_input", "error": "pass target or targets"}
@@ -520,7 +539,6 @@ def create_server(instructions=None):
             edits.append(edit)
         if id and len(edits) == 1:
             edits[0]["id"] = id
-        service = ctx.request_context.lifespan_context
         try:
             if len(edits) == 1:
                 return await service.add_plan_edit(session_id, edits[0])
