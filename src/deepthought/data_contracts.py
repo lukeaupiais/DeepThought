@@ -6218,6 +6218,87 @@ def go_sql_from_facts(calls, definitions):
     return uses
 
 
+# SQL query builders whose methods name the table a statement reads or
+# writes, by the import path they are declared in: squirrel and goqu.
+GO_QUERY_BUILDERS = ("github.com/Masterminds/squirrel", "github.com/doug-martin/goqu")
+# Methods (or package functions) whose first argument names a table, with
+# whether the statement writes it. A From on a delete builder names the
+# table deleted from; on an update builder (UPDATE ... FROM), a table read.
+_BUILDER_READS = {
+    "From",
+    "Join",
+    "LeftJoin",
+    "RightJoin",
+    "InnerJoin",
+    "CrossJoin",
+    "FullJoin",
+    "FullOuterJoin",
+    "LeftOuterJoin",
+    "RightOuterJoin",
+}
+_BUILDER_WRITES = {"Insert", "Replace", "Into", "Update", "Table", "Delete"}
+
+
+def _builder_table(text):
+    """The table a query builder's table argument names: its first word,
+    with quotes, a schema and an alias or join condition after it dropped;
+    None for a subquery or a name the code does not fix."""
+    match = re.match(r"\s*([\w.`\"\[\]]+)", text)
+    # A name the code completes at run time ("t_" + suffix) is not fixed.
+    if not match or text[match.end() : match.end() + 1] == PLACEHOLDER:
+        return None
+    name = re.sub(r"[`\"\[\]]", "", match.group(1)).rsplit(".", 1)[-1]
+    return name or None
+
+
+def go_query_builder_from_facts(calls, definitions):
+    """Tables of Go SQL query builder calls the type checker resolved
+    (``go_facts``) to a method or package function of GO_QUERY_BUILDERS
+    whose first argument names a table (``_BUILDER_READS`` and
+    ``_BUILDER_WRITES``), with that argument's text computed by gofacts
+    (constants, locals and ``+`` joins; every path's text)."""
+    uses = []
+    for call in calls:
+        # The builder's own package (a major version suffix aside), not one
+        # of its expression packages (goqu/exp's IdentifierExpression.Table
+        # names a column's qualifier).
+        if re.sub(r"/v\d+$", "", call.declared) not in GO_QUERY_BUILDERS:
+            continue
+        receiver = call.receiver[1] if call.receiver else ""
+        if call.method in _BUILDER_READS:
+            writes = call.method == "From" and "Delete" in receiver
+        elif call.method in _BUILDER_WRITES:
+            writes = True
+        else:
+            continue
+        texts = call.texts[0] if call.texts else None
+        # Text gofacts gives for an expression of the builder's own types
+        # (goqu.T("t").As("x")) is not a table name.
+        kind = call.types[0] if call.types else None
+        if not texts or (
+            kind
+            and (kind[0] + "/").startswith(tuple(p + "/" for p in GO_QUERY_BUILDERS))
+        ):
+            continue
+        tables = tuple(dict.fromkeys(t for t in map(_builder_table, texts) if t))
+        if not tables:
+            continue
+        uses.append(
+            SqlUse(
+                call.file,
+                _owner_at(definitions, call.file, call.line, call.column),
+                "go-query-builder",
+                False,
+                Statement(
+                    () if writes else tables, tables if writes else (), "builder"
+                ),
+                call.line,
+                call.column,
+            )
+        )
+    return uses
+
+
 # Ruby on Rails: ActiveRecord models and db/schema.rb -------------------------
 
 

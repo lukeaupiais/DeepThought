@@ -2227,14 +2227,14 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// Job queue constructors whose first argument names the job's
 		// type (asynq.NewTask(typename, payload)).
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
-			if pkg := function.Pkg(); pkg != nil && queueFunctions[pkg.Path()+"."+function.Name()] > 0 {
+			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name()) > 0 {
 				f, line, column := where(call.Pos())
 				out := fact{
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: pkg.Path(),
 				}
 				for i, arg := range call.Args {
-					if i >= queueFunctions[pkg.Path()+"."+function.Name()] {
+					if i >= describedFunction(pkg.Path(), function.Name()) {
 						break
 					}
 					out.Arguments = append(out.Arguments, describe(arg))
@@ -2325,6 +2325,28 @@ var queueFunctions = map[string]int{
 	"github.com/hibiken/asynq.NewTask":            1,
 	"github.com/hibiken/asynq.NewTaskWithHeaders": 1,
 	"go.temporal.io/sdk/worker.New":               2,
+}
+
+// describedFunction is how many arguments of a package function call to
+// describe: a job queue function's (queueFunctions), or the first of a SQL
+// query builder's package function that names the table a statement reads
+// or writes (squirrel's Insert, Replace, Update and Delete; goqu's From,
+// Insert, Update and Delete); 0 for other functions.
+func describedFunction(path, name string) int {
+	if n := queueFunctions[path+"."+name]; n > 0 {
+		return n
+	}
+	switch {
+	case path == "github.com/Masterminds/squirrel":
+		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" {
+			return 1
+		}
+	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/"):
+		if name == "From" || name == "Insert" || name == "Update" || name == "Delete" {
+			return 1
+		}
+	}
+	return 0
 }
 
 // Methods whose arguments past the third name what they reach, with how

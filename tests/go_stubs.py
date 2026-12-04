@@ -1098,3 +1098,57 @@ type Service interface {
 }
 """,
 }
+
+STUBS["github.com/Masterminds/squirrel"] = {
+    "squirrel.go": """package squirrel
+
+type SelectBuilder struct{}
+type InsertBuilder struct{}
+type UpdateBuilder struct{}
+type DeleteBuilder struct{}
+type StatementBuilderType struct{}
+
+var StatementBuilder = StatementBuilderType{}
+
+func Select(columns ...string) SelectBuilder { return SelectBuilder{} }
+func Insert(into string) InsertBuilder      { return InsertBuilder{} }
+func Update(table string) UpdateBuilder     { return UpdateBuilder{} }
+func Delete(from string) DeleteBuilder      { return DeleteBuilder{} }
+
+func (b StatementBuilderType) Select(columns ...string) SelectBuilder { return SelectBuilder{} }
+func (b StatementBuilderType) Insert(into string) InsertBuilder      { return InsertBuilder{} }
+
+func (b SelectBuilder) From(from string) SelectBuilder                       { return b }
+func (b SelectBuilder) Join(join string, rest ...interface{}) SelectBuilder     { return b }
+func (b SelectBuilder) LeftJoin(join string, rest ...interface{}) SelectBuilder { return b }
+func (b SelectBuilder) Where(pred interface{}, args ...interface{}) SelectBuilder {
+\treturn b
+}
+func (b InsertBuilder) Into(from string) InsertBuilder                    { return b }
+func (b InsertBuilder) Columns(columns ...string) InsertBuilder           { return b }
+func (b UpdateBuilder) Table(table string) UpdateBuilder                  { return b }
+func (b UpdateBuilder) Set(column string, value interface{}) UpdateBuilder { return b }
+func (b DeleteBuilder) From(from string) DeleteBuilder                    { return b }
+""",
+}
+
+STUBS["github.com/doug-martin/goqu/v9"] = {
+    "goqu.go": """package goqu
+
+type SelectDataset struct{}
+type InsertDataset struct{}
+type UpdateDataset struct{}
+type DeleteDataset struct{}
+type Database struct{}
+
+func From(table ...interface{}) *SelectDataset { return &SelectDataset{} }
+func Insert(table interface{}) *InsertDataset  { return &InsertDataset{} }
+func Update(table interface{}) *UpdateDataset  { return &UpdateDataset{} }
+func Delete(table interface{}) *DeleteDataset  { return &DeleteDataset{} }
+
+func (d *Database) From(from ...interface{}) *SelectDataset { return &SelectDataset{} }
+func (d *Database) Insert(table interface{}) *InsertDataset { return &InsertDataset{} }
+
+func (s *SelectDataset) Where(expressions ...interface{}) *SelectDataset { return s }
+""",
+}

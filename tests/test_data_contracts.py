@@ -42,7 +42,7 @@ from deepthought.storage.graph.write_coordinator import (
     _combine,
 )
 from deploy_tools_ready import needs_deploy_tools
-from go_stubs import needs_go
+from go_stubs import go_mod, go_stub_files, needs_go
 
 JAVA = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_java"
@@ -2857,6 +2857,7 @@ class JavaSqlTests(unittest.TestCase):
                 "sqlglot": 4,
                 "tokens": 4,
                 "tokens_not_parsed": 0,
+                "builder": 0,
             },
         )
         for relationship in output.relationships:
@@ -2988,6 +2989,7 @@ class PythonSqlTests(unittest.TestCase):
                 "sqlglot": 4,
                 "tokens": 1,
                 "tokens_not_parsed": 0,
+                "builder": 0,
             },
         )
 
@@ -4198,6 +4200,7 @@ class GoSqlTests(unittest.TestCase):
                 "sqlglot": 2,
                 "tokens": 0,
                 "tokens_not_parsed": 0,
+                "builder": 0,
             },
         )
         self.assertEqual(
@@ -4559,10 +4562,79 @@ class GoTypeFactsTests(unittest.TestCase):
                 "sqlglot": 6,
                 "tokens": 2,
                 "tokens_not_parsed": 0,
+                "builder": 0,
             },
         )
         self.assertEqual(metrics["go_type_facts"]["modules"], {"checked": 1})
         self.assertEqual(metrics["go_type_facts"]["files_checked"], 6)
+
+    def test_query_builder_calls_name_their_tables(self):
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod(
+                "example.com/app",
+                "github.com/Masterminds/squirrel",
+                "github.com/doug-martin/goqu/v9",
+            ),
+            "app/store/store.go": """package store
+
+import (
+\tsq "github.com/Masterminds/squirrel"
+\t"github.com/doug-martin/goqu/v9"
+)
+
+const postsTable = "public.posts"
+
+func Posts() {
+\tsq.Select("id").From(postsTable + " p").
+\t\tJoin("users u ON u.id = p.user_id").
+\t\tLeftJoin(`"tags" t ON t.post_id = p.id`)
+}
+
+func Save(table string) {
+\tsq.Insert("audit").Columns("id")
+\tsq.StatementBuilder.Insert("events")
+\tsq.Update("posts").Set("title", "x")
+\tsq.Delete("drafts")
+\tsq.Delete("").From("sessions")
+\tsq.Insert(table)
+}
+
+func Datasets(db *goqu.Database) {
+\tgoqu.From("orders").Where()
+\tdb.From("invoices")
+\tdb.Insert("payments")
+\tgoqu.Delete("carts")
+}
+""",
+            # Not a query builder: the code's own From.
+            "app/store/own.go": """package store
+
+type Q struct{}
+
+func (Q) From(table string) Q { return Q{} }
+
+func Own() { Q{}.From("ignored") }
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Datasets", "invoices", "go-query-builder"),
+                ("READS", "Datasets", "orders", "go-query-builder"),
+                ("READS", "Posts", "posts", "go-query-builder"),
+                ("READS", "Posts", "tags", "go-query-builder"),
+                ("READS", "Posts", "users", "go-query-builder"),
+                ("WRITES", "Datasets", "carts", "go-query-builder"),
+                ("WRITES", "Datasets", "payments", "go-query-builder"),
+                ("WRITES", "Save", "audit", "go-query-builder"),
+                ("WRITES", "Save", "drafts", "go-query-builder"),
+                ("WRITES", "Save", "events", "go-query-builder"),
+                ("WRITES", "Save", "posts", "go-query-builder"),
+                ("WRITES", "Save", "sessions", "go-query-builder"),
+            ],
+        )
 
     def test_same_calls_unchecked(self):
         # In files go/types did not check none of these is read: the files
@@ -6476,6 +6548,7 @@ class PhpSqlTests(unittest.TestCase):
                 "sqlglot": 6,
                 "tokens": 1,
                 "tokens_not_parsed": 0,
+                "builder": 0,
             },
         )
 
