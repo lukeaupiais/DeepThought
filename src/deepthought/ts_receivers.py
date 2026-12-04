@@ -39,6 +39,23 @@ class CheckedCall:
     owner_package: str | None  # its installed package, None in the workspace
     receiver: tuple  # Sites of the receiver type's type arguments
     argument: tuple  # Sites of the class the first argument names
+    # (Site of a class's name, position) for each receiver type argument
+    # that is a type parameter of that class (``Repository<T>`` in
+    # ``class Store<T>``).
+    receiver_parameters: tuple = ()
+
+
+@dataclass(frozen=True)
+class Binding:
+    """The type arguments a class gives a generic class it extends,
+    directly or through generic bases: ``arguments`` holds, for each of
+    ``owner``'s type parameters, the Sites of the classes it names."""
+
+    file: str
+    line: int  # 1-based
+    character: int  # UTF-16, where the class's name starts
+    owner: Site  # the generic class's name
+    arguments: tuple
 
 
 def checked_calls(root, calls, environ=None, timeout=1800):
@@ -49,26 +66,7 @@ def checked_calls(root, calls, environ=None, timeout=1800):
     calls = sorted(set(calls))
     if not calls:
         return []
-    node, typescript = locate_typescript(environ)
     root = Path(root).resolve()
-    completed = subprocess.run(
-        [node, str(_HELPER), typescript],
-        input=json.dumps(
-            {
-                "root": str(root),
-                "calls": [
-                    {"file": f, "line": line - 1, "character": c}
-                    for f, line, c in calls
-                ],
-            }
-        ),
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        cwd=root,
-    )
-    if completed.returncode:
-        raise RuntimeError("TypeScript checker failed: " + completed.stderr)
     return [
         CheckedCall(
             row["file"],
@@ -78,9 +76,56 @@ def checked_calls(root, calls, environ=None, timeout=1800):
             _package(row["owner_file"]),
             tuple(_site(root, s) for s in row["receiver"]),
             tuple(_site(root, s) for s in row["argument"]),
+            tuple(
+                (_site(root, s), s["index"]) for s in row.get("receiver_parameters", ())
+            ),
         )
-        for row in map(json.loads, completed.stdout.splitlines())
+        for row in _run(root, {"calls": _positions(calls)}, environ, timeout)
     ]
+
+
+def class_bindings(root, classes, owners, environ=None, timeout=1800):
+    """The ``Binding`` of each of ``classes`` (positions of class names, as
+    ``checked_calls`` takes calls) to each of ``owners`` (positions of
+    generic class names) it extends."""
+    classes, owners = sorted(set(classes)), sorted(set(owners))
+    if not classes or not owners:
+        return []
+    root = Path(root).resolve()
+    return [
+        Binding(
+            row["file"],
+            row["line"] + 1,
+            row["character"],
+            _site(root, row["owner"]),
+            tuple(tuple(_site(root, s) for s in sites) for sites in row["arguments"]),
+        )
+        for row in _run(
+            root,
+            {"calls": [], "classes": _positions(classes), "owners": _positions(owners)},
+            environ,
+            timeout,
+        )
+    ]
+
+
+def _positions(items):
+    return [{"file": f, "line": line - 1, "character": c} for f, line, c in items]
+
+
+def _run(root, request, environ, timeout):
+    node, typescript = locate_typescript(environ)
+    completed = subprocess.run(
+        [node, str(_HELPER), typescript],
+        input=json.dumps({"root": str(root), **request}),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        cwd=root,
+    )
+    if completed.returncode:
+        raise RuntimeError("TypeScript checker failed: " + completed.stderr)
+    return list(map(json.loads, completed.stdout.splitlines()))
 
 
 def _site(root, row):

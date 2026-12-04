@@ -539,12 +539,16 @@ def bind_uses(result: AnalysisResult, indexes, root):
     imports = defaultdict(list)
     for item in result.imports:
         imports[item.file].append((item.line, item.end_line))
-    # A base a class declaration names is its INHERITS_FROM edge's.
+    # A base a class declaration names is its INHERITS_FROM edge's. Its type
+    # arguments (``Base<E>``, ``Base[E]``) are the class's uses: the class
+    # binds them, as a field's declared type is the field's.
     bases = defaultdict(list)
     for base in result.supertypes:
-        bases[base.file].append(
-            ((base.line, base.column), (base.end_line, base.end_column))
-        )
+        end = (base.end_line, base.end_column)
+        name = base.name.encode()
+        if lines.get(base.file, base.line)[base.column :].startswith(name):
+            end = (base.line, base.column + len(name))
+        bases[base.file].append(((base.line, base.column), end))
 
     def innermost(file, line, column, kinds=None):
         point = (line, column)
