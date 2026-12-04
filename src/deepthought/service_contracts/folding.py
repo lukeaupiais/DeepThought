@@ -18,14 +18,61 @@ initializer of the instance field NAME of the enclosing class, or of a base
 class declared in the same file, when no class of the file assigns
 ``this.NAME``, no constructor parameter property is named NAME and no class
 of the file that extends the enclosing class declares NAME again (a
-subclass in another file is not seen). Everything else is unknown text
-(PLACEHOLDER).
+subclass in another file is not seen). Within ``environment_values``, a
+read of an environment variable folds to the value its reader gives.
+Everything else is unknown text (PLACEHOLDER).
 """
 
 from contextlib import contextmanager
 import re
 
-from .http import PLACEHOLDER
+from .http import HTTP_METHODS, PLACEHOLDER
+
+# {id(file content): resolver}: the Python files whose names another module
+# defines fold to that module's value (``module_constants``).
+_MODULES = {}
+
+
+@contextmanager
+def module_constants(resolvers):
+    """Within the block, folders of the files whose contents are keys of
+    ``resolvers`` ({content bytes: resolver}) fold a name or attribute to
+    ``resolver.value(node, folder, depth)`` when that is not None
+    (``python_constants.ModuleConstants``)."""
+    added = {id(content): resolver for content, resolver in resolvers.items()}
+    _MODULES.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _MODULES.pop(key, None)
+
+
+# {id(file content): reader}: the files whose environment variable reads
+# fold to a value (``environment_values``).
+_ENVIRONMENT = {}
+
+
+@contextmanager
+def environment_values(readers):
+    """Within the block, folders of the files whose contents are keys of
+    ``readers`` ({content bytes: reader}) fold an expression that reads an
+    environment variable to ``reader.value(node, folder, depth)``, which is
+    None for an expression that is not such a read
+    (``environment_reads.EnvironmentValues``)."""
+    added = {id(content): reader for content, reader in readers.items()}
+    _ENVIRONMENT.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _ENVIRONMENT.pop(key, None)
+
+
+# {id(file content): {(start byte, end byte): (variable, fallback)}}: the
+# TypeScript compiler's environment reads of names, member accesses and
+# calls (``ts_facts``), set by ``compiler_values``.
+_COMPILER_ENVIRONMENT = {}
 
 # {id(file content): {(start byte, end byte): value}}: the TypeScript
 # compiler's values (``ts_facts``) of names and member accesses in the
@@ -34,18 +81,26 @@ _COMPILER = {}
 
 
 @contextmanager
-def compiler_values(contents):
+def compiler_values(contents, environment=None):
     """Within the block, folders of the files whose contents are keys of
     ``contents`` ({content bytes: {(start, end): value}}) take the compiler's
-    value for a name or member access it gives one: the checker resolves
-    imports, re-exports, tsconfig paths, enums and const objects."""
-    keep = list(contents)  # the ids stay valid while the block runs
+    value for a name, member access or call it gives one: the checker
+    resolves imports, re-exports, tsconfig paths, enums, const objects and
+    functions without parameters returning one value. ``environment``
+    ({content bytes: {(start, end): (variable, fallback)}}) gives those
+    whose value an environment variable gives, which a folder with an
+    environment reader (``environment_values``) resolves."""
+    keep = list(contents) + list(environment or {})
     _COMPILER.update({id(content): values for content, values in contents.items()})
+    _COMPILER_ENVIRONMENT.update(
+        {id(content): reads for content, reads in (environment or {}).items()}
+    )
     try:
         yield
     finally:
         for content in keep:
             _COMPILER.pop(id(content), None)
+            _COMPILER_ENVIRONMENT.pop(id(content), None)
 
 
 _FUNCTIONS = {
@@ -83,7 +138,10 @@ def text(node, content):
     return content[node.start_byte : node.end_byte].decode("utf-8")
 
 
-def _python_string(node, content):
+def _python_string(node, content, folder=None, depth=0):
+    """A Python string's text: an f-string's ``{expression}`` is the value
+    ``folder`` folds it to (unknown with a conversion or format spec, or
+    without a folder)."""
     start = next((c for c in node.children if c.type == "string_start"), None)
     prefix = text(start, content).lower() if start is not None else ""
     if "b" in prefix:
@@ -96,7 +154,11 @@ def _python_string(node, content):
             value = text(child, content)
             parts.append(value if "r" in prefix else _unescape(value))
         elif child.type == "interpolation":
-            parts.append(PLACEHOLDER)
+            inner = [c for c in child.named_children if c.type != "comment"]
+            if folder is None or len(inner) != 1:
+                parts.append(PLACEHOLDER)
+            else:
+                parts.append(folder.evaluate(inner[0], depth + 1))
     return "".join(parts)
 
 
@@ -113,11 +175,13 @@ class Folder:
         self.content = content
         self.root = root
         self.externals = externals or {}
-        self.compiler = (
-            _COMPILER.get(id(content), {})
-            if language in ("javascript", "typescript")
-            else {}
+        script = language in ("javascript", "typescript")
+        self.compiler = _COMPILER.get(id(content), {}) if script else {}
+        self.compiler_environment = (
+            _COMPILER_ENVIRONMENT.get(id(content), {}) if script else {}
         )
+        self.environment = _ENVIRONMENT.get(id(content))
+        self.modules = _MODULES.get(id(content))
         self._bindings = {}
         self._active = set()
         # JavaScript/TypeScript parameters: {function id: {index: value}}
@@ -185,7 +249,7 @@ class Folder:
                         else None
                     )
                     return [(text(left, content), value)]
-                return [(text(n, content), None) for n in _identifiers(left)]
+                return [(text(n, content), None) for n in _python_targets(left)]
             if kind == "with_item":
                 # Only the target after ``as`` is bound, not the names the
                 # context expression reads.
@@ -195,7 +259,7 @@ class Folder:
                 target = value.child_by_field_name("alias")
                 if target is None:
                     return []
-                return [(text(n, content), None) for n in _identifiers(target)]
+                return [(text(n, content), None) for n in _python_targets(target)]
             if kind in (
                 "for_statement",
                 "parameters",
@@ -300,6 +364,10 @@ class Folder:
         function assigns again, else None. ``key`` is the property a
         destructured object parameter (``{ method, path }``) takes the name
         from, None for a plain parameter."""
+        if self.language == "python":
+            return self._python_parameter(node)
+        if self.language == "go":
+            return self._go_parameter(node)
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
@@ -331,8 +399,59 @@ class Folder:
                     return scope, index, key
         return None
 
+    def _python_parameter(self, node):
+        """(function, index, None) when the Python identifier ``node`` names
+        a positional parameter of the ``def`` around it that nothing in the
+        function assigns again (index counted from the first parameter,
+        ``self`` included), else None."""
+        scope = self._scope_of(node)
+        if scope is self.root or scope.type != "function_definition":
+            return None
+        name = text(node, self.content)
+        bindings = self._collect(scope).get(name)
+        if not bindings or len(bindings) != 1 or bindings[0][0].type != "parameters":
+            return None
+        for index, parameter in enumerate(python_parameters(scope, self.content)):
+            if parameter is None:
+                return None
+            if parameter[0] == name:
+                return scope, index, None
+        return None
+
+    def _go_parameter(self, node):
+        """(function, index, None) when the Go identifier ``node`` names a
+        parameter (not the receiver or a result) of the function or method
+        declaration around it that nothing in the function assigns again."""
+        scope = self._scope_of(node)
+        if scope is self.root or scope.type not in (
+            "function_declaration",
+            "method_declaration",
+        ):
+            return None
+        name = text(node, self.content)
+        bindings = self._collect(scope).get(name)
+        parameters = scope.child_by_field_name("parameters")
+        if (
+            not bindings
+            or len(bindings) != 1
+            or parameters is None
+            or bindings[0][0].id != parameters.id
+        ):
+            return None
+        for index, found in enumerate(go_parameters(scope, self.content)):
+            if found is None:
+                return None
+            if found == name:
+                return scope, index, None
+        return None
+
     def _default(self, function, index):
         """The default value node of parameter ``index`` of ``function``."""
+        if self.language == "python":
+            found = python_parameters(function, self.content)
+            if index < len(found) and found[index] is not None:
+                return found[index][1]
+            return None
         if _single_parameter(function) is not None:
             return None
         parameters = function.child_by_field_name("parameters")
@@ -419,6 +538,122 @@ class Folder:
         if not isinstance(fields, Fields):
             return None
         return fields.get(text(key, self.content), _MISSING)
+
+    def _format(self, template, arguments, depth):
+        """``template.format(...)``: each ``{}``, ``{0}`` or ``{name}`` field
+        takes the argument it names; a field with a conversion, a format
+        spec, an attribute or an index, or naming no argument, is unknown."""
+        positional, keywords = [], {}
+        for argument in arguments.named_children if arguments is not None else ():
+            if argument.type == "keyword_argument":
+                name = text(argument.child_by_field_name("name"), self.content)
+                keywords[name] = argument.child_by_field_name("value")
+            elif argument.type in ("list_splat", "dictionary_splat"):
+                return re.sub(r"\{[^{}]*\}", PLACEHOLDER, template)
+            elif argument.type != "comment":
+                positional.append(argument)
+        automatic = iter(range(len(positional) + 1))
+
+        def field(match):
+            name = match.group(1)
+            if name == "":
+                index = next(automatic)
+                chosen = positional[index] if index < len(positional) else None
+            elif name.isdigit():
+                index = int(name)
+                chosen = positional[index] if index < len(positional) else None
+            elif name.isidentifier():
+                chosen = keywords.get(name)
+            else:
+                chosen = None
+            return PLACEHOLDER if chosen is None else self.evaluate(chosen, depth + 1)
+
+        parts = re.split(r"(\{\{|\}\}|\{[^{}]*\})", template)
+        out = []
+        for part in parts:
+            if part == "{{":
+                out.append("{")
+            elif part == "}}":
+                out.append("}")
+            elif part.startswith("{") and part.endswith("}"):
+                inner = re.fullmatch(r"\{(\w*)\}", part)
+                out.append(field(inner) if inner else PLACEHOLDER)
+            else:
+                out.append(part)
+        return "".join(out)
+
+    def _sprintf(self, template, arguments, depth):
+        """``fmt.Sprintf(template, arguments...)``: a plain ``%s``, ``%v`` or
+        ``%d`` takes the text of the argument it consumes; a verb with
+        flags, width or precision, ``%q``, ``%x`` and a spread argument
+        (``args...``) leave unknown text; ``%%`` is ``%``."""
+        values = iter(arguments)
+        spread = any(a.type == "variadic_argument" for a in arguments)
+
+        def verb(match):
+            written = match.group(0)
+            if written == "%%":
+                return "%"
+            argument = next(values, None)
+            if spread or argument is None or written not in ("%s", "%v", "%d"):
+                return PLACEHOLDER
+            return self.evaluate(argument, depth + 1)
+
+        return re.sub(r"%%|%[-+# 0]*\d*(?:\.\d+)?[a-zA-Z]", verb, template)
+
+    def _python_item(self, node, depth):
+        """``name[key]`` of a name bound once to a dictionary literal and a
+        key that folds to text one of its string keys has: that value; None
+        when it is not such a lookup."""
+        owner = node.child_by_field_name("value")
+        if owner is None or owner.type != "identifier":
+            return None
+        found = self.binding(owner)
+        if found is None or found[1].type != "dictionary":
+            return None
+        subscripts = node.children_by_field_name("subscript")
+        if len(subscripts) != 1:
+            return None
+        key = self.evaluate(subscripts[0], depth + 1)
+        if PLACEHOLDER in key:
+            return None
+        matched = [
+            pair.child_by_field_name("value")
+            for pair in found[1].named_children
+            if pair.type == "pair"
+            and pair.child_by_field_name("key").type == "string"
+            and _python_string(pair.child_by_field_name("key"), self.content) == key
+        ]
+        if len(matched) != 1 or any(
+            c.type == "dictionary_splat" for c in found[1].named_children
+        ):
+            return None
+        if self._item_assigned(owner):
+            return None
+        return self.evaluate(matched[0], depth + 1)
+
+    def _item_assigned(self, owner):
+        """Some statement of the file assigns an item of the dictionary
+        ``owner`` names (``name[key] = ...``) or calls a method on it that
+        could change it (``update``, ``setdefault``, ``pop``)."""
+        name = text(owner, self.content)
+        for node in _python_nodes(self.root):
+            if node.type in ("assignment", "augmented_assignment"):
+                left = node.child_by_field_name("left")
+                if (
+                    left is not None
+                    and left.type == "subscript"
+                    and text(left.child_by_field_name("value"), self.content) == name
+                ):
+                    return True
+            elif node.type == "attribute":
+                if text(
+                    node.child_by_field_name("object"), self.content
+                ) == name and text(
+                    node.child_by_field_name("attribute"), self.content
+                ) in ("update", "setdefault", "pop", "popitem", "clear"):
+                    return True
+        return False
 
     def _name(self, node, depth):
         found = self.binding(node)
@@ -717,11 +952,30 @@ class Folder:
         """The expression's text with PLACEHOLDER for what is not fixed."""
         if node is None:
             return PLACEHOLDER
-        content, kind = self.content, node.type
-        if kind in ("identifier", "member_expression", "subscript_expression"):
-            value = self.compiler.get((node.start_byte, node.end_byte))
+        if self.environment is not None:
+            value = self.environment.value(node, self, depth)
             if value is not None:
                 return value
+        content, kind = self.content, node.type
+        if self.modules is not None and kind in ("identifier", "attribute"):
+            value = self.modules.value(node, self, depth)
+            if value is not None:
+                return value
+        if kind in (
+            "identifier",
+            "member_expression",
+            "subscript_expression",
+            "call_expression",
+        ):
+            span = (node.start_byte, node.end_byte)
+            value = self.compiler.get(span)
+            if value is not None:
+                return value
+            read = self.compiler_environment.get(span)
+            if read is not None:
+                if self.environment is None:
+                    return PLACEHOLDER
+                return self.environment.resolve(*read)
         # TypeScript's type assertions and checks (``x as T``,
         # ``x satisfies T``, ``x!``) have the value of their expression.
         if kind in (
@@ -756,7 +1010,7 @@ class Folder:
             )
         if self.language == "python":
             if kind == "string":
-                value = _python_string(node, content)
+                value = _python_string(node, content, self, depth)
                 return PLACEHOLDER if value is None else value
             if kind == "concatenated_string":
                 return "".join(self.evaluate(c, depth) for c in node.named_children)
@@ -786,7 +1040,13 @@ class Folder:
                     template = self.evaluate(
                         function.child_by_field_name("object"), depth
                     )
-                    return re.sub(r"\{[^{}]*\}", PLACEHOLDER, template)
+                    return self._format(
+                        template, node.child_by_field_name("arguments"), depth
+                    )
+            if kind == "subscript":
+                value = self._python_item(node, depth)
+                if value is not None:
+                    return value
             return PLACEHOLDER
         if self.language in ("javascript", "typescript"):
             if kind == "string":
@@ -854,15 +1114,24 @@ class Folder:
                     return self.evaluate(
                         node.child_by_field_name("left"), depth
                     ) + self.evaluate(node.child_by_field_name("right"), depth)
+            if kind == "selector_expression":
+                # net/http's method constants (http.MethodPost is "POST").
+                written = text(node, content)
+                if written.startswith("http.Method"):
+                    method = written[len("http.Method") :].upper()
+                    if method in HTTP_METHODS:
+                        return method
             if kind == "call_expression":
                 function = node.child_by_field_name("function")
                 if text(function, content) == "fmt.Sprintf":
-                    arguments = node.child_by_field_name("arguments").named_children
+                    arguments = [
+                        c
+                        for c in node.child_by_field_name("arguments").named_children
+                        if c.type != "comment"
+                    ]
                     if arguments:
                         template = self.evaluate(arguments[0], depth)
-                        return re.sub(
-                            r"%[-+# 0]*\d*(?:\.\d+)?[vsdqx]", PLACEHOLDER, template
-                        )
+                        return self._sprintf(template, arguments[1:], depth)
             return PLACEHOLDER
         return PLACEHOLDER
 
@@ -897,6 +1166,77 @@ def _declares_global(function, name, content):
             return True
         stack.extend(node.named_children)
     return False
+
+
+def go_parameters(function, content):
+    """The names of a Go function's parameters in order, each name of a
+    ``a, b string`` declaration counted; ending with None at a variadic
+    parameter (``args ...T``), whose call arguments are not one value."""
+    parameters = function.child_by_field_name("parameters")
+    found = []
+    for declaration in parameters.named_children if parameters is not None else ():
+        if declaration.type == "parameter_declaration":
+            names = declaration.children_by_field_name("name")
+            if not names:
+                found.append(None)  # an unnamed parameter
+                continue
+            found.extend(text(n, content) for n in names)
+        elif declaration.type == "variadic_parameter_declaration":
+            found.append(None)
+            break
+    return found
+
+
+def python_parameters(function, content):
+    """[(name, default node or None)] of the positional parameters of a
+    Python ``def``, in order, ending with None at the first parameter that
+    is not one (``*args``, a bare ``*``, ``**kwargs``); a ``/`` marker is
+    skipped."""
+    parameters = function.child_by_field_name("parameters")
+    found = []
+    for parameter in parameters.named_children if parameters is not None else ():
+        kind = parameter.type
+        if kind == "comment" or kind == "positional_separator":
+            continue
+        if kind == "identifier":
+            found.append((text(parameter, content), None))
+        elif kind == "typed_parameter":
+            inner = parameter.named_children[0] if parameter.named_children else None
+            if inner is None or inner.type != "identifier":
+                found.append(None)
+                break
+            found.append((text(inner, content), None))
+        elif kind in ("default_parameter", "typed_default_parameter"):
+            name = parameter.child_by_field_name("name")
+            if name is None or name.type != "identifier":
+                found.append(None)
+                break
+            found.append((text(name, content), parameter.child_by_field_name("value")))
+        else:
+            found.append(None)
+            break
+    return found
+
+
+def _python_nodes(root):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(node.named_children)
+
+
+def _python_targets(node):
+    """The names a Python assignment target rebinds: ``a, b = ...`` binds
+    both, ``app[key] = ...`` and ``self.x = ...`` bind none."""
+    if node is None or node.type in ("subscript", "attribute"):
+        return []
+    if node.type == "identifier":
+        return [node]
+    found = []
+    for child in node.named_children:
+        found.extend(_python_targets(child))
+    return found
 
 
 def _single_parameter(function):

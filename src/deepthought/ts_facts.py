@@ -37,6 +37,10 @@ class TypeScriptMissing(RuntimeError):
 class TsFacts:
     # {file: {(start byte, end byte): value}}
     values: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): (variable, fallback or None)}}: names,
+    # member accesses and calls whose value an environment variable gives
+    # (a const or a getter of a config module reading process.env).
+    environment: dict = field(default_factory=dict)
     programs: dict = field(default_factory=dict)  # file -> tsconfig ("" inferred)
     modules: dict = field(default_factory=dict)  # (file, specifier) -> file
     failures: dict = field(default_factory=dict)  # file -> names not resolved
@@ -176,6 +180,10 @@ def collect(root, files, defines=(), *, timeout=1800):
             )
         elif "program" in item:
             facts.programs[item["file"]] = item["program"]
+        elif "env" in item:
+            facts.environment.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = (item["env"], item.get("fallback"))
         else:
             facts.values.setdefault(item["file"], {})[(item["start"], item["end"])] = (
                 item["value"]

@@ -1,0 +1,278 @@
+"""Python and Go request URLs built from a function's parameters take what
+each call of the function passes, as the SCIP index resolves the calls."""
+
+import functools
+import importlib.util
+import unittest
+
+from deepthought.service_contracts.folding import Folder
+from deepthought.service_contracts.http import PLACEHOLDER
+from deepthought.service_contracts.indexed_calls import IndexedCalls
+from deepthought.service_contracts.web import extract_web
+from deepthought.syntax import make_parser
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_python"
+)
+U = PLACEHOLDER
+
+CLIENT = """import requests
+
+SERVICES = {"orders": "http://orders:8000", "users": "http://users:8000"}
+
+
+def send(url, **kwargs):
+    return requests.get(url, **kwargs)
+
+
+def fetch_order(order_id):
+    return send("{0}/orders/{1}".format(SERVICES["orders"], order_id))
+
+
+def fetch_user(name):
+    return send(url=f"{SERVICES['users']}/users/{name}")
+
+
+def fetch_twice(path):
+    return send(SERVICES["orders"] + path)
+
+
+def summary():
+    fetch_twice("/summary")
+    fetch_twice("/totals")
+
+
+class Client:
+    def _post(self, path, payload=None):
+        return requests.post("http://users:8000" + path, json=payload)
+
+    def rename(self, name):
+        return self._post("/me", {"name": name})
+"""
+
+# Calls in another module, through the module and by name.
+OTHER = """from app import client
+from app.client import send
+
+
+def health():
+    client.send("http://orders:8000/health")
+    send("http://users:8000/health")
+    # Resolved elsewhere by the index: not a call of client.send.
+    other.send("http://other:1/x")
+"""
+
+
+class _Index:
+    """A stand-in for a scip-python index: a written callee resolves to the
+    ``def`` of that name in app/client.py, except for ``other.send``."""
+
+    def __init__(self, sources):
+        self.sources = sources
+        self.defined = {}
+        tree, content = sources["app/client.py"]
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "function_definition":
+                name = node.child_by_field_name("name")
+                self.defined[content[name.start_byte : name.end_byte].decode()] = (
+                    "app/client.py",
+                    name.start_point.row + 1,
+                    name.start_point.column,
+                )
+            stack.extend(node.named_children)
+
+    def definition_sites(self, file, line, column):
+        tree, content = self.sources[file]
+        text = content.decode().splitlines()[line - 1]
+        name = text[column:].split("(")[0]
+        if text[:column].rstrip().endswith("other."):
+            return ()
+        site = self.defined.get(name)
+        return (site,) if site else ()
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class PythonCallArgumentTests(unittest.TestCase):
+    def setUp(self):
+        self.sources = {}
+        for file, source in (("app/client.py", CLIENT), ("app/other.py", OTHER)):
+            content = source.encode()
+            self.sources[file] = (make_parser("python", ".py").parse(content), content)
+        self.calls = IndexedCalls(_Index(self.sources), self.sources)
+
+    def requests(self, file="app/client.py"):
+        tree, content = self.sources[file]
+        _, found, _ = extract_web(
+            tree,
+            content,
+            "r",
+            file,
+            [],
+            "python",
+            calls_of=functools.partial(self.calls.calls, file),
+        )
+        return sorted((r.line, r.method, r.url, r.argument_from) for r in found)
+
+    def test_calls_give_the_url(self):
+        self.assertEqual(
+            self.requests(),
+            [
+                (7, "GET", "http://orders:8000/health", ("app/other.py:6",)),
+                (7, "GET", "http://orders:8000/orders/" + U, ("app/client.py:11",)),
+                # Two levels: summary() -> fetch_twice(path) -> send(url).
+                (7, "GET", "http://orders:8000/summary", ("app/client.py:23",)),
+                (7, "GET", "http://orders:8000/totals", ("app/client.py:24",)),
+                (7, "GET", "http://users:8000/health", ("app/other.py:7",)),
+                (7, "GET", "http://users:8000/users/" + U, ("app/client.py:15",)),
+                # self._post(...) fills path, after self.
+                (29, "POST", "http://users:8000/me", ("app/client.py:32",)),
+            ],
+        )
+
+    def test_test_files_give_values_only_to_test_sites(self):
+        self.calls = IndexedCalls(
+            _Index(self.sources), self.sources, tests=["app/other.py"]
+        )
+        self.assertNotIn(
+            "http://users:8000/health", [url for _, _, url, _ in self.requests()]
+        )
+
+    def test_without_calls_the_url_stays_unknown(self):
+        tree, content = self.sources["app/client.py"]
+        _, found, _ = extract_web(tree, content, "r", "app/client.py", [], "python")
+        self.assertEqual(
+            sorted((r.line, r.url) for r in found),
+            [(7, U), (29, "http://users:8000" + U)],
+        )
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class PythonFoldingTests(unittest.TestCase):
+    def value(self, source, expression):
+        content = (source + "\nresult = " + expression + "\n").encode()
+        tree = make_parser("python", ".py").parse(content)
+        folder = Folder("python", tree.root_node, content)
+        assignment = tree.root_node.named_children[-1].named_children[0]
+        return folder.evaluate(assignment.child_by_field_name("right"))
+
+    def test_format_fills_its_fields(self):
+        source = 'HOST = "h"\nPORT = "80"'
+        self.assertEqual(self.value(source, '"{}:{}".format(HOST, PORT)'), "h:80")
+        self.assertEqual(self.value(source, '"{0}:{0}".format(HOST)'), "h:h")
+        self.assertEqual(self.value(source, '"{h}/x".format(h=HOST)'), "h/x")
+        self.assertEqual(self.value(source, '"{{}}{}".format(HOST)'), "{}h")
+        # A conversion or spec, or a missing argument: unknown.
+        self.assertEqual(self.value(source, '"{!r}{:>3}".format(HOST, HOST)'), U + U)
+        self.assertEqual(self.value(source, '"{1}".format(HOST)'), U)
+
+    def test_f_strings_fold_their_expressions(self):
+        self.assertEqual(self.value('A = "a"', 'f"{A}/b/{A!r}"'), "a/b/" + U)
+
+    def test_dictionary_items(self):
+        source = 'D = {"a": "x", "b": "y"}'
+        self.assertEqual(self.value(source, 'D["a"]'), "x")
+        self.assertEqual(self.value(source, 'D["c"]'), U)
+        # A dictionary the file changes is not followed.
+        self.assertEqual(self.value(source + '\nD["a"] = "z"', 'D["a"]'), U)
+        self.assertEqual(self.value(source + '\nD.update(a="z")', 'D["a"]'), U)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+GO_CLIENT = """package client
+
+import (
+\t"fmt"
+\t"net/http"
+)
+
+const base = "http://orders:8000"
+
+func get(path string) (*http.Response, error) {
+\treturn http.Get(base + path)
+}
+
+func send(method, url string) {
+\treq, _ := http.NewRequest(method, url, nil)
+\t_ = req
+}
+
+type Client struct{}
+
+func (c *Client) do(method, path string, args ...string) {
+\thttp.NewRequest(method, fmt.Sprintf("%s/api%s", base, path), nil)
+}
+
+func use(c *Client, id string) {
+\tget("/orders/" + id)
+\tsend(http.MethodPost, base+"/orders")
+\tc.do("DELETE", fmt.Sprintf("/orders/%s", id))
+\tc.do("GET", "/x", "a", "b")
+}
+"""
+
+
+class _GoIndex:
+    """A written callee resolves to the function or method of that name."""
+
+    def __init__(self, tree, content):
+        self.content = content
+        self.defined = {}
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type in ("function_declaration", "method_declaration"):
+                name = node.child_by_field_name("name")
+                self.defined[content[name.start_byte : name.end_byte].decode()] = (
+                    "client.go",
+                    name.start_point.row + 1,
+                    name.start_point.column,
+                )
+            stack.extend(node.named_children)
+
+    def definition_sites(self, file, line, column):
+        text = self.content.decode().splitlines()[line - 1]
+        site = self.defined.get(text[column:].split("(")[0])
+        return (site,) if site else ()
+
+
+@unittest.skipUnless(
+    READY and importlib.util.find_spec("tree_sitter_go"),
+    "tree-sitter grammars are not installed",
+)
+class GoCallArgumentTests(unittest.TestCase):
+    def test_calls_give_the_url(self):
+        content = GO_CLIENT.encode()
+        tree = make_parser("go", ".go").parse(content)
+        calls = IndexedCalls(
+            _GoIndex(tree, content), {"client.go": (tree, content)}, language="go"
+        )
+        _, found, _ = extract_web(
+            tree,
+            content,
+            "r",
+            "client.go",
+            [],
+            "go",
+            calls_of=functools.partial(calls.calls, "client.go"),
+        )
+        self.assertEqual(
+            sorted((r.line, r.method, r.url, r.argument_from) for r in found),
+            [
+                (11, "GET", "http://orders:8000/orders/" + U, ("client.go:26",)),
+                (15, "POST", "http://orders:8000/orders", ("client.go:27",)),
+                # A method: its receiver is not a parameter; a variadic
+                # parameter after the others does not shift them.
+                (
+                    22,
+                    "DELETE",
+                    "http://orders:8000/api/orders/" + U,
+                    ("client.go:28",),
+                ),
+                (22, "GET", "http://orders:8000/api/x", ("client.go:29",)),
+            ],
+        )

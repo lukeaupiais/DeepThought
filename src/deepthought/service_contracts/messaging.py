@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import redis_lists, redis_streams
+from . import nats, redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -108,6 +108,10 @@ class _Sites:
         self.endpoints, self.unread = [], []
         self._ordinals = {}
         self.calls_of = None
+        # environment(name, fallback): the text a read of the environment
+        # variable holds where the file runs (environment_reads.
+        # environment_value), None when not known.
+        self.environment = None
 
     def declaration(self, node, exact=False):
         start = (node.start_point.row + 1, node.start_point.column)
@@ -137,6 +141,15 @@ class _Sites:
             prefix = destination.split(PLACEHOLDER)[0]
             if len(prefix) > 1 and prefix[-1] in ":./-_#":
                 destination = prefix + "*"
+        if broker == "nats" and PLACEHOLDER in destination:
+            # A subject whose variable parts are whole tokens (orders.<id>,
+            # orders.<id>.created) is the family with * there, which a
+            # wildcard subscription of that text receives.
+            tokens = destination.split(".")
+            if all(t == PLACEHOLDER or PLACEHOLDER not in t for t in tokens) and any(
+                t != PLACEHOLDER for t in tokens
+            ):
+                destination = ".".join("*" if t == PLACEHOLDER else t for t in tokens)
         if PLACEHOLDER in destination:
             self.unread.append(
                 MessageUnread(self.file, line, role, "destination_not_literal")
@@ -889,6 +902,28 @@ _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?
 _ASYNQ = "github.com/hibiken/asynq"
 _MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
 _MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
+# Watermill: its message package and its Pub/Sub modules (watermill-kafka,
+# watermill-amqp, watermill-nats, ...). Every Pub/Sub implements
+# message.Publisher's Publish(topic, messages...) and message.Subscriber's
+# Subscribe(ctx, topic); a message.Router handler subscribes to a topic and
+# may publish its results to another. A topic is Watermill's own name, which
+# each Pub/Sub maps to its broker in its own way (a Kafka topic, an AMQP
+# exchange and queue, a table), so the destination is Watermill's.
+_WATERMILL = re.compile(
+    r"github\.com/ThreeDotsLabs/watermill(?:-[\w-]+)?(?:/v\d+)?(?:/[\w./-]*)?"
+)
+_WATERMILL_MESSAGE = re.compile(
+    r"github\.com/ThreeDotsLabs/watermill(?:/v\d+)?/message"
+)
+# message.Router methods: (topic argument, role) pairs.
+_WATERMILL_ROUTER = {
+    "AddHandler": ((1, "consume"), (3, "publish")),
+    "AddNoPublisherHandler": ((1, "consume"),),
+    "AddConsumerHandler": ((1, "consume"),),
+}
+# The CQRS component's buses publish commands and events, whose topics a
+# function of the message's name generates: not a topic argument.
+_WATERMILL_CQRS = re.compile(r".*/components/cqrs")
 # Import paths whose files go_facts must check for messaging to be read.
 GO_BROKER_IMPORTS = (
     _ASYNQ,
@@ -897,8 +932,10 @@ GO_BROKER_IMPORTS = (
     _KAFKA_GO,
     *_SARAMA,
     "confluent-kafka-go",
+    "github.com/ThreeDotsLabs/watermill",
     "redis/go-redis",
     "go-redis/redis",
+    "nats-io/nats.go",
     # Amazon SQS and SNS (aws_messaging reads their request literals).
     "github.com/aws/aws-sdk-go/service/sqs",
     "github.com/aws/aws-sdk-go/service/sns",
@@ -954,6 +991,8 @@ def extract_go(sites, facts):
             return PLACEHOLDER
         if item.text is not None:
             return item.text
+        if item.env is not None and sites.environment is not None:
+            return sites.environment(item.env, item.default)
         if item.result is not None:
             # q.Name after q, err := ch.QueueDeclare(name, ...): the name;
             # for "" the broker names the queue, so it is not known.
@@ -1091,11 +1130,47 @@ def extract_go(sites, facts):
                         node, "consume", "asynq", value(argument(call, 0)), "asynq"
                     )
             continue
+        if call.declared and _WATERMILL.fullmatch(call.declared):
+            receiver = call.receiver[1] if call.receiver is not None else None
+            if receiver == "Router" and _WATERMILL_MESSAGE.fullmatch(call.declared):
+                for index, role in _WATERMILL_ROUTER.get(method, ()):
+                    sites.add(
+                        node,
+                        role,
+                        "watermill",
+                        value(argument(call, index)),
+                        "watermill",
+                    )
+            elif not _WATERMILL_CQRS.fullmatch(call.declared):
+                # Publish(topic, messages...) and Subscribe(ctx, topic) of
+                # any Pub/Sub, by its interface or its own type.
+                if method == "Publish":
+                    sites.add(
+                        node,
+                        "publish",
+                        "watermill",
+                        value(argument(call, 0)),
+                        "watermill",
+                    )
+                elif method == "Subscribe":
+                    sites.add(
+                        node,
+                        "consume",
+                        "watermill",
+                        value(argument(call, 1)),
+                        "watermill",
+                    )
+            continue
         if call.declared and _MACHINERY.fullmatch(call.declared):
             if method == "RegisterTask":
                 sites.add(
                     node, "consume", "machinery", value(argument(call, 0)), "machinery"
                 )
+            continue
+        subject = nats.go_argument(call.declared, method)
+        if subject is not None:
+            role, index = subject
+            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -1148,6 +1223,20 @@ def extract_go(sites, facts):
             if _GO_REDIS.fullmatch(literal.type[0])
             else None
         )
+        if (
+            node is not None
+            and literal.type == (nats.GO_CORE, "Msg")
+            and "Subject" in dict(literal.elements)
+        ):
+            # PublishMsg(&nats.Msg{Subject: ...}).
+            sites.add(
+                node,
+                "publish",
+                nats.BROKER,
+                value(dict(literal.elements)["Subject"]),
+                "nats.go",
+            )
+            continue
         if node is not None and stream is not None:
             # go-redis stream arguments: Stream, or Streams (keys, then ids).
             role, field = stream
@@ -1972,6 +2061,7 @@ def extract_messaging(
     application_prefixes=None,
     calls_of=None,
     go_facts=None,
+    environment=None,
 ):
     """Publish and consume sites, and unread ones, of one source file.
 
@@ -1981,9 +2071,12 @@ def extract_messaging(
     ``name`` and their arguments (JavaScript/TypeScript), for destinations
     built from its parameters. ``go_facts`` is (calls, literals, reason) of
     a Go file that imports a broker client (``extract_go``).
+    ``environment(name, fallback)`` is the text an environment variable
+    read holds where the file runs, for a Go destination read from one.
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
+    sites.environment = environment
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":
