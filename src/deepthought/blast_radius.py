@@ -306,14 +306,6 @@ _STEP = (
     "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
     "WHERE NOT elementId(d) IN $seen RETURN d, r, type(r) AS kind "
     "UNION WITH t "
-    # Dependents the walk reached before only say whether the target is
-    # called, and by code in which files: one per file is enough.
-    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
-    "WHERE elementId(d) IN $seen "
-    "WITH t, type(r) AS kind, coalesce(d.file_path, d.path) AS file, "
-    "collect([d, r])[0] AS one "
-    "RETURN one[0] AS d, one[1] AS r, kind "
-    "UNION WITH t "
     "MATCH (t)-[r:" + "|".join(FORWARD) + "]->(d) RETURN d, r, type(r) AS kind "
     "UNION WITH t "
     "MATCH (t)-[:CALLS]->(w)-[r:WRITES|WRITES_COLUMN]->(d) "
@@ -334,9 +326,14 @@ _STEP = (
     "MATCH (o)-[:CONTAINS]->(d:Method) WHERE d <> t "
     "RETURN d, null AS r, '" + DELIVERS + "' AS kind "
     "UNION WITH t "
+    # The call sites of the target first, then only the calls that say
+    # they run there: a target with many callers has many more calls
+    # beside them.
     "MATCH (c)-[k:CALLS]->(t) "
-    "MATCH (c)-[r:CALLS]->(i)-[:DISPATCHES_TO]->(d) "
-    "WHERE toString(k.line) + ':' + toString(k.column) IN coalesce(r.runs_in, []) "
+    "WITH t, c, collect(toString(k.line) + ':' + toString(k.column)) AS sites "
+    "MATCH (c)-[r:CALLS]->(i) "
+    "WHERE r.runs_in IS NOT NULL AND any(site IN r.runs_in WHERE site IN sites) "
+    "MATCH (i)-[:DISPATCHES_TO]->(d) "
     "RETURN d, r, '" + RUNS + "' AS kind } "
     "WITH t, d, r, kind "
     "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
@@ -347,6 +344,21 @@ _STEP = (
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
     "ORDER BY target, node.qualified_name, type, line"
+)
+# Dependents the walk reached before only say whether a target nothing
+# new calls is called, and by code in which files (a test's, or code that
+# runs in another process): one per file and kind is enough.
+_CALLED_BY_SEEN = (
+    "UNWIND $frontier AS id "
+    "MATCH (t) WHERE elementId(t) = id "
+    "MATCH (d)-[r:" + "|".join(BACKWARD) + "]->(t) "
+    "WHERE elementId(d) IN $seen "
+    "AND d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    "WITH t, type(r) AS type, coalesce(d.file_path, d.path) AS file, "
+    "collect(elementId(d))[0] AS dependent "
+    "RETURN elementId(t) AS target, dependent, type, null AS line, "
+    "null AS evidence, null AS caught, {file: file} AS node "
+    "ORDER BY target, file, type"
 )
 _NODE = (
     "{.qualified_name, .name, .kind, file: coalesce(s.file_path, s.path), "
@@ -544,10 +556,11 @@ async def _by_name(tx, scope):
     subject = scope["subject"]
     named = await _rows(
         tx,
-        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE (s:Component AND ($subject IN [s.name, s.display_name, s.root] "
-        "OR s.name ENDS WITH '/' + $subject)) "
-        "OR (s:Symbol AND s.name = $subject AND s.source_definition_id IS NULL) "
+        "CALL { MATCH (s:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE $subject IN [s.name, s.display_name, s.root] "
+        "OR s.name ENDS WITH '/' + $subject RETURN s "
+        "UNION MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "name: $subject}) WHERE s.source_definition_id IS NULL RETURN s } "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 50",
         **scope,
@@ -620,22 +633,29 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     found = await _rows(
         tx,
-        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE (s:Symbol AND s.qualified_name = $subject) "
-        "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
-        "OR (s:Component AND s.qualified_name = $subject) "
-        "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
-        "AND (s.qualified_name = $subject OR s.name = $subject)) "
+        # Each kind by its own index or label, not every node of the
+        # snapshot.
+        "CALL { MATCH (s:GraphNode {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "qualified_name: $subject}) "
+        "WHERE s:Symbol OR s:Contract OR s:Component OR s:ConfigKey "
+        "OR s:EnvironmentVariable OR s:MetadataKey OR s:ExternalPackage RETURN s "
+        "UNION MATCH (s:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name = $subject RETURN s "
         # A configuration key is its lowercased key path (json, else yaml
         # tags): its name in a config file, any case, is it too.
-        "OR (s:ConfigKey AND s.name = toLower($subject)) "
+        "UNION MATCH (s:ConfigKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name IN [$subject, toLower($subject)] RETURN s "
+        "UNION MATCH (s:EnvironmentVariable {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.name = $subject RETURN s "
         # A Kubernetes key or condition type by a Go constant declared
         # with its value (pkg.Const or Const).
-        "OR (s:MetadataKey AND last(split($subject, '.')) IN "
-        "coalesce(s.constants, [])) "
-        "OR (s:File AND s.path = $subject) "
-        "OR (s:ExternalPackage AND (s.qualified_name = $subject "
-        "OR s.name = $subject)) "
+        "UNION MATCH (s:MetadataKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name = $subject "
+        "OR last(split($subject, '.')) IN coalesce(s.constants, []) RETURN s "
+        "UNION MATCH (s:File {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "path: $subject}) RETURN s "
+        "UNION MATCH (s:ExternalPackage {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.name = $subject RETURN s } "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 20",
         **scope,
@@ -1677,14 +1697,15 @@ async def _walk(
             frontier, held, level = sorted(set(held)), [], 0
             continue
         level += 1
+        # A guarded walk records each guarded dependent it meets.
+        seen = list(depth) if stops is None else []
         rows = []
         for start in range(0, len(frontier), 2000):
             rows += await _rows(
                 tx,
                 _STEP,
                 frontier=frontier[start : start + 2000],
-                # A guarded walk records each guarded dependent it meets.
-                seen=list(depth) if stops is None else [],
+                seen=seen,
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
@@ -1718,163 +1739,181 @@ async def _walk(
                 row["line"] if isinstance(row["line"], int) else -1,
             )
         )
-        await _process_bounds(
-            tx,
-            rows,
-            nodes,
-            home,
-            component_of,
-            allowed,
-            messages,
-            repo_url,
-            snapshot_id,
-        )
         found = []
-        for row in rows:
-            target, dependent = row["target"], row["dependent"]
-            within = _in_process(
-                row,
-                _home(row, nodes, home, component_of, messages),
+        batch = rows
+        while True:
+            await _process_bounds(
+                tx,
+                batch,
+                nodes,
+                home,
                 component_of,
                 allowed,
+                messages,
+                repo_url,
+                snapshot_id,
             )
-            if within is False:
-                continue
-            if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
-                "type"
-            ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE,):
-                # What receives the value changes with it; its callers, a
-                # contract's other clients, do not.
-                continue
-            if parent.get(target, (None, None))[1] == STORES_VALUE and row[
-                "type"
-            ] not in ("READS_FIELD", SAME_FIELD):
-                # A field that holds the changed value: its readers read it.
-                continue
-            reached = parent.get(target, (None, None))[1]
-            if reached in (COPIED_FROM, COPIED_TO) and row["type"] not in (
-                "READS_FIELD",
-                reached,
-            ):
-                # A field holding the datum: its readers read it, and it
-                # goes on the way it came (a copy's source's own source).
-                continue
-            if row["type"] == COPIED_FROM and reached not in (None, COPIED_FROM):
-                # Only the changed field, or a source reached from it, leads
-                # back to where its value is copied from.
-                continue
-            if row["type"] == COPIED_TO and reached == COPIED_FROM:
-                # A copy's source's other copies do not change with it.
-                continue
-            if row["type"] == "RAISES" and depth.get(target) != 0:
-                # Only the changed code's own raises: a caller's other error
-                # codes do not change with it.
-                continue
-            if row["type"] == WRITES_VIA and (
-                not _reads_changed_data(target, parent)
-                or _is_test(nodes[target].get("file"))
-            ):
-                # A test's writes set up its own data.
-                continue
-            if row["type"] == "READS_ENV" and depth.get(target) != 0:
-                if parent.get(target, (None, None))[1] != "SETS_ENV":
-                    # A variable reached from the service its value names
-                    # leads to its readers through the clients it addresses
-                    # (ADDRESSED_BY); its readers change with the variable
-                    # itself, or with the code that sets it.
+            for row in batch:
+                target, dependent = row["target"], row["dependent"]
+                within = _in_process(
+                    row,
+                    _home(row, nodes, home, component_of, messages),
+                    component_of,
+                    allowed,
+                )
+                if within is False:
                     continue
-            if row["type"] in VALUE_HOPS + (
-                STORES_VALUE,
-                SAME_FIELD,
-                COPIED_FROM,
-                COPIED_TO,
-            ):
-                passed_on.add(target)
-            elif row["type"] in FORWARD or row["type"] in (
-                RUNS,
-                WRITES_VIA,
-                "SETS_ENV",
-            ):
-                if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
-                    handles[target].append(row["node"])
-            elif not _is_test(row["node"].get("file")) or _is_test(
-                nodes[target].get("file")
-            ):
-                # Called only by tests, production code is still run from
-                # outside the graph (a job, a framework callback): an entry
-                # point beside the tests.
-                called.add(target)
-            if (
-                stops is not None
-                and target not in seeds
-                and row["type"] not in _GUARD_HOPS
-            ):
-                # A guarded walk follows the code that reaches the subject:
-                # what reads data the reaching code writes, or receives a
-                # value from it, does not reach the subject.
-                continue
-            if stops is not None and dependent in stops and dependent not in seeds:
-                if not (exclude and _is_test(row["node"].get("file"))):
-                    # Tests left out are not counted as guarded either.
-                    stopped.setdefault(dependent, (target, row["node"]))
-                continue
-            if dependent in depth:
-                if _takes_value(row, dependent, target, parent, received, upgraded):
-                    # Reached before only as code depending on code (a
-                    # caller): it receives the changed value too, so its
-                    # value hops are walked from here.
-                    upgraded.add(dependent)
-                    if target in whole:
-                        whole.add(dependent)
-                    received[dependent] = set(row.get("received") or ())
-                    parent[dependent] = (
-                        target,
-                        row["type"],
-                        row["line"],
-                        row["evidence"],
-                        row["caught"],
-                        row.get("handling"),
-                        row.get("result_use"),
-                    )
-                    found.append(dependent)
-                continue
-            if exclude and _is_test(row["node"].get("file")):
-                continue
-            if len(depth) >= max_nodes:
-                capped = True
+                if parent.get(target, (None, None))[1] in VALUE_HOPS and row[
+                    "type"
+                ] not in VALUE_HOPS + _VALUE_ONWARD + (STORES_VALUE,):
+                    # What receives the value changes with it; its callers, a
+                    # contract's other clients, do not.
+                    continue
+                if parent.get(target, (None, None))[1] == STORES_VALUE and row[
+                    "type"
+                ] not in ("READS_FIELD", SAME_FIELD):
+                    # A field that holds the changed value: its readers read it.
+                    continue
+                reached = parent.get(target, (None, None))[1]
+                if reached in (COPIED_FROM, COPIED_TO) and row["type"] not in (
+                    "READS_FIELD",
+                    reached,
+                ):
+                    # A field holding the datum: its readers read it, and it
+                    # goes on the way it came (a copy's source's own source).
+                    continue
+                if row["type"] == COPIED_FROM and reached not in (None, COPIED_FROM):
+                    # Only the changed field, or a source reached from it, leads
+                    # back to where its value is copied from.
+                    continue
+                if row["type"] == COPIED_TO and reached == COPIED_FROM:
+                    # A copy's source's other copies do not change with it.
+                    continue
+                if row["type"] == "RAISES" and depth.get(target) != 0:
+                    # Only the changed code's own raises: a caller's other error
+                    # codes do not change with it.
+                    continue
+                if row["type"] == WRITES_VIA and (
+                    not _reads_changed_data(target, parent)
+                    or _is_test(nodes[target].get("file"))
+                ):
+                    # A test's writes set up its own data.
+                    continue
+                if row["type"] == "READS_ENV" and depth.get(target) != 0:
+                    if parent.get(target, (None, None))[1] != "SETS_ENV":
+                        # A variable reached from the service its value names
+                        # leads to its readers through the clients it addresses
+                        # (ADDRESSED_BY); its readers change with the variable
+                        # itself, or with the code that sets it.
+                        continue
+                if row["type"] in VALUE_HOPS + (
+                    STORES_VALUE,
+                    SAME_FIELD,
+                    COPIED_FROM,
+                    COPIED_TO,
+                ):
+                    passed_on.add(target)
+                elif row["type"] in FORWARD or row["type"] in (
+                    RUNS,
+                    WRITES_VIA,
+                    "SETS_ENV",
+                ):
+                    if row["type"] == "HANDLES" and row["node"].get("contract_kind"):
+                        handles[target].append(row["node"])
+                elif not _is_test(row["node"].get("file")) or _is_test(
+                    nodes[target].get("file")
+                ):
+                    # Called only by tests, production code is still run from
+                    # outside the graph (a job, a framework callback): an entry
+                    # point beside the tests.
+                    called.add(target)
+                if (
+                    stops is not None
+                    and target not in seeds
+                    and row["type"] not in _GUARD_HOPS
+                ):
+                    # A guarded walk follows the code that reaches the subject:
+                    # what reads data the reaching code writes, or receives a
+                    # value from it, does not reach the subject.
+                    continue
+                if stops is not None and dependent in stops and dependent not in seeds:
+                    if not (exclude and _is_test(row["node"].get("file"))):
+                        # Tests left out are not counted as guarded either.
+                        stopped.setdefault(dependent, (target, row["node"]))
+                    continue
+                if dependent in depth:
+                    if _takes_value(row, dependent, target, parent, received, upgraded):
+                        # Reached before only as code depending on code (a
+                        # caller): it receives the changed value too, so its
+                        # value hops are walked from here.
+                        upgraded.add(dependent)
+                        if target in whole:
+                            whole.add(dependent)
+                        received[dependent] = set(row.get("received") or ())
+                        parent[dependent] = (
+                            target,
+                            row["type"],
+                            row["line"],
+                            row["evidence"],
+                            row["caught"],
+                            row.get("handling"),
+                            row.get("result_use"),
+                        )
+                        found.append(dependent)
+                    continue
+                if exclude and _is_test(row["node"].get("file")):
+                    continue
+                if len(depth) >= max_nodes:
+                    capped = True
+                    break
+                depth[dependent] = depth[target] + 1
+                nodes[dependent] = row["node"]
+                if row["type"] == SAME_FIELD or (
+                    target in whole and row["type"] in _WHOLE_HOPS
+                ):
+                    whole.add(dependent)
+                if within is not None:
+                    home[dependent] = within
+                if row.get("received"):
+                    received[dependent] = set(row["received"])
+                parent[dependent] = (
+                    target,
+                    row["type"],
+                    row["line"],
+                    row["evidence"],
+                    row["caught"],
+                    row.get("handling"),
+                    row.get("result_use"),
+                )
+                if row["type"] in DATA_HOPS or target in crossed:
+                    crossed.add(dependent)
+                if walking_behind:
+                    behind[dependent] = behind.get(target, target)
+                elif (
+                    failure
+                    and dependent not in crossed
+                    and row["type"] == "CALLS"
+                    and absorbs(row.get("handling"))
+                ):
+                    held.append(dependent)
+                    continue
+                found.append(dependent)
+            if capped or not seen:
                 break
-            depth[dependent] = depth[target] + 1
-            nodes[dependent] = row["node"]
-            if row["type"] == SAME_FIELD or (
-                target in whole and row["type"] in _WHOLE_HOPS
-            ):
-                whole.add(dependent)
-            if within is not None:
-                home[dependent] = within
-            if row.get("received"):
-                received[dependent] = set(row["received"])
-            parent[dependent] = (
-                target,
-                row["type"],
-                row["line"],
-                row["evidence"],
-                row["caught"],
-                row.get("handling"),
-                row.get("result_use"),
-            )
-            if row["type"] in DATA_HOPS or target in crossed:
-                crossed.add(dependent)
-            if walking_behind:
-                behind[dependent] = behind.get(target, target)
-            elif (
-                failure
-                and dependent not in crossed
-                and row["type"] == "CALLS"
-                and absorbs(row.get("handling"))
-            ):
-                held.append(dependent)
-                continue
-            found.append(dependent)
+            # Then whether the targets nothing new calls are called by code
+            # the walk reached before.
+            waiting = [target for target in frontier if target not in called]
+            batch = []
+            for start in range(0, len(waiting), 2000):
+                batch += await _rows(
+                    tx,
+                    _CALLED_BY_SEEN,
+                    frontier=waiting[start : start + 2000],
+                    seen=seen,
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                )
+            seen = []
         if capped:
             break
         frontier = sorted(found)
@@ -2171,30 +2210,29 @@ async def _completeness(
         }
     )
     qualified = sorted({nodes[n]["qualified_name"] for n in targets})
-    ambiguous = await _rows(
+    # One pass over the unresolved calls: those whose candidates name these
+    # declarations (ambiguous), and those named like one with no candidates.
+    counted = await _rows(
         tx,
         "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE u.candidates IS NOT NULL "
-        "AND any(c IN u.candidates WHERE c IN $qualified) "
-        "RETURN count(u) AS n",
+        "WITH u, u.candidates IS NOT NULL "
+        "AND any(c IN u.candidates WHERE c IN $qualified) AS ambiguous, "
+        # A call the resolver placed outside the repository is decided: it
+        # runs a library, not one of these.
+        "CASE WHEN u.candidates IS NULL AND u.name IS NOT NULL "
+        "AND NOT coalesce(u.reason, '') IN $external "
+        "THEN last(split(u.name, '.')) END AS last "
+        "WHERE ambiguous OR last IN $names "
+        "RETURN ambiguous, CASE WHEN ambiguous THEN null ELSE last END AS name, "
+        "count(u) AS n ORDER BY n DESC, name",
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         qualified=qualified,
-    )
-    named = await _rows(
-        tx,
-        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        # A call the resolver placed outside the repository is decided: it
-        # runs a library, not one of these.
-        "WHERE u.candidates IS NULL AND u.name IS NOT NULL "
-        "AND NOT coalesce(u.reason, '') IN $external "
-        "WITH u, last(split(u.name, '.')) AS last WHERE last IN $names "
-        "RETURN last AS name, count(u) AS n ORDER BY n DESC, name",
-        repo_url=repo_url,
-        snapshot_id=snapshot_id,
         names=names,
         external=sorted(EXTERNAL_REASONS),
     )
+    ambiguous = [row for row in counted if row["ambiguous"]]
+    named = [row for row in counted if not row["ambiguous"]]
     coverage = await _rows(
         tx,
         "MATCH (c:EdgeCoverage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "

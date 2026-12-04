@@ -13,6 +13,7 @@ import {
   EVIDENCE_WORDS,
   boxLabel,
   contractKindWords,
+  followsAsField,
   type Box,
   type Opening,
   type PlanFile,
@@ -45,6 +46,8 @@ interface Place {
   expand?: string;
   /** "1": the map shows only what stops working with the selected box. */
   down?: string;
+  /** The field or column whose path is drawn, over whatever view was open. */
+  field?: string;
 }
 
 /** View state lives in the URL hash, so a link opens exactly this view. */
@@ -79,6 +82,9 @@ const KIND_WORDS: Record<string, string> = {
   HANDLES: 'handles',
   DEFINES: 'defines',
   USES: 'uses a store',
+  COPIES: 'copied to',
+  STORED_AS: 'stored as',
+  SAME_FIELD: 'generated as',
 };
 
 export function App({ client, bridge, elk }: AppProps) {
@@ -122,7 +128,9 @@ export function App({ client, bridge, elk }: AppProps) {
     setPlaced(null);
     setError(null);
     const at = { component: place.component, path: place.path, symbol: place.symbol };
-    (place.component
+    (place.field
+      ? client.fieldPath(place.repo, place.snapshot, place.field)
+      : place.component
       ? client.inside(place.repo, place.snapshot, at, place.plan)
       : place.view === 'data'
         ? client.dataMap(place.repo, place.snapshot)
@@ -137,7 +145,7 @@ export function App({ client, bridge, elk }: AppProps) {
     return () => {
       live = false;
     };
-  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol, place.plan, place.view]);
+  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol, place.plan, place.view, place.field]);
 
   const visibleNow = useMemo(() => (map && filters ? visible(map, filters) : null), [map, filters]);
   const expanded = useMemo(() => new Set((place.expand ?? '').split(',').filter(Boolean)), [place.expand]);
@@ -197,6 +205,12 @@ export function App({ client, bridge, elk }: AppProps) {
   }, [place.lens]);
   const repo = place.repo;
   const snapshot = place.snapshot;
+  const field = place.field;
+  const loadField = useMemo(
+    () =>
+      repo && snapshot && field ? (id: string) => client.fieldEvidence(repo, snapshot, field, id) : undefined,
+    [client, repo, snapshot, field],
+  );
   const loadData = useMemo(
     () =>
       repo && snapshot ? (id: string) => client.dataEvidence(repo, snapshot, id) : undefined,
@@ -224,7 +238,22 @@ export function App({ client, bridge, elk }: AppProps) {
   return (
     <div className="dt-app">
       <header className="dt-bar">
-        {map?.level === 'inside' ? (
+        {map?.level === 'field' ? (
+          <nav className="dt-trail" aria-label="Where you are">
+            <span>
+              <button
+                type="button"
+                onClick={() => setPlace((p) => ({ ...p, field: undefined, box: undefined, line: undefined }))}
+              >
+                Back
+              </button>
+              <span className="dt-trail-sep"> ›</span>
+            </span>
+            <span className="dt-here">
+              Path of {map.boxes.find((b) => b.id === map.start)?.name ?? map.start}
+            </span>
+          </nav>
+        ) : map?.level === 'inside' ? (
           <nav className="dt-trail" aria-label="Where you are">
             {map.trail.map((step, i) =>
               i === map.trail.length - 1 ? (
@@ -368,7 +397,7 @@ export function App({ client, bridge, elk }: AppProps) {
         )}
       </header>
       <main className="dt-main">
-        <section className="dt-canvas" aria-label={map?.level === 'inside' ? 'Inside view' : map?.level === 'data' ? 'Data flow' : 'Service map'}>
+        <section className="dt-canvas" aria-label={map?.level === 'inside' ? 'Inside view' : map?.level === 'data' ? 'Data flow' : map?.level === 'field' ? 'Field path' : 'Service map'}>
           {error && <div className="dt-error dt-center">{error}</div>}
           {!error && !placed && <div className="dt-muted dt-center">Drawing…</div>}
           {!error && placed && shown && shown.boxes.length === 0 && (
@@ -422,6 +451,16 @@ export function App({ client, bridge, elk }: AppProps) {
                 })}
               </ul>
             </div>
+          ) : line && place.repo && place.snapshot && map?.level === 'field' ? (
+            <InsideLineInspector
+              line={line}
+              names={names}
+              client={client}
+              bridge={bridge}
+              repo={place.repo}
+              snapshot={place.snapshot}
+              load={loadField}
+            />
           ) : line && place.repo && place.snapshot && map?.level === 'data' ? (
             <InsideLineInspector
               line={line}
@@ -477,8 +516,13 @@ export function App({ client, bridge, elk }: AppProps) {
                     ? () => open(opening(box)!)
                     : undefined
               }
+              onFollow={
+                followsAsField(box) && box.id !== place.field
+                  ? () => setPlace((p) => ({ ...p, field: box.id, box: undefined, line: undefined, down: undefined }))
+                  : undefined
+              }
               onLens={
-                box.file_path && box.line && box.group === 'inside'
+                box.file_path && box.line && (box.group === 'inside' || box.group === 'datum')
                   ? () => setPlace((p) => ({ ...p, lens: `${box.file_path}:${box.line}` }))
                   : undefined
               }

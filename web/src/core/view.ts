@@ -37,6 +37,10 @@ export interface Box {
   /** Data-flow view: how many components touch this contract, and whether more than one does. */
   components?: number;
   shared?: boolean;
+  /** Field path: the component a field or column lives in, the steps from the start, and the start itself. */
+  component?: string | null;
+  step?: number;
+  start?: boolean;
 }
 
 export interface ContractRef {
@@ -234,7 +238,31 @@ export interface DataView {
   marks?: undefined;
 }
 
-export type View = ServiceMap | InsideView | DataView;
+/** The path of one field or column: where its value is copied and stored, and who writes and reads it. */
+export interface FieldView {
+  format: string;
+  level: 'field';
+  repo_url: string;
+  snapshot_id: string;
+  start: string;
+  boxes: Box[];
+  lines: Line[];
+  summary: {
+    boxes: number;
+    lines: number;
+    links: number;
+    places: number;
+    components: number;
+    unconnected_boxes: number;
+    links_left_out: number;
+  };
+  complete: boolean;
+  reading: string;
+  plan?: undefined;
+  marks?: undefined;
+}
+
+export type View = ServiceMap | InsideView | DataView | FieldView;
 
 export interface Site {
   name: string | null;
@@ -357,6 +385,7 @@ export function boxMeta(box: Box): string {
     parts.push(`${box.files} file${box.files === 1 ? '' : 's'}`);
   }
   if (box.line) parts.push(`line ${box.line}`);
+  if (box.group === 'datum' && box.component) parts.push(`in ${box.component}`);
   if (box.links_within) parts.push(`${box.links_within} link${box.links_within === 1 ? '' : 's'} inside`);
   if (box.used_by) parts.push(`used by ${box.used_by}`);
   return parts.join(' · ');
@@ -437,6 +466,12 @@ export interface LensImpact {
     crosses_contracts: string[];
     walk: string | null;
     unlinked_calls: number;
+}
+
+/** Boxes whose value can be followed as a field path: a field, or a column. */
+export function followsAsField(box: Box): boolean {
+  if (box.group === 'datum') return true;
+  return box.group === 'inside' && box.kind.toLowerCase() === 'field';
 }
 
 /**

@@ -233,6 +233,106 @@ class PythonJobTests(unittest.TestCase):
         )
 
 
+HUEY_TASKS = b"""from huey import RedisHuey, crontab
+from huey.contrib.djhuey import db_task
+
+huey = RedisHuey()
+
+@huey.task(name="mail")
+def send(to):
+    pass
+
+@huey.periodic_task(crontab(minute="0"))
+def nightly():
+    pass
+
+@db_task()
+def resize(image):
+    pass
+
+def plain():
+    pass
+"""
+
+HUEY_CALLS = b"""from jobs import send, resize, plain
+
+def handle(image):
+    send("a@b")
+    resize.schedule((image,), delay=10)
+    send.call_local("a@b")
+    plain()
+"""
+
+HUEY = "scip-python python huey 2.5.0 `huey.api`/Huey#{}()."
+DJHUEY = "scip-python python huey 2.5.0 `huey.contrib.djhuey`/db_task()."
+HUEY_OWN = "scip-python python workspace 0 jobs/{}()."
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class HueyTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"jobs.py": HUEY_TASKS, "calls.py": HUEY_CALLS}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {n: HUEY_OWN.format(n) for n in ("send", "nightly", "resize", "plain")}
+        references = {
+            ("jobs.py", "@huey.task", 0, 6): HUEY.format("task"),
+            ("jobs.py", "@huey.periodic_task", 0, 6): HUEY.format("periodic_task"),
+            ("jobs.py", "@db_task", 0, 1): DJHUEY,
+            ("calls.py", "    send(", 0, 4): own["send"],
+            ("calls.py", "    resize.", 0, 4): own["resize"],
+            ("calls.py", "    send.", 0, 4): own["send"],
+            ("calls.py", "    plain(", 0, 4): own["plain"],
+        }
+        definitions = {
+            ("jobs.py", f"def {n}(", 0, 4): symbol for n, symbol in own.items()
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in self.sources:
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_tasks_are_named_by_module_and_name(self):
+        self.assertEqual(
+            self.jobs(),
+            {
+                HUEY_OWN.format("send"): ("huey", "jobs.mail"),
+                HUEY_OWN.format("nightly"): ("huey", "jobs.nightly"),
+                HUEY_OWN.format("resize"): ("huey", "jobs.resize"),
+            },
+        )
+
+    def test_calling_a_task_enqueues_it(self):
+        found, unread = python_jobs.endpoints(
+            "calls.py",
+            self.trees["calls.py"],
+            self.sources["calls.py"],
+            self.index,
+            self.jobs(),
+            "r",
+            (),
+        )
+        # call_local runs the task here; a plain function is no task.
+        self.assertEqual(
+            [(e.role, e.broker, e.destination, e.line) for e in found],
+            [
+                ("publish", "huey", "jobs.mail", 4),
+                ("publish", "huey", "jobs.resize", 5),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+
 ARQ_WORKER = b"""from arq.connections import RedisSettings
 from arq.worker import Worker, func
 

@@ -32,6 +32,14 @@ tables. Contracts only ever requested or handled (routes) start hidden, since
 the service map already draws calls; **only shared** hides contracts a single
 component touches. Click a line for the code behind it.
 
+**Follow this field** on a field of a type (inside a component) draws the
+path of that one piece of data: the fields code copies it into, the table
+columns it is stored in, and the fields generated from the same protobuf
+field, each with the components whose code writes it (arrows in) and reads
+it (arrows out). The walk goes up to four steps and 40 places in both
+directions; any place on it can be followed in turn, and **Back** returns to
+the view it was opened from.
+
 Start the viewer with `--plans DIR` to draw a change plan on it. A plan is
 the JSON file `deepthought-graph check-plan` reads (typed edits such as
 `change_signature`, `rename` or `remove` on declarations, files and
@@ -106,5 +114,6 @@ extension in [`vscode/`](vscode/README.md) is the VS Code host, and
 | `GET /api/view/inside?...&line=` | the stored links behind one line of that view |
 | `GET /api/lens?repo=&snapshot=&path=&line=` | the Lens for the declaration at a file and line |
 | `GET /api/view/data?repo=&snapshot=[&line=]` | the data-flow view, or the stored links behind one of its lines |
+| `GET /api/view/field?repo=&snapshot=&field=[&line=]` | the path of one field or column, or the stored links behind one of its lines |
 | `GET /api/plans`, `GET /api/plan?repo=&snapshot=&plan=` | the plans in `--plans DIR`, and one checked against a snapshot (`plan=` on either view marks its places) |
 | `GET /api/locate?repo=&snapshot=&path=[&line=]` | the component, file and top-level declaration a file and line are drawn in |
