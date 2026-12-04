@@ -17,6 +17,12 @@ children, and to the nearest sibling folder, file, declaration or other
 component they reach outside. Links to contracts end at contract boxes. The
 path at the top leads back up to the service map.
 
+The **Lens** reads one declaration: who calls it and what it calls, the
+contracts it shares with code elsewhere (the readers of a table it writes,
+the clients of a route it serves), and what depends on it up to the entry
+points that run it. In the VS Code extension it follows the cursor; here,
+select a declaration in the inside view and press **Lens**.
+
 **Data flow** in the header switches to the contracts components share:
 database tables, message destinations, datastores and routes, each drawn once
 with the components whose code writes, reads, publishes, consumes, requests or
@@ -98,6 +104,7 @@ extension in [`vscode/`](vscode/README.md) is the VS Code host, and
 | `GET /api/evidence?repo=&snapshot=&kind=&from=&to=` | the stored links behind one line |
 | `GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=]` | one component, folder, file or declaration from the inside |
 | `GET /api/view/inside?...&line=` | the stored links behind one line of that view |
+| `GET /api/lens?repo=&snapshot=&path=&line=` | the Lens for the declaration at a file and line |
 | `GET /api/view/data?repo=&snapshot=[&line=]` | the data-flow view, or the stored links behind one of its lines |
 | `GET /api/plans`, `GET /api/plan?repo=&snapshot=&plan=` | the plans in `--plans DIR`, and one checked against a snapshot (`plan=` on either view marks its places) |
 | `GET /api/locate?repo=&snapshot=&path=[&line=]` | the component, file and top-level declaration a file and line are drawn in |

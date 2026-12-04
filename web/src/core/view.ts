@@ -356,3 +356,71 @@ export function boxMeta(box: Box): string {
   if (box.links_within) parts.push(`${box.links_within} link${box.links_within === 1 ? '' : 's'} inside`);
   return parts.join(' · ');
 }
+
+/** The Lens: what the code at the cursor is part of. */
+export interface LensComponent {
+  id: string;
+  name: string;
+  kind: string | null;
+}
+
+export interface LensPlace {
+  name: string | null;
+  qualified_name: string | null;
+  kind: string | null;
+  file: string | null;
+  line: number | null;
+  component: LensComponent | null;
+  /** In another component than the code at the cursor. */
+  elsewhere: boolean;
+  evidence_type: EvidenceType;
+}
+
+export interface LensFlow {
+  count: number;
+  complete: boolean;
+  items: (LensPlace & { relations: string[]; at: number[] })[];
+}
+
+export interface LensView {
+  format: string;
+  level: 'lens';
+  repo_url: string;
+  snapshot_id: string;
+  here: {
+    name: string | null;
+    qualified_name: string;
+    kind: string | null;
+    file: string;
+    line: number;
+    end_line: number | null;
+    members: number;
+    component: LensComponent | null;
+  };
+  flow: { callers: LensFlow; callees: LensFlow };
+  coupling: {
+    contract: { id: string; name: string; kind: string | null };
+    here: string[];
+    others: (LensPlace & { role: string; via: string[] })[];
+    other_count: number;
+    other_components: number;
+  }[];
+  impact: {
+    dependents: number;
+    files: number;
+    entry_points: Record<string, number>;
+    by_component: { id: string; dependents: number; entry_points: Record<string, number> }[];
+    groups: {
+      id: string;
+      role: string;
+      count: number;
+      file?: string;
+      examples: { entry?: string; line?: number; serves?: string; chain?: string; caught_at?: string }[];
+    }[];
+    groups_left_out: number;
+    crosses_contracts: string[];
+    walk: string | null;
+    unlinked_calls: number;
+  } | null;
+  reading: string;
+}
