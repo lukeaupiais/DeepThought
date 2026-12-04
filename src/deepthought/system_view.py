@@ -849,6 +849,130 @@ class SystemViews:
             keep_links_of=line,
         )
 
+    _PLACE = (
+        "{id: d.qualified_name, name: coalesce(d.display_name, d.name), "
+        "kind: CASE WHEN d:Field THEN 'field' ELSE 'column' END, "
+        "file: coalesce(d.file_path, t.file_path, t.path), "
+        "line: coalesce(d.start_line, d.line, t.line)}"
+    )
+
+    async def field_path(self, repo_url, snapshot_id, start, line=None):
+        """The path of one field or column (see ``field_view``); with
+        ``line``, the stored links behind that line of it."""
+        from .field_view import MAX_PLACES, MAX_STEPS, assemble_field_path
+
+        _text(start, "field")
+        found = await self._rows(
+            "MATCH (d {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$start}) WHERE d:Field OR d:DbColumn "
+            "OPTIONAL MATCH (t:DbTable)-[:HAS_COLUMN]->(d) "
+            "WITH d, collect(t)[0] AS t RETURN " + self._PLACE + " AS place",
+            repo_url,
+            snapshot_id,
+            start=start,
+        )
+        if not found:
+            raise ValueError("no such field or column in this snapshot")
+        places = {start: {**found[0]["place"], "step": 0}}
+        hops, seen_hops = [], set()
+        frontier = [start]
+        for step in range(1, MAX_STEPS + 1):
+            if not frontier or len(places) >= MAX_PLACES:
+                break
+            rows = await self._rows(
+                "UNWIND $ids AS id "
+                "MATCH (s {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+                "qualified_name:id}) "
+                "CALL (s) { "
+                "MATCH (s)-[r:COPIES_FIELD]->(d:Field) "
+                "RETURN d, r, 'COPIES' AS kind, true AS out "
+                "UNION MATCH (d:Field)-[r:COPIES_FIELD]->(s) "
+                "RETURN d, r, 'COPIES' AS kind, false AS out "
+                "UNION MATCH (o)-[:CONTAINS]->(s:Field) "
+                "MATCH (o)-[r:MAPS_COLUMN]->(d:DbColumn) "
+                "WHERE s.name = o.name + '.' + r.field "
+                "RETURN d, r, 'STORED_AS' AS kind, true AS out "
+                "UNION MATCH (o)-[r:MAPS_COLUMN]->(s:DbColumn) "
+                "MATCH (o)-[:CONTAINS]->(d:Field) WHERE d.name = o.name + '.' + r.field "
+                "RETURN d, r, 'STORED_AS' AS kind, false AS out "
+                "UNION MATCH (o:Symbol)-[:CONTAINS]->(s:Field) "
+                "MATCH (o)-[:GENERATED_FROM]->(:ProtoMessage)-[:HAS_FIELD]->"
+                "(p:ProtoField)<-[r:GENERATED_FROM]-(d:Field) "
+                "WHERE s.name = o.name + '.' + p.go_name AND d <> s "
+                "RETURN d, r, 'SAME_FIELD' AS kind, true AS out "
+                "UNION MATCH (d:Field)<-[:CONTAINS]-(o:Symbol)-[:GENERATED_FROM]->"
+                "(:ProtoMessage)-[:HAS_FIELD]->(p:ProtoField)<-[r:GENERATED_FROM]-(s) "
+                "WHERE d.name = o.name + '.' + p.go_name AND d <> s "
+                "RETURN d, r, 'SAME_FIELD' AS kind, false AS out } "
+                "WITH s, d, r, kind, out "
+                "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+                "OPTIONAL MATCH (t:DbTable)-[:HAS_COLUMN]->(d) "
+                "WITH s, d, r, kind, out, collect(t)[0] AS t "
+                "RETURN s.qualified_name AS here, kind, out, "
+                + self._PLACE
+                + " AS place, r.evidence_type AS evidence_type, "
+                "r.rule_id AS rule_id, coalesce(r.line, r.start_line) AS at, "
+                "r.file_path AS file",
+                repo_url,
+                snapshot_id,
+                ids=frontier,
+            )
+            found_now = []
+            for row in sorted(
+                rows,
+                key=lambda r: (r["here"], r["kind"], r["place"]["id"], r["at"] or 0),
+            ):
+                there = row["place"]["id"]
+                ends = (row["here"], there) if row["out"] else (there, row["here"])
+                key = (row["kind"], *ends, row["at"], row["file"])
+                if key not in seen_hops:
+                    seen_hops.add(key)
+                    hops.append(
+                        {
+                            "from": ends[0],
+                            "to": ends[1],
+                            "kind": row["kind"],
+                            "evidence_type": row["evidence_type"],
+                            "rule_id": row["rule_id"],
+                            "at": row["at"],
+                            "file": row["file"],
+                        }
+                    )
+                if there not in places and len(places) < MAX_PLACES:
+                    places[there] = {**row["place"], "step": step}
+                    found_now.append(there)
+            frontier = found_now
+        sites = await self._rows(
+            "UNWIND $ids AS id "
+            "MATCH (d {repo_url:$repo_url,snapshot_id:$snapshot_id,qualified_name:id}) "
+            "MATCH (c)-[r:READS_FIELD|WRITES_FIELD|READS_COLUMN|WRITES_COLUMN]->(d) "
+            "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+            "RETURN id AS place, type(r) AS type, r.evidence_type AS evidence_type, "
+            "r.rule_id AS rule_id, r.line AS at, "
+            "{id: c.qualified_name, name: coalesce(c.display_name, c.name), "
+            "file: coalesce(c.file_path, c.path), "
+            "line: coalesce(c.start_line, c.line), kind: c.kind} AS code",
+            repo_url,
+            snapshot_id,
+            ids=sorted(places),
+        )
+        homes = await self._homes(
+            repo_url,
+            snapshot_id,
+            {p["file"] for p in places.values() if p.get("file")}
+            | {x["code"]["file"] for x in sites if x["code"].get("file")},
+        )
+        return assemble_field_path(
+            repo_url,
+            snapshot_id,
+            start,
+            places,
+            hops,
+            sites,
+            homes,
+            keep_links_of=line,
+        )
+
     async def line_evidence(self, repo_url, snapshot_id, kind, source, target):
         """Every stored link behind one service-map line, with code places."""
         if kind not in LINE_KINDS:

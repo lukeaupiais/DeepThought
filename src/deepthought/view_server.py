@@ -17,6 +17,10 @@ endpoints over ``SystemViews``:
 - ``GET /api/view/data?repo=&snapshot=[&line=]``: the data-flow view (which
   components write, read, publish, consume, serve and call each contract),
   or with ``line`` the stored links behind one of its lines;
+- ``GET /api/view/field?repo=&snapshot=&field=[&line=]``: the path of one
+  field or column (where its value is copied and stored, and which
+  components write and read each place), or with ``line`` the stored links
+  behind one of its lines;
 - ``GET /api/plans`` and ``GET /api/plan?repo=&snapshot=&plan=``: the plans
   in the directory given with ``--plans``, and one checked against a
   snapshot. ``plan=`` on either view draws that plan's places on it.
@@ -114,6 +118,16 @@ class ViewServer:
                     await self.views.data_map(
                         _required(query, "repo"),
                         _required(query, "snapshot"),
+                        line=query.get("line") or None,
+                    ),
+                )
+            if path == "/api/view/field":
+                return _json(
+                    200,
+                    await self.views.field_path(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "field"),
                         line=query.get("line") or None,
                     ),
                 )
