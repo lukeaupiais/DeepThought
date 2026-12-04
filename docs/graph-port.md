@@ -2882,7 +2882,7 @@ failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
-beside its indexers, and waits for them before it ingests the indexes; the
+beside its indexers, and waits for them before it ingests the indexes. The kernel stops a call graph program first when memory runs out (`oom_score_adj` 1000), then an indexer (500), and the analysis last: a program it kills gives its memory back a moment later, and an indexer asking for memory in that moment is stopped instead of the analysis (coder's main process was lost that way beside a 5 GB program and scip-typescript). An indexer stopped by SIGKILL while the early call graph runs runs again once the call graph is done (`rerun_after_call_graph` on its run); the
 call graph stage then takes their result when the analysis found the same
 packages, and runs them itself otherwise. Started after the analysis had
 grown, they ran one at a time: coder's 375 packages, each program 4 to 6 GB
@@ -7016,6 +7016,9 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | Spring AMQP | `convertAndSend`/`send(exchange, key, ...)`, or `(key, ...)` with the template's exchange | `@RabbitListener(queues = ...)` |
 | kafka-python | `send(topic, ...)` on a name bound once to `KafkaProducer(...)` | `KafkaConsumer(topic, ...)` |
 | pika | `basic_publish(exchange, routing_key)` | `basic_consume(queue)` |
+| confluent-kafka (Python) | `produce(topic, ...)` on a name bound once to `Producer(...)` or `SerializingProducer(...)` | `subscribe([topics])` on a `Consumer`/`DeserializingConsumer` |
+| aiokafka | `send`/`send_and_wait`/`send_batch(topic, ...)` on an `AIOKafkaProducer` | `AIOKafkaConsumer(topic, ...)`, or `subscribe(topics=[...])` on one |
+| aio-pika | `publish(message, routing_key)` on `<channel>.default_exchange` or a name bound once to `declare_exchange(name)`/`get_exchange(name)` | `consume(...)` or `iterator()` on a name bound once to `declare_queue(name)`/`get_queue(name)`, with its `bind(exchange, routing_key)` calls (the key defaults to the queue's name) |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
 | kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |
@@ -7121,6 +7124,22 @@ read here. In JavaScript and TypeScript a Redis key built from parameters of
 the module-level function around the call takes each value the function's
 calls pass (as for requests). The rules are
 `service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
+
+A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
+(the two store jobs differently, so never share one), named by the queue
+(`service_contracts/script_jobs.py`). These are the libraries' documented
+APIs, read where the file imports them: BullMQ `new Queue(name)` and its
+`add`/`addBulk` publish, `new Worker(name, processor)` consumes; Bull's
+default export `new Queue(name)` and its `add`/`addBulk` publish, its
+`process` consumes; through `@nestjs/bullmq` or `@nestjs/bull`, a class
+decorated `@Processor(name)` (or `{name}`) consumes, and a constructor
+parameter or field decorated `@InjectQueue(name)` is that queue, whose
+`this.<field>.add` publishes. A queue is one constructed in the file or
+injected there; the name folds with the TypeScript compiler's values of
+imported constants. Rules `service-contracts.bull-add`,
+`service-contracts.bull-process` and the `bullmq-` pair. Untuned: ghostfolio
+(`@nestjs/bull`, queue names imported from a shared library) links its 3
+queues, 4 `add` sites to their 3 processors.
 
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
@@ -7324,6 +7343,61 @@ not checked.
 | nestjs/nest `sample/03-microservices` | 1 pattern, 1 send | The send (a `const pattern = { cmd: 'sum' }`) meets its handler |
 
 No edge is wrong. On the corpora, nothing changes.
+
+#### Amazon SQS and SNS
+
+`deepthought.service_contracts.aws_messaging` reads SQS queues (protocol
+`sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
+request shapes, which every SDK names the same way:
+
+| Client | Publish | Consume |
+|---|---|---|
+| boto3, aioboto3 | `send_message`/`send_message_batch` with `QueueUrl=`; `publish`/`publish_batch` with `TopicArn=` or `TargetArn=`; `send_message`/`send_messages`/`publish` on a `Queue(url)`, `get_queue_by_name(QueueName=)`, `create_queue(QueueName=)`, `Topic(arn)` or `create_topic(Name=)` of a `resource("sqs")`/`resource("sns")` | `receive_message` with `QueueUrl=`; `receive_messages` on such a queue |
+| AWS SDK for JavaScript v3 and v2 | `new SendMessageCommand({QueueUrl})`, `SendMessageBatchCommand`, `PublishCommand({TopicArn})`, `PublishBatchCommand` imported from `@aws-sdk/client-sqs`/`client-sns`; `sendMessage`, `sendMessageBatch`, `publish`, `publishBatch` called with an object holding `QueueUrl`/`TopicArn` | `ReceiveMessageCommand`, `receiveMessage`; sqs-consumer's `Consumer.create({queueUrl})` |
+| aws-sdk-go v1 and v2 | `sqs.SendMessageInput`/`SendMessageBatchInput` literals with `QueueUrl`, `sns.PublishInput`/`PublishBatchInput` with `TopicArn`/`TargetArn` (gofacts; `aws.String(s)` and any other `func(string) *string` is read as `s`) | `sqs.ReceiveMessageInput` with `QueueUrl` |
+
+The destination is the queue's name, the last segment of its URL or the last
+field of its ARN, or the topic's name, the last field of its ARN. A request
+object passed by name (`const params = {QueueUrl}; new
+SendMessageCommand(params)`) is followed to its literal. A
+`get_queue_url(QueueName=n)["QueueUrl"]` names `n`.
+
+A value read from an environment variable (`os.environ`, `os.getenv`,
+`process.env`, `os.Getenv`) takes what the deployment template sets for the
+Lambda functions that run the file: the functions whose handler is in the
+file, else every function whose code directory holds it. Templates are
+CloudFormation and SAM (YAML with the short-form tags, or JSON) and the
+Serverless Framework's `serverless.yml`. A queue or topic the template
+declares (`AWS::SQS::Queue`, `AWS::SNS::Topic`) is named by its `QueueName`
+or `TopicName`, else its logical id; `Ref`, `Fn::GetAtt` and a `Fn::Sub` of
+only `${X}` refer to it. A variable the reader does not resolve keeps its
+text (`${sls:stage}`, `${AWS::StackName}`): within one deployment it has one
+value, so names written with the same variables are the same name.
+Serverless `${self:...}` references are resolved in the file, and
+serverless-lift `queue` constructs declare a queue, its worker function and
+`${construct:name.queueUrl}`.
+
+Each SQS or SNS event source of a function (SAM `Events` of type `SQS` or
+`SNS`, Serverless `sqs`/`sns` events, `AWS::Lambda::EventSourceMapping`,
+`AWS::SNS::Subscription` with protocol `lambda`) makes the handler a
+consumer (rule `service-contracts.aws-lambda-consume`). The handler is the
+function the `Handler` names in the code directory (`module.function`; a
+TypeScript re-export `export { default as h } from "./x"` is followed), and
+for Go the function passed to `lambda.Start`. A subscription with protocol
+`sqs` delivers its topic to the queue: every consumer of the queue consumes
+the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
+template setting is counted as `destination_from_environment`. AWS CDK
+stacks are not read.
+
+| Repository | Sites | Outcome |
+|---|---|---|
+| aws-samples/aws-serverless-shopping-cart | 1 boto3 resource send, 1 SQS event | `migrate_cart` sends to `CartDeleteSQSQueue` through `DELETE_FROM_CART_SQS_QUEUE`, which `delete_from_cart.lambda_handler` consumes |
+| serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
+| aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
+| aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
+
+No edge is wrong.
 
 ### STOMP destinations
 
@@ -7739,6 +7813,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial. A module whose graph selects no gorm.io/gorm cannot call GORM, so its types (a `TableName` method serves other Go SQL libraries too) get no GORM names and the run stays complete: they are counted in `gorm_table_names.module_without_gorm` and `gorm_columns.module_without_gorm` |
+| Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlc-model` | resolved | a struct sqlc generated for Go: a struct of the models file (`output_models_file_name`, `models.go` by default) in the `out` folder of a Go package of a sqlc config (`sqlc.yaml`, `sqlc.yml` or `sqlc.json`; version 1 `packages` or version 2 `sql` entries with `gen.go`), linked to the one table of that package's `schema` files or folders whose columns, replayed as `data-contracts.sql-column` says, give exactly the struct's fields: by each field's `db` tag when every field has one (`emit_db_tags`), else by sqlc's StructName of each column (the config's `rename` map first, then letters and digits only, compared without case). Neither name is compared: a struct two tables fit gets no link (`sqlc_models.ambiguous`), and one no table fits (views, sqlc's `Null<Enum>` types) gets none (`sqlc_models.no_table`) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.gorm-call` | pattern_matched | `First`, `Last`, `Take`, `Find`, `FirstOrInit` (READS), `Create`, `CreateInBatches`, `Save`, `Delete` (WRITES) or `FirstOrCreate`, or `Model(x)` (or `Table((&T{}).TableName())`, also inside `fmt.Sprintf`) chained with a reading (`Count`, `Pluck`, `Find`, ...) or writing (`Update`, `Updates`, `Delete`, ...) method before any `Association`, also when the chain is continued on a variable of the function that holds it (`q := db.Table(...).Where(...); q = q.Where(...); q.Find(&r)`: every chain on `q` has its model, and a chain that neither reads nor writes still names it for `gorm-column-key`), whose model argument is a GORM model: `&T{}`, `T{}`, `[]T{}`, `new(T)`, `make([]T, n)`, or a parameter or local of the function declared with such a type (a variadic `records ...T` and the element of `for _, r := range records` over a slice parameter or local too); a qualified `pkg.T` resolves through `go.mod` module paths; the receiver is not checked to be a `*gorm.DB` |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.gorm-column` | resolved | a field of a GORM model struct (one mapped by `gorm-table-name`, `-table-name-types` or `-default-table-name`), or of a struct it embeds, that GORM's schema parser stores. The Go type checker (gofacts' `struct` facts) gives each field's name, tag, embedding and type: a data type is a bool, number or string kind, `[]byte`, `time.Time` (or a type defined on it), or a type with a `Value` or `GormDataType` method; a `type:` or `serializer:` tag makes any field a column; other structs and slices of structs are relations. GORM's own `schema.ParseTagSetting` and `NamingStrategy{}.ColumnName`, built at the gorm.io/gorm version the module selects (`gorm_naming`, `gormnames/main.go`), give the column (`column:` tag, else the default name), `embedded` and `embeddedPrefix` (the prefix is put before every embedded column) and ignored fields (`-`, `-:all`). Unexported fields hold no column; `gorm.Model` gives `id`, `created_at`, `updated_at`, `deleted_at`. A NamingStrategy that is not a `schema.NamingStrategy{...}` literal, or that sets `NoLowerCase` or `NameReplacer`, leaves every column unread (`naming_strategy_configured`); table settings such as `SingularTable` do not. Columns are declared unless SQL migrations give the table's columns, which they then map to. Counted in `gorm_columns` |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.gorm-scip-column-access` | resolved | a field selector (`u.Name`) or composite literal key (`User{Name: x}`) the scip-go index resolves to a column field (`gorm-column`): an assignment (`=`) writes, `++`, `--` and `op=` read and write, and any other selector reads. A literal key writes, except in a literal passed to `Where`, `Not`, `Or` or `Having`, or after the destination of `First`, `Last`, `Take`, `Find`, `Delete` or `FirstOrInit` (inline conditions), where it reads; after the destination of `FirstOrCreate` it reads and writes. A field of a struct several models embed (`gorm.Model`'s fields, a shared base) is not attributed (`reads_unattributed`). `_test.go` files are not read |
