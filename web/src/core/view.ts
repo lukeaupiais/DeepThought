@@ -30,6 +30,8 @@ export interface Box {
   line?: number | null;
   /** Stored links between code inside this one box. */
   links_within?: number;
+  /** On a large map: how many boxes point at this one, its lines not drawn. */
+  used_by?: number;
   /** Contracts behind a box that stands for every contract of one kind. */
   contracts?: number;
   /** Data-flow view: how many components touch this contract, and whether more than one does. */
@@ -334,6 +336,8 @@ export function contractKindWords(kind: string): string {
 /** What a box is called on the canvas and in the details. */
 export function boxLabel(box: Box): string {
   if (box.group === 'contract' && box.contracts !== undefined) {
+    // Data flow: the unshared contracts of one kind that one component uses.
+    if (box.components !== undefined) return `${box.contracts} ${contractKindWords(box.kind)}s ${box.name}`;
     return `${contractKindWords(box.kind)}s (${box.contracts})`;
   }
   return box.name;
@@ -354,6 +358,7 @@ export function boxMeta(box: Box): string {
   }
   if (box.line) parts.push(`line ${box.line}`);
   if (box.links_within) parts.push(`${box.links_within} link${box.links_within === 1 ? '' : 's'} inside`);
+  if (box.used_by) parts.push(`used by ${box.used_by}`);
   return parts.join(' · ');
 }
 
@@ -405,7 +410,18 @@ export interface LensView {
     other_count: number;
     other_components: number;
   }[];
-  impact: {
+  impact: LensImpact | null;
+  reading: string;
+}
+
+export interface LensImpactView {
+  format: string;
+  level: 'lens-impact';
+  qualified_name: string;
+  impact: LensImpact | null;
+}
+
+export interface LensImpact {
     dependents: number;
     files: number;
     entry_points: Record<string, number>;
@@ -421,6 +437,4 @@ export interface LensView {
     crosses_contracts: string[];
     walk: string | null;
     unlinked_calls: number;
-  } | null;
-  reading: string;
 }

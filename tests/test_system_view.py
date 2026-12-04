@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from deepthought.system_view import (
     VIEW_FORMAT,
+    SystemViews,
     assemble_service_map,
     line_id,
     strongest,
@@ -149,6 +150,53 @@ class AssembleTests(unittest.TestCase):
         self.assertEqual(strongest({}), "unknown")
 
 
+class InsideCacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keeps_inside_views_of_a_snapshot_but_not_plan_marks(self):
+        calls = []
+
+        class Counted(SystemViews):
+            async def _inside(self, *args):
+                calls.append(args)
+                return {"boxes": [{"id": args[3] or "root"}]}
+
+        views = Counted(driver=None)
+        first = await views.inside("r", "s", "c", path="a")
+        first["boxes"].clear()
+        again = await views.inside("r", "s", "c", path="a")
+        self.assertEqual(again, {"boxes": [{"id": "a"}]})
+        self.assertEqual(len(calls), 1)
+        await views.inside("r", "s", "c", path="a", plan="p")
+        await views.inside("r", "s", "c", path="a", plan="p")
+        self.assertEqual(len(calls), 3)
+        for n in range(SystemViews.INSIDE_VIEWS_KEPT + 1):
+            await views.inside("r", "s", "c", path=f"p{n}")
+        await views.inside("r", "s", "c", path="a")
+        self.assertEqual(len(calls), 3 + SystemViews.INSIDE_VIEWS_KEPT + 2)
+
+
+class ImpactCacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keeps_the_impact_walk_of_a_declaration(self):
+        from unittest import mock
+
+        walks = []
+
+        async def walk(service, subject, *args, **kwargs):
+            walks.append(subject)
+            return {"entry_points": [], "complete": True}
+
+        class Here(SystemViews):
+            async def _lens_here(self, repo_url, snapshot_id, path, line):
+                return {"id": f"{path}#{line}", "name": "f", "file": path, "line": line}
+
+        views = Here(driver=None)
+        with mock.patch("deepthought.blast_radius.blast_radius", walk):
+            first = await views.lens_impact("r", "s", "a.go", 3)
+            again = await views.lens_impact("r", "s", "a.go", 3)
+            await views.lens_impact("r", "s", "a.go", 9)
+        self.assertEqual(first, again)
+        self.assertEqual(walks, ["a.go#3", "a.go#9"])
+
+
 class FakeViews:
     async def repositories(self):
         return [{"repo_url": "repo", "snapshot_id": "rev"}]
@@ -179,6 +227,9 @@ class FakeViews:
 
     async def lens(self, repo, snapshot, path, line):
         return {"lens": [path, line]}
+
+    async def lens_impact(self, repo, snapshot, path, line):
+        return {"impact": [path, line]}
 
     async def data_map(self, repo, snapshot, line=None):
         return {"data": [repo, snapshot, line]}
@@ -230,6 +281,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(
             self.request("GET /api/view/inside?repo=r&snapshot=s HTTP/1.1")[0], 400
         )
+        status, _, body = self.request(
+            "GET /api/lens?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["lens"], ["a.py", 4])
+        status, _, body = self.request(
+            "GET /api/lens/impact?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["impact"], ["a.py", 4])
+        for bad in ("line=0", "line=x", "line="):
+            self.assertEqual(
+                self.request(
+                    f"GET /api/lens?repo=r&snapshot=s&path=a.py&{bad} HTTP/1.1"
+                )[0],
+                400,
+            )
         status, _, body = self.request("GET /api/view/data?repo=r&snapshot=s HTTP/1.1")
         self.assertEqual(json.loads(body)["data"], ["r", "s", None])
         status, _, body = self.request(

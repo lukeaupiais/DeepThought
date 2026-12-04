@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Evidence, FileLink } from './Inspector';
-import { contractKindWords, kindWords, type LensComponent, type LensFlow, type LensView, type Opening } from './view';
+import {
+  contractKindWords,
+  kindWords,
+  type LensComponent,
+  type LensFlow,
+  type LensImpact,
+  type LensView,
+  type Opening,
+} from './view';
 
 const ROLE_WORDS: Record<string, [string, string]> = {
   api: ['route or RPC handler', 'route or RPC handlers'],
@@ -105,9 +113,23 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
     };
   }, [client, repo, snapshot, path, line]);
 
+  // What depends on it is a longer walk: the rest shows first.
+  const [impact, setImpact] = useState<{ at: string; impact: LensImpact | null; error?: string } | null>(null);
+  useEffect(() => {
+    let live = true;
+    setImpact(null);
+    client
+      .lensImpact(repo, snapshot, path, line)
+      .then((i) => live && setImpact({ at: i.qualified_name, impact: i.impact }))
+      .catch((e: Error) => live && setImpact({ at: '', impact: null, error: e.message }));
+    return () => {
+      live = false;
+    };
+  }, [client, repo, snapshot, path, line]);
+
   if (error) return <div className="dt-inspector-body dt-muted">{error}</div>;
   if (!lens) return <div className="dt-inspector-body dt-muted">Reading the graph…</div>;
-  const { here, flow, coupling, impact } = lens;
+  const { here, flow, coupling } = lens;
   const hidden = coupling.filter((c) => c.other_count > 0);
   return (
     <div className="dt-inspector-body dt-lens">
@@ -179,7 +201,27 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
         ))}
       </section>
 
-      {impact && (
+      {!impact && (
+        <section className="dt-lens-section">
+          <h3>Impact</h3>
+          <p className="dt-muted dt-small">Walking what depends on it…</p>
+        </section>
+      )}
+      {impact?.error && (
+        <section className="dt-lens-section">
+          <h3>Impact</h3>
+          <p className="dt-muted dt-small">The walk did not finish: {impact.error}</p>
+        </section>
+      )}
+      {impact?.impact && <ImpactSection impact={impact.impact} bridge={bridge} />}
+    </div>
+  );
+}
+
+function ImpactSection({ impact, bridge }: { impact: LensImpact; bridge: HostBridge }) {
+  return (
+    <>
+      {(
         <section className="dt-lens-section">
           <h3>Impact</h3>
           <p className="dt-small">
@@ -225,6 +267,6 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
           </p>
         </section>
       )}
-    </div>
+    </>
   );
 }

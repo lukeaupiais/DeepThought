@@ -101,14 +101,36 @@ export interface Placed {
  * deterministic and the input keeps the view's order.
  */
 export async function layout(elk: ELK, boxes: Box[], lines: Line[], marks?: Marks): Promise<Placed> {
+  const down = await layoutOnce(elk, boxes, lines, marks, 'DOWN');
+  // Many boxes in few layers (one deploy file starting twenty services)
+  // make a strip too wide to read. Then layers run left to right instead,
+  // when that is nearer the shape of a screen.
+  if (boxes.length > 12 && down.width > 2.5 * down.height) {
+    const right = await layoutOnce(elk, boxes, lines, marks, 'RIGHT');
+    const off = (p: Placed) => Math.abs(Math.log(p.width / Math.max(1, p.height) / SCREEN_SHAPE));
+    if (off(right) < off(down)) return right;
+  }
+  return down;
+}
+
+/** The width-to-height ratio of the screen a map is usually read on. */
+const SCREEN_SHAPE = 1.6;
+
+async function layoutOnce(
+  elk: ELK,
+  boxes: Box[],
+  lines: Line[],
+  marks: Marks | undefined,
+  direction: 'DOWN' | 'RIGHT',
+): Promise<Placed> {
   const graph: ElkNode = {
     id: 'root',
     layoutOptions: {
       'elk.algorithm': 'layered',
-      'elk.direction': 'DOWN',
+      'elk.direction': direction,
       'elk.edgeRouting': 'ORTHOGONAL',
       'elk.spacing.nodeNode': '32',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '64',
+      'elk.layered.spacing.nodeNodeBetweenLayers': direction === 'DOWN' ? '64' : '96',
       'elk.layered.spacing.edgeNodeBetweenLayers': '24',
       'elk.separateConnectedComponents': 'true',
       'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES',

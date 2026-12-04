@@ -6,6 +6,8 @@ import { Canvas, DASH } from './Canvas';
 import type { GraphClient } from './client';
 import { BoxInspector, InsideLineInspector, LineInspector, PlanPanel } from './Inspector';
 import { Lens } from './Lens';
+import { dependents } from './dependents';
+import { groupView, type GroupBox, type GroupedLine } from './groups';
 import { defaultFilters, layout, visible, type Filters, type Placed } from './layout';
 import {
   EVIDENCE_WORDS,
@@ -39,6 +41,10 @@ interface Place {
   line?: string;
   /** The code read in the Lens, as file:line. */
   lens?: string;
+  /** Folder groups of a large map drawn as their boxes, comma-separated. */
+  expand?: string;
+  /** "1": the map shows only what stops working with the selected box. */
+  down?: string;
 }
 
 /** View state lives in the URL hash, so a link opens exactly this view. */
@@ -133,22 +139,58 @@ export function App({ client, bridge, elk }: AppProps) {
     };
   }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol, place.plan, place.view]);
 
-  const shown = useMemo(() => (map && filters ? visible(map, filters) : null), [map, filters]);
+  const visibleNow = useMemo(() => (map && filters ? visible(map, filters) : null), [map, filters]);
+  const expanded = useMemo(() => new Set((place.expand ?? '').split(',').filter(Boolean)), [place.expand]);
+  // A large service map starts as folder groups (see groups.ts).
+  const grouped = useMemo(
+    () =>
+      visibleNow && map?.level === 'services' ? groupView(visibleNow.boxes, visibleNow.lines, expanded) : null,
+    [visibleNow, map, expanded],
+  );
+  const shown = grouped ?? visibleNow;
+  const marks = useMemo(() => {
+    if (!map?.marks || !grouped?.groupOf.size) return map?.marks;
+    const summed: NonNullable<typeof map.marks> = {};
+    for (const [id, counts] of Object.entries(map.marks)) {
+      const key = grouped.groupOf.get(id) ?? id;
+      const into = (summed[key] ??= {});
+      for (const [role, n] of Object.entries(counts)) {
+        const r = role as keyof typeof counts;
+        into[r] = (into[r] ?? 0) + (n ?? 0);
+      }
+    }
+    return summed;
+  }, [map, grouped]);
 
   useEffect(() => {
     if (!shown) return;
     let live = true;
-    layout(elk, shown.boxes, shown.lines, map?.marks)
+    layout(elk, shown.boxes, shown.lines, marks)
       .then((p) => live && setPlaced(p))
       .catch((e: Error) => live && setError(`Layout failed: ${e.message}`));
     return () => {
       live = false;
     };
-  }, [elk, shown, map]);
+  }, [elk, shown, marks]);
 
-  const names = useMemo(() => new Map(map?.boxes.map((b) => [b.id, boxLabel(b)]) ?? []), [map]);
-  const box = map?.boxes.find((b) => b.id === place.box);
-  const line = map?.lines.find((l) => l.id === place.line);
+  const names = useMemo(
+    () => new Map([...(map?.boxes ?? []), ...(shown?.boxes ?? [])].map((b) => [b.id, boxLabel(b)])),
+    [map, shown],
+  );
+  const box = shown?.boxes.find((b) => b.id === place.box) ?? map?.boxes.find((b) => b.id === place.box);
+  const allLines = useMemo(() => (shown ? [...shown.lines, ...(grouped?.hidden ?? [])] : []), [shown, grouped]);
+  const groupLine = allLines.find((l) => l.id === place.line && 'members' in l) as GroupedLine | undefined;
+  const line = groupLine ? undefined : map?.lines.find((l) => l.id === place.line);
+  const membersOf = (b: Box) => (b.group === 'folder' ? (b as GroupBox).members : [b.id]);
+  // What stops working with the selected box, as the boxes drawn for it.
+  const downFocus = useMemo(() => {
+    if (!place.down || !box || !map || map.level !== 'services') return null;
+    const ids = [...membersOf(box), ...dependents(membersOf(box), map.lines).map((d) => d.id)];
+    return new Set(ids.map((id) => grouped?.groupOf.get(id) ?? id));
+  }, [place.down, box, map, grouped]);
+  const groupKey = (b: Box) => (b.group === 'folder' ? (b as GroupBox).root || '.' : null);
+  const expand = (key: string) =>
+    setPlace((p) => ({ ...p, box: undefined, line: undefined, expand: [...expanded, key].join(',') }));
   const lensAt = useMemo(() => {
     const m = place.lens?.match(/^(.+):(\d+)$/);
     return m ? { path: m[1], line: Number(m[2]) } : null;
@@ -313,6 +355,11 @@ export function App({ client, bridge, elk }: AppProps) {
           </>
         )}
         <span className="dt-grow" />
+        {expanded.size > 0 && (
+          <button type="button" className="dt-linkbtn dt-small" onClick={() => setPlace((p) => ({ ...p, expand: undefined }))}>
+            close {expanded.size} opened folder{expanded.size === 1 ? '' : 's'}
+          </button>
+        )}
         {map && shown && (
           <span className="dt-muted dt-small">
             {shown.boxes.length} of {map.boxes.length} boxes · {shown.lines.length} of {map.lines.length} lines ·
@@ -336,10 +383,13 @@ export function App({ client, bridge, elk }: AppProps) {
                 lines={shown.lines}
                 placed={placed}
                 selected={{ box: place.box, line: place.line }}
-                marks={map?.marks}
-                onSelectBox={(id) => setPlace((p) => ({ ...p, box: id, line: undefined, lens: undefined }))}
+                marks={marks}
+                onSelectBox={(id) => setPlace((p) => ({ ...p, box: id, line: undefined, lens: undefined, down: undefined }))}
+                focusOn={downFocus}
                 onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
                 onOpenBox={(b) => {
+                  const key = groupKey(b);
+                  if (key) return expand(key);
                   const to = opening(b);
                   if (to) open(to);
                 }}
@@ -348,7 +398,31 @@ export function App({ client, bridge, elk }: AppProps) {
           )}
         </section>
         <aside className="dt-inspector" aria-label="Details">
-          {line && place.repo && place.snapshot && map?.level === 'data' ? (
+          {groupLine ? (
+            <div className="dt-inspector-body">
+              <h2>
+                {names.get(groupLine.from)} → {names.get(groupLine.to)}
+              </h2>
+              <p className="dt-small">
+                {groupLine.members.length} line{groupLine.members.length === 1 ? '' : 's'} between their boxes,{' '}
+                {groupLine.links} stored link{groupLine.links === 1 ? '' : 's'}. Pick one to see the code behind it.
+              </p>
+              <ul className="dt-hop">
+                {groupLine.members.map((id) => {
+                  const member = map?.lines.find((l) => l.id === id);
+                  if (!member) return null;
+                  return (
+                    <li key={id}>
+                      <button type="button" className="dt-linkbtn" onClick={() => setPlace((p) => ({ ...p, line: id }))}>
+                        {names.get(member.from)} {member.reads_as} {names.get(member.to)}
+                      </button>{' '}
+                      <span className="dt-muted">×{member.links}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : line && place.repo && place.snapshot && map?.level === 'data' ? (
             <InsideLineInspector
               line={line}
               names={names}
@@ -392,17 +466,44 @@ export function App({ client, bridge, elk }: AppProps) {
           ) : box && map ? (
             <BoxInspector
               box={box}
-              lines={shown?.lines ?? []}
+              lines={allLines}
               names={names}
               bridge={bridge}
               onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
-              onOpen={opening(box) ? () => open(opening(box)!) : undefined}
+              onOpen={
+                groupKey(box)
+                  ? () => expand(groupKey(box)!)
+                  : opening(box)
+                    ? () => open(opening(box)!)
+                    : undefined
+              }
               onLens={
                 box.file_path && box.line && box.group === 'inside'
                   ? () => setPlace((p) => ({ ...p, lens: `${box.file_path}:${box.line}` }))
                   : undefined
               }
-              marks={map?.marks?.[box.id]}
+              marks={marks?.[box.id]}
+              runtime={
+                map.level === 'services'
+                  ? {
+                      lines: map.lines,
+                      members: membersOf(box),
+                      shown: Boolean(place.down),
+                      onShow: (show) => setPlace((p) => ({ ...p, down: show ? '1' : undefined })),
+                    }
+                  : undefined
+              }
+              onSelectBox={(id) => {
+                // A box inside a closed folder group opens that group to show it.
+                const inGroup = grouped?.groupOf.get(id);
+                const key = inGroup ? inGroup.slice('folder:'.length) : null;
+                setPlace((p) => ({
+                  ...p,
+                  box: id,
+                  line: undefined,
+                  expand: key ? [...expanded, key].join(',') : p.expand,
+                }));
+              }}
             />
           ) : place.plan && place.repo && place.snapshot ? (
             <PlanPanel

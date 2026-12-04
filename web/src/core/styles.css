@@ -122,3 +122,14 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-lens-component { font-size: 11px; padding: 0 5px; border-radius: 8px; background: var(--dt-accent-soft); color: var(--dt-accent); white-space: nowrap; }
 .dt-lens-contract { margin: 8px 0; padding-left: 8px; border-left: 2px solid var(--dt-line); }
 .dt-chain { overflow-wrap: anywhere; }
+
+.dt-linkbtn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--dt-accent, #2563eb);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.dt-linkbtn:hover { text-decoration: underline; }

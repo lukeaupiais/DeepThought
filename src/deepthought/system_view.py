@@ -21,7 +21,9 @@ lines come only from the generic Component nodes and component relationships
 the analysis tools write.
 """
 
+import copy
 import hashlib
+from collections import OrderedDict
 
 from .graph_queries import GraphQueryService, _text
 from .storage.graph.encoding import decode_properties
@@ -175,6 +177,11 @@ class SystemViews:
         # The directory plans are read from (``plan_view``), if one was given.
         self.plans_dir = plans
         self._checked = {}
+        # Inside views of a stored snapshot never change: the last few are
+        # kept, since a large component can take a minute to read.
+        self._inside_views = OrderedDict()
+        # The same for Lens impact walks, which take up to a minute there.
+        self._impacts = OrderedDict()
 
     def plans(self):
         """The plans the viewer can draw."""
@@ -380,6 +387,8 @@ class SystemViews:
             contracts,
         )
 
+    INSIDE_VIEWS_KEPT = 16
+
     async def inside(
         self,
         repo_url,
@@ -392,6 +401,23 @@ class SystemViews:
     ):
         """The inside view of one component (see ``scope_view``); with
         ``line``, the stored links behind that line of it."""
+        if plan is not None:
+            # A plan file can change between reads, so its marks are not kept.
+            return await self._inside(
+                repo_url, snapshot_id, component, path, symbol, line, plan
+            )
+        key = (repo_url, snapshot_id, component, path, symbol, line)
+        if key not in self._inside_views:
+            view = await self._inside(
+                repo_url, snapshot_id, component, path, symbol, line, None
+            )
+            self._inside_views[key] = view
+            while len(self._inside_views) > self.INSIDE_VIEWS_KEPT:
+                self._inside_views.popitem(last=False)
+        self._inside_views.move_to_end(key)
+        return copy.deepcopy(self._inside_views[key])
+
+    async def _inside(self, repo_url, snapshot_id, component, path, symbol, line, plan):
         from .scope_view import CODE_LINKS, assemble_inside
 
         _text(component, "component")
@@ -434,44 +460,16 @@ class SystemViews:
                 snapshot_id,
                 file=scope_path,
             )
-        endpoint = (
-            "{{id: {n}.qualified_name, file: {n}.file_path, "
-            "name: coalesce({n}.display_name, {n}.name), "
-            "line: coalesce({n}.start_line, {n}.line), kind: {n}.kind, "
-            "is_file: {n}:File}}"
+        # Every link is counted per file pair in the query above a file,
+        # where boxes are files and folders; a file in view, or the links
+        # behind one line, need each link with its declarations.
+        detailed = is_file or line is not None
+        entries = _shown_files(scoped, scope_path, detailed)
+        code_links = await self._code_links(
+            repo_url, snapshot_id, entries, sorted(CODE_LINKS), detailed
         )
-        code_links = await self._rows(
-            "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
-            "-[r]->(b:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
-            "WHERE type(r) IN $kinds AND NOT a:Contract AND NOT b:Contract "
-            "AND a.file_path IS NOT NULL AND b.file_path IS NOT NULL "
-            "AND (a.file_path IN $files OR b.file_path IN $files) "
-            f"RETURN type(r) AS type, properties(r) AS properties, "
-            f"{endpoint.format(n='a')} AS source, {endpoint.format(n='b')} AS target",
-            repo_url,
-            snapshot_id,
-            kinds=sorted(CODE_LINKS),
-            files=scoped,
-        )
-        contract_links = await self._rows(
-            "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
-            "-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
-            "WHERE NOT a:Contract AND a.file_path IN $files "
-            "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
-            "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
-            "WITH a, r, k, collect(t)[0] AS t "
-            f"RETURN type(r) AS type, properties(r) AS properties, "
-            f"{endpoint.format(n='a')} AS source, "
-            "{id: k.qualified_name, name: coalesce(k.display_name, k.name), "
-            "kind: [l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0], "
-            "owner: CASE WHEN t IS NULL THEN null ELSE {id: t.qualified_name, "
-            "name: coalesce(t.display_name, t.name), "
-            "kind: [l IN labels(t) WHERE NOT l IN ['Contract', $internal]][0]} "
-            "END} AS contract",
-            repo_url,
-            snapshot_id,
-            files=scoped,
-            internal=_internal_label(),
+        contract_links = await self._contract_links(
+            repo_url, snapshot_id, entries, detailed
         )
         summary, marks = None, []
         if plan is not None:
@@ -492,14 +490,8 @@ class SystemViews:
             path=path,
             symbol=symbol,
             declarations=declarations,
-            code_links=[
-                {**link, "properties": decode_properties(link["properties"])}
-                for link in code_links
-            ],
-            contract_links=[
-                {**link, "properties": decode_properties(link["properties"])}
-                for link in contract_links
-            ],
+            code_links=code_links,
+            contract_links=contract_links,
             memberships=memberships,
             keep_links_of=line,
             marks=marks,
@@ -544,11 +536,146 @@ class SystemViews:
             box = found[0]["id"] if found else None
         return {"component": home["qualified_name"], "path": path, "box": box}
 
-    async def lens(self, repo_url, snapshot_id, path, line):
-        """The Lens for the code at ``path:line`` (see ``lens_view``)."""
-        from .blast_radius import blast_radius
-        from .lens_view import FLOW_RELATIONS, assemble_lens
+    # The nodes of a list of files: their declarations and the files
+    # themselves, each found through its index.
+    # ``$files`` holds {path, shown}: the file read, and the file its links
+    # are reported from (a file standing for the box it is drawn in, so
+    # links are counted per box rather than per file).
+    _FILE_NODES = (
+        "UNWIND $files AS entry "
+        "WITH entry.path AS path, entry.shown AS shown "
+        "CALL (path) { "
+        "MATCH (a:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+        "file_path:path}) RETURN a "
+        "UNION "
+        "MATCH (a:File {repo_url:$repo_url,snapshot_id:$snapshot_id,path:path}) "
+        "RETURN a } "
+    )
+    _ENDPOINT = (
+        "{{id: {n}.qualified_name, file: {n}.file_path, "
+        "name: coalesce({n}.display_name, {n}.name), "
+        "line: coalesce({n}.start_line, {n}.line), kind: {n}.kind, "
+        "is_file: {n}:File}}"
+    )
 
+    async def _code_links(self, repo_url, snapshot_id, files, kinds, detailed):
+        """Code links with at least one end in ``files``: each link with its
+        ends, or with ``detailed`` false, one row per file pair, kind,
+        evidence type and rule with its ``count``."""
+        inside = {entry["path"] for entry in files}
+        rows = []
+        for arrow, near, far in (
+            ("-[r]->", "source", "target"),
+            ("<-[r]-", "target", "source"),
+        ):
+            match = (
+                self._FILE_NODES + f"MATCH (a){arrow}(b:GraphNode) "
+                "WHERE type(r) IN $kinds AND NOT b:Contract "
+                "AND b.file_path IS NOT NULL AND b.repo_url = $repo_url "
+                "AND b.snapshot_id = $snapshot_id "
+            )
+            if detailed:
+                query = match + (
+                    "RETURN type(r) AS type, properties(r) AS properties, "
+                    f"{self._ENDPOINT.format(n='a')} AS near, "
+                    f"{self._ENDPOINT.format(n='b')} AS far"
+                )
+            else:
+                query = match + (
+                    "RETURN type(r) AS type, shown AS near_file, "
+                    "coalesce($shown_of[b.file_path], b.file_path) AS far_file, "
+                    "r.evidence_type AS evidence_type, "
+                    "r.rule_id AS rule_id, count(*) AS count"
+                )
+            for row in await self._rows(
+                query,
+                repo_url,
+                snapshot_id,
+                files=files,
+                kinds=kinds,
+                shown_of={e["path"]: e["shown"] for e in files},
+            ):
+                if detailed:
+                    near_end, far_end = row["near"], row["far"]
+                    properties = decode_properties(row["properties"])
+                    count = 1
+                else:
+                    near_end = {"id": None, "file": row["near_file"], "is_file": False}
+                    far_end = {"id": None, "file": row["far_file"], "is_file": False}
+                    properties = {
+                        "evidence_type": row["evidence_type"],
+                        "rule_id": row["rule_id"],
+                    }
+                    count = row["count"]
+                # A link with both ends in view is read once, going out.
+                if near == "target" and far_end["file"] in inside:
+                    continue
+                rows.append(
+                    {
+                        "type": row["type"],
+                        "properties": properties,
+                        near: near_end,
+                        far: far_end,
+                        "count": count,
+                    }
+                )
+        return rows
+
+    async def _contract_links(self, repo_url, snapshot_id, files, detailed):
+        """Links from code in ``files`` to contracts, each one or counted
+        per file, contract, kind, evidence type and rule."""
+        contract = (
+            "{id: k.qualified_name, name: coalesce(k.display_name, k.name), "
+            "kind: [l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0], "
+            "owner: CASE WHEN t IS NULL THEN null ELSE {id: t.qualified_name, "
+            "name: coalesce(t.display_name, t.name), "
+            "kind: [l IN labels(t) WHERE NOT l IN ['Contract', $internal]][0]} "
+            "END} AS contract"
+        )
+        match = (
+            self._FILE_NODES + "MATCH (a)-[r]->(k:Contract) "
+            "WHERE k.repo_url = $repo_url AND k.snapshot_id = $snapshot_id "
+            "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
+            "WITH shown, a, r, k, collect(t)[0] AS t "
+        )
+        if detailed:
+            query = match + (
+                "RETURN type(r) AS type, properties(r) AS properties, "
+                f"{self._ENDPOINT.format(n='a')} AS source, " + contract
+            )
+        else:
+            query = match + (
+                "RETURN type(r) AS type, shown AS file, "
+                "r.evidence_type AS evidence_type, r.rule_id AS rule_id, "
+                f"{contract}, count(*) AS count"
+            )
+        rows = []
+        for row in await self._rows(
+            query, repo_url, snapshot_id, files=files, internal=_internal_label()
+        ):
+            if detailed:
+                rows.append(
+                    row
+                    | {"properties": decode_properties(row["properties"]), "count": 1}
+                )
+            else:
+                rows.append(
+                    {
+                        "type": row["type"],
+                        "properties": {
+                            "evidence_type": row["evidence_type"],
+                            "rule_id": row["rule_id"],
+                        },
+                        "source": {"id": None, "file": row["file"], "is_file": False},
+                        "contract": row["contract"],
+                        "count": row["count"],
+                    }
+                )
+        return rows
+
+    async def _lens_here(self, repo_url, snapshot_id, path, line):
+        """The innermost declaration at ``path:line``."""
         _text(path, "path")
         if type(line) is not int or line < 1:
             raise ValueError("line must be a positive integer")
@@ -568,7 +695,15 @@ class SystemViews:
         )
         if not found:
             raise ValueError(f"no declaration at {path}:{line} in this snapshot")
-        here = found[0]
+        return found[0]
+
+    async def lens(self, repo_url, snapshot_id, path, line):
+        """The Lens for the code at ``path:line`` (see ``lens_view``):
+        flow and coupling. Its impact is a separate, slower read
+        (``lens_impact``)."""
+        from .lens_view import FLOW_RELATIONS, assemble_lens
+
+        here = await self._lens_here(repo_url, snapshot_id, path, line)
         scope = (
             "MATCH (h:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
             "qualified_name:$id}) "
@@ -634,16 +769,6 @@ class SystemViews:
         files |= {row["other"]["file"] for row in callers + callees}
         files |= {row["other"]["file"] for row in contracts if row["other"]}
         homes = await self._homes(repo_url, snapshot_id, {f for f in files if f})
-        radius = await blast_radius(
-            GraphQueryService(self.driver, self.database),
-            here["id"],
-            repo_url,
-            snapshot_id=snapshot_id,
-            view="entry_points",
-            max_entries=36,
-            max_groups=12,
-            timeout=self.timeout,
-        )
         return assemble_lens(
             repo_url,
             snapshot_id,
@@ -657,8 +782,34 @@ class SystemViews:
             ],
             contracts=contracts,
             members=members[0]["members"] if members else 0,
-            radius=radius,
         )
+
+    async def lens_impact(self, repo_url, snapshot_id, path, line):
+        """What depends on the declaration at ``path:line``, up to the entry
+        points that run it: ``blast_radius`` cut to what the Lens shows."""
+        from .blast_radius import blast_radius
+        from .lens_view import lens_impact
+
+        here = await self._lens_here(repo_url, snapshot_id, path, line)
+        key = (repo_url, snapshot_id, here["id"])
+        if key in self._impacts:
+            self._impacts.move_to_end(key)
+            return copy.deepcopy(self._impacts[key])
+        radius = await blast_radius(
+            GraphQueryService(self.driver, self.database),
+            here["id"],
+            repo_url,
+            snapshot_id=snapshot_id,
+            view="entry_points",
+            max_entries=36,
+            max_groups=12,
+            timeout=self.timeout,
+        )
+        answer = lens_impact(repo_url, snapshot_id, here, radius)
+        self._impacts[key] = answer
+        while len(self._impacts) > self.INSIDE_VIEWS_KEPT:
+            self._impacts.popitem(last=False)
+        return copy.deepcopy(answer)
 
     async def data_map(self, repo_url, snapshot_id, line=None):
         """The data-flow view (see ``data_view``); with ``line``, the stored
@@ -813,3 +964,19 @@ def _internal_label():
     from .graph_queries import INTERNAL_LABEL
 
     return INTERNAL_LABEL
+
+
+def _shown_files(files, scope_path, detailed):
+    """Each file of an inside view with the file its links are reported
+    from. Above a single file, boxes are the folders and files right under
+    the scope, so every file stands in for the first file of its box and
+    the database counts links per box instead of per file."""
+    if detailed:
+        return [{"path": f, "shown": f} for f in files]
+    first = {}
+    entries = []
+    for f in files:
+        rest = f[len(scope_path) + 1 :] if scope_path else f
+        head = rest.split("/", 1)[0]
+        entries.append({"path": f, "shown": first.setdefault(head, f)})
+    return entries
