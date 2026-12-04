@@ -37,6 +37,7 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
+from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.deployed import (
     Deployments,
@@ -105,6 +106,7 @@ from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
 from ..service_contracts import litestar as litestar_routes
 from ..service_contracts import starlette as starlette_routes
+from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
     php_wrapper_facts,
@@ -452,6 +454,41 @@ ROUTE_RULES = {
             "is registered.",
         )
     ),
+    "flask-url-rule": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-add-url-rule",
+            "pattern_matched",
+            "An add_url_rule call the scip-python index resolves to Flask's, on "
+            "a Flask app or Blueprint, names a view function or View.as_view() "
+            "class of the repository; a class view's HTTP methods go to its get, "
+            "post, ... methods (its own or a repository base's), else the "
+            "methods given, its methods attribute or GET. The Blueprint's "
+            "composed prefixes are joined.",
+        )
+    ),
+    "flask-restful": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-restful-resource",
+            "pattern_matched",
+            "An Api.add_resource call the scip-python index resolves to "
+            "Flask-RESTful's registers a Resource class of the repository at "
+            "these URLs; each HTTP method goes to the class's method of that "
+            "name (its own or a repository base's). The Api's prefix and the "
+            "app or Blueprint it is made with are joined.",
+        )
+    ),
+    "flask-restx": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-restx-resource",
+            "pattern_matched",
+            "An add_resource call or a route decorator on a class, which the "
+            "scip-python index resolves to Flask-RESTX's (or Flask-RESTPlus's) "
+            "Api or Namespace, registers a Resource class of the repository at "
+            "these URLs; each HTTP method goes to the class's method of that "
+            "name. The Namespace's path (its own or the one add_namespace "
+            "gives), the Api's prefix and its app or Blueprint are joined.",
+        )
+    ),
     "fastapi": register_rule(
         EvidenceRule(
             "service-contracts.fastapi-route",
@@ -469,6 +506,57 @@ ROUTE_RULES = {
             "index resolves to a Flask app or Blueprint another module binds to "
             "flask.Flask or flask.Blueprint (a Blueprint imported from its "
             "package); the url_prefix it is registered with is joined.",
+        )
+    ),
+    **{
+        framework: register_rule(
+            EvidenceRule(
+                f"service-contracts.{framework}-route",
+                "pattern_matched",
+                f"A function carries a route decorator of a {name} app or "
+                f"Blueprint bound once in the file to {framework}.{app} or "
+                f"{framework}.Blueprint (Flask's API: route defaults to GET); "
+                "the Blueprint's url_prefix is joined, or the one it is "
+                f"registered with ({mount}) in its place.",
+            )
+        )
+        for framework, name, app, mount in (
+            ("quart", "Quart", "Quart", "register_blueprint"),
+            ("sanic", "Sanic", "Sanic", "app.blueprint"),
+        )
+    },
+    **{
+        f"{framework}-indexed": register_rule(
+            EvidenceRule(
+                f"service-contracts.{framework}-route-imported-router",
+                "pattern_matched",
+                "A function carries a route decorator whose receiver the "
+                f"scip-python index resolves to a {name} app or Blueprint "
+                "another module binds; the url_prefix it is registered with "
+                "is joined.",
+            )
+        )
+        for framework, name in (("quart", "Quart"), ("sanic", "Sanic"))
+    },
+    "aiohttp": register_rule(
+        EvidenceRule(
+            "service-contracts.aiohttp-route",
+            "pattern_matched",
+            "An aiohttp server route: a decorator of a RouteTableDef, a call of "
+            "app.router.add_get/add_post/.../add_route/add_view, or a route "
+            "definition (web.get(...), web.route(...), ...) given to "
+            "app.add_routes, on an Application or RouteTableDef imported from "
+            "aiohttp.web and bound once; joined with the prefixes add_subapp "
+            "mounts the application at.",
+        )
+    ),
+    "aiohttp-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.aiohttp-route-imported-router",
+            "pattern_matched",
+            "A route decorator whose receiver the scip-python index resolves to "
+            "an aiohttp RouteTableDef another module binds; the prefixes its "
+            "application is mounted at are joined.",
         )
     ),
     "fastapi-indexed": register_rule(
@@ -521,7 +609,12 @@ ROUTE_RULES = {
             "A URLconf entry the scip-python index resolves to Django's path, "
             "re_path or url names a view the index resolves to a function or "
             "class of the repository; the patterns of the includes that reach "
-            "its URLconf are joined, and every method is dispatched to the view.",
+            "its URLconf are joined. A function view takes every method; a "
+            "class-based view (as_view) has one route per HTTP method handler: "
+            "methods named get, post, ... of the class or its repository "
+            "bases, and the handlers of Django's and DRF's generic views "
+            "among its bases (a DRF generic handler goes to the action the "
+            "class overrides, such as retrieve).",
         )
     ),
     "express-indexed": register_rule(
@@ -617,7 +710,8 @@ ROUTE_RULES = {
             "A Get/Post/Put/Patch/Delete/Head/Options/Connect/Trace, Method, "
             "MethodFunc, Handle or HandleFunc call on a chi Mux or Router "
             "declares this path; Route joins its prefix (for the router it "
-            "returns and its func literal's), With and Group keep it. "
+            "returns and its func literal's, written there or returned by a "
+            "module function called there), With and Group keep it. "
             "The Go type checker types the receiver as a router of the library, "
             "so the router is known by its type, not its name. Its prefix "
             "follows the router through the variable or struct field it is "
@@ -679,6 +773,19 @@ ROUTE_RULES = {
             "HTTPEndpoint class the methods it defines), under the paths of "
             "the Mounts holding it through Router and Starlette apps, lists "
             "and the names binding them, resolved through the file's imports.",
+        )
+    ),
+    "hapi": register_rule(
+        EvidenceRule(
+            "service-contracts.hapi-route",
+            "pattern_matched",
+            "In a package depending on @hapi/hapi or hapi, a route call with an "
+            "object literal holding path and method (or a list of them) "
+            "declares this route; a named function of the file given as its "
+            "handler (or options/config handler) handles it, else the file. "
+            "The routes prefix a plugin of this file is registered with "
+            "(server.register or a glue manifest, the plugin a relative "
+            "module path) is joined.",
         )
     ),
     "nextjs": register_rule(
@@ -1006,6 +1113,23 @@ MESSAGE_RULES = {
         "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
         "this list, used as a queue." + _SAME_NAME,
     ),
+    ("redis-stream", "publish"): _message_rule(
+        "service-contracts.redis-stream-add",
+        "The language's type facts resolve the call to a Redis client's "
+        "stream append (XADD; go-redis by go/types with the key in "
+        "XAddArgs.Stream, ioredis and node-redis by scip-typescript, "
+        "redis-py by scip-python), and its key folds to this text: this "
+        "stream, used as a queue." + _SAME_NAME,
+    ),
+    ("redis-stream", "consume"): _message_rule(
+        "service-contracts.redis-stream-read",
+        "The language's type facts resolve the call to a Redis client's "
+        "stream read or consumer-group command (XREAD, XREADGROUP, XGROUP "
+        "CREATE, XACK, XCLAIM, XAUTOCLAIM), and the stream key it names (the "
+        "first half of the STREAMS keys and ids, a streams mapping's keys, "
+        "or the key argument) folds to this text: this stream, used as a "
+        "queue." + _SAME_NAME,
+    ),
     ("redis-list", "consume"): _message_rule(
         "service-contracts.redis-list-pop",
         "The language's type facts resolve the call to a Redis client's "
@@ -1013,6 +1137,30 @@ MESSAGE_RULES = {
         "RPOPLPUSH, BRPOPLPUSH; go-redis by go/types, ioredis and node-redis "
         "by scip-typescript, redis-py by scip-python), and its key argument "
         "folds to this text: this list, used as a queue." + _SAME_NAME,
+    ),
+    ("asynq", "publish"): _message_rule(
+        "service-contracts.asynq-new-task",
+        "go/types resolves the call to asynq.NewTask (or NewTaskWithHeaders) "
+        "(github.com/hibiken/asynq), and the type argument folds to this "
+        "text: a job of this type." + _SAME_NAME,
+    ),
+    ("asynq", "consume"): _message_rule(
+        "service-contracts.asynq-handle",
+        "go/types resolves the call to HandleFunc or Handle of asynq's "
+        "ServeMux, and the pattern argument folds to this text: the handler "
+        "of jobs of this type (matched exactly)." + _SAME_NAME,
+    ),
+    ("machinery", "publish"): _message_rule(
+        "service-contracts.machinery-signature",
+        "go/types gives a composite literal the type tasks.Signature of "
+        "machinery (v1 or v2), and its Name folds to this text: a task of "
+        "this name, sent." + _SAME_NAME,
+    ),
+    ("machinery", "consume"): _message_rule(
+        "service-contracts.machinery-register-task",
+        "go/types resolves the call to machinery's Server.RegisterTask(name, "
+        "function), and the name folds to this text: the function the worker "
+        "runs for this task." + _SAME_NAME,
     ),
     **{
         (library, "publish"): _message_rule(
@@ -2973,8 +3121,10 @@ def _symfony_scoped_clients(root, project, cache):
 
 
 def _go_modules(root, sources):
-    """{module path: directory} of the go.mod files above the Go sources."""
-    found = {}
+    """The directories of the go.mod files above the Go sources, sorted.
+    Several modules may declare the same path (examples each named
+    ``main``): each is its own module."""
+    found = set()
     directories = {
         PurePosixPath(c.file).parent for c, _, _ in sources if c.language == "go"
     }
@@ -2987,13 +3137,10 @@ def _go_modules(root, sources):
                 head = manifest.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 break
-            match = re.search(r"^module\s+(\S+)", head, re.MULTILINE)
-            if match:
-                found[match.group(1)] = (
-                    "" if path.as_posix() == "." else path.as_posix()
-                )
+            if re.search(r"^module\s+(\S+)", head, re.MULTILINE):
+                found.add("" if path.as_posix() == "." else path.as_posix())
             break
-    return found
+    return sorted(found)
 
 
 # The languages each contract family has a reader for in this tool, by
@@ -3214,7 +3361,7 @@ def _go_messaging_facts(root, sources):
     # requires apimachinery, since an object travels through the module's
     # own functions into files that import nothing of it.
     kubernetes_modules = []
-    for directory in _go_modules(root, sources).values():
+    for directory in _go_modules(root, sources):
         try:
             text = (root / directory / "go.mod").read_text(
                 encoding="utf-8", errors="replace"
@@ -3287,7 +3434,7 @@ def _go_messaging_facts(root, sources):
                 *listening,
             }
         ),
-        list(_go_modules(root, sources).values()),
+        list(_go_modules(root, sources)),
     )
     jsonrpc_files = set(jsonrpc)
     calls, literals = defaultdict(list), defaultdict(list)
@@ -3593,7 +3740,7 @@ def _go_servers(root, sources):
         )
     ]
     modules = []
-    for directory in _go_modules(root, sources).values():
+    for directory in _go_modules(root, sources):
         try:
             text = (root / directory / "go.mod").read_text(
                 encoding="utf-8", errors="replace"
@@ -3623,7 +3770,7 @@ def _go_servers(root, sources):
     facts = go_facts.collect(
         root,
         sorted({*files, *clients}),
-        list(_go_modules(root, sources).values()),
+        list(_go_modules(root, sources)),
     )
     client_files = set(clients)
     return (
@@ -3656,7 +3803,7 @@ def _go_grpc_carriers(root, sources, grpc, definitions):
     files = [
         c.file for c, _, _ in sources if c.language == "go" and c.file.endswith(".go")
     ]
-    facts = go_facts.collect(root, files, list(_go_modules(root, sources).values()))
+    facts = go_facts.collect(root, files, list(_go_modules(root, sources)))
     unchecked = set(facts.uncovered) | set(facts.partial)
     written = {}
     for call in facts.calls:
@@ -4651,6 +4798,24 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        script_files = [
+            c.file for c, _, _ in sources if c.language in ("javascript", "typescript")
+        ]
+        hapi_apps = hapi.hapi_projects(root, script_files)
+        hapi_prefixes = (
+            hapi.plugin_prefixes(
+                [
+                    (c.file, content, tree)
+                    for c, content, tree in sources
+                    if c.language in ("javascript", "typescript")
+                    and hapi.project_of(c.file, hapi_apps) is not None
+                ],
+                hapi_apps,
+                set(script_files),
+            )
+            if hapi_apps
+            else {}
+        )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         scripts = _script_constants(root, sources)
         if scripts is not None:
@@ -4862,6 +5027,22 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if (
+                coverage.language in ("javascript", "typescript")
+                and hapi_apps
+                and b".route(" in content
+                and hapi.project_of(coverage.file, hapi_apps) is not None
+            ):
+                read, not_read = hapi.extract_hapi(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    hapi_prefixes.get(coverage.file, [""]),
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             routes.extend(found[0])
             requests.extend(found[1])
             unread.extend(found[2])
@@ -4934,8 +5115,11 @@ class ServiceContractTool(AnalysisTool):
                 and (
                     b"publish" in content
                     or b"subscribe" in content
-                    or b"push" in content.lower()
-                    or b"pop" in content.lower()
+                    or any(
+                        word in content.lower()
+                        for word in (b"push", b"pop", b"xadd", b"xread", b"xack")
+                        + (b"xgroup", b"xclaim", b"xautoclaim")
+                    )
                 )
             ):
                 package = _node_package(root, coverage.file)
@@ -5026,6 +5210,16 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_django)
         unread.extend(unread_django)
+        # Flask views registered in code, Flask-RESTful/RESTX resources.
+        found_flask, unread_flask = flask_view_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+            python_router_of,
+        )
+        routes.extend(found_flask)
+        unread.extend(unread_flask)
         unread.extend(
             Unread(file, line, "route", reason)
             for file, line, reason in sorted(set(fastify.unread))
@@ -5092,12 +5286,15 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
-        # Redis lists used as queues by Python code (scip-python).
+        # Redis lists and streams used as queues by Python code (scip-python).
         for c, content, tree in sources:
             if (
                 c.language == "python"
                 and c.file not in tests
-                and (b"push" in content.lower() or b"pop" in content.lower())
+                and any(
+                    word in content.lower()
+                    for word in (b"push", b"pop", b"xadd", b"xread", b"xack", b"xgroup")
+                )
             ):
                 found = redis_lists.python_endpoints(
                     c.file, tree, content, indexed.symbols, repo_url, result.definitions
@@ -5147,6 +5344,11 @@ class ServiceContractTool(AnalysisTool):
                     if c.language in ("javascript", "typescript")
                 },
                 {(u.file, u.line, u.column): u.client for u in datastore_declared},
+                calls_of=(
+                    (lambda file: functools.partial(calls.calls, file))
+                    if calls is not None
+                    else None
+                ),
             )
             endpoints.extend(found[0])
             messaging_unread.extend(found[1])

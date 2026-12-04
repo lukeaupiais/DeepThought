@@ -130,6 +130,48 @@ def function_name(function):
     return name
 
 
+def object_member_name(function):
+    """``holder.key`` of a function that is a member of an object literal
+    held by a module-level ``const`` (``const api = { get: (url) => ...,
+    post(url, body) {...} }``), which code calls as ``api.get(...)``; None
+    otherwise."""
+    if function.type == "method_definition":
+        key, literal = function.child_by_field_name("name"), function.parent
+    else:
+        pair = function.parent
+        if pair is None or pair.type != "pair":
+            return None
+        if pair.child_by_field_name("value") != function:
+            return None
+        key, literal = pair.child_by_field_name("key"), pair.parent
+    if key is None or key.type not in ("property_identifier", "identifier"):
+        return None
+    if literal is None or literal.type != "object":
+        return None
+    declarator = literal.parent
+    if declarator is None or declarator.type != "variable_declarator":
+        return None
+    if declarator.child_by_field_name("value") != literal:
+        return None
+    holder = declarator.child_by_field_name("name")
+    declaration = declarator.parent
+    if (
+        holder is None
+        or holder.type != "identifier"
+        or declaration is None
+        or declaration.type != "lexical_declaration"
+        or not declaration.children
+        or declaration.children[0].type != "const"
+    ):
+        return None
+    top = declaration.parent
+    if top is not None and top.type == "export_statement":
+        top = top.parent
+    if top is None or top.type != "program":
+        return None
+    return f"{holder.text.decode()}.{key.text.decode()}"
+
+
 def method_name(function):
     """The name of a class method (not static, not an accessor) that calls
     of ``this.name(...)`` in its class reach; None otherwise."""
@@ -178,6 +220,7 @@ class ScriptCalls:
     def __init__(self, constants):
         self.constants = constants
         self._importers = None
+        self._found = {}
 
     def _imports(self):
         """{(target file, exported name): [(importing file, local name)]}."""
@@ -215,13 +258,23 @@ class ScriptCalls:
                                 )
         return self._importers
 
-    def calls(self, file, name, method=None):
+    def calls(self, file, name, method=None, depth=0):
         """[({index: value}, "file:line")] for each call of the module-level
         function ``name`` of ``file``, or, with ``method`` (a class method
         node), of ``this.name(...)`` in the method's class: the arguments
-        folded in the calling module (none from a spread argument on)."""
-        if method is not None:
-            return self._method_calls(file, name, method)
+        folded in the calling module (none from a spread argument on). An
+        argument built from parameters of the calling function takes, in
+        turn, what calls of that function pass (``_CALL_DEPTH`` levels)."""
+        key = (file, name, method.id if method is not None else None, depth)
+        if key not in self._found:
+            self._found[key] = []  # a call cycle finds nothing more
+            if method is not None:
+                self._found[key] = self._method_calls(file, name, method, depth)
+            else:
+                self._found[key] = self._function_calls(file, name, depth)
+        return self._found[key]
+
+    def _function_calls(self, file, name, depth):
         imports = self._imports()
         callers = (
             [(file, name, True)]
@@ -235,6 +288,14 @@ class ScriptCalls:
                 for caller, local in imports.get((file, "*"), [])
             ]
         )
+        if "." in name:
+            # A member of a module-level object: holder.key(...) here, and
+            # local.key(...) where the holder is imported by name.
+            holder, _, key = name.partition(".")
+            callers = [(file, name, True)] + [
+                (caller, f"{local}.{key}", False)
+                for caller, local in imports.get((file, holder), [])
+            ]
         found = []
         for caller, local, own in callers:
             tree, content, language = self.constants.sources[caller]
@@ -252,7 +313,16 @@ class ScriptCalls:
                     continue
                 if function.type == "member_expression":
                     function = function.child_by_field_name("object")
-                    if function.type != "identifier" or folder._bound(function):
+                    if function.type != "identifier":
+                        continue
+                    if own:
+                        # holder.key(...) of the module's own object literal
+                        bound = folder.binding(function)
+                        if bound is None or folder.scope_of(bound[0]) is not (
+                            folder.root
+                        ):
+                            continue
+                    elif folder._bound(function):
                         continue
                 elif function.type != "identifier":
                     continue
@@ -265,12 +335,38 @@ class ScriptCalls:
                         continue
                 elif folder._bound(function):
                     continue  # shadowed by a local name
-                call = _call(folder, node, caller)
-                if call is not None:
-                    found.append(call)
+                found.extend(self._call(folder, node, caller, depth))
         return found
 
-    def _method_calls(self, file, name, method):
+    def _call(self, folder, node, caller, depth):
+        """[({index: value}, "file:line")] of a call: its arguments, or,
+        when they are built from parameters of one function around the call,
+        the arguments each call of that function gives them."""
+        folder.parameters_seen = {}
+        call = _call(folder, node, caller)
+        if call is None:
+            return []
+        values, site = call
+        if depth >= _CALL_DEPTH or not _has_unknown(values):
+            return [call]
+        if len(folder.parameters_seen) != 1:
+            return [call]
+        function = next(iter(folder.parameters_seen.values()))
+        outer = _callable_name(function, folder.content)
+        if outer is None:
+            return [call]
+        name, method = outer
+        found = self.calls(caller, name, method, depth + 1)
+        if not found:
+            return [call]
+        passed = []
+        for arguments, outer_site in found:
+            given = _call(folder.with_arguments(function, arguments), node, caller)
+            if given is not None and given[0] != values:
+                passed.append((given[0], outer_site))
+        return passed or [call]
+
+    def _method_calls(self, file, name, method, depth=0):
         tree, content, language = self.constants.sources[file]
         folder = Folder(
             language, tree.root_node, content, self.constants.externals(file)
@@ -291,10 +387,34 @@ class ScriptCalls:
                 continue
             if not _this_is_class(node, body):
                 continue
-            call = _call(folder, node, file)
-            if call is not None:
-                found.append(call)
+            found.extend(self._call(folder, node, file, depth))
         return found
+
+
+# How many levels of calling functions an argument is followed through.
+_CALL_DEPTH = 3
+
+
+def _has_unknown(value):
+    """A value (text, ``Fields`` or {index: value}) holds unknown text."""
+    if isinstance(value, dict):
+        return any(_has_unknown(v) for v in value.values())
+    return value is None or PLACEHOLDER in value
+
+
+def _callable_name(function, content):
+    """(name, method node or None) that ``ScriptCalls.calls`` finds calls of
+    ``function`` by, or None."""
+    name = function_name(function)
+    if name is not None:
+        return text(name, content), None
+    member = object_member_name(function)
+    if member is not None:
+        return member, None
+    name = method_name(function)
+    if name is not None:
+        return text(name, content), function
+    return None
 
 
 def _call(folder, node, caller):
@@ -331,14 +451,13 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
     if len(folder.parameters_seen) != 1:
         return [(value, ())]
     function = next(iter(folder.parameters_seen.values()))
-    name = function_name(function)
-    if name is not None:
-        found = calls_of(text(name, folder.content))
+    outer = _callable_name(function, folder.content)
+    if outer is None:
+        found = None
+    elif outer[1] is None:
+        found = calls_of(outer[0])
     else:
-        name = method_name(function)
-        found = (
-            calls_of(text(name, folder.content), function) if name is not None else None
-        )
+        found = calls_of(*outer)
     if not found:
         return [(value, ())]
     values = {}
