@@ -1,5 +1,5 @@
 import type { ELK, ElkNode } from 'elkjs/lib/elk-api';
-import { boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
+import { badgeTexts, boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
 
 type Drawn = { boxes: Box[]; lines: Line[] };
 
@@ -83,11 +83,7 @@ export function boxWidth(box: Box): number {
 
 function badgesWidth(marks?: Marks[string]): number {
   if (!marks) return 0;
-  const words = [
-    marks.edit ? `${marks.edit} edited` : '',
-    marks.gap ? `${marks.gap} not planned` : '',
-    marks.covered ? `${marks.covered} covered` : '',
-  ].filter(Boolean);
+  const words = badgeTexts(marks).map((b) => b.text);
   return Math.min(340, words.reduce((n, w) => n + w.length * 6 + 16, 24));
 }
 

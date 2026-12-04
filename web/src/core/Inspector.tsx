@@ -337,11 +337,15 @@ export function InsideLineInspector({
   );
 }
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 const VERDICT_WORDS: Record<string, string> = {
   gaps: 'Misses places',
   not_fully_checked: 'Not fully checked',
   no_known_gaps: 'No known gaps',
   invalid_plan: 'Names something not in the graph',
+  matches_plan: 'The change matches the plan',
+  diverges: 'The change diverges from the plan',
 };
 
 function PlanPlaces({
@@ -415,8 +419,56 @@ export function PlanPanel({
   }, [client, repo, snapshot, name]);
   if (error) return <div className="dt-inspector-body dt-error">{error}</div>;
   if (!plan) return <div className="dt-inspector-body dt-muted">Checking the plan…</div>;
-  const { report } = plan;
+  const { report, review } = plan;
   const of = (role: PlanPlace['role']) => plan.places.filter((p) => p.role === role);
+  if (review) {
+    const count = (role: PlanPlace['role']) => of(role).length;
+    return (
+      <div className="dt-inspector-body">
+        <h2>{report.title ?? plan.name}</h2>
+        <p className="dt-small dt-muted">A change reviewed against its plan: what the plan said, what the diff did, and what the graph says must change with it.</p>
+        <div className={`dt-verdict dt-verdict-${review.verdict}`}>
+          {VERDICT_WORDS[review.verdict] ?? review.verdict}
+        </div>
+        <p className="dt-small">
+          {plural(count('done'), 'planned edit')} done, {review.planned_not_done.count} not done.{' '}
+          {plural(count('updated'), 'other place')} changed because an edit needed it,{' '}
+          {count('unplanned')} changed outside the plan.{' '}
+          {plural(review.users_left_unchanged.count, 'place')} that must change with a done edit{' '}
+          {review.users_left_unchanged.count === 1 ? 'was' : 'were'} left as before.
+        </p>
+        <PlanPlaces title="Left unchanged" places={of('left')} total={review.users_left_unchanged.count} bridge={bridge} />
+        <PlanPlaces title="Planned, not done" places={of('not_done')} total={review.planned_not_done.count} bridge={bridge} />
+        <PlanPlaces title="Changed, not in the plan" places={of('unplanned')} total={count('unplanned')} bridge={bridge} />
+        <PlanPlaces title="Done" places={of('done')} total={count('done')} bridge={bridge} />
+        <PlanPlaces title="Updated with an edit" places={of('updated')} total={count('updated')} bridge={bridge} />
+        {review.added_files && review.added_files.length > 0 && (
+          <>
+            <h3>New files <span className="dt-muted">not in the snapshot yet</span></h3>
+            <ul className="dt-hop">
+              {review.added_files.map((f) => (
+                <li key={f}>
+                  <code>{f}</code>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {review.unanalyzed_files && review.unanalyzed_files.length > 0 && (
+          <>
+            <h3>Changed files the graph has not analysed</h3>
+            <ul className="dt-hop">
+              {review.unanalyzed_files.map((f) => (
+                <li key={f}>
+                  <code>{f}</code>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="dt-inspector-body">
       <h2>{report.title ?? plan.name}</h2>

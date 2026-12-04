@@ -107,11 +107,12 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-badges { display: flex; gap: 4px; margin-top: 3px; flex-wrap: nowrap; overflow: hidden; }
 .dt-badge { font-size: 10.5px; line-height: 15px; padding: 0 5px; border-radius: 8px; white-space: nowrap; border: 1px solid currentColor; }
 .dt-badge-edit { color: var(--dt-accent); }
-.dt-badge-gap { color: var(--dt-error); font-weight: 600; }
-.dt-badge-covered { color: var(--dt-ok); }
+.dt-badge-bad { color: var(--dt-error); font-weight: 600; }
+.dt-badge-warn { color: var(--dt-warn); }
+.dt-badge-ok { color: var(--dt-ok); }
 .dt-box.has-gap { border-color: var(--dt-error); border-width: 2px; }
 .dt-box.has-edit { border-color: var(--dt-accent); border-width: 2px; }
 .dt-verdict { font-weight: 600; }
-.dt-verdict-gaps, .dt-verdict-invalid_plan { color: var(--dt-error); }
-.dt-verdict-no_known_gaps { color: var(--dt-ok); }
+.dt-verdict-gaps, .dt-verdict-invalid_plan, .dt-verdict-diverges { color: var(--dt-error); }
+.dt-verdict-no_known_gaps, .dt-verdict-matches_plan { color: var(--dt-ok); }
 .dt-verdict-not_fully_checked { color: var(--dt-warn); }

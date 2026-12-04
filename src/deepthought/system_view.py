@@ -184,21 +184,42 @@ class SystemViews:
 
     async def plan(self, repo_url, snapshot_id, name):
         """Plan ``name`` checked against the snapshot: the check's answer
-        and the places it names. Kept until the plan file changes."""
-        from .plan_view import PLAN_PLACES, plan_places, read_plan
+        and the places it names. With a diff beside the plan, also the
+        review of that change against the plan. Kept until a file changes."""
+        from .plan_view import (
+            PLAN_PLACES,
+            plan_places,
+            read_diff,
+            read_plan,
+            review_places,
+        )
 
         _text(repo_url, "repo_url")
         _text(snapshot_id, "snapshot_id")
         text = read_plan(self.plans_dir, name)
-        key = (repo_url, snapshot_id, name, text)
+        diff = read_diff(self.plans_dir, name)
+        key = (repo_url, snapshot_id, name, text, diff)
         if key not in self._checked:
-            report = await GraphQueryService(self.driver, self.database).check_plan(
+            service = GraphQueryService(self.driver, self.database)
+            report = await service.check_plan(
                 text, repo_url, snapshot_id=snapshot_id, max_sites=PLAN_PLACES
             )
-            # One check per plan text and snapshot is kept.
+            review = None
+            places = plan_places(report)
+            if diff is not None:
+                review = await service.gate_plan(
+                    text,
+                    diff,
+                    repo_url,
+                    snapshot_id=snapshot_id,
+                    max_items=PLAN_PLACES,
+                    timeout=self.timeout,
+                )
+                places = review_places(report, review)
+            # One check per plan and snapshot is kept.
             self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
-            self._checked[key] = (report, plan_places(report))
-        report, places = self._checked[key]
+            self._checked[key] = (report, review, places)
+        report, review, places = self._checked[key]
         return {
             "format": VIEW_FORMAT,
             "level": "plan",
@@ -206,6 +227,7 @@ class SystemViews:
             "snapshot_id": snapshot_id,
             "name": name,
             "report": report,
+            "review": review,
             "places": [{k: v for k, v in p.items() if k != "endpoint"} for p in places],
         }
 
@@ -213,12 +235,12 @@ class SystemViews:
         from .plan_view import plan_summary
 
         await self.plan(repo_url, snapshot_id, name)
-        report, places = next(
+        report, review, places = next(
             v
             for k, v in self._checked.items()
             if k[:3] == (repo_url, snapshot_id, name)
         )
-        return plan_summary(name, report), places
+        return plan_summary(name, report, review), places
 
     async def _homes(self, repo_url, snapshot_id, files):
         """Each file's components, for files drawn outside a component."""

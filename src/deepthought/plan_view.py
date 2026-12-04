@@ -10,6 +10,20 @@ module only turns its answer into places a view can draw:
 - ``gap``: a place that must change with a breaking edit and no edit covers;
 - ``covered``: a place that must change and another edit covers.
 
+A plan with a unified diff beside it (``NAME.diff`` or ``NAME.patch``, the
+change made from the snapshot in view) is drawn as a **review**: the plan is
+what the author said the change would touch, and ``plan_gate.gate_plan``
+compares it with what the diff did and what the graph says must change:
+
+- ``done``: a planned edit the diff carries out;
+- ``not_done``: a planned edit the diff leaves out;
+- ``updated``: a place that must change with an edit, which the diff
+  changes too;
+- ``unplanned``: a declaration or file the diff changes that no edit names
+  and no edit makes change;
+- ``left``: a place that must change with an edit the diff carried out,
+  which the diff leaves as it was.
+
 Every view counts these on the box each place is drawn in, by the same rule
 it uses for links, so a plan reads the same at every level.
 """
@@ -20,6 +34,16 @@ from pathlib import Path
 # Places listed per kind; the totals are always given.
 PLAN_PLACES = 500
 ROLES = ("edit", "gap", "covered")
+REVIEW_ROLES = ("done", "not_done", "updated", "unplanned", "left")
+DIFF_SUFFIXES = (".diff", ".patch")
+
+
+def _diff_path(directory, name):
+    for suffix in DIFF_SUFFIXES:
+        path = Path(directory) / f"{name}{suffix}"
+        if path.is_file():
+            return path
+    return None
 
 
 def plan_files(directory):
@@ -30,7 +54,13 @@ def plan_files(directory):
     for path in sorted(Path(directory).glob("*.json")):
         if not path.is_file():
             continue
-        entry = {"name": path.stem, "title": None, "edits": None, "error": None}
+        entry = {
+            "name": path.stem,
+            "title": None,
+            "edits": None,
+            "error": None,
+            "review": _diff_path(directory, path.stem) is not None,
+        }
         try:
             plan = json.loads(path.read_text())
             if isinstance(plan, list):
@@ -58,6 +88,23 @@ def read_plan(directory, name):
     return (Path(directory) / f"{name}.json").read_text()
 
 
+def read_diff(directory, name):
+    """The diff beside plan ``name``, or None when the plan has none."""
+    read_plan(directory, name)
+    path = _diff_path(directory, name)
+    return path.read_text() if path else None
+
+
+def _endpoint(item, line):
+    return {
+        "id": item.get("qualified_name"),
+        "file": item.get("file"),
+        "name": item.get("name"),
+        "line": line,
+        "is_file": item.get("kind") in ("File", "file"),
+    }
+
+
 def plan_places(report):
     """The places a checked plan names, each with its role and an endpoint
     the views can place like a link's end."""
@@ -78,13 +125,7 @@ def plan_places(report):
                 "line": line,
                 "edits": edits,
                 "evidence_type": item.get("evidence_type"),
-                "endpoint": {
-                    "id": item.get("qualified_name"),
-                    "file": item.get("file"),
-                    "name": item.get("name"),
-                    "line": line,
-                    "is_file": item.get("kind") == "File",
-                },
+                "endpoint": _endpoint(item, line),
             }
         )
 
@@ -98,7 +139,42 @@ def plan_places(report):
     return places
 
 
-def plan_summary(name, report):
+def review_places(checked, review):
+    """The places a review names: planned edits done and not done (placed
+    where the plan check resolved them), other changes (updated when an edit
+    made them necessary, unplanned otherwise), and places that must change
+    with a done edit and were left as they were."""
+    resolved = {e["id"]: e.get("resolved") for e in checked.get("edits", [])}
+    places = []
+
+    def add(role, item, edits, line):
+        places.append(
+            {
+                "role": role,
+                "name": item.get("name"),
+                "kind": item.get("kind"),
+                "file": item.get("file"),
+                "line": line,
+                "edits": edits,
+                "evidence_type": item.get("evidence_type"),
+                "endpoint": _endpoint(item, line),
+            }
+        )
+
+    for edit in review.get("edits", []):
+        item = resolved.get(edit["id"])
+        if item and edit.get("status") in ("done", "not_done"):
+            add(edit["status"], item, [edit["id"]], item.get("line"))
+    for item in review.get("done_not_planned", {}).get("items", []):
+        role = "updated" if item.get("in_plan_scope") else "unplanned"
+        add(role, item, [], (item.get("changed_lines") or [None])[0])
+    for item in review.get("users_left_unchanged", {}).get("items", []):
+        line = (item.get("lines") or [None])[0] or item.get("declared_at")
+        add("left", item, item.get("needed_by", []), line)
+    return places
+
+
+def plan_summary(name, report, review=None):
     """What a view says about the plan drawn on it."""
     return {
         "name": name,
@@ -112,4 +188,25 @@ def plan_summary(name, report):
         },
         "complete": not report.get("scope_gap", {}).get("truncated")
         and not report.get("covered", {}).get("truncated"),
+    } | ({} if review is None else {"review": review_summary(review)})
+
+
+def review_summary(review):
+    """What a view says about a reviewed change."""
+    edits = review.get("edits", [])
+    unplanned = review.get("done_not_planned", {}).get("items", [])
+    return {
+        "verdict": review.get("verdict"),
+        "summary": review.get("summary"),
+        "places": {
+            "done": sum(1 for e in edits if e.get("status") == "done"),
+            "not_done": review.get("planned_not_done", {}).get("count", 0),
+            "updated": sum(1 for i in unplanned if i.get("in_plan_scope")),
+            "unplanned": sum(1 for i in unplanned if not i.get("in_plan_scope")),
+            "left": review.get("users_left_unchanged", {}).get("count", 0),
+        },
+        "complete": not any(
+            review.get(key, {}).get("truncated")
+            for key in ("done_not_planned", "users_left_unchanged")
+        ),
     }
