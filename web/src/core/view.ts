@@ -438,3 +438,42 @@ export interface LensImpact {
     walk: string | null;
     unlinked_calls: number;
 }
+
+/**
+ * Short names for a zoomed-out map: the last part of each box's name by
+ * path, with as many parts before it as tell two boxes apart (and the
+ * part before a very short last part). Names that are not paths are kept
+ * whole.
+ */
+export function shortNames(boxes: Box[]): Map<string, string> {
+  const parts = new Map(boxes.map((b) => [b.id, boxLabel(b).split('/').filter(Boolean)]));
+  const short = new Map<string, string>();
+  // A last part of a few letters ("api", "go") says little on its own.
+  const take = new Map(
+    boxes.map((b) => {
+      const p = parts.get(b.id)!;
+      return [b.id, p.length > 1 && p[p.length - 1].length < 4 ? 2 : 1];
+    }),
+  );
+  for (let round = 0; round < 6; round += 1) {
+    const seen = new Map<string, string[]>();
+    for (const b of boxes) {
+      const p = parts.get(b.id)!;
+      const name = p.length ? p.slice(-take.get(b.id)!).join('/') : boxLabel(b);
+      short.set(b.id, name);
+      seen.set(name, [...(seen.get(name) ?? []), b.id]);
+    }
+    let clash = false;
+    for (const ids of seen.values()) {
+      if (ids.length < 2) continue;
+      for (const id of ids) {
+        if (take.get(id)! < parts.get(id)!.length) {
+          take.set(id, take.get(id)! + 1);
+          clash = true;
+        }
+      }
+    }
+    if (!clash) break;
+  }
+  return short;
+}

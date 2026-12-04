@@ -1,5 +1,6 @@
 import {
   useReactFlow,
+  useViewport,
   BaseEdge,
   Handle,
   MarkerType,
@@ -12,11 +13,11 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo, type CSSProperties } from 'react';
 import { routePath, type Placed } from './layout';
-import { badgeTexts, boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
+import { badgeTexts, boxLabel, boxMeta, shortNames, type Box, type Line, type Marks } from './view';
 
-type BoxData = { box: Box; dimmed: boolean; marks?: Marks[string] };
+type BoxData = { box: Box; dimmed: boolean; marks?: Marks[string]; short: string };
 type LineData = { line: Line; route: { x: number; y: number }[]; dimmed: boolean };
 type BoxNodeType = Node<BoxData, 'box'>;
 type LineEdgeType = Edge<LineData, 'route'>;
@@ -39,6 +40,7 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
   >
     <Handle type="target" position={Position.Top} className="dt-handle" isConnectable={false} />
     <div className="dt-box-name">{boxLabel(data.box)}</div>
+    <div className="dt-box-short">{data.short}</div>
     <div className="dt-box-meta">{boxMeta(data.box)}</div>
     {data.marks && <PlanBadges marks={data.marks} />}
     {data.box.shared_name && data.box.manifest && (
@@ -86,6 +88,8 @@ const RouteEdge = memo(({ id, data, selected, markerEnd }: EdgeProps<LineEdgeTyp
 });
 
 const nodeTypes = { box: BoxNode };
+/** Below this zoom a box's full name and details are too small to read. */
+const FAR_ZOOM = 0.7;
 const edgeTypes = { route: RouteEdge };
 
 export interface CanvasProps {
@@ -113,6 +117,12 @@ export function Canvas({
   onOpenBox,
   focusOn,
 }: CanvasProps) {
+  // Zoomed out until names are too small to read, each box shows its short
+  // name only, drawn larger so it stays about the same size on screen.
+  const { zoom } = useViewport();
+  const far = zoom < FAR_ZOOM;
+  const short = useMemo(() => shortNames(boxes), [boxes]);
+
   // Boxes brought to the front are also brought into view, readable.
   const flow = useReactFlow();
   useEffect(() => {
@@ -144,13 +154,18 @@ export function Canvas({
           position: { x: at.x, y: at.y },
           width: at.width,
           height: at.height,
-          data: { box, dimmed: focus !== null && !focus.has(box.id), marks: marks?.[box.id] },
+          data: {
+            box,
+            dimmed: focus !== null && !focus.has(box.id),
+            marks: marks?.[box.id],
+            short: short.get(box.id) ?? boxLabel(box),
+          },
           selected: selected.box === box.id,
           draggable: false,
           connectable: false,
         };
       }),
-    [boxes, placed, focus, selected.box, marks],
+    [boxes, placed, focus, selected.box, marks, short],
   );
 
   const edges = useMemo<LineEdgeType[]>(
@@ -177,6 +192,8 @@ export function Canvas({
 
   return (
     <ReactFlow
+      className={far ? 'is-far' : undefined}
+      style={{ '--dt-unzoom': String(1 / Math.max(zoom, 0.05)) } as CSSProperties}
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}
