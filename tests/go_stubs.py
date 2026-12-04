@@ -817,3 +817,51 @@ type Signature struct {
 }
 """,
 }
+
+
+STUBS["github.com/aws/aws-sdk-go-v2"] = {
+    "aws/aws.go": """package aws
+
+func String(v string) *string { return &v }
+""",
+}
+STUBS["github.com/aws/aws-sdk-go-v2/service/sqs"] = {
+    "sqs.go": """package sqs
+
+import "context"
+
+type Client struct{}
+type SendMessageInput struct {
+\tQueueUrl    *string
+\tMessageBody *string
+}
+type SendMessageOutput struct{}
+type ReceiveMessageInput struct {
+\tQueueUrl *string
+}
+type ReceiveMessageOutput struct{}
+
+func (c *Client) SendMessage(ctx context.Context, in *SendMessageInput) (*SendMessageOutput, error) {
+\treturn nil, nil
+}
+func (c *Client) ReceiveMessage(ctx context.Context, in *ReceiveMessageInput) (*ReceiveMessageOutput, error) {
+\treturn nil, nil
+}
+""",
+}
+STUBS["github.com/aws/aws-sdk-go-v2/service/sns"] = {
+    "sns.go": """package sns
+
+type PublishInput struct {
+\tTopicArn  *string
+\tTargetArn *string
+\tMessage   *string
+}
+""",
+}
+STUBS["github.com/aws/aws-lambda-go"] = {
+    "lambda/entry.go": """package lambda
+
+func Start(handler interface{}) {}
+""",
+}

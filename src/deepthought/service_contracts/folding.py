@@ -186,9 +186,18 @@ class Folder:
                     )
                     return [(text(left, content), value)]
                 return [(text(n, content), None) for n in _identifiers(left)]
+            if kind == "with_item":
+                # Only the target after ``as`` is bound, not the names the
+                # context expression reads.
+                value = node.child_by_field_name("value")
+                if value is None or value.type != "as_pattern":
+                    return []
+                target = value.child_by_field_name("alias")
+                if target is None:
+                    return []
+                return [(text(n, content), None) for n in _identifiers(target)]
             if kind in (
                 "for_statement",
-                "with_item",
                 "parameters",
                 "lambda_parameters",
             ):
