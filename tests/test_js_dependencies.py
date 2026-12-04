@@ -255,6 +255,54 @@ class ManagerTest(unittest.TestCase):
         )
         self.assertIn("--ignore-engines", js_dependencies.LOCKFILES[3][2])
 
+    def test_the_pnpm_release_engines_names_installs_through_corepack(self):
+        # umami's engines.pnpm names 12.3.4, and pnpm 10 refuses the
+        # project whatever engine-strict says.
+        self.assertEqual(
+            js_dependencies._engines_release(
+                self.scratch_with({"pnpm": "12.3.4"}), "pnpm"
+            ),
+            "12.3.4",
+        )
+        self.assertIsNone(
+            js_dependencies._engines_release(self.scratch_with({"pnpm": ">=9"}), "pnpm")
+        )
+        # A stand-in corepack recording how it is run.
+        root = Path(self.scratch_with({"pnpm": "12.3.4"}))
+        bin_ = root / "bin"
+        write(
+            bin_,
+            {
+                "corepack": (
+                    "#!/bin/sh\n"
+                    'echo "$1 $COREPACK_NPM_REGISTRY" > ran.txt\n'
+                    "mkdir -p node_modules\n"
+                ),
+            },
+        )
+        (bin_ / "corepack").chmod(0o755)
+        environ = {
+            **os.environ,
+            "PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}",
+            "npm_config_registry": "http://mirror.example/",
+        }
+        install = js_dependencies._install(
+            root, root, ".", "pnpm", ["install"], None, environ, 60
+        )
+        self.assertEqual(install["status"], "installed", install.get("detail"))
+        self.assertEqual(
+            (root / "ran.txt").read_text().split(),
+            ["pnpm@12.3.4", "http://mirror.example/"],
+        )
+
+    def scratch_with(self, engines):
+        scratch = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, scratch, True)
+        write(
+            scratch, {"package.json": json.dumps({"name": "app", "engines": engines})}
+        )
+        return scratch
+
 
 @unittest.skipUnless(
     indexers.locate(indexers.INDEXERS["scip-typescript"])
