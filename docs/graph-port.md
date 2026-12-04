@@ -7298,6 +7298,61 @@ not checked.
 
 No edge is wrong. On the corpora, nothing changes.
 
+#### Amazon SQS and SNS
+
+`deepthought.service_contracts.aws_messaging` reads SQS queues (protocol
+`sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
+request shapes, which every SDK names the same way:
+
+| Client | Publish | Consume |
+|---|---|---|
+| boto3, aioboto3 | `send_message`/`send_message_batch` with `QueueUrl=`; `publish`/`publish_batch` with `TopicArn=` or `TargetArn=`; `send_message`/`send_messages`/`publish` on a `Queue(url)`, `get_queue_by_name(QueueName=)`, `create_queue(QueueName=)`, `Topic(arn)` or `create_topic(Name=)` of a `resource("sqs")`/`resource("sns")` | `receive_message` with `QueueUrl=`; `receive_messages` on such a queue |
+| AWS SDK for JavaScript v3 and v2 | `new SendMessageCommand({QueueUrl})`, `SendMessageBatchCommand`, `PublishCommand({TopicArn})`, `PublishBatchCommand` imported from `@aws-sdk/client-sqs`/`client-sns`; `sendMessage`, `sendMessageBatch`, `publish`, `publishBatch` called with an object holding `QueueUrl`/`TopicArn` | `ReceiveMessageCommand`, `receiveMessage`; sqs-consumer's `Consumer.create({queueUrl})` |
+| aws-sdk-go v1 and v2 | `sqs.SendMessageInput`/`SendMessageBatchInput` literals with `QueueUrl`, `sns.PublishInput`/`PublishBatchInput` with `TopicArn`/`TargetArn` (gofacts; `aws.String(s)` and any other `func(string) *string` is read as `s`) | `sqs.ReceiveMessageInput` with `QueueUrl` |
+
+The destination is the queue's name, the last segment of its URL or the last
+field of its ARN, or the topic's name, the last field of its ARN. A request
+object passed by name (`const params = {QueueUrl}; new
+SendMessageCommand(params)`) is followed to its literal. A
+`get_queue_url(QueueName=n)["QueueUrl"]` names `n`.
+
+A value read from an environment variable (`os.environ`, `os.getenv`,
+`process.env`, `os.Getenv`) takes what the deployment template sets for the
+Lambda functions that run the file: the functions whose handler is in the
+file, else every function whose code directory holds it. Templates are
+CloudFormation and SAM (YAML with the short-form tags, or JSON) and the
+Serverless Framework's `serverless.yml`. A queue or topic the template
+declares (`AWS::SQS::Queue`, `AWS::SNS::Topic`) is named by its `QueueName`
+or `TopicName`, else its logical id; `Ref`, `Fn::GetAtt` and a `Fn::Sub` of
+only `${X}` refer to it. A variable the reader does not resolve keeps its
+text (`${sls:stage}`, `${AWS::StackName}`): within one deployment it has one
+value, so names written with the same variables are the same name.
+Serverless `${self:...}` references are resolved in the file, and
+serverless-lift `queue` constructs declare a queue, its worker function and
+`${construct:name.queueUrl}`.
+
+Each SQS or SNS event source of a function (SAM `Events` of type `SQS` or
+`SNS`, Serverless `sqs`/`sns` events, `AWS::Lambda::EventSourceMapping`,
+`AWS::SNS::Subscription` with protocol `lambda`) makes the handler a
+consumer (rule `service-contracts.aws-lambda-consume`). The handler is the
+function the `Handler` names in the code directory (`module.function`; a
+TypeScript re-export `export { default as h } from "./x"` is followed), and
+for Go the function passed to `lambda.Start`. A subscription with protocol
+`sqs` delivers its topic to the queue: every consumer of the queue consumes
+the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
+template setting is counted as `destination_from_environment`. AWS CDK
+stacks are not read.
+
+| Repository | Sites | Outcome |
+|---|---|---|
+| aws-samples/aws-serverless-shopping-cart | 1 boto3 resource send, 1 SQS event | `migrate_cart` sends to `CartDeleteSQSQueue` through `DELETE_FROM_CART_SQS_QUEUE`, which `delete_from_cart.lambda_handler` consumes |
+| serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
+| aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
+| aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
+
+No edge is wrong.
+
 ### STOMP destinations
 
 STOMP over WebSocket is read as messaging with broker `stomp`. A destination
