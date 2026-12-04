@@ -59,6 +59,37 @@ describe('visible', () => {
     expect(shown.lines.map((l) => l.id)).toEqual(['line:api-db-tools-REQUIRES']);
     expect(shown.boxes.map((b) => b.name)).toEqual(['api', 'db-tools']);
   });
+
+  it('hides contracts by kind, and contracts only one component touches', () => {
+    const contract = (name: string, kind: string, components: number): Box => ({
+      ...box(name, kind),
+      group: 'contract',
+      components,
+      shared: components > 1,
+    });
+    const data = {
+      ...map,
+      boxes: [box('orders'), box('billing'), contract('orders-table', 'db_table', 2), contract('jobs', 'queue', 1), contract('GET /x', 'http_route', 2)],
+      lines: [
+        line('orders', 'orders-table', 'WRITES', { resolved: 1 }),
+        line('orders-table', 'billing', 'READS', { resolved: 1 }),
+        line('billing', 'jobs', 'PUBLISHES', { pattern_matched: 1 }),
+        line('orders', 'GET /x', 'REQUESTS', { pattern_matched: 1 }),
+        line('GET /x', 'billing', 'HANDLES', { pattern_matched: 1 }),
+      ],
+    };
+    const filters = defaultFilters(data);
+    // Routes are only called, so they start hidden: the service map draws calls.
+    expect([...filters.contractKinds].sort()).toEqual(['db_table', 'queue']);
+    filters.onlyShared = true;
+    expect(visible(data, filters).boxes.map((b) => b.name)).toEqual(['orders', 'billing', 'orders-table']);
+    filters.onlyShared = false;
+    filters.contractKinds.delete('db_table');
+    filters.unlinked = false;
+    const shown = visible(data, filters);
+    expect(shown.boxes.map((b) => b.name)).toEqual(['billing', 'jobs']);
+    expect(shown.lines).toHaveLength(1);
+  });
 });
 
 describe('layout', () => {

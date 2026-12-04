@@ -522,6 +522,44 @@ class SystemViews:
             box = found[0]["id"] if found else None
         return {"component": home["qualified_name"], "path": path, "box": box}
 
+    async def data_map(self, repo_url, snapshot_id, line=None):
+        """The data-flow view (see ``data_view``); with ``line``, the stored
+        links behind that line of it."""
+        from .data_view import assemble_data_map
+
+        links = await self._rows(
+            "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "WHERE NOT a:Contract AND a.file_path IS NOT NULL "
+            "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
+            "WITH a, r, k, collect(t)[0] AS t "
+            "RETURN type(r) AS type, properties(r) AS properties, "
+            "{id: a.qualified_name, file: a.file_path, "
+            "name: coalesce(a.display_name, a.name), "
+            "line: coalesce(a.start_line, a.line), kind: a.kind} AS source, "
+            "{id: k.qualified_name, name: coalesce(k.display_name, k.name), "
+            "file: k.file_path, line: k.line, "
+            "kind: [l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0], "
+            "owner: CASE WHEN t IS NULL THEN null ELSE {id: t.qualified_name, "
+            "name: coalesce(t.display_name, t.name), "
+            "kind: [l IN labels(t) WHERE NOT l IN ['Contract', $internal]][0]} "
+            "END} AS contract",
+            repo_url,
+            snapshot_id,
+            internal=_internal_label(),
+        )
+        homes = await self._homes(
+            repo_url, snapshot_id, {link["source"]["file"] for link in links}
+        )
+        return assemble_data_map(
+            repo_url,
+            snapshot_id,
+            [{**x, "properties": decode_properties(x["properties"])} for x in links],
+            homes,
+            keep_links_of=line,
+        )
+
     async def line_evidence(self, repo_url, snapshot_id, kind, source, target):
         """Every stored link behind one service-map line, with code places."""
         if kind not in LINE_KINDS:

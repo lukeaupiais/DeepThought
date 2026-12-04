@@ -17,6 +17,15 @@ children, and to the nearest sibling folder, file, declaration or other
 component they reach outside. Links to contracts end at contract boxes. The
 path at the top leads back up to the service map.
 
+**Data flow** in the header switches to the contracts components share:
+database tables, message destinations, datastores and routes, each drawn once
+with the components whose code writes, reads, publishes, consumes, requests or
+handles it. Arrows follow the data: into a contract where code writes or
+publishes, out of it where code reads or consumes. Columns are drawn as their
+tables. Contracts only ever requested or handled (routes) start hidden, since
+the service map already draws calls; **only shared** hides contracts a single
+component touches. Click a line for the code behind it.
+
 Start the viewer with `--plans DIR` to draw a change plan on it. A plan is
 the JSON file `deepthought-graph check-plan` reads (typed edits such as
 `change_signature`, `rename` or `remove` on declarations, files and
@@ -81,5 +90,6 @@ extension in [`vscode/`](vscode/README.md) is the VS Code host, and
 | `GET /api/evidence?repo=&snapshot=&kind=&from=&to=` | the stored links behind one line |
 | `GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=]` | one component, folder, file or declaration from the inside |
 | `GET /api/view/inside?...&line=` | the stored links behind one line of that view |
+| `GET /api/view/data?repo=&snapshot=[&line=]` | the data-flow view, or the stored links behind one of its lines |
 | `GET /api/plans`, `GET /api/plan?repo=&snapshot=&plan=` | the plans in `--plans DIR`, and one checked against a snapshot (`plan=` on either view marks its places) |
 | `GET /api/locate?repo=&snapshot=&path=[&line=]` | the component, file and top-level declaration a file and line are drawn in |
