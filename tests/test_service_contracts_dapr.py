@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 from go_stubs import go_mod, go_stub_files, needs_go
 
@@ -132,6 +133,7 @@ FILES = {
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_go
+@needs_typescript
 class DaprTests(unittest.TestCase):
     def test_edges(self):
         with tempfile.TemporaryDirectory() as directory:
