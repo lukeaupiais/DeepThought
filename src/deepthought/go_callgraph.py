@@ -136,14 +136,17 @@ WORKER_MEMORY_BYTES = 4_000_000_000
 WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
 
 
-def available_memory(meminfo="/proc/meminfo"):
+def available_memory(meminfo="/proc/meminfo", swap=True):
     """Bytes this process may still use: the smaller of the kernel's
     MemAvailable and the room left under a cgroup v2 or v1 memory limit
     (page cache counted as free, as MemAvailable counts it); None when none
     can be read. Memory swapped out is not free: what processes hold in swap
     they take back as they run, so MemAvailable is less the swap in use (a
     box with swap otherwise seems to have room while it pages programs and
-    the analysis out)."""
+    the analysis out). With ``swap`` false the swap in use is left to the
+    caller, which counts it only for the processes that will run (a process
+    waiting on others, as the analysis waits on its call graph programs,
+    takes nothing back while it waits)."""
     limits = []
     try:
         with open(meminfo) as lines:
@@ -153,6 +156,8 @@ def available_memory(meminfo="/proc/meminfo"):
                 if len(fields) >= 2 and fields[1].isdigit()
             }
         swapped = found.get("SwapTotal", 0) - found.get("SwapFree", 0)
+        if not swap:
+            swapped = 0
         limits.append(max(0, found["MemAvailable"] - max(0, swapped)))
     except (OSError, ValueError, KeyError):
         pass
@@ -226,6 +231,18 @@ def callgraph_workers(environ=None, cpus=None):
     return (os.cpu_count() or 1) if cpus is None else cpus
 
 
+def swapped_bytes(pid):
+    """The memory process ``pid`` holds swapped out, or 0 when it cannot be
+    read."""
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmSwap:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
 def resident_bytes(pid):
     """The memory process ``pid`` holds, resident or swapped out (it takes
     the swapped pages back as it runs), or None when it cannot be read."""
@@ -233,15 +250,7 @@ def resident_bytes(pid):
         pages = int(Path(f"/proc/{pid}/statm").read_text().split()[1])
     except (OSError, ValueError, IndexError):
         return None
-    swapped = 0
-    try:
-        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
-            if line.startswith("VmSwap:"):
-                swapped = int(line.split()[1]) * 1024
-                break
-    except (OSError, ValueError, IndexError):
-        pass
-    return pages * os.sysconf("SC_PAGE_SIZE") + swapped
+    return pages * os.sysconf("SC_PAGE_SIZE") + swapped_bytes(pid)
 
 
 def admits(free, resident, share=WORKER_MEMORY_BYTES):
@@ -368,10 +377,22 @@ def _dynamic_calls(
         "GOMEMLIMIT": str(WORKER_MEMORY_BYTES),
     }
 
+    def free():
+        """Free memory less what the running programs hold in swap (they
+        take it back as they run); the swap of the analysis and of others,
+        waiting while the programs run, is left out: counting it held a
+        15 GB box whose analysis sat 4 GB in swap to one program at a
+        time, though programs beside it never needed those pages."""
+        found = available_memory(swap=False)
+        if found is None:
+            return None
+        pids = [pid for pid in running.values() if pid is not None]
+        return max(0, found - sum(swapped_bytes(pid) for pid in pids))
+
     def admitted():
         with gate:
             while running and not admits(
-                available_memory(),
+                free(),
                 [
                     None if pid is None else resident_bytes(pid)
                     for pid in running.values()

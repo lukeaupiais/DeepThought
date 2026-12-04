@@ -687,11 +687,16 @@ class CallgraphWorkersTest(unittest.TestCase):
         )
         with mock.patch.object(go_callgraph, "_cgroup_v1_room", return_value=None):
             free = go_callgraph.available_memory(meminfo)
-        # 3 GB in swap is memory the programs take back as they run.
+            waiting = go_callgraph.available_memory(meminfo, swap=False)
+        # 3 GB in swap is memory the programs take back as they run; left
+        # out, the caller counts it only for processes that will run.
         if not Path("/sys/fs/cgroup/memory.max").exists():
             self.assertEqual(free, 2_000_000 * 1024)
+            self.assertEqual(waiting, 5_000_000 * 1024)
         else:
             self.assertLessEqual(free, 2_000_000 * 1024)
+            self.assertLessEqual(waiting, 5_000_000 * 1024)
+        self.assertGreaterEqual(go_callgraph.swapped_bytes(os.getpid()), 0)
 
     def test_a_cgroup_v1_limit_bounds_the_memory_available(self):
         root = Path(tempfile.mkdtemp())
