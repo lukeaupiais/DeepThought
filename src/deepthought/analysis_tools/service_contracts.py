@@ -56,6 +56,7 @@ from ..service_contracts import environment_reads
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
+    aws_cdk,
     aws_messaging,
     datastores,
     error_codes,
@@ -5498,6 +5499,15 @@ class ServiceContractTool(AnalysisTool):
             )
             if t is not None
         ]
+        source_files = [c.file for c, _, _ in sources]
+        for file, tree, content, language in aws_cdk.stack_sources(sources):
+            if file in tests:
+                continue
+            stack = aws_cdk.read_stack(
+                root, file, tree, content, language, source_files
+            )
+            if stack is not None:
+                aws_templates.append(stack)
         if aws_sites or aws_templates:
             found = aws_messaging.endpoints(
                 root,
