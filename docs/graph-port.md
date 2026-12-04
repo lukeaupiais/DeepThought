@@ -5232,6 +5232,16 @@ which only client requests are read:
   two branches fold to the same text has that text, whatever the condition;
   otherwise it is unknown text. JavaScript and TypeScript also read
   `this.NAME` and constants shared between modules (below).
+- **Unknown bases.** A URL that starts with unknown text keeps the path after
+  it when the path follows directly (`base + "/orders"`), after a port
+  (`host + ":" + port + "/orders"`, `host + ":8080/orders"`) or after the rest
+  of an authority (`scheme + "://" + host + "/orders"`). Any other text after
+  the unknown base (`prefix + "orders/" + id`) may continue a path the base
+  started, so the request is unresolved with reason `base_not_separated`.
+  dapr-quickstarts `service_invocation`: the Go and JavaScript checkouts post
+  to `daprHost + ":" + daprHttpPort + "/orders"`; they now match the five
+  `/orders` routes as the Python checkout already did, which is ambiguous
+  because each language's order processor serves `/orders`.
 
 #### Angular HttpClient
 
