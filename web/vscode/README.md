@@ -15,6 +15,11 @@ Every file reference in the panel opens the file at its line in an editor tab.
 - **DeepThought: Read the code at the cursor in the Lens** refreshes the
   Lens by hand.
 
+While the map panel is open it follows the cursor: once the cursor rests in
+code the map holds, the map shows that code's place, as **Show here on map**
+does. Code the map does not hold leaves it where it is. Turn off
+`deepthought.map.follow` to move it only by command.
+
 ## The Lens
 
 **DeepThought Lens** in the Explorer side bar follows the cursor. Once the

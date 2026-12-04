@@ -114,6 +114,7 @@ function fakeVscode(workspace, serverUrl) {
           viewType,
           title,
           options,
+          visible: true,
           revealed: 0,
           webview: {
             html: '',
@@ -328,5 +329,41 @@ test('the Lens follows the cursor once it rests and opens the map', async (t) =>
   assert.equal(state.panels.length, 1);
   assert.match(state.panels[0].webview.html, /data-hash="repo=shop&amp;snapshot=rev-1&amp;component=c"/);
   assert.match(state.panels[0].webview.html, /data-mode="map"/);
+  extension.deactivate();
+});
+
+test('the open map follows the cursor to code it holds', async (t) => {
+  const service = await fakeService();
+  t.after(() => service.server.close());
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-follow-'));
+  fs.mkdirSync(path.join(workspace, 'svc'));
+  fs.writeFileSync(path.join(workspace, 'svc', 'app.py'), 'x = 1\n');
+  fs.writeFileSync(path.join(workspace, 'other.py'), 'y = 1\n');
+  const { vscode, state } = fakeVscode(workspace, `${service.url}/`);
+  const extension = load(vscode, t);
+  extension.activate({ subscriptions: [], extensionUri: vscode.Uri.file(path.join(__dirname, '..')) });
+  const move = async (file, line) => {
+    state.editor = { document: { uri: vscode.Uri.file(path.join(workspace, file)) }, selection: { active: { line } } };
+    state.listeners.selection.forEach((listener) => listener());
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await settle();
+  };
+
+  // With no map open, moving the cursor sends nothing.
+  await move('svc/app.py', 1);
+  assert.equal(state.messages.length, 0);
+
+  await state.commands['deepthought.openMap']();
+  await settle();
+  await move('svc/app.py', 6);
+  assert.deepEqual(state.messages.pop(), {
+    type: 'reveal',
+    hash: 'repo=shop&snapshot=rev-1&component=shop%3A%3Asvc%3A%3Acomponent&path=svc%2Fapp.py&box=decl%407',
+  });
+  // The same place is not sent again, and code outside the map leaves it be.
+  await move('svc/app.py', 6);
+  await move('other.py', 0);
+  assert.equal(state.messages.length, 0);
+  assert.deepEqual(state.errors, []);
   extension.deactivate();
 });
