@@ -10,6 +10,8 @@ import unittest
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.service_contracts.nitro import nitro_projects, route_of
 
+from typescript_ready import needs_typescript
+
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
 )
@@ -56,6 +58,7 @@ class RouteOfTest(unittest.TestCase):
 
 
 @unittest.skipUnless(READY, "tree-sitter TypeScript grammar is not installed")
+@needs_typescript
 class OfetchRequestTest(unittest.TestCase):
     def test_requests_reach_their_routes(self):
         with tempfile.TemporaryDirectory() as directory:
