@@ -69,7 +69,8 @@ npm test               # layout tests
 `src/core` holds the host-independent viewer (React, `@xyflow/react`, ELK
 layout in a worker). Hosts supply a `GraphClient` and a `HostBridge`:
 `src/shells/standalone` is the browser host, and `src/shells/vscode` with the
-extension in [`vscode/`](vscode/README.md) is the VS Code host.
+extension in [`vscode/`](vscode/README.md) is the VS Code host, and
+[`desktop/`](desktop/README.md) puts the standalone app in its own window.
 
 ## API
 
