@@ -1112,8 +1112,19 @@ the chat model. The port answers from stored edges only:
   subject. The answer's `guard` names the guards and counts and lists the
   guarded declarations met. The order of calls inside a declaration is not
   read, so one that calls the guard anywhere counts as guarding all it
-  calls; a check applied by a decorator or middleware, with no call, is not
-  seen. Validated on an untuned Django app (healthchecks, guards
+  calls. A check applied without a call from the body is seen two ways:
+  as a decorator, called or named on a line of the declaration's head
+  before its own line (Python, whose head holds its decorators), or on a
+  line of the holding class's source written `@...` (TypeScript, the next
+  declaration in the class), a decorated class guarding all inside it; and
+  as wrapping or route middleware, called or passed on the same line where
+  the same code passes a handler as a value (Go's `auth(handler)`,
+  `app.get(path, requireAuth, handler)`), which guards that handler.
+  Middleware added to a router apart from its handlers (`r.Use(auth)`) is
+  not read. Naming healthchecks' API decorators `authorize` and
+  `authorize_read` as guards too cuts its API entry points from 11 to 9
+  (the decorated check views drop out); naming immich's `@Authenticated`
+  guards the admin route below. Validated on an untuned Django app (healthchecks, guards
   `_get_check_for_user` and `_get_project_for_user`, subject the
   `api_check` table): 92 API entry points reach the table, 11 skip both
   checks, and every one is real by reading the code (public ping and badge

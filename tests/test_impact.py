@@ -1088,6 +1088,40 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ["Clean.Run > Lock", "Other > Lock", "Runner > Lock", "Sync.Run > Lock"],
         )
 
+    async def test_a_check_applied_as_a_decorator_or_wrapper_guards(self):
+        files = {
+            "app.py": "def load(key):\n    return key\n\n"
+            "def authorize(f):\n    def wrapper(*a):\n        return f(*a)\n"
+            "    return wrapper\n\n"
+            "@authorize\ndef view_a():\n    return load(1)\n\n"
+            "def view_b():\n    return load(2)\n\n"
+            "def routes():\n    return [authorize(view_b)]\n\n"
+            "def public_routes():\n    return [open_view]\n\n"
+            "def open_view():\n    return load(3)\n",
+        }
+
+        class PythonTool(TreeSitterTool):
+            async def analyze(self, repo_url, **options):
+                return await super().analyze(repo_url, languages=("python",))
+
+        repo, snapshot, names = await self.write(PythonTool, files, "tree-sitter")
+        radius = await self.service.get_blast_radius(
+            names["load"],
+            repo,
+            snapshot_id=snapshot,
+            max_entries=10,
+            view="entry_points",
+            guard=names["authorize"],
+        )
+        chains = sorted(e.get("chain") for g in radius["groups"] for e in g["examples"])
+        # view_a is decorated with the check and view_b is wrapped in it
+        # where it is registered: only open_view skips it.
+        self.assertEqual(chains, ["public_routes > open_view > load"])
+        self.assertEqual(
+            sorted(e.split(" ", 1)[1] for e in radius["guard"]["guarded_examples"]),
+            ["view_a (calls @authorize)", "view_b (calls authorize)"],
+        )
+
     async def test_a_guarded_walk_lists_only_paths_that_skip_the_check(self):
         files = {
             "app.py": "def load(key):\n    return key\n\n"
