@@ -358,5 +358,119 @@ class ArqJobTests(unittest.TestCase):
         self.assertEqual(unread, [])
 
 
+TASKIQ_BROKER = b"""from taskiq_redis import ListQueueBroker
+
+broker = ListQueueBroker(url="redis://x")
+
+@broker.task
+async def plain(x):
+    pass
+
+@broker.task("named.one")
+async def named(x):
+    pass
+
+@broker.task(task_name="kw.two", retry_on_error=True)
+async def kw(x):
+    pass
+
+async def registered(x):
+    pass
+
+broker.register_task(registered, task_name="reg")
+"""
+
+TASKIQ_APP = b"""from taskiq.kicker import AsyncKicker
+from broker import broker, plain, named, kw
+
+async def go():
+    await plain.kiq(1)
+    await named.kicker().with_labels(a=1).kiq(2)
+    await kw.schedule_by_time(None, None, 3)
+    await AsyncKicker("named.one", broker, {}).kiq(1)
+
+async def by_name(task_name):
+    await AsyncKicker(task_name, broker, {}).kiq()
+"""
+
+TASKIQ = "scip-python python taskiq 0.11.20 `taskiq.{}`/{}"
+TASKIQ_OWN = "scip-python python workspace 0 broker/{}()."
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class TaskiqJobTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"broker.py": TASKIQ_BROKER, "app.py": TASKIQ_APP}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {n: TASKIQ_OWN.format(n) for n in ("plain", "named", "kw", "registered")}
+        task = TASKIQ.format("abc.broker", "AsyncBroker#task().")
+        references = {("broker.py", "broker.task", nth, 7): task for nth in range(3)}
+        references[("broker.py", "register_task", 0, 0)] = TASKIQ.format(
+            "abc.broker", "AsyncBroker#register_task()."
+        )
+        references[("broker.py", "(registered", 0, 1)] = own["registered"]
+        for name in ("plain", "named", "kw"):
+            references[("app.py", f"    await {name}.", 0, 10)] = own[name]
+        for nth in range(2):
+            references[("app.py", "AsyncKicker(", nth, 0)] = TASKIQ.format(
+                "kicker", "AsyncKicker#"
+            )
+        definitions = {
+            ("broker.py", f"def {name}(", 0, 4): symbol for name, symbol in own.items()
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in ("broker.py", "app.py"):
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_tasks_are_named_as_taskiq_names_them(self):
+        self.assertEqual(
+            self.jobs(),
+            {
+                TASKIQ_OWN.format("plain"): ("taskiq", "broker:plain"),
+                TASKIQ_OWN.format("named"): ("taskiq", "named.one"),
+                TASKIQ_OWN.format("kw"): ("taskiq", "kw.two"),
+                TASKIQ_OWN.format("registered"): ("taskiq", "reg"),
+            },
+        )
+
+    def test_kiq_kicker_schedules_and_kickers_by_name(self):
+        def calls_of(function):
+            return [({0: "broker:plain"}, "svc.py:3")]
+
+        found, unread = python_jobs.endpoints(
+            "app.py",
+            self.trees["app.py"],
+            TASKIQ_APP,
+            self.index,
+            self.jobs(),
+            "r",
+            (),
+            calls_of=calls_of,
+        )
+        self.assertEqual(
+            [(e.destination, e.line) for e in found if e.role == "publish"],
+            [
+                ("broker:plain", 5),
+                ("named.one", 6),
+                ("kw.two", 7),
+                ("named.one", 8),
+                ("broker:plain", 11),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+
 if __name__ == "__main__":
     unittest.main()
