@@ -3265,12 +3265,12 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 )
             )
 
-    def access(node, model, writes, how, method=None, keys=False):
+    def access(node, model, writes, how, method=None, keys=False, written=None):
         accesses.append(
             SaAccess(
                 file,
                 _innermost(definitions, file, node),
-                _text(model, content),
+                written or _text(model, content),
                 writes,
                 how,
                 node.start_point.row + 1,
@@ -3368,8 +3368,26 @@ def extract_sqlalchemy(tree, content, file, definitions):
             continue
         for argument in considered:
             while argument.type == "attribute":
-                argument = argument.child_by_field_name("object")
-            if argument.type == "identifier":
+                held = argument.child_by_field_name("object")
+                if held.type == "identifier" and _text(held, content) in (
+                    "self",
+                    "cls",
+                ):
+                    # ``self.model``: the model an attribute holds, named
+                    # ``self.model`` and written at ``model`` (see
+                    # ``deepthought.sa_generic``).
+                    name = argument.child_by_field_name("attribute")
+                    access(
+                        node,
+                        name,
+                        writes,
+                        how,
+                        written=f"{_text(held, content)}.{_text(name, content)}",
+                    )
+                    argument = None
+                    break
+                argument = held
+            if argument is not None and argument.type == "identifier":
                 # Keys are read for a chain on one class: filter_by names
                 # the last entity, so several are ambiguous.
                 access(node, argument, writes, how, keys=len(considered) == 1)
@@ -7002,6 +7020,58 @@ class GormUse:
     # Table or Joins argument is not read.
     tables: str | None = None
     table_models: tuple = ()
+    # (declaration, index) when the model is a type parameter of the
+    # declaration the call is in (a generic function, or a method of a
+    # generic type: the type's name), bound where it is instantiated.
+    generic: tuple | None = None
+
+
+def _go_type_parameters(node, content):
+    """(declaration name, type parameter names) of the function or method
+    declaration ``node`` is in: a function's own (``func F[M any]``), a
+    method's as its receiver names them (``func (r *Repo[E]) Get()``, for
+    the type ``Repo``); None outside one or without them."""
+    declaration = next(
+        (
+            a
+            for a in _ancestors(node)
+            if a.type in ("function_declaration", "method_declaration")
+        ),
+        None,
+    )
+    if declaration is None:
+        return None
+    if declaration.type == "function_declaration":
+        listed = declaration.child_by_field_name("type_parameters")
+        if listed is None:
+            return None
+        names = [
+            _text(name, content)
+            for spec in listed.named_children
+            if spec.type == "type_parameter_declaration"
+            for name in spec.children_by_field_name("name")
+        ]
+        return _text(declaration.child_by_field_name("name"), content), names
+    receiver = declaration.child_by_field_name("receiver")
+    written = next(
+        (
+            c.child_by_field_name("type")
+            for c in (receiver.named_children if receiver is not None else ())
+            if c.type == "parameter_declaration"
+        ),
+        None,
+    )
+    if written is not None and written.type == "pointer_type":
+        written = next(iter(written.named_children), None)
+    if written is None or written.type != "generic_type":
+        return None
+    base = written.child_by_field_name("type")
+    arguments = written.child_by_field_name("type_arguments")
+    if base is None or arguments is None:
+        return None
+    return _text(base, content), [
+        _text(a, content).strip() for a in arguments.named_children
+    ]
 
 
 GORM_READS = {"First", "Last", "Take", "Find", "FindInBatches", "FirstOrInit"}
@@ -7248,13 +7318,29 @@ def gorm_column_naming(tree, content):
     return False
 
 
-def extract_gorm(tree, content, file, definitions):
+def extract_gorm(tree, content, file, definitions, checked=None):
     """(models, uses, naming) of one Go file. In a file importing
     gorm.io/gorm: structs that embed ``gorm.Model``, types passed to
     ``AutoMigrate`` or ``Model``, and whether the file configures a
     ``NamingStrategy``. In any file: the GORM-named calls whose model
-    argument has a known type (the caller keeps those of GORM models)."""
+    argument has a known type (the caller keeps those of GORM models).
+    ``checked`` maps (file, line, column) of a method name to the Go type
+    checker's call fact (go_facts.GoCall): a model argument the syntax does
+    not type (a function's result, a field) takes its static type."""
     root = tree.root_node
+    checked = checked or {}
+
+    def checked_type(call, function):
+        name = function.child_by_field_name("field")
+        fact = checked.get((file, name.start_point.row + 1, name.start_point.column))
+        if fact is None:
+            return None
+        if fact.types and fact.types[0] is not None:
+            return GoType(*fact.types[0])
+        if fact.type_parameters and fact.type_parameters[0]:
+            return GoType(None, fact.type_parameters[0])
+        return None
+
     imports = _go_import_names(root, content)
     gorm = {n for n, p in imports.items() if p == "gorm.io/gorm"}
     models, uses = [], []
@@ -7570,6 +7656,7 @@ def extract_gorm(tree, content, file, definitions):
         elif method == "Model":
             kind = (
                 _go_value_type(values[0], content, imports, variables(call))
+                or checked_type(call, function)
                 if values
                 else None
             )
@@ -7592,6 +7679,7 @@ def extract_gorm(tree, content, file, definitions):
         elif method in GORM_READS | GORM_WRITES | GORM_READ_WRITES:
             kind = (
                 _go_value_type(values[0], content, imports, variables(call))
+                or checked_type(call, function)
                 if values
                 else None
             )
@@ -7604,6 +7692,11 @@ def extract_gorm(tree, content, file, definitions):
         # A chain that neither reads nor writes (q := db.Table(...).Where(...))
         # still names its model, for the columns its strings name.
         tables, table_models = chain_tables(call)
+        generic = None
+        if kind.package is None:
+            declared = _go_type_parameters(call, content)
+            if declared is not None and kind.name in declared[1]:
+                generic = (declared[0], declared[1].index(kind.name))
         uses.append(
             GormUse(
                 file,
@@ -7615,6 +7708,7 @@ def extract_gorm(tree, content, file, definitions):
                 call.start_point.column,
                 tables,
                 table_models,
+                generic,
             )
         )
     return models, uses, naming

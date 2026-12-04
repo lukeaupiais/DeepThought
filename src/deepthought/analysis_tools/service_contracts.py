@@ -62,6 +62,7 @@ from ..service_contracts import (
     aws_messaging,
     datastores,
     error_codes,
+    faststream_brokers,
     faust_streams,
     python_jobs,
     redis_lists,
@@ -115,6 +116,11 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts.sveltekit import (
+    endpoint_paths,
+    extract_sveltekit,
+    sveltekit_projects,
+)
 from ..service_contracts import trpc as trpc_contracts
 from ..service_contracts import litestar as litestar_routes
 from ..service_contracts import starlette as starlette_routes
@@ -132,6 +138,7 @@ from ..service_contracts.spring import (
     java_constructions,
 )
 from ..service_contracts.indexed_calls import IndexedCalls
+from ..service_contracts.python_graphql import PythonGraphql
 from ..service_contracts.script_constants import (
     ScriptCalls,
     ScriptConstants,
@@ -826,6 +833,18 @@ ROUTE_RULES = {
             "segment, and a literal basePath in next.config prefixes it.",
         )
     ),
+    "sveltekit": register_rule(
+        EvidenceRule(
+            "service-contracts.sveltekit-route",
+            "pattern_matched",
+            "A src/routes/**/+server.{js,ts} file of a package depending on "
+            "@sveltejs/kit declares this path, one route per exported HTTP "
+            "verb (an exported fallback handles any method), from its "
+            "directories: [x] and [x=matcher] are variables, [...x] the "
+            "rest of the path, [[x]] an optional segment, groups add no "
+            "segment, and a literal paths.base in svelte.config prefixes it.",
+        )
+    ),
     "spring-websocket": register_rule(
         EvidenceRule(
             "service-contracts.spring-websocket-endpoint",
@@ -908,7 +927,10 @@ MESSAGE_RULES = {
         "or Topic of a boto3 sqs/sns resource, names this queue or topic: the "
         "last segment of the queue URL or ARN, the QueueName/Name it is looked "
         "up by, or the template value of the environment variable it reads "
-        "(see aws-lambda-consume)." + _SAME_NAME,
+        "(see aws-lambda-consume). An EventBridge put_events entry (a dict "
+        "with Source and DetailType, in a file calling put_events) publishes "
+        "'source detail-type', each value a variable of the function may "
+        "hold." + _SAME_NAME,
     ),
     ("boto3", "consume"): _message_rule(
         "service-contracts.aws-boto3-receive",
@@ -920,7 +942,10 @@ MESSAGE_RULES = {
         "An AWS SDK for JavaScript SendMessageCommand, SendMessageBatchCommand "
         "or PublishCommand (@aws-sdk/client-sqs, @aws-sdk/client-sns), or a "
         "sendMessage/sendMessageBatch/publish/publishBatch call, with a "
-        "QueueUrl or TopicArn property that names this queue or topic." + _SAME_NAME,
+        "QueueUrl or TopicArn property that names this queue or topic. An "
+        "EventBridge entry (an object with Source and DetailType, in a file "
+        "calling PutEventsCommand or putEvents) publishes 'source "
+        "detail-type'." + _SAME_NAME,
     ),
     ("aws-sdk-js", "consume"): _message_rule(
         "service-contracts.aws-sdk-js-receive",
@@ -937,7 +962,8 @@ MESSAGE_RULES = {
         "An aws-sdk-go (v1 or v2) sqs.SendMessageInput or SendMessageBatchInput "
         "literal with a QueueUrl, or sns.PublishInput/PublishBatchInput with a "
         "TopicArn or TargetArn, that names this queue or topic, as the Go type "
-        "checker reads it." + _SAME_NAME,
+        "checker reads it; or an eventbridge PutEventsRequestEntry with Source "
+        "and DetailType." + _SAME_NAME,
     ),
     ("aws-sdk-go", "consume"): _message_rule(
         "service-contracts.aws-sdk-go-receive",
@@ -949,10 +975,20 @@ MESSAGE_RULES = {
         "A CloudFormation, SAM or Serverless Framework template subscribes "
         "this Lambda handler to the queue or topic: an SQS or SNS event "
         "source, an AWS::Lambda::EventSourceMapping or an AWS::SNS::"
-        "Subscription with protocol lambda. The handler is the function the "
+        "Subscription with protocol lambda; or to EventBridge events: a rule "
+        "(SAM EventBridgeRule/CloudWatchEvent, Serverless eventBridge, an "
+        "AWS::Events::Rule target, CDK events.Rule) whose pattern lists exact "
+        "sources and detail types, '*' where it leaves one open. The handler "
+        "is the function the "
         "Handler names in the function's code directory (Go: the function "
         "passed to lambda.Start). A queue or topic declared in the template is "
         "named by its QueueName/TopicName, else its logical id." + _SAME_NAME,
+    ),
+    ("eventbridge-target", "consume"): _message_rule(
+        "service-contracts.aws-eventbridge-target",
+        "A template's EventBridge rule targets the queue or topic this site "
+        "consumes, so the site receives the events the rule's pattern "
+        "matches (destination 'source detail-type')." + _SAME_NAME,
     ),
     ("sns-subscription", "consume"): _message_rule(
         "service-contracts.aws-sns-to-sqs",
@@ -977,6 +1013,21 @@ MESSAGE_RULES = {
         "service-contracts.aiokafka-send",
         "send, send_and_wait or send_batch on a name bound once to "
         "aiokafka.AIOKafkaProducer names this topic." + _SAME_NAME,
+    ),
+    ("faststream", "publish"): _message_rule(
+        "service-contracts.faststream-publish",
+        "scip-python resolves the call to FastStream's publish (or "
+        "publish_batch, request) on a Kafka, RabbitMQ, NATS or Redis broker, "
+        "to a publisher object's publish, or the function's decorator to "
+        "@broker.publisher, and the destination its arguments name, with "
+        "the router's prefix, is this text." + _SAME_NAME,
+    ),
+    ("faststream", "consume"): _message_rule(
+        "service-contracts.faststream-subscriber",
+        "scip-python resolves the function's decorator to FastStream's "
+        "@broker.subscriber on a Kafka, RabbitMQ, NATS or Redis broker or "
+        "router, and the destination its arguments name, with the router's "
+        "prefix, is this text." + _SAME_NAME,
     ),
     ("faust", "publish"): _message_rule(
         "service-contracts.faust-send",
@@ -1318,6 +1369,24 @@ MESSAGE_RULES = {
         "Pub/Sub, or to a message.Router handler's subscribe topic "
         "(AddHandler, AddNoPublisherHandler, AddConsumerHandler), and the "
         "topic folds to this text: this Watermill topic." + _SAME_NAME,
+    ),
+    ("dapr", "publish"): _message_rule(
+        "service-contracts.dapr-publish",
+        "A Dapr SDK publishes to a pub/sub component and topic that fold to "
+        "this text: Python publish_event(s) on a name bound to DaprClient, "
+        "JavaScript pubsub.publish on a name bound to new DaprClient from "
+        "@dapr/dapr, or a Go call go/types resolves to PublishEvent(s) of "
+        "the go-sdk client. The destination is component/topic." + _SAME_NAME,
+    ),
+    ("dapr", "consume"): _message_rule(
+        "service-contracts.dapr-subscribe",
+        "A Dapr SDK subscribes to a pub/sub component and topic that fold to "
+        "this text: Python @app.subscribe on the gRPC App or the FastAPI or "
+        "Flask DaprApp, or subscribe(_with_handler) on a DaprClient; "
+        "JavaScript pubsub.subscribe (and its variants) on a DaprServer or "
+        "DaprClient from @dapr/dapr; a Go common.Subscription or "
+        "SubscriptionOptions literal of the go-sdk. The destination is "
+        "component/topic." + _SAME_NAME,
     ),
     ("machinery", "publish"): _message_rule(
         "service-contracts.machinery-signature",
@@ -1877,6 +1946,42 @@ GRAPHQL_RESOLVER_RULES = {
             "maps (Apollo Server, graphql-tools, GraphQL Yoga, Mercurius), a "
             "member with a literal name of an object literal under a Query, "
             "Mutation or Subscription key resolves that root field.",
+        )
+    ),
+    "strawberry": register_rule(
+        EvidenceRule(
+            "service-contracts.strawberry-resolver",
+            "pattern_matched",
+            "A class passed to strawberry.Schema as query, mutation or "
+            "subscription (or merged into one by merge_types, or inherited by "
+            "one, as the scip-python index resolves the names) has a method "
+            "decorated with a Strawberry field, mutation, subscription or "
+            "connection, or an attribute assigned or annotated as one; the "
+            "root field is its literal name= or the camel-cased Python name, "
+            "in the GraphQL server of the file's project.",
+        )
+    ),
+    "graphene": register_rule(
+        EvidenceRule(
+            "service-contracts.graphene-resolver",
+            "pattern_matched",
+            "A class passed to graphene.Schema as query, mutation or "
+            "subscription (or inherited by one, as the scip-python index "
+            "resolves the names) has an attribute assigned a call; the root "
+            "field is its literal name= or the camel-cased Python name, "
+            "resolved by the class's resolve_<name> method, the resolver= "
+            "function, or the mutation class's mutate, in the GraphQL server "
+            "of the file's project.",
+        )
+    ),
+    "ariadne": register_rule(
+        EvidenceRule(
+            "service-contracts.ariadne-resolver",
+            "pattern_matched",
+            "A literal field name given to field() or set_field() of a name "
+            "bound once to Ariadne's QueryType, MutationType, SubscriptionType "
+            "or ObjectType of a root name: that root field, in the GraphQL "
+            "server of the file's project.",
         )
     ),
 }
@@ -3424,7 +3529,7 @@ CONTRACT_READERS = {
     ("REQUESTS", "http"): _WEB_LANGUAGES,
     ("HANDLES", "grpc"): frozenset(grpc_contracts.SERVER_LANGUAGES),
     ("REQUESTS", "grpc"): frozenset(grpc_contracts.CALL_LANGUAGES),
-    ("HANDLES", "graphql"): frozenset({"javascript", "typescript"}),
+    ("HANDLES", "graphql"): frozenset({"javascript", "typescript", "python"}),
     ("REQUESTS", "graphql"): frozenset({"javascript", "typescript"}),
     ("PUBLISHES", "messaging"): _MESSAGING_LANGUAGES,
     ("CONSUMES", "messaging"): _MESSAGING_LANGUAGES,
@@ -5067,6 +5172,14 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        svelte_apps = sveltekit_projects(
+            root,
+            [
+                c.file
+                for c, _, _ in sources
+                if c.language in ("javascript", "typescript") and "+server." in c.file
+            ],
+        )
         trpc = None
         if any(
             b"@trpc/" in content
@@ -5388,6 +5501,19 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if coverage.language in ("javascript", "typescript") and svelte_apps:
+                svelte_paths = endpoint_paths(coverage.file, svelte_apps)
+                if svelte_paths:
+                    found[0].extend(
+                        extract_sveltekit(
+                            tree,
+                            content,
+                            repo_url,
+                            coverage.file,
+                            result.definitions,
+                            svelte_paths,
+                        )
+                    )
             if trpc is not None and trpc.covers(coverage.file):
                 found[1].extend(
                     trpc_contracts.trpc_requests(
@@ -5665,6 +5791,19 @@ class ServiceContractTool(AnalysisTool):
         )
         graphql_resolvers.extend(found[0])
         unread.extend(found[1])
+        found = PythonGraphql(
+            {
+                c.file: (tree, content)
+                for c, content, tree in sources
+                if c.language == "python"
+            },
+            indexed,
+            repo_url,
+            result.definitions,
+        ).read()
+        graphql_resolvers.extend(found[0])
+        graphql_declared.extend(found[1])
+        unread.extend(found[2])
         found = _stream_endpoints(root, config, stream_sites, repo_url)
         endpoints.extend(found[0])
         messaging_unread.extend(found[1])
@@ -5738,6 +5877,12 @@ class ServiceContractTool(AnalysisTool):
                 aws_sites.extend(
                     aws_messaging.script_sites(c.file, tree, content, c.language)
                 )
+            if c.language in ("python", "javascript", "typescript") and any(
+                m in content for m in (b"put_events", b"PutEventsCommand", b"putEvents")
+            ):
+                aws_sites.extend(
+                    aws_messaging.event_entries(c.file, tree, content, c.language)
+                )
         for file, facts in sorted(go_messaging.items()):
             if file not in tests:
                 aws_sites.extend(aws_messaging.go_sites(file, facts[1]))
@@ -5803,6 +5948,37 @@ class ServiceContractTool(AnalysisTool):
                         content,
                         indexed,
                         jobs,
+                        repo_url,
+                        result.definitions,
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # FastStream services (scip-python): every file's schema objects,
+        # router prefixes and publisher objects first, then each file's
+        # subscribers, publishers and sends.
+        faststream_sources = [
+            (c, content, tree)
+            for c, content, tree in sources
+            if c.language == "python"
+            and c.file not in tests
+            and b"faststream" in content
+        ]
+        if faststream_sources:
+            faststream_declared = faststream_brokers.Declarations()
+            for c, content, tree in faststream_sources:
+                # Declared names fold as the declaring file runs them.
+                with environment_scope(c.file, c.language, tree, content):
+                    faststream_declared.read(c.file, tree, content, indexed)
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                with environment_scope(c.file, c.language, tree, content):
+                    found = faststream_brokers.endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        faststream_declared,
                         repo_url,
                         result.definitions,
                     )
@@ -6480,8 +6656,16 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         graphql_fields = {}
+        graphql_project = _projects(root, sources)
+
+        def graphql_scope(file):
+            """A server's scope: its Node package, else (a Python server or
+            a schema outside any Node package) its project."""
+            package = None if file.endswith(".py") else _node_package(root, file)
+            return package or graphql_project(file) or "."
+
         for item in graphql_declared + graphql_resolvers:
-            scope = _node_package(root, item.file) or "."
+            scope = graphql_scope(item.file)
             graphql_fields.setdefault((scope, item.operation, item.field), [[], []])
             index = 0 if isinstance(item, GraphqlDeclaration) else 1
             graphql_fields[(scope, item.operation, item.field)][index].append(item)
@@ -6493,7 +6677,7 @@ class ServiceContractTool(AnalysisTool):
         # A package with a resolver map the tool cannot list may resolve any
         # field: its declared fields without a read resolver are unknown.
         opaque_scopes = {
-            _node_package(root, u.file) or "."
+            graphql_scope(u.file)
             for u in unread
             if u.kind == "graphql"
             and u.reason

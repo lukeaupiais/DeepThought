@@ -19,6 +19,7 @@ from deepthought.analysis_tools import (
     TreeSitterTool,
 )
 from deepthought.analysis_tools.evidence import get_rule
+from deepthought import indexers
 from deepthought.go_facts import GoFacts, GoMissing
 from deepthought.data_contracts import (
     extract_sql_queries,
@@ -1444,6 +1445,12 @@ class SqlAlchemyTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 0,
                 "instance_type_unknown": 0,
+                "generic": {
+                    "lookups": 0,
+                    "lookups_unbound": 0,
+                    "classes": 0,
+                    "calls": 0,
+                },
             },
         )
 
@@ -1647,6 +1654,12 @@ class SqlModelTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 0,
                 "instance_type_unknown": 0,
+                "generic": {
+                    "lookups": 0,
+                    "lookups_unbound": 0,
+                    "classes": 0,
+                    "calls": 0,
+                },
             },
         )
 
@@ -1685,7 +1698,118 @@ class SqlModelTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 1,
                 "instance_type_unknown": 1,
+                "generic": {
+                    "lookups": 0,
+                    "lookups_unbound": 0,
+                    "classes": 0,
+                    "calls": 0,
+                },
             },
+        )
+
+
+SQLALCHEMY_GENERIC = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/__init__.py": "",
+    "app/models.py": "from sqlalchemy.orm import DeclarativeBase\n"
+    "class Base(DeclarativeBase):\n"
+    "    pass\n"
+    "class User(Base):\n"
+    '    __tablename__ = "users"\n'
+    "class Note(Base):\n"
+    '    __tablename__ = "notes"\n'
+    "class Tag(Base):\n"
+    '    __tablename__ = "tags"\n'
+    "class Label(Base):\n"
+    '    __tablename__ = "labels"\n',
+    # Repositories that take their model as a value and query it.
+    "app/repo.py": "from typing import Generic, Type, TypeVar\n"
+    "from sqlalchemy import delete, select\n"
+    "from .models import Label, Note, Tag, User\n"
+    "class Repo[M]:\n"
+    "    def __init__(self, session, model: type[M]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def all(self):\n"
+    "        return self.session.scalars(select(self.model))\n"
+    "    def purge(self):\n"
+    "        self.session.execute(delete(self.model))\n"
+    "class Scoped[M](Repo[M]):\n"
+    "    pass\n"
+    "class Users(Scoped[User]):\n"
+    "    pass\n"
+    "def notes(session):\n"
+    "    return Repo(session, model=Note)\n"
+    "T = TypeVar('T')\n"
+    "class Store(Generic[T]):\n"
+    "    def __init__(self, session, model: Type[T]):\n"
+    "        self.session = session\n"
+    "        self.model = model\n"
+    "    def first(self):\n"
+    "        return self.session.query(self.model).first()\n"
+    "class Tags(Store[Tag]):\n"
+    "    pass\n"
+    # The model held in a class attribute.
+    "class Holder[M]:\n"
+    "    model: type[M]\n"
+    "    def first(self, session):\n"
+    "        return session.scalars(select(self.model)).first()\n"
+    "class Labels(Holder[Label]):\n"
+    "    model = Label\n",
+}
+
+
+@unittest.skipUnless(
+    PYTHON
+    and indexers.locate(indexers.INDEXERS["scip-python"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-python, the python grammar and the scip extra",
+)
+class SqlAlchemyGenericTests(unittest.TestCase):
+    def test_lookups_through_a_model_parameter(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            write(root, SQLALCHEMY_GENERIC)
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+            ingested = indexers.ingest_indexed(report, "r", root)
+            output = asyncio.run(
+                DataContractTool(str(root)).analyze(
+                    "r", languages=["python"], scip_indexes=ingested
+                )
+            )
+        names = {
+            n.properties["qualified_name"]: n.properties.get("name")
+            for n in output.nodes
+        }
+        edges = sorted(
+            (
+                r.type,
+                names.get(r.source_match["qualified_name"]),
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["generic"],
+                r.properties["bound_by"],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.sqlalchemy-generic-binding"
+        )
+        # Scoped passes its parameter on and binds nothing; Repo and Store
+        # name no model of their own.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "Labels", "labels", "Holder", "class"),
+                ("READS", "Tags", "tags", "Store", "class"),
+                ("READS", "Users", "users", "Repo", "class"),
+                ("READS", "notes", "notes", "Repo", "call"),
+                ("WRITES", "Users", "users", "Repo", "class"),
+                ("WRITES", "notes", "notes", "Repo", "call"),
+            ],
+        )
+        self.assertEqual(
+            output.metadata.custom_metrics["sqlalchemy_access_resolution"]["generic"],
+            {"lookups": 4, "lookups_unbound": 0, "classes": 4, "calls": 2},
         )
 
 
@@ -1735,6 +1859,17 @@ TYPEORM_SCIP = {
     "  raw() { return this.repo.query('DELETE FROM sessions'); }\n"
     "  rel(u: User) { return this.repo.createQueryBuilder().relation('tags').of(u).add(1); }\n"
     "}\n",
+    # A generic store's lookups are typed by its parameter; the class
+    # binding it, through a generic base, names the entity.
+    "src/store.ts": "import { Repository } from 'typeorm';\n"
+    "import { User } from './user.entity';\n"
+    "export class Store<T> {\n"
+    "  constructor(protected repo: Repository<T>) {}\n"
+    "  all() { return this.repo.find(); }\n"
+    "  put(e: T) { return this.repo.save(e); }\n"
+    "}\n"
+    "export class Scoped<T> extends Store<T> {}\n"
+    "export class UserStore extends Scoped<User> {}\n",
 }
 
 
@@ -2230,6 +2365,10 @@ class TypeormScipTests(unittest.TestCase):
                 (9, "relation", qb("relation"), False, 0),
             ],
             "src/user.entity.ts": [(2, "User", user, True, 0)],
+            "src/store.ts": [
+                (4, "find", repository + "find().", False, 0),
+                (5, "save", repository + "save().", False, 0),
+            ],
             "src/user.service.ts": [
                 (2, "User", user, False, 0),
                 (4, "InjectRepository", nest, False, 0),
@@ -2304,11 +2443,13 @@ class TypeormScipTests(unittest.TestCase):
                 ("READS", "UserService.count", "users", "typeorm-scip"),
                 ("READS", "UserService.list", "users", "typeorm-scip"),
                 ("READS", "UserService.managed", "users", "typeorm-scip"),
+                ("READS", "UserStore", "users", "typeorm-generic-binding"),
                 ("WRITES", "Builders.links", "user_links", "typeorm-scip"),
                 ("WRITES", "Builders.purge", "users", "typeorm-scip"),
                 ("WRITES", "Builders.raw", "sessions", "typeorm-sql"),
                 ("WRITES", "UserService.add", "users", "typeorm-scip"),
                 ("WRITES", "UserService.held", "users", "typeorm-scip"),
+                ("WRITES", "UserStore", "users", "typeorm-generic-binding"),
             ],
         )
         self.assertEqual(
@@ -2317,10 +2458,12 @@ class TypeormScipTests(unittest.TestCase):
                 "linked": 9,
                 "no_scip_index": 0,
                 "not_typeorm": 3,
-                "entity_unknown": 1,
+                # Store's two lookups: its parameter types them.
+                "entity_unknown": 3,
                 "not_an_entity": 0,
                 "builders": 3,
                 "relation_builders": 1,
+                "generic_bindings": 1,
                 "receiver_packages": "present",
             },
         )
@@ -2371,7 +2514,7 @@ class TypeormScipTests(unittest.TestCase):
                 ("WRITES", "UserService.held", "users", "typeorm-repository"),
             ],
         )
-        self.assertEqual(counts["no_scip_index"], 14)
+        self.assertEqual(counts["no_scip_index"], 16)
         self.assertEqual(orm["typeorm_linked"], 3)
         self.assertEqual(orm["typeorm_name_rule_replaced"], 0)
 
@@ -5314,6 +5457,128 @@ func Multi(db *gorm.DB, flag bool) {
 }
 """,
 }
+
+
+GORM_GENERIC = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",
+    "models/models.go": """package models
+
+type User struct{ ID int }
+
+func (User) TableName() string { return "users" }
+
+type Note struct{ ID int }
+
+func (Note) TableName() string { return "notes" }
+""",
+    # Generic repositories: the model is a type parameter.
+    "store/store.go": """package store
+
+import "gorm.io/gorm"
+
+type Repo[M any, K comparable] struct{ db *gorm.DB }
+
+func (r *Repo[E, K]) Get(id K) (*E, error) {
+	var m E
+	err := r.db.First(&m, id).Error
+	return &m, err
+}
+
+func (r *Repo[E, K]) Add(m *E) error {
+	return r.db.Create(m).Error
+}
+
+func NewRepo[M any](db *gorm.DB) *Repo[M, int] {
+	return &Repo[M, int]{db: db}
+}
+
+func Count[M any](db *gorm.DB) int64 {
+	var n int64
+	db.Model(new(M)).Count(&n)
+	return n
+}
+
+func zero[M any]() *M { return new(M) }
+
+// Only the type checker types a model a call returns.
+func Purge[M any](db *gorm.DB) error {
+	return db.Delete(zero[M]()).Error
+}
+""",
+    "app/app.go": """package app
+
+import (
+	"example.com/app/models"
+	"example.com/app/store"
+	"gorm.io/gorm"
+)
+
+type Users struct {
+	*store.Repo[models.User, int]
+}
+
+func Notes(db *gorm.DB) int64 {
+	_ = store.NewRepo[models.Note](db)
+	_ = store.Purge[models.Note](db)
+	return store.Count[*models.Note](db)
+}
+
+func fresh() *models.User { return &models.User{} }
+
+func Signup(db *gorm.DB) error {
+	return db.Create(fresh()).Error
+}
+""",
+}
+
+
+class GormGenericTests(unittest.TestCase):
+    @needs_go
+    @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
+    def test_lookups_on_a_type_parameter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, GORM_GENERIC)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        edges = sorted(
+            {
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].rsplit("::", 1)[1],
+                    r.properties["generic"],
+                )
+                for r in output.relationships
+                if r.properties["rule_id"] == "data-contracts.gorm-generic-binding"
+            }
+        )
+        # NewRepo passes its parameter on to Repo; Repo, NewRepo, Count and
+        # Purge name no model of their own.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "Notes", "notes", "Count"),
+                ("READS", "Notes", "notes", "Repo"),
+                ("READS", "Users", "users", "Repo"),
+                ("WRITES", "Notes", "notes", "Purge"),
+                ("WRITES", "Notes", "notes", "Repo"),
+                ("WRITES", "Users", "users", "Repo"),
+            ],
+        )
+        calls = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.gorm-call"
+        )
+        self.assertEqual(calls, [("WRITES", "Signup", "users")])
+        metrics = output.metadata.custom_metrics["gorm_access_resolution"]
+        self.assertEqual(metrics["generic"], 4)
+        self.assertEqual(metrics["generic_bindings"], 6)
 
 
 class GormTests(unittest.TestCase):

@@ -522,3 +522,210 @@ class AwsCdkTests(unittest.TestCase):
                 ]
             ),
         )
+
+
+EVENTS_TEMPLATE = """Transform: AWS::Serverless-2016-10-31
+Resources:
+  Shipper:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: shipping/
+      Handler: app.ship
+      Runtime: python3.12
+      Events:
+        Placed:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              source: [shop.orders]
+              detail-type: [OrderPlaced]
+  AuditQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: audit
+  AuditRule:
+    Type: AWS::Events::Rule
+    Properties:
+      EventPattern:
+        source: [shop.orders]
+      Targets:
+        - Arn: !GetAtt AuditQueue.Arn
+          Id: audit
+  Auditor:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: audit/
+      Handler: index.handler
+      Runtime: nodejs20.x
+      Events:
+        Audit:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt AuditQueue.Arn
+  Everything:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: audit/
+      Handler: index.handler
+      Runtime: nodejs20.x
+      Events:
+        All:
+          Type: EventBridgeRule
+          Properties:
+            Pattern:
+              account: ["123456789012"]
+"""
+
+ORDERS = """import boto3
+
+events = boto3.client("events")
+
+
+def place(order):
+    kind = "OrderPlaced"
+    if order.get("cancelled"):
+        kind = "OrderCancelled"
+    events.put_events(Entries=[{"Source": "shop.orders", "DetailType": kind, "Detail": "{}"}])
+
+
+def refund(order):
+    entry = {"Source": "shop.payments", "Detail": "{}"}
+    entry["DetailType"] = "RefundIssued"
+    events.put_events(Entries=[entry])
+"""
+
+SHIPPING = """def ship(event, context):
+    return event
+"""
+
+AUDIT_HANDLER = """import { EventBridgeClient, PutEventsCommand } from "@aws-sdk/client-eventbridge";
+
+export async function handler(event: unknown) {
+  await new EventBridgeClient({}).send(
+    new PutEventsCommand({ Entries: [{ Source: "shop.audit", DetailType: "Audited", Detail: "{}" }] }),
+  );
+}
+"""
+
+EVENT_FILES = {
+    "template.yaml": EVENTS_TEMPLATE,
+    "orders/app.py": ORDERS,
+    "shipping/app.py": SHIPPING,
+    "audit/index.ts": AUDIT_HANDLER,
+}
+
+
+class PatternTests(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(
+            aws_messaging.pattern_names({"source": ["a", "b"], "detail-type": ["X"]}),
+            ["a X", "b X"],
+        )
+        self.assertEqual(aws_messaging.pattern_names({"source": ["a"]}), ["a *"])
+        self.assertEqual(aws_messaging.pattern_names('{"detail-type": ["X"]}'), ["* X"])
+        # Matching by content, or matching every event, names nothing.
+        self.assertEqual(aws_messaging.pattern_names({"source": [{"prefix": "a"}]}), [])
+        self.assertEqual(aws_messaging.pattern_names({"account": ["1"]}), [])
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or PyYAML are not installed")
+@needs_typescript
+class EventBridgeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name)
+        for name, text in EVENT_FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        cls.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_edges(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::message-destination::")[-1],
+                r.target_match["qualified_name"].split("::")[1],
+                r.type,
+                r.properties["client"],
+                r.source_match["qualified_name"].split("::")[1],
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.maxDiff = None
+        self.assertEqual(
+            edges,
+            sorted(
+                [
+                    ("audit", "sqs", "CONSUMES", "aws-lambda", "audit/index.ts"),
+                    # The rule leaves the detail type open: its queue's
+                    # consumer receives each shop.orders event published.
+                    (
+                        "shop.orders *",
+                        "eventbridge",
+                        "CONSUMES",
+                        "eventbridge-target",
+                        "audit/index.ts",
+                    ),
+                    (
+                        "shop.orders OrderCancelled",
+                        "eventbridge",
+                        "CONSUMES",
+                        "eventbridge-target",
+                        "audit/index.ts",
+                    ),
+                    (
+                        "shop.orders OrderPlaced",
+                        "eventbridge",
+                        "CONSUMES",
+                        "eventbridge-target",
+                        "audit/index.ts",
+                    ),
+                    (
+                        "shop.audit Audited",
+                        "eventbridge",
+                        "PUBLISHES",
+                        "aws-sdk-js",
+                        "audit/index.ts",
+                    ),
+                    (
+                        "shop.orders OrderCancelled",
+                        "eventbridge",
+                        "PUBLISHES",
+                        "boto3",
+                        "orders/app.py",
+                    ),
+                    (
+                        "shop.orders OrderPlaced",
+                        "eventbridge",
+                        "CONSUMES",
+                        "aws-lambda",
+                        "shipping/app.py",
+                    ),
+                    (
+                        "shop.orders OrderPlaced",
+                        "eventbridge",
+                        "PUBLISHES",
+                        "boto3",
+                        "orders/app.py",
+                    ),
+                    (
+                        "shop.payments RefundIssued",
+                        "eventbridge",
+                        "PUBLISHES",
+                        "boto3",
+                        "orders/app.py",
+                    ),
+                ]
+            ),
+        )
+
+    def test_unread(self):
+        unread = self.output.metadata.custom_metrics["unread"]
+        # The rule that matches every event of the account.
+        self.assertEqual(unread.get("consume:source_not_literal"), 1)

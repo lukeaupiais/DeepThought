@@ -141,6 +141,8 @@ class Template:
     # (source value, function value, line)
     mappings: list
     unresolved: list = field(default_factory=list)
+    # EventBridge rules: (event pattern, [target values], line)
+    rules: list = field(default_factory=list)
 
 
 _TEMPLATE_SUFFIXES = (".yaml", ".yml", ".json", ".template")
@@ -295,6 +297,15 @@ def read_template(root, file):
                     properties.get("Protocol"),
                 )
             )
+        elif kind == "AWS::Events::Rule" and "EventPattern" in properties:
+            targets = properties.get("Targets") or []
+            template.rules.append(
+                (
+                    properties["EventPattern"],
+                    [t.get("Arn") for t in targets if isinstance(t, dict)],
+                    _line_of(content, logical),
+                )
+            )
         elif kind == "AWS::Lambda::EventSourceMapping":
             template.mappings.append(
                 (
@@ -340,6 +351,16 @@ def read_template(root, file):
                             value = {"name": value}
                     if value is not None:
                         function.events.append((broker, value, function.line))
+                # eventBridge: {pattern}; the older cloudwatchEvent: {event}.
+                for key, field_ in (
+                    ("eventBridge", "pattern"),
+                    ("cloudwatchEvent", "event"),
+                ):
+                    value = event.get(key)
+                    if isinstance(value, dict) and field_ in value:
+                        function.events.append(
+                            ("eventbridge", value[field_], function.line)
+                        )
             template.functions[name] = function
         # serverless-lift's queue construct: a queue and the worker function
         # it invokes with the queue's messages.
@@ -413,6 +434,10 @@ def read_template(root, file):
                 function.events.append(("sqs", event_properties.get("Queue"), line))
             elif event.get("Type") == "SNS":
                 function.events.append(("sns", event_properties.get("Topic"), line))
+            elif event.get("Type") in ("EventBridgeRule", "CloudWatchEvent"):
+                function.events.append(
+                    ("eventbridge", event_properties.get("Pattern"), line)
+                )
         template.functions[logical] = function
     return template
 
@@ -517,6 +542,47 @@ def destination(template, value, broker):
                 else None
             )
     return _NAMES[broker](_text(value))
+
+
+# -- EventBridge -------------------------------------------------------------
+
+
+def pattern_names(pattern):
+    """The ``source detail-type`` destinations an EventBridge event pattern
+    receives, ``*`` for a field the pattern leaves open; [] when a field
+    matches by content (prefix, anything-but, ...) or the pattern is not
+    read."""
+    if isinstance(pattern, str):
+        try:
+            pattern = json.loads(pattern)
+        except ValueError:
+            return []
+    if not isinstance(pattern, dict):
+        return []
+
+    def values(*keys):
+        for key in keys:
+            if key in pattern:
+                items = pattern[key]
+                if isinstance(items, str):
+                    items = [items]
+                if not isinstance(items, list) or not items:
+                    return None
+                if not all(isinstance(i, str) and PLACEHOLDER not in i for i in items):
+                    return None
+                return items
+        return ["*"]
+
+    sources = values("source")
+    types = values("detail-type", "detailType")
+    if sources is None or types is None or (sources == ["*"] and types == ["*"]):
+        return []
+    return [f"{s} {t}" for s in sources for t in types]
+
+
+def _matches(pattern, name):
+    wanted, given = pattern.split(" ", 1), name.split(" ", 1)
+    return len(given) == 2 and all(w in ("*", g) for w, g in zip(wanted, given))
 
 
 # -- Handlers ------------------------------------------------------------------
@@ -678,7 +744,9 @@ _JS_METHODS = {
     "publish": ("publish", "sns"),
     "publishBatch": ("publish", "sns"),
 }
-_GO_PACKAGES = re.compile(r"github\.com/aws/aws-sdk-go(?:-v2)?/service/(sqs|sns)")
+_GO_PACKAGES = re.compile(
+    r"github\.com/aws/aws-sdk-go(?:-v2)?/service/(sqs|sns|eventbridge)(?:/types)?"
+)
 _GO_INPUTS = {
     "sqs": {
         "SendMessageInput": "publish",
@@ -686,16 +754,168 @@ _GO_INPUTS = {
         "ReceiveMessageInput": "consume",
     },
     "sns": {"PublishInput": "publish", "PublishBatchInput": "publish"},
+    "eventbridge": {"PutEventsRequestEntry": "publish"},
 }
 GO_IMPORTS = (
     "github.com/aws/aws-sdk-go/service/sqs",
     "github.com/aws/aws-sdk-go/service/sns",
     "github.com/aws/aws-sdk-go-v2/service/sqs",
     "github.com/aws/aws-sdk-go-v2/service/sns",
+    "github.com/aws/aws-sdk-go/service/eventbridge",
+    "github.com/aws/aws-sdk-go-v2/service/eventbridge",
 )
 # The request field that names the destination.
 _FIELDS = {"sqs": ("QueueUrl",), "sns": ("TopicArn", "TargetArn")}
-CODE_MARKERS = (b"QueueUrl", b"queueUrl", b"TopicArn", b"TargetArn", b"resource(")
+CODE_MARKERS = (
+    b"QueueUrl",
+    b"queueUrl",
+    b"TopicArn",
+    b"TargetArn",
+    b"resource(",
+    b"put_events",
+    b"PutEventsCommand",
+    b"putEvents",
+)
+_ASSIGNMENTS = {
+    "assignment": ("left", "right"),
+    "assignment_expression": ("left", "right"),
+    "variable_declarator": ("name", "value"),
+}
+
+
+def _texts(folder, node, content, depth=0):
+    """Every string ``node`` may hold: its one fixed value, or, for a
+    variable of the function around it assigned only fixed strings (a
+    default and the branches that change it), each of them; None when one
+    is not fixed."""
+    if node is None or depth > 6:
+        return None
+    if node.type in ("identifier",):
+        found = folder.binding(node)
+        if found is not None:
+            return _texts(folder, found[1], content, depth + 1)
+        name = text(node, content)
+        scope = folder.scope_of(node)
+        values = []
+        for item in _walk(scope):
+            fields = _ASSIGNMENTS.get(item.type)
+            if fields is None:
+                continue
+            left = item.child_by_field_name(fields[0])
+            if left is None or left.type != "identifier" or text(left, content) != name:
+                continue
+            right = item.child_by_field_name(fields[1])
+            value = None if right is None else folder.evaluate(right)
+            if value is None or PLACEHOLDER in value:
+                return None
+            values.append(value)
+        return sorted(set(values)) or None
+    value = folder.evaluate(node)
+    return None if PLACEHOLDER in value else [value]
+
+
+def _bound_name(node, content):
+    """The name a literal is assigned to (``event = {...}``), or None."""
+    parent = node.parent
+    fields = _ASSIGNMENTS.get(parent.type) if parent is not None else None
+    if fields is None or parent.child_by_field_name(fields[1]) != node:
+        return None
+    left = parent.child_by_field_name(fields[0])
+    return (
+        text(left, content) if left is not None and left.type == "identifier" else None
+    )
+
+
+def _member_key(node, name, folder, content):
+    """The key ``name["Key"]`` or ``name.Key`` sets, or None."""
+    if node is None:
+        return None
+    if node.type in ("subscript", "subscript_expression"):
+        owner = node.child_by_field_name("value") or node.child_by_field_name("object")
+        index = node.child_by_field_name("subscript") or node.child_by_field_name(
+            "index"
+        )
+        if owner is not None and index is not None and text(owner, content) == name:
+            key = folder.evaluate(index)
+            return None if PLACEHOLDER in key else key
+    if node.type == "member_expression":
+        owner = node.child_by_field_name("object")
+        if text(owner, content) == name:
+            return text(node.child_by_field_name("property"), content)
+    return None
+
+
+def _union(lists):
+    if not lists or any(items is None for items in lists):
+        return None
+    return sorted({item for items in lists for item in items})
+
+
+def event_entries(file, tree, content, language):
+    """EventBridge PutEvents entries: object or dict literals holding both
+    ``Source`` and ``DetailType``, in a file that calls PutEvents."""
+    root = tree.root_node
+    folder = Folder(language, root, content)
+    sites = []
+    for node in _walk(root):
+        if node.type not in ("dictionary", "object"):
+            continue
+        entries = {}
+        for pair in node.named_children:
+            if pair.type != "pair":
+                continue
+            key = pair.child_by_field_name("key")
+            name = folder.evaluate(key) if key.type == "string" else text(key, content)
+            entries[name] = pair.child_by_field_name("value")
+        if "Source" not in entries and "DetailType" not in entries:
+            continue
+        # event = {"Source": ...}; event["DetailType"] = "...": the keys the
+        # function sets on the name the literal is bound to.
+        later = {"Source": [], "DetailType": []}
+        bound = _bound_name(node, content)
+        if bound is not None:
+            for item in _walk(folder.scope_of(node)):
+                fields = _ASSIGNMENTS.get(item.type)
+                if fields is None or item.type == "variable_declarator":
+                    continue
+                left = item.child_by_field_name(fields[0])
+                key = _member_key(left, bound, folder, content)
+                if key in later:
+                    later[key].append(item.child_by_field_name(fields[1]))
+        if not all(k in entries or later[k] for k in later):
+            continue
+        sources = _union(
+            [
+                _texts(folder, v, content)
+                for v in [entries.get("Source"), *later["Source"]]
+                if v is not None
+            ]
+        )
+        types = _union(
+            [
+                _texts(folder, v, content)
+                for v in [entries.get("DetailType"), *later["DetailType"]]
+                if v is not None
+            ]
+        )
+        line, column = node.start_point.row + 1, node.start_point.column
+        names = (
+            None
+            if sources is None or types is None
+            else [f"{s} {t}" for s in sources for t in types]
+        )
+        sites.append(
+            Site(
+                file,
+                line,
+                column,
+                "publish",
+                "eventbridge",
+                None if names is None else ("names", tuple(names)),
+                "boto3" if language == "python" else "aws-sdk-js",
+            )
+        )
+    return sites
 
 
 @dataclass(frozen=True)
@@ -1014,6 +1234,25 @@ def go_sites(file, literals):
         if role is None:
             continue
         elements = dict(literal.elements)
+        if broker == "eventbridge":
+            source, kind = elements.get("Source"), elements.get("DetailType")
+            if source is None or kind is None:
+                continue
+            found = None
+            if source.text is not None and kind.text is not None:
+                found = ("names", (f"{source.text} {kind.text}",))
+            sites.append(
+                Site(
+                    file,
+                    literal.line,
+                    literal.column,
+                    role,
+                    broker,
+                    found,
+                    "aws-sdk-go",
+                )
+            )
+            continue
         item = next((elements[f] for f in _FIELDS[broker] if f in elements), None)
         if item is None:
             continue
@@ -1108,6 +1347,9 @@ def endpoints(root, sites, templates, files, go_trees, definitions, repository_i
         names = []
         if site.value is None:
             reason = "destination_not_literal"
+        elif site.value[0] == "names":
+            names = list(site.value[1])
+            reason = "destination_not_literal"
         elif site.value[0] == "name":
             names = [site.value[1]] if PLACEHOLDER not in site.value[1] else []
             reason = "destination_not_literal"
@@ -1158,15 +1400,25 @@ def endpoints(root, sites, templates, files, go_trees, definitions, repository_i
         for source, target, line in template.mappings:
             kind = _target(template, target)
             if kind is not None and kind[0] == "function":
-                for broker in ("sqs",):
-                    sources.append((template.functions[kind[1]], broker, source, line))
+                sources.append((template.functions[kind[1]], "sqs", source, line))
         for topic, endpoint, protocol in template.subscriptions:
             kind = _target(template, endpoint)
             if protocol == "lambda" and kind is not None and kind[0] == "function":
                 sources.append((template.functions[kind[1]], "sns", topic, 1))
+        for pattern, targets, line in template.rules:
+            for target in targets:
+                kind = _target(template, target)
+                if kind is not None and kind[0] == "function":
+                    sources.append(
+                        (template.functions[kind[1]], "eventbridge", pattern, line)
+                    )
         for function, broker, value, line in sources:
-            name = destination(template, value, broker)
-            if name is None:
+            if broker == "eventbridge":
+                names = pattern_names(value)
+            else:
+                name = destination(template, value, broker)
+                names = [] if name is None else [name]
+            if not names:
                 unread.append(
                     MessageUnread(template.file, line, "consume", "source_not_literal")
                 )
@@ -1178,8 +1430,11 @@ def endpoints(root, sites, templates, files, go_trees, definitions, repository_i
                 )
                 continue
             for place in places:
-                add(place, "consume", broker, name, "aws-lambda")
-    # A topic's sqs subscriptions deliver it to the queue's consumers.
+                for name in names:
+                    add(place, "consume", broker, name, "aws-lambda")
+    # What reaches a queue or topic from elsewhere: a topic's sqs
+    # subscriptions deliver it to the queue, and an EventBridge rule's
+    # matching events go to its queue and topic targets.
     delivered = {}
     for template in templates:
         for topic, endpoint, protocol in template.subscriptions:
@@ -1188,11 +1443,34 @@ def endpoints(root, sites, templates, files, go_trees, definitions, repository_i
             queue = destination(template, endpoint, "sqs")
             name = destination(template, topic, "sns")
             if queue and name:
-                delivered.setdefault(queue, set()).add(name)
-    for endpoint in list(found):
-        if endpoint.role != "consume" or endpoint.broker != "sqs":
+                delivered.setdefault(("sqs", queue), set()).add(
+                    ("sns", name, "sns-subscription")
+                )
+        for pattern, targets, _ in template.rules:
+            names = pattern_names(pattern)
+            for target in targets:
+                kind = _target(template, target)
+                if kind is None or kind[0] not in ("sqs", "sns"):
+                    continue
+                name = destination(template, target, kind[0])
+                for event in names:
+                    delivered.setdefault((kind[0], name), set()).add(
+                        ("eventbridge", event, "eventbridge-target")
+                    )
+    seen = {(e.file, e.line, e.broker, e.destination) for e in found}
+    index = 0
+    while index < len(found):
+        endpoint = found[index]
+        index += 1
+        if endpoint.role != "consume":
             continue
-        for name in sorted(delivered.get(endpoint.destination, ())):
+        for broker, name, client in sorted(
+            delivered.get((endpoint.broker, endpoint.destination), ())
+        ):
+            key = (endpoint.file, endpoint.line, broker, name)
+            if key in seen:
+                continue
+            seen.add(key)
             add(
                 _Placed(
                     endpoint.file,
@@ -1201,8 +1479,38 @@ def endpoints(root, sites, templates, files, go_trees, definitions, repository_i
                     endpoint.declaration_id,
                 ),
                 "consume",
-                "sns",
+                broker,
                 name,
-                "sns-subscription",
+                client,
             )
+    # A pattern that leaves the source or the detail type open receives
+    # each published event it matches.
+    published = sorted(
+        {
+            e.destination
+            for e in found
+            if e.role == "publish" and e.broker == "eventbridge"
+        }
+    )
+    for endpoint in list(found):
+        if (
+            endpoint.role != "consume"
+            or endpoint.broker != "eventbridge"
+            or "*" not in endpoint.destination.split(" ", 1)
+        ):
+            continue
+        for name in published:
+            if name != endpoint.destination and _matches(endpoint.destination, name):
+                add(
+                    _Placed(
+                        endpoint.file,
+                        endpoint.line,
+                        endpoint.column,
+                        endpoint.declaration_id,
+                    ),
+                    "consume",
+                    "eventbridge",
+                    name,
+                    endpoint.client,
+                )
     return found, unread

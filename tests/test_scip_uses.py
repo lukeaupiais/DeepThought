@@ -32,6 +32,14 @@ def update(item: Item):
 
 class Special(Item):
     pass
+
+
+class Store[T]:
+    pass
+
+
+class Bound(Store[Item]):
+    pass
 """
 
 GO = """\
@@ -122,8 +130,11 @@ class PythonUsesTest(unittest.TestCase):
             )
             self.assertEqual(edges[("READS_FIELD", "update", "Item.price")]["sites"], 1)
             self.assertIn(("CONTAINS", "Item", "Item.price"), edges)
-            # A named base is the INHERITS_FROM edge's, not a type use.
+            # A named base is the INHERITS_FROM edge's, not a type use; the
+            # type arguments a base is given are the class's uses.
             self.assertNotIn(("USES_TYPE", "Special", "Item"), edges)
+            self.assertIn(("USES_TYPE", "Bound", "Item"), edges)
+            self.assertNotIn(("USES_TYPE", "Bound", "Store"), edges)
             self.assertNotIn(("USES_TYPE", "shop.py", "Item"), edges)
             self.assertEqual(output.metadata.custom_metrics["scip_fields"], 1)
 
@@ -600,6 +611,8 @@ class FieldTypeUsesTest(unittest.TestCase):
                 "export class Worker {\n"
                 "  stream: Stream = new Stream();\n"
                 "}\n"
+                "export class Store<T> { items: T[] = [] }\n"
+                "export class StreamStore extends Store<Stream> {}\n"
             ),
         }
         with tempfile.TemporaryDirectory() as scratch:
@@ -640,6 +653,10 @@ class FieldTypeUsesTest(unittest.TestCase):
         self.assertIn(("USES_TYPE", ("Field", "Worker.stream"), "Stream"), edges, edges)
         # The class no longer stands in for its field's type.
         self.assertNotIn(("USES_TYPE", ("Class", "Worker"), "Stream"), edges)
+        # A base's type argument is the class's use; the base is its
+        # INHERITS_FROM edge's.
+        self.assertIn(("USES_TYPE", ("Class", "StreamStore"), "Stream"), edges)
+        self.assertNotIn(("USES_TYPE", ("Class", "StreamStore"), "Store"), edges)
 
     @unittest.skipUnless(
         indexers.locate(indexers.INDEXERS["scip-go"]) and shutil.which("go"),

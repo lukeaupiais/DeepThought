@@ -12,8 +12,17 @@
 //    "owner_file": absolute path of the file declaring it, symbolic links
 //      resolved,
 //    "receiver": [declaration sites of the receiver type's type arguments],
+//    "receiver_parameters": [the site of a class's name, with "index", for
+//      each receiver type argument that is that class's type parameter],
 //    "argument": [declaration sites of the first argument's type],
 //    "project": workspace-relative tsconfig.json or jsconfig.json, or null}
+// stdin may also hold "classes" (positions of class names, as calls) and
+// "owners" (positions of generic class names): for each class extending an
+// owner, directly or through generic bases, one object
+//   {"kind": "class", "file", "line", "character",
+//    "owner": the owner's name site,
+//    "arguments": [[declaration sites of the classes each of the owner's
+//      type parameters is given]]}.
 // A declaration site is {"file": absolute path, "line", "character"} of the
 // declaration's name; a type argument that is no named class or interface
 // gives none. Files are grouped into programs by project as
@@ -98,6 +107,18 @@ function classSites(type) {
     .map(site);
 }
 
+function parameterSites(type) {
+  // A type argument that is a type parameter of a class (``Repository<T>``
+  // in ``class Store<T>``): the class's name and the parameter's position,
+  // which each class binding it (``class Users extends Store<User>``) fills.
+  if (!type || !(type.flags & ts.TypeFlags.TypeParameter)) return [];
+  const symbol = type.getSymbol();
+  return ((symbol && symbol.declarations) || [])
+    .filter((d) => ts.isTypeParameterDeclaration(d) && ts.isClassLike(d.parent))
+    .filter((d) => d.parent.name)
+    .map((d) => ({ ...site(d.parent), index: d.parent.typeParameters.indexOf(d) }));
+}
+
 function ownerArguments(checker, type, owner, seen, bound = new Map()) {
   // The type arguments the receiver's type gives the class or interface
   // declaring the method: its own (``Repository<User>``), or those of the
@@ -151,7 +172,13 @@ function innermost(source, position) {
 }
 
 const groups = new Map();
-for (const call of input.calls) {
+// Classes whose bindings of ``input.owners``' type parameters are asked
+// for, beside the calls.
+const asked = [
+  ...input.calls,
+  ...(input.classes || []).map((c) => ({ ...c, kind: "class" })),
+];
+for (const call of asked) {
   const file = canonical(path.join(root, call.file));
   const project = projectOf(file);
   const key = project ? project.config : "";
@@ -160,6 +187,56 @@ for (const call of input.calls) {
 }
 
 const out = [];
+
+function bindings(program, checker, entry, name) {
+  // For a class named at ``entry``: the type arguments it gives each owner
+  // class it extends, directly or through generic bases
+  // (``class Users extends Store<User>`` gives Store ``User``).
+  const declaration = name.parent;
+  if (!declaration || !ts.isClassLike(declaration) || declaration.name !== name) return;
+  const symbol = checker.getSymbolAtLocation(name);
+  if (!symbol) return;
+  const type = checker.getDeclaredTypeOfSymbol(symbol);
+  for (const owner of owners(program, checker)) {
+    if (owner === symbol) continue;
+    const given = ownerArguments(checker, type, owner, new Set());
+    if (!given.length) continue;
+    const ownerDeclaration = owner.declarations.find((d) => ts.isClassLike(d));
+    out.push(
+      JSON.stringify({
+        kind: "class",
+        file: entry.file,
+        line: entry.line,
+        character: entry.character,
+        owner: site(ownerDeclaration),
+        arguments: given.map(classSites),
+      }),
+    );
+  }
+}
+
+const ownerSymbols = new Map();
+function owners(program, checker) {
+  // The symbols of ``input.owners`` (class names) in this program.
+  if (!ownerSymbols.has(program)) {
+    const found = [];
+    for (const owner of input.owners || []) {
+      const source = program.getSourceFile(canonical(path.join(root, owner.file)));
+      if (!source) continue;
+      let position;
+      try {
+        position = source.getPositionOfLineAndCharacter(owner.line, owner.character);
+      } catch (error) {
+        continue;
+      }
+      const symbol = checker.getSymbolAtLocation(innermost(source, position));
+      if (symbol && (symbol.declarations || []).some((d) => ts.isClassLike(d)))
+        found.push(symbol);
+    }
+    ownerSymbols.set(program, found);
+  }
+  return ownerSymbols.get(program);
+}
 for (const key of [...groups.keys()].sort()) {
   const { project, calls } = groups.get(key);
   const options = project ? project.options : INFERRED;
@@ -176,6 +253,10 @@ for (const key of [...groups.keys()].sort()) {
       continue;
     }
     const name = innermost(source, position);
+    if (call.kind === "class") {
+      bindings(program, checker, call, name);
+      continue;
+    }
     const access = name.parent;
     if (!access || !ts.isPropertyAccessExpression(access) || access.name !== name)
       continue;
@@ -216,6 +297,7 @@ for (const key of [...groups.keys()].sort()) {
         owner: ownerName,
         owner_file: fs.realpathSync(owner.getSourceFile().fileName),
         receiver: typeArguments.flatMap(classSites),
+        receiver_parameters: typeArguments.flatMap(parameterSites),
         argument,
         project: project
           ? path.relative(root, project.config).split(path.sep).join("/")
