@@ -6949,7 +6949,12 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   `CallbackClient<typeof X>` or `XClient` (an injected constructor parameter
   reads as `this.name`); a call of a repository function declared to
   return one of these types (`function createEventsRpc(t):
-  EventsServiceClient`); or `this.x` and `this.x.y` where the enclosing
+  EventsServiceClient`); `new XClient(address, credentials)` of a grpc-js
+  client class made by `makeGenericClientConstructor(definition, "pkg.X")`,
+  as ts-proto's grpc-js output declares it beside a same-named `XClient`
+  interface (which types values as above; the OpenTelemetry demo's Next.js
+  gateways gain all 10 of their calls into six services, which were
+  unlinked); or `this.x` and `this.x.y` where the enclosing
   class declares field `x` (or a `private`/`readonly` constructor
   parameter) with such a type, or with a repository class type whose field
   `y` has one. The declared field type holds whatever is assigned to it

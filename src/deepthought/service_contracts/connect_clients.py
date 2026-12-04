@@ -141,18 +141,35 @@ def imports(root, content):
 
 def descriptors(root, content):
     """({descriptor name: full service name}, {client type name: full
-    service name}, {server interface name: full service name}) of a
-    generated file's top-level declarations: ts-proto's nice-grpc output
-    declares ``XClient`` and ``XServiceImplementation`` beside
-    ``XDefinition``."""
-    found, interfaces = {}, set()
+    service name}, {server interface name: full service name}, {client
+    class name: full service name}) of a generated file's top-level
+    declarations: ts-proto's nice-grpc output declares ``XClient`` and
+    ``XServiceImplementation`` beside ``XDefinition``; its grpc-js output
+    declares the client class ``XClient = makeGenericClientConstructor(
+    XService, "pkg.X")`` beside ``interface XClient``."""
+    found, interfaces, constructors = {}, set(), {}
     for name, value, declaration, _ in _exported(root):
         if name is None:
             continue
         if declaration.type == "interface_declaration":
             interfaces.add(_text(name, content))
             continue
-        fields = _object(_strip(value), content)
+        made = _strip(value)
+        if (
+            made is not None
+            and made.type == "call_expression"
+            and _callee(made, content) == "makeGenericClientConstructor"
+        ):
+            # grpc-js: makeGenericClientConstructor(definition, serviceName)
+            # makes the client class of serviceName (ts-proto's grpc-js
+            # output writes the full name, ``"pkg.XService"``).
+            arguments = made.child_by_field_name("arguments")
+            given = arguments.named_children if arguments is not None else []
+            full = _string(given[1], content) if len(given) > 1 else None
+            if full and _FULL_NAME.fullmatch(full):
+                constructors[_text(name, content)] = full
+            continue
+        fields = _object(made, content)
         if "methods" not in fields:
             continue
         full = _string(fields.get("typeName"), content) or _string(
@@ -169,7 +186,12 @@ def descriptors(root, content):
                 types[stem + "Client"] = full
             if stem + "Implementation" in interfaces:
                 implementations[stem + "Implementation"] = full
-    return found, types, implementations
+    # ts-proto's grpc-js output declares the client's interface under the
+    # class's name (``interface XServiceClient extends Client``).
+    types.update(
+        (name, full) for name, full in constructors.items() if name in interfaces
+    )
+    return found, types, implementations, constructors
 
 
 def _parameters(function):
@@ -327,6 +349,7 @@ class Scripts:
         self.resolve = resolve  # (file, module) -> path or None
         self.imports, self.descriptors, self.types, self.wrappers = {}, {}, {}, {}
         self.implementations, self.returns = {}, {}
+        self.constructors = {}
         self.fields, self.classes = {}, {}
         for path, (content, tree) in trees.items():
             root = tree.root_node
@@ -335,6 +358,7 @@ class Scripts:
                 self.descriptors[path],
                 self.types[path],
                 self.implementations[path],
+                self.constructors[path],
             ) = descriptors(root, content)
             self.wrappers[path] = wrappers(root, content)
             self.returns[path] = {
@@ -451,8 +475,14 @@ class Scripts:
         node = _strip(node)
         if node is None:
             return None
-        if node.type == "new_expression":  # new Proxy(client, handler)
+        if node.type == "new_expression":
             constructor = node.child_by_field_name("constructor")
+            # new XServiceClient(address, credentials) of a grpc-js client
+            # class.
+            made = self._lookup(self.constructors, file, constructor, content)
+            if made is not None:
+                return made
+            # new Proxy(client, handler)
             if constructor is not None and _text(constructor, content) == "Proxy":
                 arguments = node.child_by_field_name("arguments")
                 if arguments is not None and arguments.named_children:
