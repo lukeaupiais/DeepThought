@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_javascript"
@@ -38,6 +39,7 @@ module.exports = router;
 
 @unittest.skipUnless(READY, "tree-sitter-javascript is not installed")
 class ExpressMiddlewareTests(unittest.TestCase):
+    @needs_typescript
     def test_middleware_on_handles(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
