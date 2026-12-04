@@ -25,6 +25,7 @@ from .. import go_facts as gofacts
 from .. import document_stores
 from .. import ts_modules
 from .. import grammar_gaps
+from ..gorm_naming import NOT_SELECTED as GORM_NOT_SELECTED
 from ..gorm_naming import lookup as gorm_lookup
 from ..gorm_naming import table_names as gorm_table_names
 from ..django_naming import column_names as django_column_names
@@ -3395,6 +3396,11 @@ class DataContractTool(AnalysisTool):
             names, reason = gorm_table_names(
                 root, module, [type_name for _, _, type_name in models]
             )
+            if reason is not None and reason.startswith(GORM_NOT_SELECTED):
+                gorm_counts["module_without_gorm"] = gorm_counts.get(
+                    "module_without_gorm", 0
+                ) + len(models)
+                continue
             if reason is not None:
                 gorm_naming_unread[module or "."] = reason
                 continue
@@ -3511,6 +3517,11 @@ class DataContractTool(AnalysisTool):
                 )
             )
             found, reason = gorm_lookup(root, module, fields=requests)
+            if reason is not None and reason.startswith(GORM_NOT_SELECTED):
+                # A type with a TableName method in a module without GORM
+                # (another library's model): GORM names none of its columns.
+                gorm_columns_counts["module_without_gorm"] += len(models)
+                continue
             if reason is not None:
                 gorm_naming_unread[module or "."] = reason
                 gorm_columns_counts["naming_unread"] += len(models)
