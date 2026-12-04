@@ -13,9 +13,9 @@ import {
 } from '@xyflow/react';
 import { memo, useMemo } from 'react';
 import { routePath, type Placed } from './layout';
-import { boxLabel, boxMeta, type Box, type Line } from './view';
+import { boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
 
-type BoxData = { box: Box; dimmed: boolean };
+type BoxData = { box: Box; dimmed: boolean; marks?: Marks[string] };
 type LineData = { line: Line; route: { x: number; y: number }[]; dimmed: boolean };
 type BoxNodeType = Node<BoxData, 'box'>;
 type LineEdgeType = Edge<LineData, 'route'>;
@@ -24,7 +24,7 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
   <div
     className={`dt-box dt-box-${data.box.group}${selected ? ' is-selected' : ''}${
       data.dimmed ? ' is-dimmed' : ''
-    }`}
+    }${data.marks?.gap ? ' has-gap' : data.marks?.edit ? ' has-edit' : ''}`}
     title={
       (data.box.root ? `${boxLabel(data.box)} · ${data.box.root}/` : boxLabel(data.box)) +
       (data.box.open ? '\nDouble-click to open' : '')
@@ -33,6 +33,7 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
     <Handle type="target" position={Position.Top} className="dt-handle" isConnectable={false} />
     <div className="dt-box-name">{boxLabel(data.box)}</div>
     <div className="dt-box-meta">{boxMeta(data.box)}</div>
+    {data.marks && <PlanBadges marks={data.marks} />}
     {data.box.shared_name && data.box.manifest && (
       <div className="dt-box-meta" title={data.box.manifest}>
         {data.box.manifest}
@@ -41,6 +42,17 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
     <Handle type="source" position={Position.Bottom} className="dt-handle" isConnectable={false} />
   </div>
 ));
+
+/** What a plan names in a box: edits, places it misses, places it covers. */
+export function PlanBadges({ marks }: { marks: Marks[string] }) {
+  return (
+    <div className="dt-badges">
+      {marks.edit ? <span className="dt-badge dt-badge-edit">{marks.edit} edited</span> : null}
+      {marks.gap ? <span className="dt-badge dt-badge-gap">{marks.gap} not planned</span> : null}
+      {marks.covered ? <span className="dt-badge dt-badge-covered">{marks.covered} covered</span> : null}
+    </div>
+  );
+}
 
 /** Line style is the evidence: solid resolved, dashed pattern-matched, dotted name-matched. */
 export const DASH: Record<string, string | undefined> = {
@@ -72,13 +84,23 @@ export interface CanvasProps {
   lines: Line[];
   placed: Placed;
   selected: { box?: string; line?: string };
+  marks?: Marks;
   onSelectBox(id: string | undefined): void;
   onSelectLine(id: string | undefined): void;
   /** Double-click on a box that opens into a view of its own. */
   onOpenBox(box: Box): void;
 }
 
-export function Canvas({ boxes, lines, placed, selected, onSelectBox, onSelectLine, onOpenBox }: CanvasProps) {
+export function Canvas({
+  boxes,
+  lines,
+  placed,
+  selected,
+  marks,
+  onSelectBox,
+  onSelectLine,
+  onOpenBox,
+}: CanvasProps) {
   // With a box selected, everything not touching it steps back.
   const focus = useMemo(() => {
     if (!selected.box) return null;
@@ -100,13 +122,13 @@ export function Canvas({ boxes, lines, placed, selected, onSelectBox, onSelectLi
           position: { x: at.x, y: at.y },
           width: at.width,
           height: at.height,
-          data: { box, dimmed: focus !== null && !focus.has(box.id) },
+          data: { box, dimmed: focus !== null && !focus.has(box.id), marks: marks?.[box.id] },
           selected: selected.box === box.id,
           draggable: false,
           connectable: false,
         };
       }),
-    [boxes, placed, focus, selected.box],
+    [boxes, placed, focus, selected.box, marks],
   );
 
   const edges = useMemo<LineEdgeType[]>(

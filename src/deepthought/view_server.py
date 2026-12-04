@@ -1,7 +1,7 @@
 """A small local HTTP server for the system viewer.
 
-``deepthought-graph view`` serves the built viewer app and five read-only
-JSON endpoints over ``SystemViews``:
+``deepthought-graph view`` serves the built viewer app and read-only JSON
+endpoints over ``SystemViews``:
 
 - ``GET /api/repositories``: each repository's latest complete snapshot;
 - ``GET /api/view/services?repo=&snapshot=``: the service map;
@@ -10,7 +10,10 @@ JSON endpoints over ``SystemViews``:
   one component, folder, file or declaration from the inside, or with
   ``line`` the stored links behind one of its lines;
 - ``GET /api/locate?repo=&snapshot=&path=[&line=]``: the component, file and
-  top-level declaration that a file and line are drawn in.
+  top-level declaration that a file and line are drawn in;
+- ``GET /api/plans`` and ``GET /api/plan?repo=&snapshot=&plan=``: the plans
+  in the directory given with ``--plans``, and one checked against a
+  snapshot. ``plan=`` on either view draws that plan's places on it.
 
 It listens on the loopback interface only, answers GET and HEAD, and uses no
 web framework, so it adds no dependency to the package. The database password
@@ -94,7 +97,20 @@ class ViewServer:
                 return _json(
                     200,
                     await self.views.service_map(
-                        _required(query, "repo"), _required(query, "snapshot")
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        **_plan(query),
+                    ),
+                )
+            if path == "/api/plans":
+                return _json(200, {"plans": self.views.plans()})
+            if path == "/api/plan":
+                return _json(
+                    200,
+                    await self.views.plan(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "plan"),
                     ),
                 )
             if path == "/api/evidence":
@@ -131,6 +147,7 @@ class ViewServer:
                         path=query.get("path"),
                         symbol=query.get("symbol") or None,
                         line=query.get("line") or None,
+                        **_plan(query),
                     ),
                 )
         except ValueError as error:
@@ -155,6 +172,11 @@ class ViewServer:
         if kind.startswith("text/") or kind in ("application/javascript",):
             kind += "; charset=utf-8"
         return 200, {"Content-Type": kind}, file.read_bytes()
+
+
+def _plan(query):
+    """The plan to draw on a view, when the request names one."""
+    return {"plan": query["plan"]} if query.get("plan") else {}
 
 
 def _required(query, name):

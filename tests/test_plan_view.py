@@ -1,0 +1,210 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from deepthought.plan_view import (  # noqa: E402
+    plan_files,
+    plan_places,
+    plan_summary,
+    read_plan,
+)
+
+try:
+    import neo4j  # noqa: F401
+    import tree_sitter_java  # noqa: F401
+
+    READY = True
+except ImportError:
+    READY = False
+
+REPORT = {
+    "verdict": "gaps",
+    "summary": "The plan's edits force 1 more place(s) to change.",
+    "title": "Rename",
+    "edits": [
+        {
+            "id": "e1",
+            "op": "rename",
+            "status": "checked",
+            "resolved": {
+                "name": "f",
+                "qualified_name": "q::f",
+                "kind": "Function",
+                "file": "a.py",
+                "line": 3,
+            },
+        },
+        {"id": "e2", "op": "rename", "status": "unknown_target", "target": "nope"},
+    ],
+    "scope_gap": {
+        "places": 1,
+        "truncated": False,
+        "items": [
+            {
+                "name": "g",
+                "qualified_name": "q::g",
+                "kind": "Function",
+                "file": "b.py",
+                "lines": [9, 12],
+                "evidence_type": "resolved",
+                "needed_by": ["e1"],
+            }
+        ],
+    },
+    "covered": {
+        "places": 1,
+        "truncated": False,
+        "items": [
+            {
+                "name": "h",
+                "qualified_name": "q::h",
+                "kind": "Function",
+                "file": "c.py",
+                "declared_at": 4,
+                "evidence_type": "resolved",
+                "needed_by": ["e1"],
+                "covered_by": ["e3"],
+            }
+        ],
+    },
+}
+
+
+class PlanFileTests(unittest.TestCase):
+    def test_plans_are_the_json_files_of_one_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "one.json").write_text(
+                json.dumps({"title": "One", "edits": [{}]})
+            )
+            Path(directory, "two.json").write_text("[{}, {}]")
+            Path(directory, "bad.json").write_text("{")
+            Path(directory, "notes.txt").write_text("x")
+            Path(directory, "nested").mkdir()
+            Path(directory, "nested", "deep.json").write_text("[]")
+            listed = {p["name"]: p for p in plan_files(directory)}
+            self.assertEqual(sorted(listed), ["bad", "one", "two"])
+            self.assertEqual(
+                (listed["one"]["title"], listed["one"]["edits"]), ("One", 1)
+            )
+            self.assertEqual(listed["two"]["edits"], 2)
+            self.assertIsNotNone(listed["bad"]["error"])
+            self.assertIn("One", read_plan(directory, "one"))
+            # A request can only name a listed plan, never a path.
+            for name in ("../one", "nested/deep", "notes", "/etc/passwd", None):
+                with self.assertRaises(ValueError):
+                    read_plan(directory, name)
+        self.assertEqual(plan_files(None), [])
+        with self.assertRaises(ValueError):
+            read_plan(None, "one")
+
+    def test_a_checked_plan_becomes_places_and_a_summary(self):
+        places = plan_places(REPORT)
+        self.assertEqual(
+            [
+                (p["role"], p["file"], p["line"], p["edits"], p["endpoint"]["id"])
+                for p in places
+            ],
+            [
+                ("edit", "a.py", 3, ["e1"], "q::f"),
+                ("gap", "b.py", 9, ["e1"], "q::g"),
+                ("covered", "c.py", 4, ["e3"], "q::h"),
+            ],
+        )
+        summary = plan_summary("rename", REPORT)
+        self.assertEqual(summary["places"], {"edit": 1, "gap": 1, "covered": 1})
+        self.assertEqual((summary["verdict"], summary["complete"]), ("gaps", True))
+
+
+@unittest.skipUnless(
+    READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j, the python extra and the java grammar",
+)
+class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from deepthought.storage.graph import (
+            Neo4jConnectionManager,
+            WriteCoordinator,
+            setup_schema,
+        )
+        from deepthought.system_view import SystemViews
+        from test_components import contract_outputs
+
+        self.manager = Neo4jConnectionManager(
+            os.environ["DEEPTHOUGHT_NEO4J_URI"],
+            os.environ.get("DEEPTHOUGHT_NEO4J_USER", "neo4j"),
+            os.environ["DEEPTHOUGHT_NEO4J_PASSWORD"],
+            database=os.environ.get("DEEPTHOUGHT_NEO4J_DATABASE", "neo4j"),
+        )
+        await self.manager.connect()
+        self.addAsyncCleanup(self.manager.close)
+        await setup_schema(self.manager.driver, database=self.manager.database)
+        self.repo = "plan-" + uuid4().hex
+        self.addAsyncCleanup(self.remove)
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = await contract_outputs(directory, self.repo)
+        self.snapshot = "rev-" + uuid4().hex
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs(outputs, self.repo, snapshot_id=self.snapshot)
+        self.assertTrue(written.success, written.errors)
+        self.plans = tempfile.TemporaryDirectory()
+        self.addCleanup(self.plans.cleanup)
+        Path(self.plans.name, "route.json").write_text(
+            json.dumps(
+                {
+                    "title": "Change the stats route",
+                    "edits": [
+                        {
+                            "op": "change_signature",
+                            "target": "GET /stats/latest",
+                        }
+                    ],
+                }
+            )
+        )
+        self.views = SystemViews(
+            self.manager.driver, database=self.manager.database, plans=self.plans.name
+        )
+
+    async def remove(self):
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "MATCH (n {repo_url:$r}) DETACH DELETE n", r=self.repo
+                )
+            ).consume()
+
+    async def test_a_plan_is_drawn_on_the_service_map_and_inside(self):
+        self.assertEqual([p["name"] for p in self.views.plans()], ["route"])
+        plan = await self.views.plan(self.repo, self.snapshot, "route")
+        report = plan["report"]
+        self.assertEqual(report["title"], "Change the stats route")
+        roles = {(p["role"], p["file"]) for p in plan["places"]}
+        self.assertIn(("edit", "stats/src/main/java/s/StatsController.java"), roles)
+        gaps = {p["file"] for p in plan["places"] if p["role"] == "gap"}
+        self.assertIn("web/src/main/java/w/StatsReader.java", gaps)
+
+        view = await self.views.service_map(self.repo, self.snapshot, plan="route")
+        names = {b["id"]: b["name"] for b in view["boxes"]}
+        marks = {names[k]: v for k, v in view["marks"].items()}
+        self.assertEqual(marks["stats"].get("edit"), 1)
+        self.assertGreaterEqual(marks["web"].get("gap", 0), 1)
+        self.assertEqual(view["plan"]["verdict"], report["verdict"])
+
+        web = self.repo + "::web/pom.xml::maven_module::component"
+        inside = await self.views.inside(self.repo, self.snapshot, web, plan="route")
+        names = {b["id"]: b["name"] for b in inside["boxes"]}
+        marked = {names[k]: v for k, v in inside["marks"].items()}
+        self.assertGreaterEqual(marked["src/main/java/w"].get("gap", 0), 1)
+        self.assertEqual(marked["stats"]["edit"], 1)
+        with self.assertRaises(ValueError):
+            await self.views.plan(self.repo, self.snapshot, "../route")

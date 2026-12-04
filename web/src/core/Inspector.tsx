@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
+import { PlanBadges } from './Canvas';
 import {
   EVIDENCE_WORDS,
   boxMeta,
@@ -9,8 +10,11 @@ import {
   type InsideEvidence,
   type Line,
   type LineEvidence,
+  type Marks,
   type Opening,
   type Place,
+  type PlanPlace,
+  type PlanView,
   type Side,
   type Site,
 } from './view';
@@ -164,7 +168,9 @@ export function BoxInspector({
   bridge,
   onSelectLine,
   onOpen,
+  marks,
 }: {
+  marks?: Marks[string];
   box: Box;
   lines: Line[];
   names: Map<string, string>;
@@ -204,6 +210,7 @@ export function BoxInspector({
         {boxMeta(box)}
         {box.root ? ` · ${box.root}/` : ''}
       </div>
+      {marks && <PlanBadges marks={marks} />}
       {box.manifest && (
         <div className="dt-small">
           Declared in <FileLink bridge={bridge} path={box.manifest} />
@@ -324,6 +331,123 @@ export function InsideLineInspector({
           </ul>
         </>
       )}
+    </div>
+  );
+}
+
+const VERDICT_WORDS: Record<string, string> = {
+  gaps: 'Misses places',
+  not_fully_checked: 'Not fully checked',
+  no_known_gaps: 'No known gaps',
+  invalid_plan: 'Names something not in the graph',
+};
+
+function PlanPlaces({
+  title,
+  places,
+  total,
+  bridge,
+}: {
+  title: string;
+  places: PlanPlace[];
+  total: number;
+  bridge: HostBridge;
+}) {
+  if (total === 0) return null;
+  return (
+    <>
+      <h3>
+        {title}{' '}
+        <span className="dt-muted">
+          {places.length >= total ? `all ${total} shown` : `first ${places.length} of ${total}`}
+        </span>
+      </h3>
+      <ul className="dt-hop">
+        {places.map((p, i) => (
+          <li key={i}>
+            <strong>{p.name}</strong> <span className="dt-muted">{p.kind}</span>
+            {p.evidence_type && (
+              <>
+                {' '}
+                <Evidence type={p.evidence_type} />
+              </>
+            )}
+            <div>
+              <FileLink bridge={bridge} path={p.file} line={p.line} />
+              {p.edits.length > 0 && <span className="dt-muted"> · {p.edits.join(', ')}</span>}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** A checked plan: its verdict, each edit, and the places it misses and covers. */
+export function PlanPanel({
+  client,
+  bridge,
+  repo,
+  snapshot,
+  name,
+}: {
+  client: GraphClient;
+  bridge: HostBridge;
+  repo: string;
+  snapshot: string;
+  name: string;
+}) {
+  const [plan, setPlan] = useState<PlanView | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    setPlan(null);
+    setError(null);
+    client
+      .plan(repo, snapshot, name)
+      .then((p) => live && setPlan(p))
+      .catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [client, repo, snapshot, name]);
+  if (error) return <div className="dt-inspector-body dt-error">{error}</div>;
+  if (!plan) return <div className="dt-inspector-body dt-muted">Checking the plan…</div>;
+  const { report } = plan;
+  const of = (role: PlanPlace['role']) => plan.places.filter((p) => p.role === role);
+  return (
+    <div className="dt-inspector-body">
+      <h2>{report.title ?? plan.name}</h2>
+      <div className={`dt-verdict dt-verdict-${report.verdict}`}>
+        {VERDICT_WORDS[report.verdict] ?? report.verdict}
+      </div>
+      <p className="dt-small">{report.summary}</p>
+      <h3>Edits</h3>
+      <ul className="dt-hop">
+        {report.edits.map((edit) => (
+          <li key={edit.id}>
+            <strong>{edit.id}</strong> {edit.op.replace(/_/g, ' ')}{' '}
+            {edit.resolved ? (
+              <>
+                <strong>{edit.resolved.name}</strong>{' '}
+                <FileLink bridge={bridge} path={edit.resolved.file ?? null} line={edit.resolved.line} />
+              </>
+            ) : (
+              <code>{edit.target}</code>
+            )}
+            {edit.must_change && (
+              <div className="dt-muted">
+                {edit.must_change.places} must change: {edit.must_change.covered} covered,{' '}
+                {edit.must_change.not_covered} not planned
+              </div>
+            )}
+            {edit.reason && <div className="dt-muted">{edit.reason}</div>}
+            {edit.note && <div className="dt-muted">{edit.note}</div>}
+          </li>
+        ))}
+      </ul>
+      <PlanPlaces title="Not planned" places={of('gap')} total={report.scope_gap.places} bridge={bridge} />
+      <PlanPlaces title="Covered by another edit" places={of('covered')} total={report.covered.places} bridge={bridge} />
     </div>
   );
 }

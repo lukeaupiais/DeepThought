@@ -56,9 +56,68 @@ export interface Line {
   relationships?: Record<string, number>;
 }
 
+/** A plan drawn on a view: its verdict and how many places it names. */
+export interface PlanSummary {
+  name: string;
+  title: string | null;
+  verdict: string;
+  summary: string;
+  places: { edit: number; gap: number; covered: number };
+  complete: boolean;
+}
+
+/** Places a plan names, counted on the box each is drawn in, by role. */
+export type Marks = Record<string, Partial<Record<'edit' | 'gap' | 'covered', number>>>;
+
+export interface PlanFile {
+  name: string;
+  title: string | null;
+  edits: number | null;
+  error: string | null;
+}
+
+export interface PlanPlace {
+  role: 'edit' | 'gap' | 'covered';
+  name: string | null;
+  kind: string | null;
+  file: string | null;
+  line: number | null;
+  edits: string[];
+  evidence_type: EvidenceType | null;
+}
+
+export interface PlanEdit {
+  id: string;
+  op: string;
+  target: string;
+  note?: string;
+  status: string;
+  reason?: string;
+  resolved?: { name: string; kind: string; file?: string; line?: number };
+  must_change?: { places: number; covered: number; not_covered: number };
+  retest?: { dependents?: number; files?: number };
+}
+
+export interface PlanView {
+  format: string;
+  level: 'plan';
+  name: string;
+  report: {
+    verdict: string;
+    summary: string;
+    title?: string;
+    edits: PlanEdit[];
+    scope_gap: { places: number; truncated: boolean };
+    covered: { places: number; truncated: boolean };
+  };
+  places: PlanPlace[];
+}
+
 export interface ServiceMap {
   format: string;
   level: 'services';
+  plan?: PlanSummary;
+  marks?: Marks;
   repo_url: string;
   snapshot_id: string;
   boxes: Box[];
@@ -77,6 +136,8 @@ export interface ServiceMap {
 export interface InsideView {
   format: string;
   level: 'inside';
+  plan?: PlanSummary;
+  marks?: Marks;
   repo_url: string;
   snapshot_id: string;
   scope: {

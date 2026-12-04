@@ -1134,7 +1134,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             "def job():\n    return load(3)\n\n"
             "def notify():\n    return helper()\n",
             # Called only by a test, the job is still an entry point.
-            "test_app.py": "from app import job\n\n\ndef test_job():\n    job()\n",
+            # A test that checks and loads is left out with the tests.
+            "test_app.py": "from app import check, job, load\n\n\n"
+            "def test_job():\n    job()\n\n\n"
+            "def test_load():\n    check(1)\n    load(5)\n",
         }
 
         class PythonTool(TreeSitterTool):
@@ -1166,7 +1169,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         places = await self.service.get_blast_radius(
             names["load"], repo, snapshot_id=snapshot, guard=names["check"]
         )
-        self.assertEqual(places["guard"]["guarded_declarations"], 3)
+        # With the tests in, the test that checks counts as guarded too.
+        self.assertEqual(places["guard"]["guarded_declarations"], 4)
         with self.assertRaises(ValueError):
             await self.service.get_blast_radius(
                 names["load"], repo, guard=" ", **options
