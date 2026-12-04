@@ -58,6 +58,7 @@ from ..service_contracts import (
     python_jobs,
     redis_lists,
     redis_pubsub,
+    script_jobs,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import nats as nats_subjects
@@ -1222,6 +1223,28 @@ MESSAGE_RULES = {
         "function), and the name folds to this text: the function the worker "
         "runs for this task." + _SAME_NAME,
     ),
+    **{
+        (broker, role): _message_rule(
+            f"service-contracts.{broker}-{verb}",
+            f"The file imports {broker}'s API (or NestJS's module for it), and "
+            f"{how}, whose queue name folds to this text: this job queue." + _SAME_NAME,
+        )
+        for broker in ("bull", "bullmq")
+        for role, verb, how in (
+            (
+                "publish",
+                "add",
+                "add or addBulk is called on a Queue constructed in the file "
+                "or a field injected with @InjectQueue(name)",
+            ),
+            (
+                "consume",
+                "process",
+                "a Worker is constructed, a class is decorated "
+                "@Processor(name), or a Bull Queue's process is called",
+            ),
+        )
+    },
     **{
         (library, "publish"): _message_rule(
             f"service-contracts.{library}-enqueue",
@@ -5096,6 +5119,22 @@ class ServiceContractTool(AnalysisTool):
                         else None
                     ),
                     go_facts=go_messaging.get(coverage.file),
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            if coverage.language in ("javascript", "typescript") and (
+                b"bull" in content
+            ):
+                found = script_jobs.endpoints(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    coverage.language,
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

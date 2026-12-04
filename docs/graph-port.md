@@ -7114,6 +7114,23 @@ as written and also consumes each subject published in the graph that it
 matches, as the server delivers. The rules are
 `service-contracts.nats-go-publish`/`-subscribe`, `nats-py-...` and
 `nats-js-...`.
+
+A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
+(the two store jobs differently, so never share one), named by the queue
+(`service_contracts/script_jobs.py`). These are the libraries' documented
+APIs, read where the file imports them: BullMQ `new Queue(name)` and its
+`add`/`addBulk` publish, `new Worker(name, processor)` consumes; Bull's
+default export `new Queue(name)` and its `add`/`addBulk` publish, its
+`process` consumes; through `@nestjs/bullmq` or `@nestjs/bull`, a class
+decorated `@Processor(name)` (or `{name}`) consumes, and a constructor
+parameter or field decorated `@InjectQueue(name)` is that queue, whose
+`this.<field>.add` publishes. A queue is one constructed in the file or
+injected there; the name folds with the TypeScript compiler's values of
+imported constants. Rules `service-contracts.bull-add`,
+`service-contracts.bull-process` and the `bullmq-` pair. Untuned: ghostfolio
+(`@nestjs/bull`, queue names imported from a shared library) links its 3
+queues, 4 `add` sites to their 3 processors.
+
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
 `NewTaskWithHeaders` publish a job of that type (gofacts reports these
