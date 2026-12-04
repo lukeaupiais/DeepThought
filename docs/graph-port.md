@@ -287,7 +287,11 @@ bind to the declarations the repository holds. Where nothing joins two Go
 modules of the repository (the `go.work` that would is not committed),
 gofacts type-checks each module with a copy of its go.mod that replaces every
 other module of the repository it does not already replace with that
-module's directory, as the `go.work` would.
+module's directory, as the `go.work` would. Every go.mod directory is a
+module of its own even when several declare the same path (example
+programs each named `main`): before, the service-contract reader kept one
+directory per path, and gofiber/recipes lost the routes of 14 of its 15
+`main` modules (186 of 225 route calls read, now 224).
 
 | Rule | Evidence | Meaning |
 | --- | --- | --- |
@@ -1221,6 +1225,13 @@ the chat model. The port answers from stored edges only:
   the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
+  An edit's re-test list (a behaviour change's users, or the users of a
+  target's other parts) comes with `retest_paste`: every one of those
+  places, one per line, and a cut list points at it. Why: the cut list
+  pointed at getPlan's group, which lists the plan's open places, not an
+  edit's re-test places; on twenty a behaviour change of the workflow
+  version entity showed 40 of 79 users, and runs left out the 9 records
+  hooks behind the cut.
   The session keeps that start. Once an edit covers every contract group
   it named (or nothing is open), the next add or drop answer names, once,
   the start items no edit covers yet, ahead of its usual `next`. A
@@ -4139,7 +4150,11 @@ for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
 installed by the engine into its cache, as is the Yarn that installs a
-Yarn 1 `yarn.lock`. An npm
+Yarn 1 `yarn.lock`. Yarn 1 refuses to run in a project whose
+`packageManager` names another manager or Yarn 2+ (the hono examples
+workspace says `npm@10.0.0`, and every file was `indexer_failed`), so the
+listing runs with `SKIP_YARN_COREPACK_CHECK=1`: it reads only the
+manifests, the same for any manager. An npm
 workspace root that is not private (apollographql/spotify-showcase, 417
 files that used to be `indexer_failed`) is indexed one tsconfig project at a
 time. `--pnpm-workspaces` runs `pnpm ls`, and pnpm 9.7 and later first
@@ -4720,7 +4735,12 @@ and `rootDir`, `src` when it names no `rootDir`). When tsconfig.json emits
 nothing there, a build config beside it (`tsconfig.build.json`,
 `tsconfig.lib.json`, any `tsconfig.*.json`) gives the `outDir`, provided the
 package.json's entry points (`main`, `module`, `types`, `typings`,
-`exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
+`exports`) sit inside it; a test config's output is not linked. An
+`outDir` the package's own tsconfig.json searches (no `include`, so the
+whole directory) is not linked: the compiler reads each file once by its
+real path, and the excluded link (`dist/`, read before `src/`) took every
+source with it, so the package's own run indexed no file (immich's server:
+`no files got indexed`; now indexed). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
@@ -4878,7 +4898,12 @@ which only client requests are read:
   `post`, ...) on a `Flask`, `Blueprint`, `FastAPI` or `APIRouter` object
   imported from `flask` or `fastapi` and bound once in its scope, joined with a
   Blueprint's `url_prefix` or an APIRouter's `prefix` (Flask's `route` without
-  `methods` is GET). A decorator whose receiver is not bound in its file
+  `methods` is GET). Quart (`Quart`, `Blueprint`, `register_blueprint`) and
+  Sanic (`Sanic`, `Blueprint`, `app.blueprint(bp, url_prefix=...)`) keep
+  Flask's API and are read the same way, Sanic's `<name:type>` variables
+  included (`<rest:path>` matches several segments); rules `quart-route`,
+  `sanic-route`. Sanic examples: 49 of 63 decorators (the rest websockets
+  and versioned blueprint groups); Quart examples 7 of 8. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
@@ -4899,7 +4924,9 @@ which only client requests are read:
   Hono's methods, under the app's `basePath` and the paths it is mounted
   at with `route(path, app)`, which the index resolves the same way; an
   app built as one chain of calls (`new Hono().get(...).post(...)`) is the
-  app the chain is bound to, and one mounted in place is at the root. Fastify routes
+  app the chain is bound to, and one mounted in place is at the root. A
+  parameter with a regular expression (`:id{[0-9]+}`) is a path variable
+  like `:id`. Fastify routes
   (`service_contracts/fastify.py`, rule `fastify-route`) are
   `get`/`post`/.../`all` and `route({method, url, handler})` calls on an
   instance the index resolves the method to Fastify's `FastifyInstance`
@@ -4913,14 +4940,27 @@ which only client requests are read:
   `autohooks`), adds the directory path below `dir` (unless
   `dirNameRoutePrefix: false`), a literal `autoPrefix` export in its place,
   and `options.prefix`. A prefix the code does not fix leaves the base
-  unknown; a `dir` other than `path.join(__dirname | import.meta.dirname,
+  unknown; a register call inside a function not (yet) known as a plugin
+  waits until the known prefixes settle, whatever order the files are
+  read in, so a plugin registered with a known prefix gets no unknown one
+  too. A `dir` other than `path.join(__dirname | import.meta.dirname,
   "...")` is `autoload_dir_not_literal`. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
   `+` and the module's own lists), a call the scip-python index resolves
   to Django's `path`, `re_path` or `url` whose view the index resolves to
   a function or class of the repository (`View.as_view()` names its
-  class) is a route for any method, and an `include` of a dotted module
+  class) is a route. A function view takes any method. A class-based
+  view has one route per handler, as `View.dispatch` sends each method to
+  the handler named after it: `get`, `post`, ... methods of the class or
+  its repository bases, the methods of Django's generic views
+  (`TemplateView` GET, `FormView` GET and POST, ...) and of DRF's generic
+  views among its bases, whose handler is the action the class overrides
+  (`RetrieveAPIView` GET goes to `retrieve`, PATCH to `partial_update` or
+  else `update`), else the class. A class with a base that is none of
+  these keeps one route for any method (django-realworld-example-app: 10
+  any-method routes on classes became 14 routes, each to its handler
+  method). An `include` of a dotted module
   or of a list joins its pattern before the included entries. `path`
   converters are parameters; a regex is read with Python's own regex
   parser the way Django reverses it (groups are parameters, anchors and
@@ -4980,8 +5020,9 @@ which only client requests are read:
   module), the call it is (`r.Group("/v1").GET(...)`), the parameter of a
   module function that callers pass it to (one route per distinct prefix,
   across packages), and the first parameter of a func literal, or of a
-  module function or method passed as a value (`api.ConfigureRouter`),
-  that chi's `Route(prefix, fn)`/`Group(fn)` or Fiber v2's
+  module function or method passed as a value (`api.ConfigureRouter`), or
+  of the func literal a called module function returns from every return
+  (`r.Route("/v3", routes(auth))`), that chi's `Route(prefix, fn)`/`Group(fn)` or Fiber v2's
   `Route(prefix, fn)` calls.
   `Group` (and chi/Fiber v3 `Route`) joins its prefix; Gin's and Fiber's `Use`, chi's
   `With`, chi's `Group` and a verb that returns a router keep it. A root
@@ -5055,8 +5096,12 @@ which only client requests are read:
   `self.NAME` in the class), and Locust `self.client` calls in files importing
   `locust`. A literal `base_url` prefixes the path: httpx appends it to the
   base path and aiohttp joins it as a relative reference; an absolute URL, or
-  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`), `axios`, `request` and
-  `superagent` (`.get(url)`, or `request({uri, method})`), and the same
+  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`; options
+  given as a name bound once to an object literal are read the same way,
+  and options that are no object literal leave the method unknown),
+  `axios`, `request` and `superagent` (`.get(url)`, `.del(url)` for DELETE,
+  or `request({uri, method})`; an agent made by `superagent-promise` is
+  superagent), and the same
   verb calls, `request({url, method})` or a call of the instance itself on an
   axios instance: a name bound once to `axios.create(config)`, `this.NAME`
   given that call as its one value in the class (a field initializer or a
@@ -6966,6 +7011,20 @@ timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
 `service-contracts.redis-list-pop`. Redis Streams are not read.
 
+Go job queues are read from go/types facts as the brokers above are. asynq
+(`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
+`NewTaskWithHeaders` publish a job of that type (gofacts reports these
+package functions' first argument), and `HandleFunc`/`Handle(type, ...)` on
+its `ServeMux` consume it, matched exactly (the mux also matches by
+prefix, which is not read). machinery (v1 and v2): a `tasks.Signature`
+literal's `Name` publishes, `Server.RegisterTask(name, function)` consumes.
+Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
+`asynq-handle`, `machinery-signature`, `machinery-register-task`. A type
+passed in from a caller of a wrapper is not read: shellhub and convoy wrap
+both sides behind their own queue interface, so theirs stay unread
+(convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
+
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
 A worker runs the function registered under the job's name, and code
@@ -7010,14 +7069,18 @@ NestJS `ClientProxy`) and every JavaScript/TypeScript HTTP client site
 (fetch, axios, superagent, request, `$http`, Angular `HttpClient` and
 `httpResource`, WebSocket and SockJS handshakes). When the destination, URL
 or method at a site is built from parameters of the module-level function
-around it (a `function` declaration, or a top-level `const` whose value is
-the function) that the function never assigns again, the site takes,
+around it (a `function` declaration, a top-level `const` whose value is
+the function, or a member of an object literal a top-level `const` holds,
+`const requests = { get: url => ... }`) that the function never assigns
+again, the site takes,
 instead, each value a call of that function passes:
 
 - **Calls.** Calls in the function's own module, and in modules that import
   it by name (`import { publishEvent as send } from './broker'`) or as a
   namespace (`ns.publishEvent(...)`), resolved as for constants across
-  modules. A local name that shadows the function is not a call of it. A
+  modules. A member of an object literal takes `holder.key(...)` in its own
+  module and `local.key(...)` where the holder is imported by name. A local
+  name that shadows the function is not a call of it. A
   class method (not static, not an accessor) takes the calls
   `this.method(...)` in its own class body, where `this` is the instance:
   directly in a method or in an arrow function, not in a plain `function`
@@ -7031,7 +7094,14 @@ instead, each value a call of that function passes:
   literal argument with fixed keys gives its properties to `options.key`,
   and `options.key ?? fallback` (or `||`) takes the fallback when the
   literal has no such key (`api(path, { method: 'POST' })`,
-  `options.method ?? 'GET'`).
+  `options.method ?? 'GET'`). A destructured parameter (`send({ method,
+  path })`) takes the literal's property, or the pattern's default. A
+  parameter written without parentheses (`url => ...`) is a parameter too.
+- **Levels.** An argument that is itself built from parameters of one
+  function around the call takes, in turn, what calls of that function pass,
+  up to three levels (`api.get('articles')` → `get(path)` →
+  `send({ method: 'GET', path })` → `fetch`); `argument_from` names the
+  outermost calls.
 - **Edges.** One site is added per distinct value, with `argument_from`
   listing the calls (`file:line`) that give it. A message site takes rule
   `service-contracts.destination-argument` (its own rule is kept as
@@ -7553,6 +7623,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.jpa-entity-manager` | pattern_matched | on a variable or field declared as a jakarta or javax `EntityManager`: `persist`, `merge` or `remove` (WRITES) of a parameter, local or field declared as a mapped entity, or `find`/`getReference` (READS) of its class literal |
 | Symbol\|File -[:WRITES]-> DbTable | `data-contracts.jdbc-insert-table` | pattern_matched | `withTableName(...)` of a `SimpleJdbcInsert` in such a file |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-mapper-xml` | pattern_matched | a `<select>`, `<insert>`, `<update>` or `<delete>` of a MyBatis mapper XML file (root `<mapper namespace>`), with every dynamic branch (`<if>`, `<choose>`, `<foreach>`, `<where>`, `<set>`, `<trim>`) kept, `<sql>` fragments of the same mapper included and `<selectKey>` left out; `#{}` is a bind marker and `${}` text the code does not fix; the edge starts at the mapper interface method that the namespace and id name, else at the XML file |
+| File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sql-file-query` | pattern_matched | a `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `WITH` statement of a SQL file (rollback migrations left out), read by sqlglot. In a file of named queries, a `-- name: x` (aiosql, sqlc, yesql) or `-- :name x` (HugSQL, PugSQL) comment names the statement below it, which a query library turns into one function for code, and the edge's `statement` is that name; the file is cut at each such comment, so a query needs no semicolon. One edge per file, name, kind and table (a seed or dump file inserting many rows has one, at its first line). Before, a SQL file's queries read and wrote nothing: simplebank's sqlc queries now give 20 edges, each the table the query uses; harbor's migrations 101 (their data inserts and updates); domain-driven-hexagon's seeds 2 |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial |

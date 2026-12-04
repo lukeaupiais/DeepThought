@@ -29,7 +29,16 @@ _PY_FRAMEWORKS = {
     ("flask", "Blueprint"): "flask",
     ("fastapi", "FastAPI"): "fastapi",
     ("fastapi", "APIRouter"): "fastapi",
+    # Quart and Sanic keep Flask's API: an app and Blueprints with a
+    # url_prefix, route decorators (``route`` defaulting to GET, and one per
+    # verb) and ``<name>`` path variables.
+    ("quart", "Quart"): "quart",
+    ("quart", "Blueprint"): "quart",
+    ("sanic", "Sanic"): "sanic",
+    ("sanic", "Blueprint"): "sanic",
 }
+# Frameworks that read routes, prefixes and path variables as Flask does.
+_FLASK_STYLE = frozenset({"flask", "quart", "sanic"})
 _PY_PREFIX = {"Blueprint": "url_prefix", "APIRouter": "prefix"}
 _PY_CLIENTS = ("requests", "httpx")
 # Client objects whose methods send requests: their client name, and the
@@ -211,15 +220,21 @@ def _unknown_base(path):
 def _python_path(path, framework):
     """Flask ``<id>``/``<int:id>`` and FastAPI ``{rest:path}`` in route
     template form; a Flask ``<path:rest>`` converter matches several segments."""
-    if framework == "flask":
-        path = re.sub(r"<path:[^>]*>", "{*rest}", path)
+    if framework in _FLASK_STYLE:
+        # Flask's <path:rest>, Sanic's <rest:path>: several segments.
+        path = re.sub(r"<path:[^>]*>|<[^>:]*:path>", "{*rest}", path)
         return re.sub(r"<[^>]*>", "{var}", path)
     return re.sub(r"\{[^{}:]*:path\}", "{*rest}", path)
 
 
 def _express_path(path):
-    """Express ``:id`` (optionally ``:id?`` or ``:id(\\d+)``) as ``{id}``."""
-    return re.sub(r"(?<=/):[A-Za-z0-9_]+(?:\([^)]*\))?\??", "{var}", path)
+    """Express ``:id`` (optionally ``:id?``, ``:id(\\d+)``, or Hono's
+    ``:id{[0-9]+}``) as ``{id}``."""
+    return re.sub(
+        r"(?<=/):[A-Za-z0-9_]+(?:\([^)]*\)|\{(?:[^{}]|\{[^{}]*\})*\})?\??",
+        "{var}",
+        path,
+    )
 
 
 # -- Python -----------------------------------------------------------------
@@ -270,6 +285,8 @@ def _python_origin(function, imports, content):
 _PY_MOUNTS = {
     "include_router": ("fastapi", "prefix"),
     "register_blueprint": ("flask", "url_prefix"),
+    # Sanic: app.blueprint(bp, url_prefix=...).
+    "blueprint": ("sanic", "url_prefix"),
 }
 
 
@@ -444,7 +461,7 @@ def compose_python_prefixes(found):
         prefixes = set()
         for parent, framework, prefix in parents[key]:
             outer = full(parent, active | {key}) if parent is not None else {""}
-            if framework == "flask":
+            if framework in _FLASK_STYLE:
                 tail = own if prefix is None else prefix
             else:
                 tail = (prefix or "") + own
@@ -611,7 +628,7 @@ def extract_python(context):
                 elif verb in ("route", "api_route"):
                     listed = keywords.get("methods")
                     if listed is None:
-                        methods = ["GET"] if framework == "flask" else [ANY_METHOD]
+                        methods = ["GET"] if framework in _FLASK_STYLE else [ANY_METHOD]
                     else:
                         methods = _string_list(context.folder, listed)
                         if methods is None or any(
@@ -728,6 +745,14 @@ def _browser_url(url):
     if url and url[0] not in "/" + PLACEHOLDER and not re.match(r"(?i)^[a-z]+:", url):
         return "/" + url
     return url
+
+
+def _client_verb(module, verb):
+    """The HTTP method of ``module.verb(url, ...)`` for an HTTP client module:
+    superagent also names DELETE ``del``."""
+    if module == "superagent" and verb == "del":
+        return "DELETE"
+    return _VERBS.get(verb)
 
 
 def _js_modules(root, content):
@@ -1699,6 +1724,28 @@ def _typed_script_route(context, node, function, positional, framework, method):
 def extract_javascript(context, nest=None, axios_imports=None):
     content, root = context.content, context.root
     modules = _js_modules(root, content)
+    # superagent-promise(superagent, Promise) returns the superagent API
+    # with promise-returning requests.
+    for node in _walk(root):
+        if node.type != "variable_declarator":
+            continue
+        name, value = (
+            node.child_by_field_name("name"),
+            node.child_by_field_name("value"),
+        )
+        if (
+            name is not None
+            and name.type == "identifier"
+            and value is not None
+            and value.type == "call_expression"
+        ):
+            called = value.child_by_field_name("function")
+            if (
+                called is not None
+                and called.type == "identifier"
+                and modules.get(text(called, content)) == "superagent-promise"
+            ):
+                modules[text(name, content)] = "superagent"
     axios_imports = axios_imports or {}
 
     def instance_config(node, base, config):
@@ -1910,12 +1957,15 @@ def extract_javascript(context, nest=None, axios_imports=None):
             module = modules.get(owner)
             if (
                 module in ("axios", "request", "superagent")
-                and verb in _VERBS
+                and _client_verb(module, verb)
                 and positional
             ):
                 context.request_folded(
                     node,
-                    lambda f, u=positional[0], m=_VERBS[verb]: (m, f.evaluate(u)),
+                    lambda f, u=positional[0], m=_client_verb(module, verb): (
+                        m,
+                        f.evaluate(u),
+                    ),
                     module,
                 )
                 continue
@@ -1996,13 +2046,19 @@ def extract_javascript(context, nest=None, axios_imports=None):
             )
             continue
         if written == "fetch" and positional:
-            options = _js_object(
-                positional[1] if len(positional) > 1 else None, content
-            )
+            init = positional[1] if len(positional) > 1 else None
+            if init is not None and init.type == "identifier":
+                # fetch(url, opts) with opts an object literal bound once
+                bound = context.folder.binding(init)
+                if bound is not None and bound[1].type == "object":
+                    init = bound[1]
+            options = _js_object(init, content)
+            # Options that are not an object literal may set any method.
+            default = "GET" if init is None or init.type == "object" else None
             context.request_folded(
                 node,
-                lambda f, m=options.get("method"), u=positional[0]: (
-                    _method(f, m),
+                lambda f, m=options.get("method"), u=positional[0], d=default: (
+                    _method(f, m, d),
                     f.evaluate(u),
                 ),
                 "fetch",

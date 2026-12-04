@@ -90,6 +90,7 @@ from ..data_contracts import (
     extract_java,
     extract_java_sql,
     extract_mybatis_xml,
+    extract_sql_queries,
     extract_prisma_client,
     extract_python_sql,
     extract_script_sql,
@@ -801,6 +802,14 @@ SQL_RULES = {
             "table; array strings are joined with spaces, a <script> value is "
             "read as mapper XML, #{} is a bind marker and ${} text the code "
             "does not fix.",
+        ),
+        (
+            "sql-file-query",
+            "A statement of a SQL file (SELECT, INSERT, UPDATE, DELETE, "
+            "MERGE, WITH) names this table, as sqlglot reads it; in a file of "
+            "named queries (aiosql, sqlc, HugSQL, PugSQL, yesql: a -- name: "
+            "comment before each), the statement carries the name a query "
+            "library gives code for it. It belongs to the SQL file.",
         ),
         (
             "mybatis-mapper-xml",
@@ -1687,6 +1696,7 @@ class DataContractTool(AnalysisTool):
             return min((c.manifest for c in nearest), default="")
 
         ddl, unreadable, digests, prisma, mapper_statements = [], [], {}, [], []
+        sql_queries = []
         for path in _sql_files(root, include, exclude, ".xml"):
             content = (root / path).read_bytes()
             if b"<mapper" not in content:
@@ -1762,6 +1772,7 @@ class DataContractTool(AnalysisTool):
                 ddl_read.extend(found)
             else:
                 ddl_read.extend(found)
+                sql_queries.extend(extract_sql_queries(path, content) or ())
                 changes_of[path] = extract_schema_changes(path, content)
                 column_changes, alters_unparsed = extract_column_changes(path, content)
                 folder = posixpath.dirname(path)
@@ -1999,6 +2010,7 @@ class DataContractTool(AnalysisTool):
             | {m.file for m in prisma}
             | {m.file for m in mapper_statements}
             | {c.file for c in doctrine_mapped}
+            | {q.file for q in sql_queries if q.statement.reads or q.statement.writes}
         ):
             file_name = f"{repo_url}::{path}::file"
             files.append(
@@ -3208,6 +3220,28 @@ class DataContractTool(AnalysisTool):
                         table(item.file, name),
                         SQL_RULES["mybatis-mapper-xml"],
                         {"statement": f"{item.namespace}.{item.id}", "line": item.line},
+                    )
+        # Queries of SQL files: the file reads and writes their tables, once
+        # per query name and table (a seed or dump file inserts into one
+        # table many times: the first statement's line stands for them).
+        queried = set()
+        for query in sql_queries:
+            for kind, names in (
+                ("READS", query.statement.reads),
+                ("WRITES", query.statement.writes),
+            ):
+                for name in names:
+                    if (query.file, query.name, kind, name) in queried:
+                        continue
+                    queried.add((query.file, query.name, kind, name))
+                    link(
+                        kind,
+                        (["File"], f"{repo_url}::{query.file}::file"),
+                        table(query.file, name),
+                        SQL_RULES["sql-file-query"],
+                        {"statement": query.name, "line": query.line}
+                        if query.name is not None
+                        else {"line": query.line},
                     )
         entity_counts = {"linked": 0, "not_an_entity": 0}
         for file, content, tree in trees:
