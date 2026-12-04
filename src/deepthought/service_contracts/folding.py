@@ -26,7 +26,7 @@ Everything else is unknown text (PLACEHOLDER).
 from contextlib import contextmanager
 import re
 
-from .http import PLACEHOLDER
+from .http import HTTP_METHODS, PLACEHOLDER
 
 # {id(file content): resolver}: the Python files whose names another module
 # defines fold to that module's value (``module_constants``).
@@ -69,6 +69,11 @@ def environment_values(readers):
             _ENVIRONMENT.pop(key, None)
 
 
+# {id(file content): {(start byte, end byte): (variable, fallback)}}: the
+# TypeScript compiler's environment reads of names, member accesses and
+# calls (``ts_facts``), set by ``compiler_values``.
+_COMPILER_ENVIRONMENT = {}
+
 # {id(file content): {(start byte, end byte): value}}: the TypeScript
 # compiler's values (``ts_facts``) of names and member accesses in the
 # JavaScript/TypeScript files being analyzed, set by ``compiler_values``.
@@ -76,18 +81,26 @@ _COMPILER = {}
 
 
 @contextmanager
-def compiler_values(contents):
+def compiler_values(contents, environment=None):
     """Within the block, folders of the files whose contents are keys of
     ``contents`` ({content bytes: {(start, end): value}}) take the compiler's
-    value for a name or member access it gives one: the checker resolves
-    imports, re-exports, tsconfig paths, enums and const objects."""
-    keep = list(contents)  # the ids stay valid while the block runs
+    value for a name, member access or call it gives one: the checker
+    resolves imports, re-exports, tsconfig paths, enums, const objects and
+    functions without parameters returning one value. ``environment``
+    ({content bytes: {(start, end): (variable, fallback)}}) gives those
+    whose value an environment variable gives, which a folder with an
+    environment reader (``environment_values``) resolves."""
+    keep = list(contents) + list(environment or {})
     _COMPILER.update({id(content): values for content, values in contents.items()})
+    _COMPILER_ENVIRONMENT.update(
+        {id(content): reads for content, reads in (environment or {}).items()}
+    )
     try:
         yield
     finally:
         for content in keep:
             _COMPILER.pop(id(content), None)
+            _COMPILER_ENVIRONMENT.pop(id(content), None)
 
 
 _FUNCTIONS = {
@@ -162,10 +175,10 @@ class Folder:
         self.content = content
         self.root = root
         self.externals = externals or {}
-        self.compiler = (
-            _COMPILER.get(id(content), {})
-            if language in ("javascript", "typescript")
-            else {}
+        script = language in ("javascript", "typescript")
+        self.compiler = _COMPILER.get(id(content), {}) if script else {}
+        self.compiler_environment = (
+            _COMPILER_ENVIRONMENT.get(id(content), {}) if script else {}
         )
         self.environment = _ENVIRONMENT.get(id(content))
         self.modules = _MODULES.get(id(content))
@@ -353,6 +366,8 @@ class Folder:
         from, None for a plain parameter."""
         if self.language == "python":
             return self._python_parameter(node)
+        if self.language == "go":
+            return self._go_parameter(node)
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
@@ -400,6 +415,33 @@ class Folder:
             if parameter is None:
                 return None
             if parameter[0] == name:
+                return scope, index, None
+        return None
+
+    def _go_parameter(self, node):
+        """(function, index, None) when the Go identifier ``node`` names a
+        parameter (not the receiver or a result) of the function or method
+        declaration around it that nothing in the function assigns again."""
+        scope = self._scope_of(node)
+        if scope is self.root or scope.type not in (
+            "function_declaration",
+            "method_declaration",
+        ):
+            return None
+        name = text(node, self.content)
+        bindings = self._collect(scope).get(name)
+        parameters = scope.child_by_field_name("parameters")
+        if (
+            not bindings
+            or len(bindings) != 1
+            or parameters is None
+            or bindings[0][0].id != parameters.id
+        ):
+            return None
+        for index, found in enumerate(go_parameters(scope, self.content)):
+            if found is None:
+                return None
+            if found == name:
                 return scope, index, None
         return None
 
@@ -539,6 +581,25 @@ class Folder:
             else:
                 out.append(part)
         return "".join(out)
+
+    def _sprintf(self, template, arguments, depth):
+        """``fmt.Sprintf(template, arguments...)``: a plain ``%s``, ``%v`` or
+        ``%d`` takes the text of the argument it consumes; a verb with
+        flags, width or precision, ``%q``, ``%x`` and a spread argument
+        (``args...``) leave unknown text; ``%%`` is ``%``."""
+        values = iter(arguments)
+        spread = any(a.type == "variadic_argument" for a in arguments)
+
+        def verb(match):
+            written = match.group(0)
+            if written == "%%":
+                return "%"
+            argument = next(values, None)
+            if spread or argument is None or written not in ("%s", "%v", "%d"):
+                return PLACEHOLDER
+            return self.evaluate(argument, depth + 1)
+
+        return re.sub(r"%%|%[-+# 0]*\d*(?:\.\d+)?[a-zA-Z]", verb, template)
 
     def _python_item(self, node, depth):
         """``name[key]`` of a name bound once to a dictionary literal and a
@@ -900,10 +961,21 @@ class Folder:
             value = self.modules.value(node, self, depth)
             if value is not None:
                 return value
-        if kind in ("identifier", "member_expression", "subscript_expression"):
-            value = self.compiler.get((node.start_byte, node.end_byte))
+        if kind in (
+            "identifier",
+            "member_expression",
+            "subscript_expression",
+            "call_expression",
+        ):
+            span = (node.start_byte, node.end_byte)
+            value = self.compiler.get(span)
             if value is not None:
                 return value
+            read = self.compiler_environment.get(span)
+            if read is not None:
+                if self.environment is None:
+                    return PLACEHOLDER
+                return self.environment.resolve(*read)
         # TypeScript's type assertions and checks (``x as T``,
         # ``x satisfies T``, ``x!``) have the value of their expression.
         if kind in (
@@ -1042,15 +1114,24 @@ class Folder:
                     return self.evaluate(
                         node.child_by_field_name("left"), depth
                     ) + self.evaluate(node.child_by_field_name("right"), depth)
+            if kind == "selector_expression":
+                # net/http's method constants (http.MethodPost is "POST").
+                written = text(node, content)
+                if written.startswith("http.Method"):
+                    method = written[len("http.Method") :].upper()
+                    if method in HTTP_METHODS:
+                        return method
             if kind == "call_expression":
                 function = node.child_by_field_name("function")
                 if text(function, content) == "fmt.Sprintf":
-                    arguments = node.child_by_field_name("arguments").named_children
+                    arguments = [
+                        c
+                        for c in node.child_by_field_name("arguments").named_children
+                        if c.type != "comment"
+                    ]
                     if arguments:
                         template = self.evaluate(arguments[0], depth)
-                        return re.sub(
-                            r"%[-+# 0]*\d*(?:\.\d+)?[vsdqx]", PLACEHOLDER, template
-                        )
+                        return self._sprintf(template, arguments[1:], depth)
             return PLACEHOLDER
         return PLACEHOLDER
 
@@ -1085,6 +1166,25 @@ def _declares_global(function, name, content):
             return True
         stack.extend(node.named_children)
     return False
+
+
+def go_parameters(function, content):
+    """The names of a Go function's parameters in order, each name of a
+    ``a, b string`` declaration counted; ending with None at a variadic
+    parameter (``args ...T``), whose call arguments are not one value."""
+    parameters = function.child_by_field_name("parameters")
+    found = []
+    for declaration in parameters.named_children if parameters is not None else ():
+        if declaration.type == "parameter_declaration":
+            names = declaration.children_by_field_name("name")
+            if not names:
+                found.append(None)  # an unnamed parameter
+                continue
+            found.extend(text(n, content) for n in names)
+        elif declaration.type == "variadic_parameter_declaration":
+            found.append(None)
+            break
+    return found
 
 
 def python_parameters(function, content):

@@ -142,5 +142,148 @@ class ModuleConstantTests(unittest.TestCase):
         self.assertEqual(dict(self.sent([Unit()]))[8], "jobs-v2")
 
 
+SETTINGS = b"""from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Base(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="APP_")
+
+
+class Settings(Base):
+    QUEUE: str = "jobs"
+    TOPIC: str = Field("orders", alias="ORDERS_TOPIC")
+    REQUIRED: str
+
+
+class Plain:
+    QUEUE = "plain"
+
+
+settings = Settings()
+"""
+
+WORKER = b"""from app.settings import settings, Plain
+
+
+def send(producer):
+    producer.send(settings.QUEUE)
+    producer.send(settings.TOPIC)
+    producer.send(settings.REQUIRED)
+    producer.send(Plain.QUEUE)
+"""
+
+_SETTINGS_BASE = (
+    "scip-python python pydantic-settings 2.0 `pydantic_settings.main`/BaseSettings#"
+)
+
+
+class _SettingsIndex:
+    """scip-python's view of WORKER and SETTINGS: field reads defined in the
+    class body, Settings' base defined in the same file, Base's base the
+    library class."""
+
+    def __init__(self, defined, symbols):
+        self.defined, self.symbol_at = defined, symbols
+
+    def definition_sites(self, file, line, column):
+        site = self.defined.get((file, line, column))
+        return (site,) if site else ()
+
+    def symbols(self, file, line, column):
+        return self.symbol_at.get((file, line, column), ())
+
+
+class _Unit:
+    def __init__(self, environment):
+        self.environment = tuple(environment.items())
+
+    def env(self, name):
+        return dict(self.environment).get(name, "")
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
+class SettingsFieldTests(unittest.TestCase):
+    def setUp(self):
+        settings_tree, worker_tree = _parse(SETTINGS), _parse(WORKER)
+        s, w = "app/settings.py", "app/worker.py"
+        defined = {
+            (w, *_at(WORKER, 5, "QUEUE")): (s, 10, 4),
+            (w, *_at(WORKER, 6, "TOPIC")): (s, 11, 4),
+            (w, *_at(WORKER, 7, "REQUIRED")): (s, 12, 4),
+            (w, *_at(WORKER, 8, "QUEUE")): (s, 16, 4),
+            (s, *_at(SETTINGS, 9, "Base")): (s, 5, 6),
+        }
+        symbols = {(s, *_at(SETTINGS, 5, "BaseSettings")): (_SETTINGS_BASE,)}
+        self.modules = ModuleConstants(
+            _SettingsIndex(defined, symbols),
+            {s: (settings_tree, SETTINGS), w: (worker_tree, WORKER)},
+        )
+        self.tree = worker_tree
+
+    def sent(self, units=()):
+        with (
+            module_constants({WORKER: self.modules}),
+            environment_values(
+                {
+                    WORKER: EnvironmentValues(
+                        "python",
+                        self.tree.root_node,
+                        WORKER,
+                        lambda name, fallback, case_sensitive=True: environment_value(
+                            name, fallback, units, case_sensitive
+                        ),
+                    )
+                }
+            ),
+        ):
+            folder = Folder("python", self.tree.root_node, WORKER)
+            values = {}
+            stack = [self.tree.root_node]
+            while stack:
+                node = stack.pop()
+                if node.type == "call":
+                    arguments = node.child_by_field_name("arguments").named_children
+                    values[node.start_point.row + 1] = folder.evaluate(arguments[0])
+                stack.extend(reversed(node.named_children))
+            return values
+
+    def test_defaults(self):
+        values = self.sent()
+        self.assertEqual(values[5], "jobs")
+        self.assertEqual(values[6], "orders")
+        # No default and no deployment value: unknown.
+        self.assertEqual(values[7], PLACEHOLDER)
+        # A plain class attribute is not a setting.
+        self.assertEqual(values[8], PLACEHOLDER)
+
+    def test_deployed_environment(self):
+        # The inherited prefix, matched in any case; the alias without it.
+        values = self.sent(
+            [_Unit({"app_queue": "jobs-v2", "ORDERS_TOPIC": "orders-v2"})]
+        )
+        self.assertEqual(values[5], "jobs-v2")
+        self.assertEqual(values[6], "orders-v2")
+        # Unset where the worker runs, so the field's own default.
+        self.assertEqual(self.sent([_Unit({"QUEUE": "x"})])[5], "jobs")
+
+    def test_fields_read_variables(self):
+        deployed = {"app_queue"}
+
+        def spelling(file, name):
+            match = [k for k in deployed if k.lower() == name.lower()]
+            return match[0] if match else name.upper()
+
+        reads = self.modules.settings_reads(spelling)
+        self.assertEqual(
+            [(r.file, r.line, r.name, r.function) for r in reads],
+            [
+                ("app/settings.py", 10, "app_queue", "pydantic-settings"),
+                ("app/settings.py", 11, "ORDERS_TOPIC", "pydantic-settings"),
+                ("app/settings.py", 12, "APP_REQUIRED", "pydantic-settings"),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

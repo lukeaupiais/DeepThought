@@ -246,7 +246,8 @@ class FoldingTests(unittest.TestCase):
         )
         self.assertEqual(
             self.fold("go", source, ".go"),
-            sorted(["http://h/x/" + U, U + "/y/" + U, "%s/y/%d"]),
+            # Sprintf's %s takes base; the number is not folded.
+            sorted(["http://h/x/" + U, "http://h/y/" + U, "%s/y/%d"]),
         )
 
 
