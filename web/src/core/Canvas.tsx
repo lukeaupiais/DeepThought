@@ -1,4 +1,5 @@
 import {
+  useReactFlow,
   BaseEdge,
   Handle,
   MarkerType,
@@ -11,7 +12,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { routePath, type Placed } from './layout';
 import { badgeTexts, boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
 
@@ -112,6 +113,14 @@ export function Canvas({
   onOpenBox,
   focusOn,
 }: CanvasProps) {
+  // Boxes brought to the front are also brought into view, readable.
+  const flow = useReactFlow();
+  useEffect(() => {
+    if (!focusOn?.size) return;
+    const ids = [...focusOn].filter((id) => placed.boxes.has(id)).map((id) => ({ id }));
+    if (ids.length) void flow.fitView({ nodes: ids, padding: 0.15, duration: 300 });
+  }, [focusOn, placed, flow]);
+
   // With a box selected, everything not touching it steps back.
   const focus = useMemo(() => {
     if (focusOn) return focusOn;
