@@ -47,7 +47,7 @@ class IndexedHandlerTests(unittest.TestCase):
             {("routes.js", 3, 40): [_declaration("users.create")]}, {}
         )
         (route,) = _indexed_handlers(
-            [_route(handler_written=(3, 40, "create"))], references
+            [_route(handler_written=(3, 40, "create", 40, 46))], references
         )
         self.assertEqual(route.handler_id, "users.create")
         self.assertIsNone(route.handler_written)
@@ -63,7 +63,7 @@ class IndexedHandlerTests(unittest.TestCase):
             {("routes.js", 3, 40): [("users.js", 20, 2)]},
         )
         (route,) = _indexed_handlers(
-            [_route(handler_written=(3, 40, "create"))], references
+            [_route(handler_written=(3, 40, "create", 40, 46))], references
         )
         self.assertEqual(route.handler_id, "users.create")
 
@@ -77,7 +77,7 @@ class IndexedHandlerTests(unittest.TestCase):
             },
         )
         (route,) = _indexed_handlers(
-            [_route(handler_written=(3, 40, "create"))], references
+            [_route(handler_written=(3, 40, "create", 40, 46))], references
         )
         self.assertIsNone(route.handler_id)
         self.assertEqual(route.handler_file, "users.js")
@@ -97,9 +97,9 @@ class IndexedHandlerTests(unittest.TestCase):
                     handler_id="local",
                     middleware=("validate",),
                     middleware_written=(
-                        (3, 20, "auth"),
-                        (3, 30, "auth"),
-                        (3, 35, "json"),
+                        (3, 20, "auth", 20, 24),
+                        (3, 30, "auth", 30, 34),
+                        (3, 35, "json", 35, 39),
                     ),
                 )
             ],
@@ -108,12 +108,35 @@ class IndexedHandlerTests(unittest.TestCase):
         self.assertEqual(route.handler_id, "local")
         self.assertEqual(route.middleware, ("validate", "auth"))
 
+    def test_a_member_assigned_in_another_file_is_its_function(self):
+        # exports.create = (req, res) => ...: the index names it as a local;
+        # the compiler gives the line of the assignment.
+        references = _References({}, {})
+        definitions = [
+            SimpleNamespace(id="users.create", file="users.js", line=4, kind="Function")
+        ]
+        (route,) = _indexed_handlers(
+            [_route(handler_written=(3, 40, "create", 40, 46))],
+            references,
+            {"routes.js": {(40, 46): ("users.js", 4)}},
+            definitions,
+        )
+        self.assertEqual(route.handler_id, "users.create")
+        (route,) = _indexed_handlers(
+            [_route(handler_written=(3, 40, "create", 40, 46))],
+            references,
+            {"routes.js": {(40, 46): ("users.js", 9)}},
+            definitions,
+        )
+        self.assertIsNone(route.handler_id)
+        self.assertEqual(route.handler_file, "users.js")
+
     def test_two_declarations_are_no_answer(self):
         references = _References(
             {("routes.js", 3, 40): [_declaration("a"), _declaration("b")]}, {}
         )
         (route,) = _indexed_handlers(
-            [_route(handler_written=(3, 40, "create"))], references
+            [_route(handler_written=(3, 40, "create", 40, 46))], references
         )
         self.assertIsNone(route.handler_id)
         self.assertIsNone(route.handler_file)

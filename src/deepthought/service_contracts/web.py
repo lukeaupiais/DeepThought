@@ -91,7 +91,8 @@ def _keyword_arguments(arguments, content):
 
 
 def written_name(node, content, called=False):
-    """(line, UTF-8 byte column, name) of the name a handler or middleware
+    """(line, UTF-8 byte column, name, start byte, end byte) of the name a
+    handler or middleware
     argument is written as: ``create`` or the member of ``users.create``,
     and with ``called`` the function a call names (a middleware factory,
     ``auth("admin")``); None for anything else (a function written in
@@ -102,7 +103,13 @@ def written_name(node, content, called=False):
         node = node.child_by_field_name("property")
     if node is None or node.type not in ("identifier", "property_identifier"):
         return None
-    return (node.start_point.row + 1, node.start_point.column, text(node, content))
+    return (
+        node.start_point.row + 1,
+        node.start_point.column,
+        text(node, content),
+        node.start_byte,
+        node.end_byte,
+    )
 
 
 class _Context:
