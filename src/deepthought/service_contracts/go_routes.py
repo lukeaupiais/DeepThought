@@ -6,7 +6,8 @@ code gives it. The router's prefix is followed through the references
 gofacts gives: the variable or struct field it is assigned to, the call it
 is (``r.Group("/v1").GET(...)``), the parameter of a module function a call
 passes it to, or a func literal's parameter (chi's ``r.Route(prefix,
-func(r chi.Router) {...})``). The handler is the module function or method
+func(r chi.Router) {...})``), also one a module function returns
+(``r.Route(prefix, routes(api))``). The handler is the module function or method
 the handler argument names, or the one a call there calls (a handler
 factory, ``h.Create()``).
 

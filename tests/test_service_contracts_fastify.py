@@ -68,6 +68,26 @@ module.exports.autoPrefix = '/statistics'
 
 function stats (request, reply) {}
 """,
+    # The plugin's file is read before the file registering it: its
+    # autoloaded routes still take only the prefix it is registered with.
+    "boot/app.js": """const autoload = require('@fastify/autoload')
+const path = require('path')
+
+module.exports = async function (instance) {
+  instance.register(autoload, { dir: path.join(__dirname, 'shop') })
+}
+""",
+    "boot/shop/orders/index.js": """module.exports = async function (server) {
+  server.get('/', list)
+}
+
+function list (request, reply) {}
+""",
+    "boot/server.js": """const app = require('fastify')()
+const service = require('./app')
+
+app.register(service, { prefix: '/shop' })
+""",
     "web/app.js": """const express = require('express')
 const app = express()
 
@@ -115,6 +135,7 @@ class FastifyRouteTest(unittest.TestCase):
                 ("/api/items/{var}", ("GET",), "show", "plugins/api.js"),
                 ("/api/items/{var}", ("PATCH", "PUT"), "show", "plugins/api.js"),
                 ("/health", ("GET",), "health", "routes/health.js"),
+                ("/shop/orders", ("GET",), "list", "boot/shop/orders/index.js"),
                 ("/statistics", ("GET",), "stats", "routes/admin/stats.js"),
                 ("/users", ("POST",), "create", "routes/users/index.js"),
                 ("/v2/ping", ("GET",), "ping", "index.js"),

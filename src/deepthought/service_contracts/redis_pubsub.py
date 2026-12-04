@@ -21,14 +21,18 @@ from pathlib import Path
 import re
 
 from ..syntax import make_parser
-from . import redis_lists
+from . import redis_lists, redis_streams
 from .http import PLACEHOLDER
 from .messaging import MessageUnread, _Sites, _walk
 
 # scip-typescript's symbol of a Redis client package's method:
-# "scip-typescript npm ioredis 5.3.2 `built/Redis.d.ts`/Redis#publish()."
+# "scip-typescript npm ioredis 5.3.2 `built/Redis.d.ts`/Redis#publish()."; or,
+# for node-redis 4, whose client methods are members of the command map's
+# type: "scip-typescript npm @redis/client 1.5.8
+# dist/lib/client/`commands.d.ts`/_default.typeLiteral10:xAdd.".
 _REDIS_METHOD = re.compile(
-    r"scip-typescript npm (ioredis|redis|@redis/\S+) \S+ .*#(\w+)\(\)\.$"
+    r"scip-typescript npm (ioredis|redis|@redis/\S+) \S+ "
+    r".*(?:#(\w+)\(\)|\.typeLiteral\d+:(\w+))\.$"
 )
 # The packages whose clients carry Redis pub/sub, as package.json names them.
 REDIS_PACKAGES = frozenset({"ioredis", "redis", "@redis/client"})
@@ -58,7 +62,11 @@ def candidates(tree, content, repository_id, file, definitions):
         if name is None:
             continue
         method = content[name.start_byte : name.end_byte].decode("utf-8", "replace")
-        if method in _METHODS or redis_lists.script_arguments(method):
+        if (
+            method in _METHODS
+            or redis_lists.script_arguments(method)
+            or redis_streams.is_command(method)
+        ):
             found.append((node, name, method, sites))
     return found
 
@@ -426,14 +434,81 @@ def _declared(file, line, column, indexed, files, depth):
     return None
 
 
-def endpoints(root, found, indexed, parsed, declared=None):
+def _through_calls(sites, node, calls_of):
+    """The texts ``node`` holds when it is built from parameters of the
+    module-level function around it: one per call of the function that
+    fixes it; None when any is not fixed."""
+    from .folding import Folder
+    from .script_constants import fold_through_calls
+
+    language = (
+        "javascript"
+        if sites.file.endswith((".js", ".jsx", ".mjs", ".cjs"))
+        else "typescript"
+    )
+    folder = Folder(language, sites.root, sites.content)
+    folded = fold_through_calls(folder, lambda f: f.evaluate(node), calls_of)
+    texts = [value for value, calls in folded if calls]
+    if not texts or any(PLACEHOLDER in t for t in texts):
+        return None
+    return texts
+
+
+def _stream_keys(kind, target, values, content):
+    """The stream keys a stream call's target gives (redis_streams.
+    script_targets), or None when they are not fixed."""
+    if kind == "key":
+        return values(target)
+    if kind == "subcommand":
+        # xgroup("CREATE", key, ...): the key of a group being created.
+        sub = values(target[0]) if target else None
+        if not sub or {s.upper() for s in sub} - {"CREATE", "CREATECONSUMER"}:
+            return []
+        return values(target[1]) if len(target) > 1 else None
+    if kind == "tokens":
+        # ioredis: ..., "STREAMS", key..., id...
+        texts = [values(node) for node in target]
+        for at, text in enumerate(texts):
+            if text and len(text) == 1 and text[0].upper() == "STREAMS":
+                rest = texts[at + 1 :]
+                if any(t is None or len(t) != 1 for t in rest):
+                    return None
+                return redis_streams.first_half([t[0] for t in rest])
+        return None
+    if kind == "entries":
+        # node-redis: {key, id} or an array of them.
+        if target is None:
+            return None
+        items = target.named_children if target.type == "array" else [target]
+        found = []
+        for item in items:
+            if item.type != "object":
+                return None
+            key = None
+            for pair in item.named_children:
+                if pair.type != "pair":
+                    continue
+                name = pair.child_by_field_name("key")
+                if content[name.start_byte : name.end_byte].strip(b"'\"") == b"key":
+                    key = values(pair.child_by_field_name("value"))
+            if not key:
+                return None
+            found.extend(key)
+        return found or None
+    return None
+
+
+def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
     """(MessageEndpoints, MessageUnreads) of the candidates the index
     resolves to a Redis client's method. ``indexed`` is the run's
     ``ScipReferences``; ``parsed`` maps the analyzed scripts to (tree,
     content). ``declared`` maps (file, line, column) of a call on a client
     the class declares with a Redis client type (``datastores.
     script_declared_uses``) to its client, for calls the index does not
-    resolve."""
+    resolve. ``calls_of(file)`` gives the ``calls_of(name)`` of a file's
+    module-level functions (``script_constants.ScriptCalls``): a key built
+    from parameters of the function around the call takes each value the
+    function's calls pass."""
     files = _Files(root, parsed)
     declared = declared or {}
     touched, out, unread = {}, [], []
@@ -443,7 +518,7 @@ def endpoints(root, found, indexed, parsed, declared=None):
         )
         matched = [m for m in map(_REDIS_METHOD.match, symbols or ()) if m]
         at = (sites.file, node.start_point[0] + 1, node.start_point[1])
-        if matched and any(m.group(2) == method for m in matched):
+        if matched and any((m.group(2) or m.group(3)) == method for m in matched):
             client = "ioredis" if matched[0].group(1) == "ioredis" else "node-redis"
         elif at in declared:
             client = declared[at] + "-declared"
@@ -457,20 +532,57 @@ def endpoints(root, found, indexed, parsed, declared=None):
             for a in (arguments.named_children if arguments else ())
             if a.type != "comment"
         ]
+
+        def values(node, sites=sites):
+            if node is None:
+                return None
+            found = _values(sites.file, node, indexed, files)
+            if found is None and calls_of is not None:
+                found = _through_calls(sites, node, calls_of(sites.file))
+            return found
+
         if method in _METHODS:
-            wanted = ((_METHODS[method], 0, "redis", client),)
+            wanted = [
+                (
+                    _METHODS[method],
+                    "redis",
+                    client,
+                    values(given[0]) if given else None,
+                )
+            ]
         else:
             # A list used as a queue (redis_lists).
-            wanted = tuple(
-                (role, index, redis_lists.BROKER, redis_lists.CLIENT)
+            wanted = [
+                (
+                    role,
+                    redis_lists.BROKER,
+                    redis_lists.CLIENT,
+                    values(given[index]) if index < len(given) else None,
+                )
                 for role, index in redis_lists.script_arguments(method)
+            ]
+            # A stream used as a queue (redis_streams).
+            base = client.removesuffix("-declared")
+            wanted.extend(
+                (
+                    role,
+                    redis_streams.BROKER,
+                    redis_streams.CLIENT,
+                    _stream_keys(kind, target, values, sites.content),
+                )
+                for role, kind, target in redis_streams.script_targets(
+                    method,
+                    given,
+                    base,
+                    lambda n: sites.content[n.start_byte : n.end_byte].decode(
+                        "utf-8", "replace"
+                    ),
+                )
             )
-        for role, index, broker, named in wanted:
-            channels = (
-                _values(sites.file, given[index], indexed, files)
-                if index < len(given)
-                else None
-            )
+        for role, broker, named, channels in wanted:
+            if channels == []:
+                # Not a stream use (xgroup other than CREATE).
+                continue
             if not channels:
                 sites.unread.append(
                     MessageUnread(sites.file, line, role, "destination_not_literal")

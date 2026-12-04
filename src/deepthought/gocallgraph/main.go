@@ -3,7 +3,8 @@
 // -algo=rta, keeping the edges both report, in one run.
 //
 // The packages named on the command line are loaded with their tests
-// (packages.LoadAllSyntax, as `callgraph -test`), built once into SSA form
+// (packages.LoadAllSyntax, as `callgraph -test`; without them when
+// GOCALLGRAPH_TESTS=0), built once into SSA form
 // with generics instantiated, and analyzed twice on that one program:
 //
 //   - VTA (variable type analysis) over every function of the program, which
@@ -99,7 +100,10 @@ func run(root string, args []string) error {
 	cfg := &packages.Config{
 		Mode:       packages.LoadAllSyntax,
 		BuildFlags: []string{"-tags="},
-		Tests:      true,
+		// GOCALLGRAPH_TESTS=0 loads the packages without their test files:
+		// a far smaller program, for one that with them does not fit in
+		// memory.
+		Tests: os.Getenv("GOCALLGRAPH_TESTS") != "0",
 	}
 	initial, err := packages.Load(cfg, args...)
 	if err != nil {

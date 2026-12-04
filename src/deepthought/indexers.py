@@ -408,6 +408,13 @@ def _go_cache_environment(prepared):
 # indexer_failed. The pnpm on PATH lists the workspaces instead.
 PNPM_ENVIRONMENT = {"npm_config_manage_package_manager_versions": "false"}
 
+# scip-typescript --yarn-workspaces runs `yarn workspaces info`. Yarn 1
+# refuses to run at all in a project whose package.json packageManager
+# names another manager or Yarn 2+ ("npm@10.0.0"), and every file was
+# indexer_failed. Listing the workspaces reads only package.json, the same
+# for any manager, so the check is skipped.
+YARN_ENVIRONMENT = {"SKIP_YARN_COREPACK_CHECK": "1"}
+
 
 # The platform a Go module is compiled for unless a file builds only elsewhere;
 # pinned so that the files indexed do not depend on the machine. Without cgo,
@@ -1019,6 +1026,24 @@ def run_indexer(
                 run.wall_seconds = time.monotonic() - started
                 return run
             env["PATH"] = str(yarn.parent) + os.pathsep + env.get("PATH", "")
+            env.update(YARN_ENVIRONMENT)
+        if "--pnpm-workspaces" in argv:
+            # pnpm refuses a project whose engines.pnpm its release does not
+            # meet, `pnpm ls` too: the exact release named there lists the
+            # workspaces, through corepack, as it installed them.
+            from .js_dependencies import _corepack_environment, _engines_release
+
+            release = _engines_release(cwd, "pnpm")
+            corepack = shutil.which("corepack", path=env.get("PATH"))
+            if release and corepack:
+                shim = Path(scratch) / "pnpm-release"
+                shim.mkdir(exist_ok=True)
+                (shim / "pnpm").write_text(
+                    f'#!/bin/sh\nexec "{corepack}" "pnpm@{release}" "$@"\n'
+                )
+                (shim / "pnpm").chmod(0o755)
+                env.update(_corepack_environment(env))
+                env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         while True:
             try:
                 result = subprocess.run(
