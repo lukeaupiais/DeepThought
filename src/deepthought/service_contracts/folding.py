@@ -28,6 +28,26 @@ import re
 
 from .http import PLACEHOLDER
 
+# {id(file content): resolver}: the Python files whose names another module
+# defines fold to that module's value (``module_constants``).
+_MODULES = {}
+
+
+@contextmanager
+def module_constants(resolvers):
+    """Within the block, folders of the files whose contents are keys of
+    ``resolvers`` ({content bytes: resolver}) fold a name or attribute to
+    ``resolver.value(node, folder, depth)`` when that is not None
+    (``python_constants.ModuleConstants``)."""
+    added = {id(content): resolver for content, resolver in resolvers.items()}
+    _MODULES.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _MODULES.pop(key, None)
+
+
 # {id(file content): reader}: the files whose environment variable reads
 # fold to a value (``environment_values``).
 _ENVIRONMENT = {}
@@ -141,6 +161,7 @@ class Folder:
             else {}
         )
         self.environment = _ENVIRONMENT.get(id(content))
+        self.modules = _MODULES.get(id(content))
         self._bindings = {}
         self._active = set()
         # JavaScript/TypeScript parameters: {function id: {index: value}}
@@ -745,6 +766,10 @@ class Folder:
             if value is not None:
                 return value
         content, kind = self.content, node.type
+        if self.modules is not None and kind in ("identifier", "attribute"):
+            value = self.modules.value(node, self, depth)
+            if value is not None:
+                return value
         if kind in ("identifier", "member_expression", "subscript_expression"):
             value = self.compiler.get((node.start_byte, node.end_byte))
             if value is not None:

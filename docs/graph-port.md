@@ -432,11 +432,14 @@ the name), `scip_external` (a symbol defined outside the index),
 as a variable) or `multiple_declarations` (more than one target, with the
 candidates). In a Go file, a call with no reference is named for why:
 `go_builtin` (a predeclared function or conversion such as `len`, `append`
-or `string(b)`, or `Error()` of the predeclared `error` interface: the
-universe scope has no package, so scip-go records nothing there, and is
-counted as external), `scip_package_not_loaded` (`pkg.Name` where the index
-names the package at `pkg` but nothing at `Name`: scip-go could not load
-the package's types). In any non-Python file whose indexer ran without some
+or `string(b)`, `Error()` of the predeclared `error` interface, or a member
+of the standard library's `unsafe`, which the compiler implements with no
+source: the universe scope and `unsafe` have no declarations, so scip-go
+records nothing there, and is counted as external), `scip_package_not_loaded`
+(`pkg.Name` where the index names the package at `pkg`, a package of a module
+the workspace's indexes define, but nothing at `Name`: scip-go could not load
+the package's types). A package of any other module is outside the
+workspace's code whether or not it loaded: such a call is `scip_external`. In any non-Python file whose indexer ran without some
 of the project's dependencies (`go mod download` failed or was partial, the
 run's `dependencies` record), the reason is `scip_dependencies_unavailable`;
 the index carries a `dependencies_unavailable` diagnostic naming the module
@@ -2854,10 +2857,13 @@ program (its tests and all they import) the peak resident size fell from
 edges. Programs run side by side, one per CPU
 (`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
 while free memory (the kernel's `MemAvailable`, or less under a
-container's cgroup v1 or v2 memory limit, page cache counted as free)
-holds 4 GB for it and the room each running one may still
+container's cgroup v1 or v2 memory limit, page cache counted as free,
+less the swap in use) holds 4 GB for it and the room each running one
+(what it holds, resident or swapped out) may still
 grow into up to 4 GB, which is also each one's Go memory limit
-(`GOMEMLIMIT`). The kernel is told to stop a call graph program before the
+(`GOMEMLIMIT`). Swapped-out memory counts as held, not free: on a 15 GB
+box with 8 GB of swap, counting only resident memory let three programs of
+4 to 6.5 GB each run at once and paged the analysis itself out. The kernel is told to stop a call graph program before the
 analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
 signal it did not ask for (not its timeout) runs again alone, so a crowded
 moment costs time, not edges: reserving 6 GB for each running program on
@@ -2882,7 +2888,7 @@ failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
-beside its indexers, and waits for them before it ingests the indexes. A module that requires another module the repository holds is built against that module's directory, not a published release of it, as the `go.work` a developer joins the modules with does (often generated, not committed): each such module reads a copy of its go.mod replacing the held modules, with what that needs downloaded, as gofacts does. On river (eleven modules joined by a committed `go.work` the engine does not read) 68 of 72 programs failed to type-check against published releases with 1 edge; joined, 2 fail (a helper module's own missing dependency and a Go 1.17 module) with 9,064 edges. The kernel stops a call graph program first when memory runs out (`oom_score_adj` 1000), then an indexer (500), and the analysis last: a program it kills gives its memory back a moment later, and an indexer asking for memory in that moment is stopped instead of the analysis (coder's main process was lost that way beside a 5 GB program and scip-typescript). An indexer stopped by SIGKILL while the early call graph runs runs again once the call graph is done (`rerun_after_call_graph` on its run); the
+beside its indexers, and waits for them before it ingests the indexes. A module that requires another module the repository holds is built against that module's directory, not a published release of it, as the `go.work` a developer joins the modules with does (often generated, not committed): each such module reads a copy of its go.mod replacing the held modules, with what that needs downloaded, as gofacts does. On river (eleven modules joined by a committed `go.work` the engine does not read) 68 of 72 programs failed to type-check against published releases with 1 edge; joined, 2 fail (a helper module's own missing dependency and a Go 1.17 module) with 9,064 edges. That process ends within a second of the analysis that started it, and each program with the process that started it (Linux `PR_SET_PDEATHSIG`), so an analysis stopped or killed for memory leaves no call graph starting programs for no one. The kernel stops a call graph program first when memory runs out (`oom_score_adj` 1000), then an indexer (500), and the analysis last: a program it kills gives its memory back a moment later, and an indexer asking for memory in that moment is stopped instead of the analysis (coder's main process was lost that way beside a 5 GB program and scip-typescript). An indexer stopped by SIGKILL while the early call graph runs runs again once the call graph is done (`rerun_after_call_graph` on its run); the
 call graph stage then takes their result when the analysis found the same
 packages, and runs them itself otherwise. Started after the analysis had
 grown, they ran one at a time: coder's 375 packages, each program 4 to 6 GB
@@ -7064,6 +7070,16 @@ file fixes, and Python reads `self.NAME` for a class attribute assigned
 once in the class body and never through an attribute assignment. A
 destination with unknown text is counted as unread.
 
+A Python destination that names another module's constant (`TOPIC` after
+`from app.config import TOPIC`, or `config.TOPIC`) takes the value that
+module gives it (`service_contracts.python_constants`): the scip-python
+index resolves the reference, and when its definition is a name another
+analyzed module binds exactly once at its top level by an assignment, the
+name folds to that assignment's value as it folds in that module (its own
+constants, and its environment reads resolved where the importing file
+runs, as below). Class attributes, names bound more than once and files no
+index covers are not followed.
+
 A destination read from an environment variable takes the value the
 deployments running the file set (Compose services and Kubernetes
 containers that build its directory, see "Environment variables deployments
@@ -7210,6 +7226,26 @@ Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
 passed in from a caller of a wrapper is not read: shellhub and convoy wrap
 both sides behind their own queue interface, so theirs stay unread
 (convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
+Watermill (`github.com/ThreeDotsLabs/watermill` and its Pub/Sub modules,
+`watermill-kafka`, `watermill-amqp`, `watermill-sql` and the rest) is read
+the same way. Every Pub/Sub implements `message.Publisher` and
+`message.Subscriber`, so a call go/types resolves to `Publish(topic,
+messages...)` or `Subscribe(ctx, topic)`, on the interface or on a Pub/Sub's
+own type, publishes to or consumes that topic; a `message.Router` handler
+consumes its subscribe topic (`AddHandler`, `AddNoPublisherHandler`,
+`AddConsumerHandler`) and publishes its results to `AddHandler`'s publish
+topic, the fourth argument (gofacts describes it for that method alone). The
+CQRS component's buses are left out: their topic is generated from the
+message's name. A topic is Watermill's own name, which each Pub/Sub maps to
+its broker in its own way (a Kafka topic, an AMQP exchange and queue, a SQL
+table), so the destination's broker is `watermill`: it does not meet a
+Kafka topic of the same name written by another client, and two Pub/Subs of
+one program that reuse a topic name share the destination. Rules
+`service-contracts.watermill-publish` and `watermill-subscribe`. Untuned:
+Watermill's own examples (one repository of 34 small modules) give 85
+links; the realtime feed's producer publishes `posts_published`, which the
+consumer's two handlers read, one publishing `posts_count`.
 
 
 A background job of a Python task queue is a destination named by the job,
