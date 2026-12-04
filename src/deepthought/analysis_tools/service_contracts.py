@@ -58,6 +58,7 @@ from ..service_contracts import environment_reads
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
+    aws_cdk,
     aws_messaging,
     datastores,
     error_codes,
@@ -67,6 +68,7 @@ from ..service_contracts import (
     script_jobs,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
+from ..service_contracts import nats as nats_subjects
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
@@ -112,6 +114,9 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import trpc as trpc_contracts
+from ..service_contracts import litestar as litestar_routes
+from ..service_contracts import starlette as starlette_routes
 from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
@@ -139,6 +144,7 @@ from ..service_contracts.web import (
     extract_web,
     nest_settings,
     python_routers,
+    python_router_parameters,
 )
 from ..syntax import identifier, make_parser, script_source
 from .base import AnalysisTool, ToolCapability, ToolMetadata
@@ -759,6 +765,40 @@ ROUTE_RULES = {
             "handles the route.",
         )
     ),
+    "trpc": register_rule(
+        EvidenceRule(
+            "service-contracts.trpc-procedure",
+            "pattern_matched",
+            "In a package depending on @trpc/server, a router (a call with one "
+            "object literal of procedures, routers and nested objects of them, "
+            "or mergeRouters) that no other includes roots the procedure paths "
+            "its keys lead to; a query is GET and a mutation POST at the "
+            "adapter's one literal endpoint, else under an unknown base. The "
+            "declaration around the procedure handles it.",
+        )
+    ),
+    "litestar": register_rule(
+        EvidenceRule(
+            "service-contracts.litestar-route",
+            "pattern_matched",
+            "A function decorated with Litestar's get, post, put, patch, delete, "
+            "head or route (imported from litestar) declares this path (each "
+            "of a list), under the path of the Controller class it is a "
+            "method of and of the Routers listing it in route_handlers, "
+            "resolved through the file's imports.",
+        )
+    ),
+    "starlette": register_rule(
+        EvidenceRule(
+            "service-contracts.starlette-route",
+            "pattern_matched",
+            "A Route call (from starlette.routing) declares this path and its "
+            "methods (a function endpoint without methods serves GET, an "
+            "HTTPEndpoint class the methods it defines), under the paths of "
+            "the Mounts holding it through Router and Starlette apps, lists "
+            "and the names binding them, resolved through the file's imports.",
+        )
+    ),
     "hapi": register_rule(
         EvidenceRule(
             "service-contracts.hapi-route",
@@ -1188,6 +1228,30 @@ MESSAGE_RULES = {
         "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
         "this list, used as a queue." + _SAME_NAME,
     ),
+    **{
+        (client, "publish"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-publish",
+            "The language's type facts resolve the call to a NATS client's "
+            "publish or request (nats.go Publish, PublishMsg with a Msg "
+            "literal's Subject, PublishRequest, PublishAsync, Request; nats-py "
+            "and nats.js publish and request by their SCIP index), and its "
+            "subject folds to this text (variable whole tokens read as *)."
+            + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
+    **{
+        (client, "consume"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-subscribe",
+            "The language's type facts resolve the call to a NATS client's "
+            "subscription (nats.go Subscribe, QueueSubscribe, ChanSubscribe, "
+            "PullSubscribe and their Sync forms; nats-py subscribe and "
+            "pull_subscribe; nats.js subscribe), and its subject folds to this "
+            "text; a wildcard subject also consumes each published subject it "
+            "matches." + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
     ("redis-stream", "publish"): _message_rule(
         "service-contracts.redis-stream-add",
         "The language's type facts resolve the call to a Redis client's "
@@ -2935,7 +2999,18 @@ def _python_mounts(sources):
         for file, (named, _, _) in found.items()
         for name, (framework, own) in named.items()
     }
-    return mounts, routers
+    # Routers reaching a function as an argument (``setup_routes(app)``).
+    parameters = {}
+    if found:
+        trees = {
+            coverage.file: (tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python"
+        }
+        held = python_router_parameters(trees, found, routers)
+        for (file, function, parameter), values in held.items():
+            parameters.setdefault(file, {})[(function, parameter)] = values
+    return mounts, routers, parameters
 
 
 # Registration methods of JavaScript router libraries, by the SCIP symbol
@@ -3121,6 +3196,45 @@ def _script_mount_method(references, file):
         )
 
     return is_mount
+
+
+def _trpc_reader(root, sources):
+    """The tRPC routers and clients of the JavaScript and TypeScript
+    sources, with relative and tsconfig ``paths`` imports resolved."""
+    from ..data_contracts import (
+        read_tsconfig_paths,
+        resolve_script_alias,
+        resolve_script_module,
+    )
+
+    scripts = [
+        (c.file, content, tree)
+        for c, content, tree in sources
+        if c.language in ("javascript", "typescript")
+    ]
+    files = {file for file, _, _ in scripts}
+    configs, seen = {}, set()
+    for file in files:
+        for directory in PurePosixPath(file).parents:
+            key = "" if directory.as_posix() == "." else directory.as_posix()
+            if key in seen:
+                break
+            seen.add(key)
+            path = root / key / "tsconfig.json"
+            if path.is_file():
+                found = read_tsconfig_paths(
+                    f"{key}/tsconfig.json" if key else "tsconfig.json",
+                    path.read_bytes(),
+                )
+                if found is not None:
+                    configs[key] = found
+
+    def resolve(file, specifier):
+        return resolve_script_module(file, specifier, files) or (
+            resolve_script_alias(file, specifier, files, configs) if configs else None
+        )
+
+    return trpc_contracts.Trpc(root, scripts, resolve)
 
 
 def _python_router_resolver(references, routers):
@@ -4786,7 +4900,7 @@ class ServiceContractTool(AnalysisTool):
             return lists[0]
 
         nest = _nest_applications(root, sources)
-        python_mounts, python_routers_found = _python_mounts(sources)
+        python_mounts, python_routers_found, python_parameters = _python_mounts(sources)
         indexed = ScipReferences(result, scip_indexes, root)
         python_router_of = _python_router_resolver(indexed, python_routers_found)
         script_route_of = _script_route_resolver(indexed)
@@ -4869,6 +4983,24 @@ class ServiceContractTool(AnalysisTool):
             Unread(file, line, "route", reason)
             for file, line, reason in go_route_unread
         )
+        # Litestar: the Routers and apps listing handlers, across files.
+        litestar_found = {
+            coverage.file: litestar_routes.registrations(tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python" and b"litestar" in content
+        }
+        litestar_prefixes = (
+            litestar_routes.compose(litestar_found) if litestar_found else {}
+        )
+        # Starlette: the Mounts and apps holding routes, across files.
+        starlette_found = {
+            coverage.file: starlette_routes.scan(tree, content, coverage.file)
+            for coverage, content, tree in sources
+            if coverage.language == "python" and b"starlette" in content
+        }
+        starlette_prefixes = (
+            starlette_routes.compose(starlette_found) if starlette_found else {}
+        )
         next_apps = next_projects(
             root,
             [
@@ -4877,6 +5009,13 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        trpc = None
+        if any(
+            b"@trpc/" in content
+            for c, content, _ in sources
+            if c.language in ("javascript", "typescript")
+        ):
+            trpc = _trpc_reader(root, sources)
         script_files = [
             c.file for c, _, _ in sources if c.language in ("javascript", "typescript")
         ]
@@ -5088,6 +5227,7 @@ class ServiceContractTool(AnalysisTool):
                     package=packages.get(coverage.file.rpartition("/")[0]),
                     nest=nest.get(_node_package(root, coverage.file)),
                     mounts=python_mounts.get(coverage.file),
+                    parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
                     script_route_of=script_route_of,
                     fastify_route_of=fastify.route_of,
@@ -5115,6 +5255,29 @@ class ServiceContractTool(AnalysisTool):
                     dataclasses.replace(r, test_source=True) for r in found[1]
                 )
                 continue
+            if coverage.language == "python" and litestar_found:
+                read, not_read = litestar_routes.extract_litestar(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    litestar_prefixes,
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
+            if coverage.language == "python" and coverage.file in starlette_found:
+                read, not_read = starlette_routes.extract_starlette(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    starlette_found,
+                    starlette_prefixes,
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             if coverage.language in ("javascript", "typescript") and next_apps:
                 next_route = route_of(coverage.file, next_apps)
                 if next_route is not None:
@@ -5128,6 +5291,12 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if trpc is not None and trpc.covers(coverage.file):
+                found[1].extend(
+                    trpc_contracts.trpc_requests(
+                        trpc, repo_url, coverage.file, result.definitions
+                    )
+                )
             if (
                 coverage.language in ("javascript", "typescript")
                 and hapi_apps
@@ -5234,6 +5403,7 @@ class ServiceContractTool(AnalysisTool):
                 and (
                     b"publish" in content
                     or b"subscribe" in content
+                    or b"request" in content
                     or any(
                         word in content.lower()
                         for word in (b"push", b"pop", b"xadd", b"xread", b"xack")
@@ -5244,7 +5414,8 @@ class ServiceContractTool(AnalysisTool):
                 package = _node_package(root, coverage.file)
                 if package not in redis_packages:
                     redis_packages[package] = bool(
-                        _package_dependencies(root, package) & REDIS_PACKAGES
+                        _package_dependencies(root, package)
+                        & (REDIS_PACKAGES | nats_subjects.SCRIPT_PACKAGES)
                     )
                 if redis_packages[package]:
                     redis_candidates.extend(
@@ -5320,6 +5491,10 @@ class ServiceContractTool(AnalysisTool):
                 )
                 stream_sites.extend(found[0])
                 messaging_unread.extend(found[1])
+        if trpc is not None:
+            routes.extend(
+                trpc_contracts.trpc_routes(trpc, repo_url, result.definitions)
+            )
         # Django URLconf entries, identified through the scip-python index.
         found_django, unread_django = django_routes(
             [source for source in sources if source[0].language == "python"],
@@ -5405,6 +5580,14 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
+        # NATS subjects of Python code (scip-python).
+        for c, content, tree in sources:
+            if c.language == "python" and c.file not in tests and b"nats" in content:
+                found = nats_subjects.python_endpoints(
+                    c.file, tree, content, indexed.symbols, repo_url, result.definitions
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         # Redis lists and streams used as queues by Python code (scip-python).
         for c, content, tree in sources:
             if (
@@ -5452,6 +5635,15 @@ class ServiceContractTool(AnalysisTool):
             )
             if t is not None
         ]
+        source_files = [c.file for c, _, _ in sources]
+        for file, tree, content, language in aws_cdk.stack_sources(sources):
+            if file in tests:
+                continue
+            stack = aws_cdk.read_stack(
+                root, file, tree, content, language, source_files
+            )
+            if stack is not None:
+                aws_templates.append(stack)
         if aws_sites or aws_templates:
             found = aws_messaging.endpoints(
                 root,
@@ -5633,6 +5825,9 @@ class ServiceContractTool(AnalysisTool):
             ),
             served=served,
         )
+        # A NATS subscription with wildcards receives each subject published
+        # in the graph that it matches.
+        endpoints = nats_subjects.expand_wildcards(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
         self.last_messages = (endpoints, messaging_unread)

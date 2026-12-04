@@ -229,7 +229,7 @@ class Folder:
                         else None
                     )
                     return [(text(left, content), value)]
-                return [(text(n, content), None) for n in _identifiers(left)]
+                return [(text(n, content), None) for n in _python_targets(left)]
             if kind == "with_item":
                 # Only the target after ``as`` is bound, not the names the
                 # context expression reads.
@@ -239,7 +239,7 @@ class Folder:
                 target = value.child_by_field_name("alias")
                 if target is None:
                     return []
-                return [(text(n, content), None) for n in _identifiers(target)]
+                return [(text(n, content), None) for n in _python_targets(target)]
             if kind in (
                 "for_statement",
                 "parameters",
@@ -949,6 +949,19 @@ def _declares_global(function, name, content):
             return True
         stack.extend(node.named_children)
     return False
+
+
+def _python_targets(node):
+    """The names a Python assignment target rebinds: ``a, b = ...`` binds
+    both, ``app[key] = ...`` and ``self.x = ...`` bind none."""
+    if node is None or node.type in ("subscript", "attribute"):
+        return []
+    if node.type == "identifier":
+        return [node]
+    found = []
+    for child in node.named_children:
+        found.extend(_python_targets(child))
+    return found
 
 
 def _single_parameter(function):
