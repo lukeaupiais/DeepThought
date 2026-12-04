@@ -104,6 +104,7 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
     php_wrapper_facts,
@@ -748,6 +749,19 @@ ROUTE_RULES = {
             "HTTP handler for it), maps this method and path template to the "
             "rpc; additional_bindings give more routes. The gRPC method "
             "handles the route.",
+        )
+    ),
+    "hapi": register_rule(
+        EvidenceRule(
+            "service-contracts.hapi-route",
+            "pattern_matched",
+            "In a package depending on @hapi/hapi or hapi, a route call with an "
+            "object literal holding path and method (or a list of them) "
+            "declares this route; a named function of the file given as its "
+            "handler (or options/config handler) handles it, else the file. "
+            "The routes prefix a plugin of this file is registered with "
+            "(server.register or a glue manifest, the plugin a relative "
+            "module path) is joined.",
         )
     ),
     "nextjs": register_rule(
@@ -4742,6 +4756,24 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        script_files = [
+            c.file for c, _, _ in sources if c.language in ("javascript", "typescript")
+        ]
+        hapi_apps = hapi.hapi_projects(root, script_files)
+        hapi_prefixes = (
+            hapi.plugin_prefixes(
+                [
+                    (c.file, content, tree)
+                    for c, content, tree in sources
+                    if c.language in ("javascript", "typescript")
+                    and hapi.project_of(c.file, hapi_apps) is not None
+                ],
+                hapi_apps,
+                set(script_files),
+            )
+            if hapi_apps
+            else {}
+        )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         scripts = _script_constants(root, sources)
         if scripts is not None:
@@ -4930,6 +4962,22 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if (
+                coverage.language in ("javascript", "typescript")
+                and hapi_apps
+                and b".route(" in content
+                and hapi.project_of(coverage.file, hapi_apps) is not None
+            ):
+                read, not_read = hapi.extract_hapi(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    hapi_prefixes.get(coverage.file, [""]),
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             routes.extend(found[0])
             requests.extend(found[1])
             unread.extend(found[2])
