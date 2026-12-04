@@ -44,6 +44,7 @@ from ..components import (
 )
 from ..service_contracts.http import PLACEHOLDER
 from ..data_contracts import (
+    GoType,
     _owner_at,
     _descendants,
     DJANGO_NO_COLUMN,
@@ -957,6 +958,18 @@ GORM_CALL_RULE = register_rule(
         "model argument is a GORM model: &T{}, T{}, []T{}, new(T), "
         "make([]T, n) or a parameter or local of the function declared with "
         "such a type. The receiver is not checked to be a *gorm.DB.",
+    )
+)
+GORM_GENERIC_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.gorm-generic-binding",
+        "resolved",
+        "A GORM call (data-contracts.gorm-call) whose model is a type "
+        "parameter of the generic function or generic type it is in names "
+        "no table; each place the Go type checker reads instantiating that "
+        "declaration with a GORM model (Repo[User], Find[User](db), through "
+        "generic declarations passing the parameter on) reads or writes the "
+        "model's table.",
     )
 )
 GORM_TABLE_TYPES_RULE = register_rule(
@@ -3345,8 +3358,13 @@ class DataContractTool(AnalysisTool):
                 )
         # GORM models: TableName methods, default names and the calls.
         gorm_models, gorm_uses, gorm_naming = [], [], False
+        checked_calls = {
+            (c.file, c.name_line, c.name_column): c
+            for c in facts.calls
+            if c.name_line is not None and c.receiver == ("gorm.io/gorm", "DB")
+        }
         for file, content, tree in go_trees:
-            found = extract_gorm(tree, content, file, result.definitions)
+            found = extract_gorm(tree, content, file, result.definitions, checked_calls)
             gorm_models.extend(found[0])
             gorm_uses.extend(found[1])
             gorm_naming = gorm_naming or found[2]
@@ -3515,8 +3533,17 @@ class DataContractTool(AnalysisTool):
                 clause = _from_tables(clause)
                 if clause is not None:
                     gorm_froms[(use.file, use.line, use.column)] = (clause, named)
+        # Lookups on a type parameter: (directory, declaration) -> {(index,
+        # reads, writes)}.
+        gorm_generic = defaultdict(set)
         for use in gorm_uses:
             target = gorm_target(use.file, use.model)
+            if target is None and use.generic is not None:
+                gorm_access["generic"] = gorm_access.get("generic", 0) + 1
+                gorm_generic[(use.file.rpartition("/")[0], use.generic[0])].add(
+                    (use.generic[1], use.reads, use.writes)
+                )
+                continue
             if target is None:
                 gorm_access["not_a_model"] += 1
                 continue
@@ -3538,6 +3565,58 @@ class DataContractTool(AnalysisTool):
                             "column": use.column,
                         },
                     )
+        # Bind each generic lookup's parameter where the declaration is
+        # instantiated, following parameters passed on to other generics.
+        if gorm_generic:
+            instantiated = defaultdict(list)
+            for item in facts.instances:
+                directory = package_directory(item.generic[0])
+                if directory is not None:
+                    instantiated[(directory, item.generic[1])].append(item)
+
+            def gorm_bound(key, index, seen):
+                for item in instantiated.get(key, ()):
+                    if index >= len(item.arguments):
+                        continue
+                    argument = item.arguments[index]
+                    if argument[0] == "type":
+                        if argument[1] is not None:
+                            yield item, GoType(*argument[1])
+                        continue
+                    owner = (item.file.rpartition("/")[0], item.owner)
+                    if item.owner and owner != key and (owner, argument[2]) not in seen:
+                        seen.add((owner, argument[2]))
+                        yield from gorm_bound(owner, argument[2], seen)
+
+            for key, wanted in sorted(gorm_generic.items()):
+                for index, reads, writes in sorted(wanted):
+                    for item, model in gorm_bound(key, index, {(key, index)}):
+                        target = gorm_target(item.file, model)
+                        if target is None:
+                            continue
+                        gorm_access["generic_bindings"] = (
+                            gorm_access.get("generic_bindings", 0) + 1
+                        )
+                        source = code(
+                            item.file,
+                            _owner_at(
+                                result.definitions, item.file, item.line, item.column
+                            ),
+                        )
+                        for kind, used in (("READS", reads), ("WRITES", writes)):
+                            if used:
+                                link(
+                                    kind,
+                                    source,
+                                    target,
+                                    GORM_GENERIC_RULE,
+                                    {
+                                        "model": model.name,
+                                        "generic": key[1],
+                                        "line": item.line,
+                                        "column": item.column,
+                                    },
+                                )
         # GORM columns: the fields of each model struct as GORM's schema
         # parser takes them, named by GORM's own tag parsing and naming.
         gorm_columns_counts = Counter()

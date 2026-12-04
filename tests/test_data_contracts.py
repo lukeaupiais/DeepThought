@@ -5335,6 +5335,128 @@ func Multi(db *gorm.DB, flag bool) {
 }
 
 
+GORM_GENERIC = {
+    "go.mod": "module example.com/app\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",
+    "models/models.go": """package models
+
+type User struct{ ID int }
+
+func (User) TableName() string { return "users" }
+
+type Note struct{ ID int }
+
+func (Note) TableName() string { return "notes" }
+""",
+    # Generic repositories: the model is a type parameter.
+    "store/store.go": """package store
+
+import "gorm.io/gorm"
+
+type Repo[M any, K comparable] struct{ db *gorm.DB }
+
+func (r *Repo[E, K]) Get(id K) (*E, error) {
+	var m E
+	err := r.db.First(&m, id).Error
+	return &m, err
+}
+
+func (r *Repo[E, K]) Add(m *E) error {
+	return r.db.Create(m).Error
+}
+
+func NewRepo[M any](db *gorm.DB) *Repo[M, int] {
+	return &Repo[M, int]{db: db}
+}
+
+func Count[M any](db *gorm.DB) int64 {
+	var n int64
+	db.Model(new(M)).Count(&n)
+	return n
+}
+
+func zero[M any]() *M { return new(M) }
+
+// Only the type checker types a model a call returns.
+func Purge[M any](db *gorm.DB) error {
+	return db.Delete(zero[M]()).Error
+}
+""",
+    "app/app.go": """package app
+
+import (
+	"example.com/app/models"
+	"example.com/app/store"
+	"gorm.io/gorm"
+)
+
+type Users struct {
+	*store.Repo[models.User, int]
+}
+
+func Notes(db *gorm.DB) int64 {
+	_ = store.NewRepo[models.Note](db)
+	_ = store.Purge[models.Note](db)
+	return store.Count[*models.Note](db)
+}
+
+func fresh() *models.User { return &models.User{} }
+
+func Signup(db *gorm.DB) error {
+	return db.Create(fresh()).Error
+}
+""",
+}
+
+
+class GormGenericTests(unittest.TestCase):
+    @needs_go
+    @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
+    def test_lookups_on_a_type_parameter(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, GORM_GENERIC)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        edges = sorted(
+            {
+                (
+                    r.type,
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].rsplit("::", 1)[1],
+                    r.properties["generic"],
+                )
+                for r in output.relationships
+                if r.properties["rule_id"] == "data-contracts.gorm-generic-binding"
+            }
+        )
+        # NewRepo passes its parameter on to Repo; Repo, NewRepo, Count and
+        # Purge name no model of their own.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "Notes", "notes", "Count"),
+                ("READS", "Notes", "notes", "Repo"),
+                ("READS", "Users", "users", "Repo"),
+                ("WRITES", "Notes", "notes", "Purge"),
+                ("WRITES", "Notes", "notes", "Repo"),
+                ("WRITES", "Users", "users", "Repo"),
+            ],
+        )
+        calls = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+            )
+            for r in output.relationships
+            if r.properties["rule_id"] == "data-contracts.gorm-call"
+        )
+        self.assertEqual(calls, [("WRITES", "Signup", "users")])
+        metrics = output.metadata.custom_metrics["gorm_access_resolution"]
+        self.assertEqual(metrics["generic"], 4)
+        self.assertEqual(metrics["generic_bindings"], 6)
+
+
 class GormTests(unittest.TestCase):
     @needs_go
     @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
