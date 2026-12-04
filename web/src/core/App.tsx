@@ -5,6 +5,7 @@ import type { HostBridge } from './bridge';
 import { Canvas, DASH } from './Canvas';
 import type { GraphClient } from './client';
 import { BoxInspector, InsideLineInspector, LineInspector, PlanPanel } from './Inspector';
+import { Lens } from './Lens';
 import { defaultFilters, layout, visible, type Filters, type Placed } from './layout';
 import {
   EVIDENCE_WORDS,
@@ -36,6 +37,8 @@ interface Place {
   view?: string;
   box?: string;
   line?: string;
+  /** The code read in the Lens, as file:line. */
+  lens?: string;
 }
 
 /** View state lives in the URL hash, so a link opens exactly this view. */
@@ -146,6 +149,10 @@ export function App({ client, bridge, elk }: AppProps) {
   const names = useMemo(() => new Map(map?.boxes.map((b) => [b.id, boxLabel(b)]) ?? []), [map]);
   const box = map?.boxes.find((b) => b.id === place.box);
   const line = map?.lines.find((l) => l.id === place.line);
+  const lensAt = useMemo(() => {
+    const m = place.lens?.match(/^(.+):(\d+)$/);
+    return m ? { path: m[1], line: Number(m[2]) } : null;
+  }, [place.lens]);
   const repo = place.repo;
   const snapshot = place.snapshot;
   const loadData = useMemo(
@@ -330,7 +337,7 @@ export function App({ client, bridge, elk }: AppProps) {
                 placed={placed}
                 selected={{ box: place.box, line: place.line }}
                 marks={map?.marks}
-                onSelectBox={(id) => setPlace((p) => ({ ...p, box: id, line: undefined }))}
+                onSelectBox={(id) => setPlace((p) => ({ ...p, box: id, line: undefined, lens: undefined }))}
                 onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
                 onOpenBox={(b) => {
                   const to = opening(b);
@@ -370,6 +377,18 @@ export function App({ client, bridge, elk }: AppProps) {
               repo={place.repo}
               snapshot={place.snapshot}
             />
+          ) : lensAt && place.repo && place.snapshot ? (
+            <Lens
+              client={client}
+              bridge={bridge}
+              repo={place.repo}
+              snapshot={place.snapshot}
+              path={lensAt.path}
+              line={lensAt.line}
+              onShowOnMap={(at) =>
+                setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, plan: p.plan, component: at.component, path: at.path, box: at.box, lens: p.lens }))
+              }
+            />
           ) : box && map ? (
             <BoxInspector
               box={box}
@@ -378,6 +397,11 @@ export function App({ client, bridge, elk }: AppProps) {
               bridge={bridge}
               onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
               onOpen={opening(box) ? () => open(opening(box)!) : undefined}
+              onLens={
+                box.file_path && box.line && box.group === 'inside'
+                  ? () => setPlace((p) => ({ ...p, lens: `${box.file_path}:${box.line}` }))
+                  : undefined
+              }
               marks={map?.marks?.[box.id]}
             />
           ) : place.plan && place.repo && place.snapshot ? (

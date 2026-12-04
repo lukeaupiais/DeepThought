@@ -544,6 +544,122 @@ class SystemViews:
             box = found[0]["id"] if found else None
         return {"component": home["qualified_name"], "path": path, "box": box}
 
+    async def lens(self, repo_url, snapshot_id, path, line):
+        """The Lens for the code at ``path:line`` (see ``lens_view``)."""
+        from .blast_radius import blast_radius
+        from .lens_view import FLOW_RELATIONS, assemble_lens
+
+        _text(path, "path")
+        if type(line) is not int or line < 1:
+            raise ValueError("line must be a positive integer")
+        found = await self._rows(
+            "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "file_path:$path}) "
+            "WHERE s.start_line <= $line AND coalesce(s.end_line, s.start_line) >= $line "
+            "RETURN s.qualified_name AS id, coalesce(s.display_name, s.name) AS name, "
+            "s.kind AS kind, s.file_path AS file, s.start_line AS line, "
+            "s.end_line AS end_line "
+            "ORDER BY s.start_line DESC, coalesce(s.end_line, s.start_line), "
+            "s.qualified_name LIMIT 1",
+            repo_url,
+            snapshot_id,
+            path=path,
+            line=line,
+        )
+        if not found:
+            raise ValueError(f"no declaration at {path}:{line} in this snapshot")
+        here = found[0]
+        scope = (
+            "MATCH (h:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$id}) "
+            "MATCH (h)-[:CONTAINS*0..3]->(s:Symbol) "
+            "WITH collect(DISTINCT s) AS scope "
+        )
+        flow = (
+            "UNWIND scope AS s "
+            "MATCH (s)ARROW(o:Symbol) "
+            "WHERE type(r) IN $relations AND NOT o IN scope "
+            "RETURN type(r) AS type, properties(r) AS properties, "
+            "{id: o.qualified_name, name: coalesce(o.display_name, o.name), "
+            "kind: o.kind, file: o.file_path, line: o.start_line} AS other "
+            "LIMIT 2000"
+        )
+        callers = await self._rows(
+            scope + flow.replace("ARROW", "<-[r]-"),
+            repo_url,
+            snapshot_id,
+            id=here["id"],
+            relations=list(FLOW_RELATIONS),
+        )
+        callees = await self._rows(
+            scope + flow.replace("ARROW", "-[r]->"),
+            repo_url,
+            snapshot_id,
+            id=here["id"],
+            relations=list(FLOW_RELATIONS),
+        )
+        members = await self._rows(
+            scope + "RETURN size(scope) - 1 AS members",
+            repo_url,
+            snapshot_id,
+            id=here["id"],
+        )
+        contracts = await self._rows(
+            scope + "UNWIND scope AS s "
+            "MATCH (s)-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
+            "WITH scope, r, k, coalesce(collect(t)[0], k) AS owner "
+            "OPTIONAL MATCH (owner)-[:HAS_COLUMN*0..1]->(c:Contract) "
+            "WITH scope, r, k, owner, collect(DISTINCT c) AS parts "
+            "UNWIND parts AS part "
+            "OPTIONAL MATCH (o:GraphNode)-[r2]->(part) "
+            "WHERE NOT o:Contract AND o.file_path IS NOT NULL AND NOT o IN scope "
+            "RETURN type(r) AS type, "
+            "{id: owner.qualified_name, name: coalesce(owner.display_name, owner.name), "
+            "kind: [l IN labels(owner) WHERE NOT l IN ['Contract', $internal]][0]} "
+            "AS contract, CASE WHEN o IS NULL THEN null ELSE "
+            "{id: o.qualified_name, name: coalesce(o.display_name, o.name), "
+            "kind: o.kind, file: o.file_path, line: coalesce(o.start_line, o.line), "
+            "relation: type(r2), evidence_type: r2.evidence_type, "
+            "via: CASE WHEN part = owner THEN null ELSE "
+            "coalesce(part.display_name, part.name) END} END AS other "
+            "LIMIT 5000",
+            repo_url,
+            snapshot_id,
+            id=here["id"],
+            internal=_internal_label(),
+        )
+        files = {here["file"]}
+        files |= {row["other"]["file"] for row in callers + callees}
+        files |= {row["other"]["file"] for row in contracts if row["other"]}
+        homes = await self._homes(repo_url, snapshot_id, {f for f in files if f})
+        radius = await blast_radius(
+            GraphQueryService(self.driver, self.database),
+            here["id"],
+            repo_url,
+            snapshot_id=snapshot_id,
+            view="entry_points",
+            max_entries=36,
+            max_groups=12,
+            timeout=self.timeout,
+        )
+        return assemble_lens(
+            repo_url,
+            snapshot_id,
+            here,
+            homes=homes,
+            callers=[
+                r | {"properties": decode_properties(r["properties"])} for r in callers
+            ],
+            callees=[
+                r | {"properties": decode_properties(r["properties"])} for r in callees
+            ],
+            contracts=contracts,
+            members=members[0]["members"] if members else 0,
+            radius=radius,
+        )
+
     async def data_map(self, repo_url, snapshot_id, line=None):
         """The data-flow view (see ``data_view``); with ``line``, the stored
         links behind that line of it."""

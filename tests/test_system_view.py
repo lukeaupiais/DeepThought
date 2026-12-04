@@ -177,6 +177,9 @@ class FakeViews:
     ):
         return {"at": [component, path, symbol, line]}
 
+    async def lens(self, repo, snapshot, path, line):
+        return {"lens": [path, line]}
+
     async def data_map(self, repo, snapshot, line=None):
         return {"data": [repo, snapshot, line]}
 

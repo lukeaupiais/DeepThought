@@ -12,6 +12,26 @@ Every file reference in the panel opens the file at its line in an editor tab.
   context menu) opens the file under the cursor from the inside, with the
   declaration at the cursor selected, so you can see what it uses and what
   uses it.
+- **DeepThought: Read the code at the cursor in the Lens** refreshes the
+  Lens by hand.
+
+## The Lens
+
+**DeepThought Lens** in the Explorer side bar follows the cursor. Once the
+cursor rests, it reads the declaration under it from the graph:
+
+- **Called by** and **Calls**: direct callers and callees (calls, interface
+  dispatch, functions passed as values), with the line of each call and the
+  component the other end is in, other components first;
+- **Coupled through contracts**: each route, message destination, table,
+  column or datastore the code touches, and the other code that touches the
+  same one, such as the readers of a table it writes. Nothing in the source
+  file shows these links;
+- **Impact**: how much depends on it, up to the entry points that run it
+  (route handlers, consumers, tests, `main`), with example chains.
+
+**Show on map** opens the map panel at the same declaration. Turn off
+`deepthought.lens.follow` to update it only by the command above.
 
 ## How it connects
 

@@ -116,3 +116,9 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-verdict-gaps, .dt-verdict-invalid_plan, .dt-verdict-diverges { color: var(--dt-error); }
 .dt-verdict-no_known_gaps, .dt-verdict-matches_plan { color: var(--dt-ok); }
 .dt-verdict-not_fully_checked { color: var(--dt-warn); }
+
+.dt-lens h2 { margin-bottom: 2px; }
+.dt-lens-section { margin-top: 14px; }
+.dt-lens-component { font-size: 11px; padding: 0 5px; border-radius: 8px; background: var(--dt-accent-soft); color: var(--dt-accent); white-space: nowrap; }
+.dt-lens-contract { margin: 8px 0; padding-left: 8px; border-left: 2px solid var(--dt-line); }
+.dt-chain { overflow-wrap: anywhere; }
