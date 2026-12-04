@@ -119,6 +119,54 @@ class GoCollectionTests(unittest.TestCase):
             ],
         )
 
+    def test_a_variable_reassigned_from_itself(self):
+        from deepthought.syntax import make_parser
+
+        # The coll on the right of coll = traced(coll) is the value before
+        # that assignment, not the assignment itself.
+        source = """package store
+
+func (s store) First(ctx context.Context) error {
+	coll := s.db.Collection("orders")
+	coll = traced(coll)
+	_, err := coll.Find(ctx, nil)
+	return err
+}
+"""
+        tree = make_parser("go", ".go").parse(source.encode())
+        lines = source.split("\n")
+
+        def at(method, receiver, text=None):
+            line = next(i for i, t in enumerate(lines, 1) if f".{method}(" in t)
+            return GoCall(
+                "store/db.go",
+                line,
+                0,
+                method,
+                receiver[0],
+                (),
+                receiver,
+                ((text,),) if text is not None else (None,),
+                (),
+                name_line=line,
+                name_column=lines[line - 1].index(f".{method}(") + 1,
+            )
+
+        uses = collection_uses(
+            go_calls(
+                [
+                    at("Collection", (MONGO, "Database"), "orders"),
+                    at("Find", (MONGO, "Collection")),
+                ]
+            ),
+            {"store/db.go": (source.encode(), tree, "go")},
+            lambda file, line, column: (),
+        )
+        self.assertEqual(
+            [(u.line, u.method, u.collection, u.kind) for u in uses],
+            [(6, "Find", "orders", "read")],
+        )
+
 
 DATABASE = """from pymongo import MongoClient
 
