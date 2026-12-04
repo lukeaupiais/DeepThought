@@ -88,7 +88,15 @@ _DIRECT = (
     "MATCH (t)-[r:COPIES_FIELD]->(d) WHERE $retypes "
     "AND ($parts = [] OR last(split(t.name, '.')) IN $parts) "
     "RETURN d, 'HOLDS_COPY' AS type, d.start_line AS line, "
-    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via } "
+    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via "
+    "UNION WITH t "
+    # A wrapper of the same interface method (a cache, decorator or
+    # authorization layer) implements it and calls through it to the next
+    # implementation: it changes with what it wraps, unless that goes.
+    "MATCH (i)-[:DISPATCHES_TO]->(t) "
+    "MATCH (i)-[r:DISPATCHES_TO]->(d)-[:CALLS]->(i) WHERE NOT $removes "
+    "RETURN d, 'WRAPS' AS type, d.start_line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, i.name AS via } "
     "WITH t, d, type, line, evidence, rule, via WHERE d.repo_url = $repo_url "
     "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
     "RETURN elementId(t) AS target, t.qualified_name AS changed, "

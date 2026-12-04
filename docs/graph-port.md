@@ -1342,6 +1342,18 @@ the chat model. The port answers from stored edges only:
   total". Other edits don't, since the copy site already reads the field.
   Why: a copy holds the same datum, so its declared type changes with the
   source's, in any language the copy rule parses.
+  A method that implements an interface method and calls through it to
+  the next implementation (a cache, decorator or authorization layer, an
+  override calling its base) is a wrapper. Every edit but a remove on
+  another implementation of that method lists the wrapper as a place:
+  "implements the same method as X and calls through to it". In
+  getBlastRadius places the wrapper reads "wraps X: implements it and
+  calls it" and sorts with the places where the change crosses in,
+  instead of being counted as a caller that only passes the change on.
+  Why: a Go plan changing a store method's behaviour never showed its
+  cache layer, which reached it only through the interface method (two
+  hops) and then counted as plumbing. Wrappers found by the rule: 53 on
+  gitpod, 10 on immich, 3 on vikunja, 1 on wild-workouts.
   A change_signature or change_behaviour edit on a field that holds a copy
   of another field's value (a converter's `dto.Name = row.Name`) also
   answers `copied_from`: the other readers of the copied-from field, by
