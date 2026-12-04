@@ -80,6 +80,68 @@ _ROUTES = (
     ),
 )
 _DEPTH = 8
+# Class-based views (``View.as_view()``) dispatch a request to the method
+# named after its HTTP method. DRF's generic views define those handlers
+# to call an action, which a subclass overrides: {HTTP method: action}.
+_HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
+_RETRIEVE = (("GET", "retrieve"),)
+_UPDATE = (("PUT", "update"), ("PATCH", "partial_update"))
+_DESTROY = (("DELETE", "destroy"),)
+_GENERIC_VIEWS = {
+    "CreateAPIView": (("POST", "create"),),
+    "ListAPIView": (("GET", "list"),),
+    "RetrieveAPIView": _RETRIEVE,
+    "DestroyAPIView": _DESTROY,
+    "UpdateAPIView": _UPDATE,
+    "ListCreateAPIView": (("GET", "list"), ("POST", "create")),
+    "RetrieveUpdateAPIView": _RETRIEVE + _UPDATE,
+    "RetrieveDestroyAPIView": _RETRIEVE + _DESTROY,
+    "RetrieveUpdateDestroyAPIView": _RETRIEVE + _UPDATE + _DESTROY,
+    "APIView": (),
+    "GenericAPIView": (),
+}
+_DRF_VIEW = re.compile(
+    r"^scip-python python djangorestframework \S+ "
+    r"`rest_framework\.(?:generics|views|mixins)`/(\w+)#$"
+)
+# Django's own views and mixins: the HTTP methods their handlers take
+# ("*": every method, RedirectView).
+_DJANGO_VIEW = re.compile(
+    r"^scip-python python [Dd]jango \S+ "
+    r"`django\.(?:views\.generic(?:\.\w+)?|contrib\.auth\.mixins)`/(\w+)#$"
+)
+_GET, _FORM = ("GET",), ("GET", "POST")
+_DJANGO_VIEWS = {
+    "View": (),
+    "TemplateView": _GET,
+    "RedirectView": ("*",),
+    "ListView": _GET,
+    "BaseListView": _GET,
+    "DetailView": _GET,
+    "BaseDetailView": _GET,
+    "FormView": _FORM,
+    "BaseFormView": _FORM,
+    "ProcessFormView": ("GET", "POST", "PUT"),
+    "CreateView": _FORM,
+    "BaseCreateView": _FORM,
+    "UpdateView": _FORM,
+    "BaseUpdateView": _FORM,
+    "DeleteView": ("GET", "POST", "DELETE"),
+    "BaseDeleteView": ("GET", "POST", "DELETE"),
+    "ArchiveIndexView": _GET,
+    "YearArchiveView": _GET,
+    "MonthArchiveView": _GET,
+    "WeekArchiveView": _GET,
+    "DayArchiveView": _GET,
+    "TodayArchiveView": _GET,
+    "DateDetailView": _GET,
+    "ContextMixin": (),
+    "TemplateResponseMixin": (),
+    "LoginRequiredMixin": (),
+    "PermissionRequiredMixin": (),
+    "UserPassesTestMixin": (),
+    "AccessMixin": (),
+}
 
 
 def _symbols(references, file, node):
@@ -366,6 +428,118 @@ class DrfRouters:
         overridden = {(d, p) for d, p, _, _ in own_extra}
         extra = [e for e in extra if (e[0], e[1]) not in overridden] + own_extra
         return methods, extra
+
+    def view_methods(self, declaration):
+        """{HTTP method: handler declaration, or None for the class} of a
+        class-based view, or None when the class or one of its bases is not
+        known. Methods named after an HTTP method handle it; DRF's generic
+        views add their methods, handled by the class's action of that name;
+        Django's generic views add theirs. Classes nearer the view win, as
+        in the MRO."""
+        file = declaration.file
+        if file not in self.sources:
+            return None
+        content, tree = self.sources[file]
+        name = declaration.symbol.rpartition(".")[2]
+        for node in _walk(tree.root_node):
+            if node.type != "class_definition":
+                continue
+            written = node.child_by_field_name("name")
+            if written is not None and written.start_point.row + 1 == declaration.line:
+                if text(written, content) != name:
+                    return None
+                view = self._class(
+                    (file, written.start_point.row + 1, written.start_point.column)
+                )
+                break
+        else:
+            return None
+        if view is None:
+            return None
+        found = self._view_methods(view, 0)
+        if found is None:
+            return None
+        verbs, actions, generic = found
+        handlers = dict(verbs)
+        for http, action in generic:
+            # DRF's partial_update calls update with partial=True.
+            handler = actions.get(action)
+            if handler is None and action == "partial_update":
+                handler = actions.get("update")
+            handlers.setdefault(http, handler)
+        return handlers
+
+    def _view_methods(self, view, depth):
+        """({HTTP method: declaration or None}, {action: declaration},
+        ((HTTP method, action), ...)) of a view class, or None."""
+        if depth > _DEPTH:
+            return None
+        file, node, _ = view
+        content = self.sources[file][0]
+        verbs, actions, generic = {}, {}, ()
+        body = node.child_by_field_name("body")
+        for statement in body.named_children if body else ():
+            definition = statement
+            if statement.type == "decorated_definition":
+                definition = statement.child_by_field_name("definition")
+            if definition is None or definition.type != "function_definition":
+                continue
+            written = definition.child_by_field_name("name")
+            method = text(written, content)
+            found = [
+                d
+                for d in self.by_line.get((file, written.start_point.row + 1), ())
+                if d.symbol == method or d.symbol.endswith("." + method)
+            ]
+            if len(found) != 1:
+                continue
+            if method in _HTTP_METHODS:
+                verbs[method.upper()] = found[0]
+            else:
+                actions[method] = found[0]
+        superclasses = node.child_by_field_name("superclasses")
+        for base in superclasses.named_children if superclasses else ():
+            if base.type in ("keyword_argument", "comment"):
+                continue
+            name = _name_node(base)
+            if name is None:
+                return None
+            library = None
+            for symbol in _symbols(self.references, file, name):
+                match = _DRF_VIEW.match(symbol)
+                if match and match.group(1) in _GENERIC_VIEWS:
+                    library = ("drf", _GENERIC_VIEWS[match.group(1)])
+                elif match and match.group(1) in _LIBRARY_ACTIONS:
+                    library = ("drf", ())  # a mixin: actions, no handlers
+                match = _DJANGO_VIEW.match(symbol)
+                if match and match.group(1) in _DJANGO_VIEWS:
+                    library = ("django", _DJANGO_VIEWS[match.group(1)])
+            if library is not None:
+                kind, given = library
+                if kind == "drf":
+                    generic = generic + tuple(
+                        g for g in given if g[0] not in {h for h, _ in generic}
+                    )
+                else:
+                    for http in given:
+                        verbs.setdefault(http, None)
+                continue
+            site = self._site(file, name)
+            parent = None if site is None else self._class(site)
+            if parent is None:
+                return None
+            inherited = self._view_methods(parent, depth + 1)
+            if inherited is None:
+                return None
+            for http, handler in inherited[0].items():
+                if verbs.get(http) is None:
+                    verbs[http] = handler
+            for action, handler in inherited[1].items():
+                actions.setdefault(action, handler)
+            generic = generic + tuple(
+                g for g in inherited[2] if g[0] not in {h for h, _ in generic}
+            )
+        return verbs, actions, generic
 
     def _action(self, file, decorators, method):
         """(detail, url path, methods) of an ``@action`` decorator."""

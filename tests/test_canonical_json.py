@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 import unittest
 
-from deepthought.canonical_json import json_sha256
+from deepthought.canonical_json import Records, json_sha256
 
 
 def expected(value, **options):
@@ -42,6 +42,29 @@ class StreamedDigestTests(unittest.TestCase):
                     self.assertEqual(
                         json_sha256(value, **options), expected(value, **options)
                     )
+
+    def test_records_hash_as_the_dicts_they_stand_for(self):
+        items = [(n, f"name{n}") for n in range(1000)]
+
+        def as_dict(item):
+            return {"id": item[0], "name": item[1]}
+
+        dicts = [as_dict(i) for i in items]
+        for few in (items[:3], items):
+            for value, expected in (
+                ({"records": Records(few, as_dict), "n": 1}, None),
+                # Deeper than any container is split.
+                ([[[[{"records": Records(few, as_dict)}]]]], None),
+            ):
+                plain = json.loads(
+                    json.dumps(value, default=lambda r: [as_dict(i) for i in r.items])
+                )
+                self.assertEqual(
+                    json_sha256(value),
+                    sha256(json.dumps(plain, sort_keys=True).encode()).hexdigest(),
+                )
+        self.assertEqual(len(Records(items, as_dict)), 1000)
+        self.assertEqual(list(Records(items, as_dict)), dicts)
 
     def test_refuses_what_json_dumps_refuses(self):
         for value in (
