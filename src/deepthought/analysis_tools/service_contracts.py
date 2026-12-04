@@ -37,6 +37,7 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
+from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.deployed import (
     Deployments,
@@ -448,6 +449,41 @@ ROUTE_RULES = {
             "bound once in the file to flask.Flask or flask.Blueprint; the "
             "Blueprint's url_prefix is joined, but not the prefix given when it "
             "is registered.",
+        )
+    ),
+    "flask-url-rule": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-add-url-rule",
+            "pattern_matched",
+            "An add_url_rule call the scip-python index resolves to Flask's, on "
+            "a Flask app or Blueprint, names a view function or View.as_view() "
+            "class of the repository; a class view's HTTP methods go to its get, "
+            "post, ... methods (its own or a repository base's), else the "
+            "methods given, its methods attribute or GET. The Blueprint's "
+            "composed prefixes are joined.",
+        )
+    ),
+    "flask-restful": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-restful-resource",
+            "pattern_matched",
+            "An Api.add_resource call the scip-python index resolves to "
+            "Flask-RESTful's registers a Resource class of the repository at "
+            "these URLs; each HTTP method goes to the class's method of that "
+            "name (its own or a repository base's). The Api's prefix and the "
+            "app or Blueprint it is made with are joined.",
+        )
+    ),
+    "flask-restx": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-restx-resource",
+            "pattern_matched",
+            "An add_resource call or a route decorator on a class, which the "
+            "scip-python index resolves to Flask-RESTX's (or Flask-RESTPlus's) "
+            "Api or Namespace, registers a Resource class of the repository at "
+            "these URLs; each HTTP method goes to the class's method of that "
+            "name. The Namespace's path (its own or the one add_namespace "
+            "gives), the Api's prefix and its app or Blueprint are joined.",
         )
     ),
     "fastapi": register_rule(
@@ -5020,6 +5056,16 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_django)
         unread.extend(unread_django)
+        # Flask views registered in code, Flask-RESTful/RESTX resources.
+        found_flask, unread_flask = flask_view_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+            python_router_of,
+        )
+        routes.extend(found_flask)
+        unread.extend(unread_flask)
         unread.extend(
             Unread(file, line, "route", reason)
             for file, line, reason in sorted(set(fastify.unread))
