@@ -6951,8 +6951,17 @@ index resolves the reference, and when its definition is a name another
 analyzed module binds exactly once at its top level by an assignment, the
 name folds to that assignment's value as it folds in that module (its own
 constants, and its environment reads resolved where the importing file
-runs, as below). Class attributes, names bound more than once and files no
-index covers are not followed.
+runs, as below). Names bound more than once and files no index covers are
+not followed, nor are class attributes, except the fields of a settings
+class: a class whose bases, as the index names them through the
+repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or
+pydantic-settings). Such a field reads the environment variable named by
+the class's `env_prefix` and the field name, or by its `Field` alias
+(`validation_alias`, `alias`, v1 `env`) as written, matched without case
+unless the class sets `case_sensitive`; where the deployments leave it
+unset, the field's default. The prefix and case come from
+`model_config = SettingsConfigDict(...)` (or a dict) or v1's `class Config`
+when written as literals, inherited from base settings classes.
 
 A destination read from an environment variable takes the value the
 deployments running the file set (Compose services and Kubernetes
