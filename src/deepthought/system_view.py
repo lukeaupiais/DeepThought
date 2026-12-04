@@ -21,7 +21,9 @@ lines come only from the generic Component nodes and component relationships
 the analysis tools write.
 """
 
+import copy
 import hashlib
+from collections import OrderedDict
 
 from .graph_queries import GraphQueryService, _text
 from .storage.graph.encoding import decode_properties
@@ -175,6 +177,9 @@ class SystemViews:
         # The directory plans are read from (``plan_view``), if one was given.
         self.plans_dir = plans
         self._checked = {}
+        # Inside views of a stored snapshot never change: the last few are
+        # kept, since a large component can take a minute to read.
+        self._inside_views = OrderedDict()
 
     def plans(self):
         """The plans the viewer can draw."""
@@ -380,6 +385,8 @@ class SystemViews:
             contracts,
         )
 
+    INSIDE_VIEWS_KEPT = 16
+
     async def inside(
         self,
         repo_url,
@@ -392,6 +399,23 @@ class SystemViews:
     ):
         """The inside view of one component (see ``scope_view``); with
         ``line``, the stored links behind that line of it."""
+        if plan is not None:
+            # A plan file can change between reads, so its marks are not kept.
+            return await self._inside(
+                repo_url, snapshot_id, component, path, symbol, line, plan
+            )
+        key = (repo_url, snapshot_id, component, path, symbol, line)
+        if key not in self._inside_views:
+            view = await self._inside(
+                repo_url, snapshot_id, component, path, symbol, line, None
+            )
+            self._inside_views[key] = view
+            while len(self._inside_views) > self.INSIDE_VIEWS_KEPT:
+                self._inside_views.popitem(last=False)
+        self._inside_views.move_to_end(key)
+        return copy.deepcopy(self._inside_views[key])
+
+    async def _inside(self, repo_url, snapshot_id, component, path, symbol, line, plan):
         from .scope_view import CODE_LINKS, assemble_inside
 
         _text(component, "component")
