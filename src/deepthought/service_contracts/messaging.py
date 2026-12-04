@@ -1005,6 +1005,16 @@ _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?
 # machinery by its task name (a tasks.Signature literal's Name is sent,
 # Server.RegisterTask(name, function) processes it).
 _ASYNQ = "github.com/hibiken/asynq"
+# Temporal: a worker polls one task queue (worker.New(client, taskQueue,
+# options)); a workflow started from a client (StartWorkflowOptions), a
+# child workflow or an activity given a TaskQueue (ChildWorkflowOptions,
+# ActivityOptions) is put on that queue. The client and workflow packages
+# alias these option types from the SDK's internal package.
+_TEMPORAL_WORKER = "go.temporal.io/sdk/worker"
+_TEMPORAL_OPTIONS = re.compile(r"go\.temporal\.io/sdk/(?:internal|client|workflow)")
+_TEMPORAL_QUEUED = frozenset(
+    {"StartWorkflowOptions", "ChildWorkflowOptions", "ActivityOptions"}
+)
 _MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
 _MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
 # Watermill: its message package and its Pub/Sub modules (watermill-kafka,
@@ -1032,6 +1042,7 @@ _WATERMILL_CQRS = re.compile(r".*/components/cqrs")
 # Import paths whose files go_facts must check for messaging to be read.
 GO_BROKER_IMPORTS = (
     _ASYNQ,
+    "go.temporal.io/sdk",
     "RichardKnop/machinery",
     *_GO_AMQP,
     _KAFKA_GO,
@@ -1241,6 +1252,9 @@ def extract_go(sites, facts):
                         continue
                     sites.add(node, role, broker, key, client)
             continue
+        if call.declared == _TEMPORAL_WORKER and method == "New":
+            sites.add(node, "consume", "temporal", value(argument(call, 1)), "temporal")
+            continue
         if call.declared == _ASYNQ:
             if method in ("NewTask", "NewTaskWithHeaders"):
                 sites.add(node, "publish", "asynq", value(argument(call, 0)), "asynq")
@@ -1349,6 +1363,20 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        if (
+            node is not None
+            and literal.type[1] in _TEMPORAL_QUEUED
+            and _TEMPORAL_OPTIONS.fullmatch(literal.type[0])
+            and "TaskQueue" in dict(literal.elements)
+        ):
+            sites.add(
+                node,
+                "publish",
+                "temporal",
+                value(dict(literal.elements)["TaskQueue"]),
+                "temporal",
+            )
+            continue
         stream = (
             redis_streams.GO_LITERALS.get(literal.type[1])
             if _GO_REDIS.fullmatch(literal.type[0])

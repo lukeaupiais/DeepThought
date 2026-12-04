@@ -1389,6 +1389,19 @@ MESSAGE_RULES = {
         "by scip-typescript, redis-py by scip-python), and its key argument "
         "folds to this text: this list, used as a queue." + _SAME_NAME,
     ),
+    ("temporal", "publish"): _message_rule(
+        "service-contracts.temporal-task-queue-send",
+        "go/types types a struct literal as Temporal's StartWorkflowOptions, "
+        "ChildWorkflowOptions or ActivityOptions (go.temporal.io/sdk), and "
+        "its TaskQueue folds to this text: the workflow or activity is put "
+        "on this task queue." + _SAME_NAME,
+    ),
+    ("temporal", "consume"): _message_rule(
+        "service-contracts.temporal-worker",
+        "go/types resolves the call to Temporal's worker.New "
+        "(go.temporal.io/sdk/worker), and its task queue argument folds to "
+        "this text: the worker polls this task queue." + _SAME_NAME,
+    ),
     ("asynq", "publish"): _message_rule(
         "service-contracts.asynq-new-task",
         "go/types resolves the call to asynq.NewTask (or NewTaskWithHeaders) "

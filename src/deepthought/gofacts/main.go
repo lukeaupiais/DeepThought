@@ -2227,13 +2227,19 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// Job queue constructors whose first argument names the job's
 		// type (asynq.NewTask(typename, payload)).
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
-			if pkg := function.Pkg(); pkg != nil && queueFunctions[pkg.Path()+"."+function.Name()] {
+			if pkg := function.Pkg(); pkg != nil && queueFunctions[pkg.Path()+"."+function.Name()] > 0 {
 				f, line, column := where(call.Pos())
-				emit(fact{
+				out := fact{
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: pkg.Path(),
-					Arguments: []argument{describe(call.Args[0])},
-				})
+				}
+				for i, arg := range call.Args {
+					if i >= queueFunctions[pkg.Path()+"."+function.Name()] {
+						break
+					}
+					out.Arguments = append(out.Arguments, describe(arg))
+				}
+				emit(out)
 				return true
 			}
 		}
@@ -2311,11 +2317,14 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 
 // chiRender names go-chi/render's functions whose last argument is the
 // request body decoded or the response rendered.
-// Package functions of job queue libraries that create a job of the type
-// their first argument names.
-var queueFunctions = map[string]bool{
-	"github.com/hibiken/asynq.NewTask":            true,
-	"github.com/hibiken/asynq.NewTaskWithHeaders": true,
+// Package functions of job queue libraries that name a job's type or a
+// queue, with how many of their arguments to describe: asynq's
+// NewTask(typename, payload) creates a job of that type; Temporal's
+// worker.New(client, taskQueue, options) polls that task queue.
+var queueFunctions = map[string]int{
+	"github.com/hibiken/asynq.NewTask":            1,
+	"github.com/hibiken/asynq.NewTaskWithHeaders": 1,
+	"go.temporal.io/sdk/worker.New":               2,
 }
 
 // Methods whose arguments past the third name what they reach, with how

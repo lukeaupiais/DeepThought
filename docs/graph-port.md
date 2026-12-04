@@ -7536,6 +7536,20 @@ passed in from a caller of a wrapper is not read: shellhub and convoy wrap
 both sides behind their own queue interface, so theirs stay unread
 (convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
 
+Temporal (`go.temporal.io/sdk`) task queues are read the same way, broker
+`temporal`. `worker.New(client, taskQueue, options)` consumes its task queue
+(gofacts reports this function's first two arguments); a
+`client.StartWorkflowOptions`, `workflow.ChildWorkflowOptions` or
+`workflow.ActivityOptions` literal whose `TaskQueue` element is set
+publishes to that queue (go/types names the type, so aliases in `client`
+and `workflow` of the SDK's `internal` types match). A child workflow or
+activity without `TaskQueue` runs on its parent's queue and adds nothing.
+Rules `service-contracts.temporal-task-queue-send`, `temporal-worker`.
+Untuned: monoid links `DOCKER_RUNNER_QUEUE` (1 worker, 3 starts),
+rocketship `test-workflows` (1 worker, 4 starts); csghub-server links one
+worker, and its other workers are created behind its own `NewWorker`
+wrapper, whose queue argument comes from callers and stays unread.
+
 Watermill (`github.com/ThreeDotsLabs/watermill` and its Pub/Sub modules,
 `watermill-kafka`, `watermill-amqp`, `watermill-sql` and the rest) is read
 the same way. Every Pub/Sub implements `message.Publisher` and
