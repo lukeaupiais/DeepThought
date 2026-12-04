@@ -5277,7 +5277,10 @@ a constant another module exports (`deepthought.service_contracts.web`,
   that initializes a `const` (`as const` or not), or the single string
   literal type the checker gives it. A name two `export *` give is
   ambiguous (the compiler's TS2308) and has no value. `let` and `var` take
-  none. The folders of JavaScript/TypeScript files take the compiler's
+  none. A call without arguments of a function without parameters (a
+  declaration, or a `const` arrow or function expression) whose body is
+  one returned expression has that expression's value (a config getter,
+  `apiBase()`). The folders of JavaScript/TypeScript files take the compiler's
   value before anything else. Node.js and the compiler are required:
   `typescript` (pinned, `ts_facts.TYPESCRIPT_VERSION`) is installed with npm
   into the cache directory on first use, or read from
@@ -7092,7 +7095,11 @@ reads are those of `environment_reads`:
   `os.environ[name]`, also in Redis list queues and Python task queues.
 - JavaScript and TypeScript: `process.env.NAME`, `process.env[name]`,
   `import.meta.env.NAME`, and those written `read || text` or
-  `read ?? text`.
+  `read ?? text`; also, as the TypeScript compiler resolves them through
+  imports and re-exports (`ts_facts`), a const initialized with such a
+  read and a call without arguments of a function without parameters
+  whose body returns one (`export const getTopic = () =>
+  process.env.TOPIC || "orders"` in a config module).
 - Go: `os.Getenv(name)` (and `os.LookupEnv`, `syscall.Getenv`) given
   directly; a call of a module function without parameters whose every
   return gives either one variable's lookup (direct, or a local that the

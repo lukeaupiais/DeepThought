@@ -5080,8 +5080,12 @@ class ServiceContractTool(AnalysisTool):
             scope = contextlib.ExitStack()
             if language == "python":
                 scope.enter_context(module_constants({content: python_modules}))
+            compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
-                b"environ" in content or b"getenv" in content or b".env" in content
+                b"environ" in content
+                or b"getenv" in content
+                or b".env" in content
+                or compiled
             ):
                 scope.enter_context(
                     environment_values(
@@ -5101,7 +5105,12 @@ class ServiceContractTool(AnalysisTool):
                     {
                         content: scripts.compiler.values.get(file, {})
                         for file, (_, content, _) in scripts.sources.items()
-                    }
+                    },
+                    {
+                        content: scripts.compiler.environment[file]
+                        for file, (_, content, _) in scripts.sources.items()
+                        if file in scripts.compiler.environment
+                    },
                 )
             )
         python_mounts.update(_express_mounts(sources, indexed, scripts))
