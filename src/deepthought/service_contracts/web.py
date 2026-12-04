@@ -36,6 +36,18 @@ _PY_FRAMEWORKS = {
     ("quart", "Blueprint"): "quart",
     ("sanic", "Sanic"): "sanic",
     ("sanic", "Blueprint"): "sanic",
+    # aiohttp's server: an Application, and a RouteTableDef whose decorators
+    # (``@routes.get(path)``) declare routes.
+    ("aiohttp.web", "Application"): "aiohttp",
+    ("aiohttp.web", "RouteTableDef"): "aiohttp",
+}
+# aiohttp route registrations: ``app.router.add_get(path, handler)`` and
+# the route definitions ``web.get(path, handler)`` given to
+# ``app.add_routes([...])``; ``route`` takes the method first, ``view`` a
+# class-based view of any method.
+_AIOHTTP_ADD = {"add_" + verb: verb for verb in ("route", "view", *_VERBS)}
+_AIOHTTP_DEFINITIONS = {
+    f"aiohttp.web.{verb}": verb for verb in ("route", "view", *_VERBS)
 }
 # Frameworks that read routes, prefixes and path variables as Flask does.
 _FLASK_STYLE = frozenset({"flask", "quart", "sanic"})
@@ -224,7 +236,44 @@ def _python_path(path, framework):
         # Flask's <path:rest>, Sanic's <rest:path>: several segments.
         path = re.sub(r"<path:[^>]*>|<[^>:]*:path>", "{*rest}", path)
         return re.sub(r"<[^>]*>", "{var}", path)
+    if framework == "aiohttp":
+        # aiohttp's {name:regex}: a variable.
+        return re.sub(r"\{([^{}:]+):[^{}]+\}", r"{\1}", path)
     return re.sub(r"\{[^{}:]*:path\}", "{*rest}", path)
+
+
+def _aiohttp_route(context, kind, positional, keywords):
+    """(methods, path node, handler node or None) of an aiohttp route
+    registration of ``kind`` (a verb, ``route`` or ``view``); None, with an
+    unread entry for a method that is not literal, when not readable."""
+    if kind == "route":
+        method_node = positional[0] if positional else keywords.get("method")
+        path_node = positional[1] if len(positional) > 1 else keywords.get("path")
+        handler = positional[2] if len(positional) > 2 else keywords.get("handler")
+        if method_node is None or path_node is None:
+            return None
+        method = context.folder.evaluate(method_node).upper()
+        if method == "*":
+            methods = [ANY_METHOD]
+        elif method in HTTP_METHODS:
+            methods = [method]
+        else:
+            context.unread.append(
+                Unread(
+                    context.file,
+                    method_node.start_point.row + 1,
+                    "route",
+                    "method_not_literal",
+                )
+            )
+            return None
+    else:
+        path_node = positional[0] if positional else keywords.get("path")
+        handler = positional[1] if len(positional) > 1 else keywords.get("handler")
+        if path_node is None:
+            return None
+        methods = [ANY_METHOD] if kind == "view" else [_VERBS[kind]]
+    return methods, path_node, handler
 
 
 def _express_path(path):
@@ -287,6 +336,9 @@ _PY_MOUNTS = {
     "register_blueprint": ("flask", "url_prefix"),
     # Sanic: app.blueprint(bp, url_prefix=...).
     "blueprint": ("sanic", "url_prefix"),
+    # aiohttp: app.add_routes(route_table), app.add_subapp(prefix, subapp).
+    "add_routes": ("aiohttp", None),
+    "add_subapp": ("aiohttp", 0),
 }
 
 
@@ -331,6 +383,11 @@ def python_routers(tree, content):
                 if positional
                 else keywords.get("router", keywords.get("blueprint"))
             )
+            prefix = keywords.get(mount[1])
+            if mount[1] == 0:
+                # aiohttp's add_subapp(prefix, subapp).
+                child = positional[1] if len(positional) > 1 else None
+                prefix = positional[0] if positional else None
             if child is None or child.type not in ("identifier", "attribute"):
                 continue
             written = text(child, content)
@@ -338,7 +395,6 @@ def python_routers(tree, content):
             if dot and head not in imports:
                 continue
             origin = imports[head] + dot + rest if head in imports else written
-            prefix = keywords.get(mount[1])
             mounts.append(
                 (
                     text(parent, content),
@@ -589,6 +645,53 @@ def extract_python(context):
             else origin + "/" + url
         )
 
+    def aiohttp_route(node, kind, positional, keywords, prefixes):
+        read = _aiohttp_route(context, kind, positional, keywords)
+        if read is None:
+            return
+        methods, path_node, handler_node = read
+        handler = None
+        if handler_node is not None and handler_node.type == "identifier":
+            handler = context.named_function(text(handler_node, content))
+        for prefix in prefixes:
+            path, base_unknown = _unknown_base(
+                _python_path(prefix + context.folder.evaluate(path_node), "aiohttp")
+            )
+            context.route(node, methods, path, "aiohttp", handler, base_unknown)
+
+    def aiohttp_routes(node, verb, owner_node, keywords, positional):
+        """Read ``app.router.add_*(...)`` and ``app.add_routes([...])`` of an
+        aiohttp Application; whether the call was one."""
+        if (
+            verb in _AIOHTTP_ADD
+            and owner_node.type == "attribute"
+            and text(owner_node.child_by_field_name("attribute"), content) == "router"
+        ):
+            app = app_of(owner_node.child_by_field_name("object"))
+            if app is None or app[0] != "aiohttp":
+                return False
+            aiohttp_route(node, _AIOHTTP_ADD[verb], positional, keywords, app[1])
+            return True
+        if verb != "add_routes" or not positional or positional[0].type != "list":
+            return False
+        app = app_of(owner_node)
+        if app is None or app[0] != "aiohttp":
+            return False
+        for item in positional[0].named_children:
+            if item.type != "call":
+                continue
+            origin = _python_origin(
+                item.child_by_field_name("function"), imports, content
+            )
+            kind = _AIOHTTP_DEFINITIONS.get(origin or "")
+            if kind is None:
+                continue
+            given, listed = _keyword_arguments(
+                item.child_by_field_name("arguments"), content
+            )
+            aiohttp_route(item, kind, listed, given, app[1])
+        return True
+
     locust = any(origin.split(".")[0] == "locust" for origin in imports.values())
     for node in _walk(root):
         if node.type == "decorated_definition":
@@ -623,7 +726,13 @@ def extract_python(context):
                     if positional
                     else keywords.get("path", keywords.get("rule"))
                 )
-                if verb in _VERBS:
+                if framework == "aiohttp" and verb in ("route", "view"):
+                    # @routes.route(method, path), @routes.view(path)
+                    read = _aiohttp_route(context, verb, positional, keywords)
+                    if read is None:
+                        continue
+                    methods, path_node, _ = read
+                elif verb in _VERBS:
                     methods = [_VERBS[verb]]
                 elif verb in ("route", "api_route"):
                     listed = keywords.get("methods")
@@ -679,6 +788,8 @@ def extract_python(context):
             if arguments is None or arguments.type != "argument_list":
                 continue
             keywords, positional = _keyword_arguments(arguments, content)
+            if aiohttp_routes(node, verb, owner_node, keywords, positional):
+                continue
             client, base = None, ""
             if imports.get(owner) in _PY_CLIENTS:
                 client = imports[owner]

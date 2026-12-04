@@ -68,6 +68,11 @@ FAKE = textwrap.dedent(
             occurrence.symbol = "local " + str(line)
     with open(os.environ.get("FAKE_ARGS", os.devnull), "w") as log:
         log.write(" ".join(argv) + "\\n" + os.environ.get("PYTHONPATH", ""))
+        if os.environ.get("FAKE_RUN"):
+            # As scip-typescript runs `pnpm ls` or `yarn workspaces info`.
+            import subprocess
+            ran = subprocess.run(os.environ["FAKE_RUN"].split(), capture_output=True, text=True)
+            log.write("\\n" + ran.stdout.strip())
     with open(output, "wb") as stream:
         stream.write(index.SerializeToString())
     sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
@@ -285,6 +290,36 @@ class IndexersTest(unittest.TestCase):
         self.assertNotIn("--infer-tsconfig", argv)
         self.assertTrue(argv[-1].endswith("tsconfig.json"), argv)
         self.assertFalse(Path(argv[-1]).is_relative_to(self.root.resolve()))
+
+    def test_the_pnpm_release_engines_names_lists_the_workspaces(self):
+        # scip-typescript runs `pnpm ls`, which a pnpm release that
+        # engines.pnpm does not name refuses.
+        (self.root / "pnpm-workspace.yaml").write_text("packages:\n  - web\n")
+        (self.root / "package.json").write_text(
+            json.dumps({"name": "mono", "engines": {"pnpm": "12.3.4"}})
+        )
+        (self.root / "web").mkdir()
+        (self.root / "web" / "a.ts").write_text("export const a = 1;\n")
+        corepack = self.bin / "corepack"
+        corepack.write_text('#!/bin/sh\necho "corepack $* $COREPACK_NPM_REGISTRY"\n')
+        corepack.chmod(0o755)
+        self.fake("scip-typescript")
+        indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=("typescript",),
+            environ=self.environ(
+                FAKE_NAME="scip-typescript",
+                FAKE_VERSION="0.6.2",
+                FAKE_DOCUMENTS="web/a.ts",
+                FAKE_RUN="pnpm ls -r",
+                PATH=f"{self.bin}{os.pathsep}/bin",
+                npm_config_registry="http://mirror.example/",
+            ),
+        )
+        argv, _, listed = self.args_log.read_text().split("\n")
+        self.assertIn("--pnpm-workspaces", argv)
+        self.assertEqual(listed, "corepack pnpm@12.3.4 ls -r http://mirror.example/")
 
     def test_files_outside_every_tsconfig_get_a_second_pass(self):
         (self.root / "tsconfig.json").write_text("{}")
