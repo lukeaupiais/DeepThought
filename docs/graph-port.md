@@ -1120,8 +1120,23 @@ the chat model. The port answers from stored edges only:
   as wrapping or route middleware, called or passed on the same line where
   the same code passes a handler as a value (Go's `auth(handler)`,
   `app.get(path, requireAuth, handler)`), which guards that handler.
-  Middleware added to a router apart from its handlers (`r.Use(auth)`) is
-  not read. Naming healthchecks' API decorators `authorize` and
+  Middleware a route reader ties to a route guards its handler: the
+  middleware stored on the `HANDLES` link (`middleware`, the declarations
+  run before the handler). Go's gin, Echo, chi and Fiber routes take the
+  route call's other handler arguments, the `Use` calls on the router
+  written before the route (or before the group made from it), and the
+  middleware arguments of the groups it is made under (`Group(prefix,
+  mw...)`, chi's `With`); Express routes take the route's own middleware
+  arguments and the router's `use` calls written before it, for
+  middleware the file declares (as its handlers are). A FastAPI endpoint
+  injecting the check (`Depends(check)`, in its parameters or its
+  decorator's `dependencies`) calls it. On the untuned gin realworld app
+  every route behind `v1.Use(AuthMiddleware(...))` carries it and the
+  registration and login routes before it do not; on the FastAPI
+  template, the `item` table is reached past `get_current_user` only by a
+  migration and a helper the tests call, and the `user` table by the
+  login, password recovery and sign-up endpoints, which are public by
+  design. Naming healthchecks' API decorators `authorize` and
   `authorize_read` as guards too cuts its API entry points from 11 to 9
   (the decorated check views drop out); naming immich's `@Authenticated`
   guards the admin route below. Validated on an untuned Django app (healthchecks, guards

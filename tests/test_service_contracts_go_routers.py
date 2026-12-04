@@ -150,10 +150,33 @@ class GoRouterTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8")
         self.tool = ServiceContractTool(root)
-        asyncio.run(self.tool.analyze("r"))
+        self.output = asyncio.run(self.tool.analyze("r"))
 
     def tearDown(self):
         self.directory.cleanup()
+
+    def test_middleware(self):
+        found = sorted(
+            (
+                r.properties["line"],
+                tuple(m.split("::")[2] for m in r.properties.get("middleware", ())),
+            )
+            for r in self.output.relationships
+            if r.type == "HANDLES" and r.properties.get("line") in (12, 21, 22, 26, 36)
+        )
+        self.assertEqual(
+            found,
+            [
+                # Echo route middleware after the handler.
+                (12, ("middleware",)),
+                # A Group's middleware and the route's own before its handler.
+                (21, ("auth",)),
+                (22, ("auth",)),
+                # Use on the router.
+                (26, ("auth",)),
+                (36, ()),
+            ],
+        )
 
     def test_routes(self):
         result, routes, _, unread, _ = self.tool.last_facts

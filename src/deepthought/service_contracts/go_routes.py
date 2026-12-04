@@ -154,6 +154,11 @@ class GoRoute:
     # the argument is a call, a factory returning the handler) of each
     # handler argument in the order Fiber runs them, when more than one.
     candidates: tuple = ()
+    # The module functions run before the handler as middleware (the
+    # function each names or calls): the route call's other handler
+    # arguments, the router's Use calls, and the middleware arguments of the
+    # groups (Group, With) it is made under.
+    middleware: tuple = ()
 
 
 def _joined(prefix, path):
@@ -214,6 +219,15 @@ class GoRouters:
                 self.constructed.add(new.reference)
                 if new.assigned is not None:
                     self.assigned.setdefault(new.assigned, []).append(("new", None))
+        # Use calls by the router they are made on.
+        self.uses = {}
+        for call in facts.calls:
+            if (
+                call.method == "Use"
+                and call.operand is not None
+                and self._framework(call) is not None
+            ):
+                self.uses.setdefault(call.operand, []).append(call)
         self.passed = {}
         for left, right in facts.aliases:
             if left is not None and right is not None:
@@ -296,6 +310,60 @@ class GoRouters:
             return parents
         return {PLACEHOLDER}
 
+    def middleware(self, ref, seen=frozenset()):
+        """The middleware run before the routes of the router ``ref`` holds,
+        as (function reference, file, line of the Use call or None): its
+        own Use calls, and those of the router it is made from (a Group's or
+        With's middleware arguments, the router a scoped func literal is
+        given, one it is mounted on or passed from). A Use call applies to
+        the routes registered after it."""
+        if ref is None or ref in seen or len(seen) > 24:
+            return set()
+        seen = seen | {ref}
+        found = {
+            (f, use.file, use.line)
+            for use in self.uses.get(ref, ())
+            for f in use.functions
+            if f is not None
+        }
+        if ref[0] == "c":
+            call = self.calls.get(ref)
+            return found | (self._made_middleware(call, seen) if call else set())
+        for kind, call in self.assigned.get(ref, ()):
+            if kind == "call":
+                found |= self._made_middleware(call, seen)
+        for call, _ in self.scopes.get(ref, ()):
+            found |= self.middleware(call.operand, seen)
+        for mount in self.mounted.get(ref, ()):
+            found |= self.middleware(mount.operand, seen)
+        for argument in self.passed.get(ref, ()):
+            found |= self.middleware(argument, seen)
+        return found
+
+    def _made_middleware(self, call, seen):
+        """The middleware of the router a router call returns."""
+        framework = self._framework(call)
+        if framework is None:
+            return set()
+        own = ()
+        if call.method in framework.groups and call.method not in framework.scoped:
+            own = call.functions[1:]
+        elif call.method in framework.same:
+            own = call.functions
+        elif not (
+            call.method in framework.verbs
+            or call.method in framework.any
+            or call.method in framework.explicit
+        ):
+            return set()
+        # The router made takes the middleware its parent has when it is
+        # made: Use calls written after this call do not reach it.
+        return {(f, None, None) for f in own if f is not None} | {
+            (f, None, None)
+            for f, file, line in self.middleware(call.operand, seen)
+            if file != call.file or line < call.line
+        }
+
     @staticmethod
     def _text(call, index):
         texts = call.texts[index] if index < len(call.texts) else None
@@ -355,6 +423,17 @@ class GoRouters:
                 return "path_not_literal"
             parents = self._parents(call, frozenset())
             paths = sorted({_joined(p, t) for p in parents for t in texts})
+        middleware = {
+            f
+            for i in handlers
+            if i != handler_at
+            for f in [self._handler(call, i)]
+            if f is not None
+        } | {
+            f
+            for f, file, line in self.middleware(call.operand)
+            if file != call.file or line < call.line
+        }
         return GoRoute(
             call.file,
             call.line,
@@ -379,6 +458,7 @@ class GoRouters:
                 if framework in (_FIBER_V2, _FIBER_V3) and len(handlers) > 1
                 else ()
             ),
+            tuple(sorted(middleware, key=repr)),
         )
 
     @staticmethod

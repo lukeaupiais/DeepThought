@@ -13,6 +13,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 ``folding.Folder``.
 """
 
+from collections import defaultdict
 import re
 
 from ..syntax import identifier
@@ -160,6 +161,7 @@ class _Context:
         base_unknown=False,
         payloads=(),
         receiver_indexed=False,
+        middleware=(),
     ):
         line = node.start_point.row + 1
         if PLACEHOLDER in path:
@@ -182,6 +184,7 @@ class _Context:
                 base_written=base_unknown,
                 payloads=tuple(payloads),
                 receiver_indexed=receiver_indexed,
+                middleware=tuple(middleware),
             )
         )
 
@@ -2165,6 +2168,43 @@ def extract_javascript(context, nest=None, axios_imports=None):
             )
         )
 
+    def middleware_of(argument):
+        """The declaration an Express middleware argument names or calls
+        (``auth``, ``requireRole("admin")``), if one of the file's."""
+        if argument.type == "call_expression":
+            argument = argument.child_by_field_name("function")
+        if argument is None or argument.type != "identifier":
+            return None
+        return context.named_function(text(argument, content))
+
+    # The middleware each app or router's use calls add, by router: (line,
+    # declarations). A use with a path first applies under that path only
+    # and is left out.
+    used = defaultdict(list)
+    if b".use(" in content:
+        for node in _walk(root):
+            if node.type != "call_expression":
+                continue
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            if (
+                function is None
+                or function.type != "member_expression"
+                or arguments is None
+                or text(function.child_by_field_name("property"), content) != "use"
+                or not is_app(function.child_by_field_name("object"))
+            ):
+                continue
+            given = [c for c in arguments.named_children if c.type != "comment"]
+            if not given or given[0].type in ("string", "template_string"):
+                continue
+            ids = [i for i in map(middleware_of, given) if i is not None]
+            if ids:
+                key = router_key(
+                    context.folder, function.child_by_field_name("object"), content
+                )
+                used[key].append((node.start_point.row + 1, ids))
+
     stomp = stomp_names(root, content, modules) if b"tomp" in content else {}
     for node in _walk(root):
         _stomp_handshake(context, node, modules, stomp)
@@ -2237,12 +2277,31 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 mounted = router_key(
                     context.folder, function.child_by_field_name("object"), content
                 )
+                # Run before the handler: the route's own middleware
+                # arguments and its router's use calls written before it.
+                line = node.start_point.row + 1
+                middleware = [
+                    i for i in map(middleware_of, positional[1:-1]) if i is not None
+                ] + [i for at, ids in used.get(mounted, ()) if at < line for i in ids]
+                middleware = [
+                    i
+                    for n, i in enumerate(middleware)
+                    if i != handler and i not in middleware[:n]
+                ]
                 for prefix in context.mounts.get(mounted, [""]):
                     path, base_unknown = _express_path(prefix + declared), False
                     if prefix.startswith(PLACEHOLDER):
                         # Mounted at a path that is not literal.
                         path, base_unknown = _unknown_base(path)
-                    context.route(node, methods, path, "express", handler, base_unknown)
+                    context.route(
+                        node,
+                        methods,
+                        path,
+                        "express",
+                        handler,
+                        base_unknown,
+                        middleware=middleware,
+                    )
                 continue
             if owner == "$http" and verb in _VERBS and positional:
                 context.request_folded(
