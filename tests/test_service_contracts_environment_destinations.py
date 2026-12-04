@@ -127,6 +127,67 @@ class EnvironmentDestinationTests(unittest.TestCase):
         )
 
 
+# A config module: a getter and a const reading the environment, and a
+# getter returning a fixed text.
+CONFIG = """function getTopic() {
+  return process.env.ORDERS_TOPIC || "orders";
+}
+export const AUDIT = process.env.AUDIT_TOPIC ?? "audit";
+export const shipped = () => "shipped";
+export { getTopic };
+"""
+
+SERVICE = """import { Kafka } from "kafkajs";
+import { getTopic, AUDIT, shipped } from "./config";
+
+const producer = new Kafka({ brokers: [] }).producer();
+
+export async function send() {
+  await producer.send({ topic: getTopic(), messages: [] });
+  await producer.send({ topic: AUDIT, messages: [] });
+  await producer.send({ topic: shipped(), messages: [] });
+}
+"""
+
+SERVICE_COMPOSE = """services:
+  app:
+    build: ./app
+    environment:
+      AUDIT_TOPIC: audit-v2
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class ConfigModuleDestinationTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        files = {
+            "app/config.ts": CONFIG,
+            "app/service.ts": SERVICE,
+            "compose.yaml": SERVICE_COMPOSE,
+        }
+        for name, text in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_edges(self):
+        edges = sorted(
+            (r.target_match["qualified_name"].split("::")[-1], r.properties["line"])
+            for r in self.output.relationships
+            if r.type == "PUBLISHES"
+        )
+        # The getter's fallback, the deployment's value of the const's
+        # variable, and the getter's fixed text.
+        self.assertEqual(edges, [("audit-v2", 8), ("orders", 7), ("shipped", 9)])
+
+
 GO_PRODUCER = """package checkout
 
 import (

@@ -49,6 +49,11 @@ def environment_values(readers):
             _ENVIRONMENT.pop(key, None)
 
 
+# {id(file content): {(start byte, end byte): (variable, fallback)}}: the
+# TypeScript compiler's environment reads of names, member accesses and
+# calls (``ts_facts``), set by ``compiler_values``.
+_COMPILER_ENVIRONMENT = {}
+
 # {id(file content): {(start byte, end byte): value}}: the TypeScript
 # compiler's values (``ts_facts``) of names and member accesses in the
 # JavaScript/TypeScript files being analyzed, set by ``compiler_values``.
@@ -56,18 +61,26 @@ _COMPILER = {}
 
 
 @contextmanager
-def compiler_values(contents):
+def compiler_values(contents, environment=None):
     """Within the block, folders of the files whose contents are keys of
     ``contents`` ({content bytes: {(start, end): value}}) take the compiler's
-    value for a name or member access it gives one: the checker resolves
-    imports, re-exports, tsconfig paths, enums and const objects."""
-    keep = list(contents)  # the ids stay valid while the block runs
+    value for a name, member access or call it gives one: the checker
+    resolves imports, re-exports, tsconfig paths, enums, const objects and
+    functions without parameters returning one value. ``environment``
+    ({content bytes: {(start, end): (variable, fallback)}}) gives those
+    whose value an environment variable gives, which a folder with an
+    environment reader (``environment_values``) resolves."""
+    keep = list(contents) + list(environment or {})
     _COMPILER.update({id(content): values for content, values in contents.items()})
+    _COMPILER_ENVIRONMENT.update(
+        {id(content): reads for content, reads in (environment or {}).items()}
+    )
     try:
         yield
     finally:
         for content in keep:
             _COMPILER.pop(id(content), None)
+            _COMPILER_ENVIRONMENT.pop(id(content), None)
 
 
 _FUNCTIONS = {
@@ -135,10 +148,10 @@ class Folder:
         self.content = content
         self.root = root
         self.externals = externals or {}
-        self.compiler = (
-            _COMPILER.get(id(content), {})
-            if language in ("javascript", "typescript")
-            else {}
+        script = language in ("javascript", "typescript")
+        self.compiler = _COMPILER.get(id(content), {}) if script else {}
+        self.compiler_environment = (
+            _COMPILER_ENVIRONMENT.get(id(content), {}) if script else {}
         )
         self.environment = _ENVIRONMENT.get(id(content))
         self._bindings = {}
@@ -736,10 +749,21 @@ class Folder:
             if value is not None:
                 return value
         content, kind = self.content, node.type
-        if kind in ("identifier", "member_expression", "subscript_expression"):
-            value = self.compiler.get((node.start_byte, node.end_byte))
+        if kind in (
+            "identifier",
+            "member_expression",
+            "subscript_expression",
+            "call_expression",
+        ):
+            span = (node.start_byte, node.end_byte)
+            value = self.compiler.get(span)
             if value is not None:
                 return value
+            read = self.compiler_environment.get(span)
+            if read is not None:
+                if self.environment is None:
+                    return PLACEHOLDER
+                return self.environment.resolve(*read)
         # TypeScript's type assertions and checks (``x as T``,
         # ``x satisfies T``, ``x!``) have the value of their expression.
         if kind in (

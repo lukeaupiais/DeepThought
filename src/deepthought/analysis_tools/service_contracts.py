@@ -4682,8 +4682,12 @@ class ServiceContractTool(AnalysisTool):
             """Folders of the file fold its environment variable reads to
             the values the deployments running it give (message and job
             destinations)."""
+            compiled = scripts is not None and file in scripts.compiler.environment
             if language not in ("python", "javascript", "typescript") or not (
-                b"environ" in content or b"getenv" in content or b".env" in content
+                b"environ" in content
+                or b"getenv" in content
+                or b".env" in content
+                or compiled
             ):
                 return contextlib.nullcontext()
             return environment_values(
@@ -4701,7 +4705,12 @@ class ServiceContractTool(AnalysisTool):
                     {
                         content: scripts.compiler.values.get(file, {})
                         for file, (_, content, _) in scripts.sources.items()
-                    }
+                    },
+                    {
+                        content: scripts.compiler.environment[file]
+                        for file, (_, content, _) in scripts.sources.items()
+                        if file in scripts.compiler.environment
+                    },
                 )
             )
         python_mounts.update(_express_mounts(sources, indexed, scripts))
