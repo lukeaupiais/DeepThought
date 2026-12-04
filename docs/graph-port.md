@@ -7525,6 +7525,23 @@ rocketship `test-workflows` (1 worker, 4 starts); csghub-server links one
 worker, and its other workers are created behind its own `NewWorker`
 wrapper, whose queue argument comes from callers and stays unread.
 
+In Python (`temporalio`, service_contracts/temporal_queues.py) every SDK call
+that names a task queue takes it as a `task_queue` keyword, and scip-python
+names that keyword as the parameter of the callable it resolves the call to:
+`Worker`'s constructor consumes the queue, every other callable
+(`Client.start_workflow`/`execute_workflow`, `workflow.execute_activity` and
+its forms, `start_child_workflow`, `continue_as_new`,
+`ScheduleActionStartWorkflow`, ...) publishes to it. For an overloaded
+callable whose keyword scip-python leaves unnamed, the temporalio class or
+function the call resolves to names it. In TypeScript and JavaScript the
+queue is a `taskQueue` property of an options object, and scip-typescript
+names it as the property of the options type an `@temporalio/*` package
+declares: `@temporalio/worker`'s `WorkerOptions` consumes, every other one
+(`WorkflowOptions`, `ActivityOptions` given to `proxyActivities`, child
+workflow and schedule options) publishes. A `taskQueue` of any other type is
+not read. Same broker `temporal` and rules as Go, so a starter in one
+language and a worker in another link.
+
 Watermill (`github.com/ThreeDotsLabs/watermill` and its Pub/Sub modules,
 `watermill-kafka`, `watermill-amqp`, `watermill-sql` and the rest) is read
 the same way. Every Pub/Sub implements `message.Publisher` and
