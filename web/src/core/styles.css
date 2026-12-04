@@ -133,3 +133,8 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
   font: inherit;
 }
 .dt-linkbtn:hover { text-decoration: underline; }
+
+/* Field path: the places one datum is carried to. */
+.dt-box-datum { border-radius: 4px; border-color: var(--dt-accent); }
+.dt-box-component { background: var(--dt-deploy-soft); }
+.dt-box.is-start { border-width: 2.5px; }

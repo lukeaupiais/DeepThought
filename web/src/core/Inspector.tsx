@@ -170,6 +170,7 @@ export function BoxInspector({
   onSelectLine,
   onOpen,
   onLens,
+  onFollow,
   marks,
   runtime,
   onSelectBox,
@@ -187,6 +188,8 @@ export function BoxInspector({
   onOpen?: () => void;
   /** Read this declaration in the Lens: its flow, coupling and impact. */
   onLens?: () => void;
+  /** Draw the path of this field or column. */
+  onFollow?: () => void;
 }) {
   const out = lines.filter((l) => l.from === box.id);
   const into = lines.filter((l) => l.to === box.id);
@@ -242,6 +245,11 @@ export function BoxInspector({
       {onOpen && (
         <button type="button" className="dt-open" onClick={onOpen}>
           Open {box.kind === 'folder' || box.kind === 'file' ? box.kind : 'inside'}
+        </button>
+      )}
+      {onFollow && (
+        <button type="button" className="dt-open" onClick={onFollow}>
+          Follow this {box.kind.toLowerCase() === 'column' ? 'column' : 'field'}: where its value goes
         </button>
       )}
       {onLens && (
