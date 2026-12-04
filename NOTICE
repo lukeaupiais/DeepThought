@@ -22,3 +22,8 @@ The optional Neo4j GraphWriter, WriteCoordinator, schema, GraphQueryService,
 context queries and FastMCP tool adapters are ported/adapted from the original
 DeepThought MIT implementation. Their upstream module mapping and deliberate
 compatibility changes are documented in docs/graph-port.md.
+
+The viewer in web/ bundles React and @xyflow/react (MIT) and elkjs
+(https://github.com/kieler/elkjs), which is distributed under EPL-2.0 (the
+license the viewer uses it under). Their license texts are in each package's
+npm distribution under web/node_modules after npm ci.

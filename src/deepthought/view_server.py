@@ -1,0 +1,153 @@
+"""A small local HTTP server for the system viewer.
+
+``deepthought-graph view`` serves the built viewer app and three read-only
+JSON endpoints over ``SystemViews``:
+
+- ``GET /api/repositories``: each repository's latest complete snapshot;
+- ``GET /api/view/services?repo=&snapshot=``: the service map;
+- ``GET /api/evidence?repo=&snapshot=&kind=&from=&to=``: one line's evidence.
+
+It listens on the loopback interface only, answers GET and HEAD, and uses no
+web framework, so it adds no dependency to the package. The database password
+stays in this process; the browser only ever sees views.
+"""
+
+import asyncio
+import json
+import mimetypes
+from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
+
+# Where the built viewer app is put (web/ builds into it; not in git).
+APP_DIR = Path(__file__).with_name("view_app")
+MAX_REQUEST_BYTES = 16384
+
+_MISSING_APP = (
+    "<!doctype html><meta charset=utf-8><title>DeepThought viewer</title>"
+    "<p>The viewer app is not built. Run <code>npm ci && npm run build</code> "
+    "in the repository's <code>web/</code> folder, or pass <code>--app</code>. "
+    "The JSON endpoints under <code>/api/</code> work without it.</p>"
+)
+
+
+class ViewServer:
+    def __init__(self, views, *, app_dir=APP_DIR):
+        self.views = views
+        self.app_dir = Path(app_dir).resolve()
+
+    async def handle(self, reader, writer):
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+            writer.close()
+            return
+        try:
+            status, headers, body = await self.respond(head)
+        except Exception as error:  # A failed read is the client's answer.
+            status, headers, body = _json(500, {"error": str(error)})
+        reason = {
+            200: "OK",
+            400: "Bad Request",
+            404: "Not Found",
+            405: "Method Not Allowed",
+            500: "Internal Server Error",
+        }[status]
+        lines = [f"HTTP/1.1 {status} {reason}"]
+        headers = {
+            **headers,
+            "Content-Length": str(len(body)),
+            "Connection": "close",
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        }
+        lines += [f"{key}: {value}" for key, value in headers.items()]
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+        if not head.startswith(b"HEAD "):
+            writer.write(body)
+        try:
+            await writer.drain()
+        finally:
+            writer.close()
+
+    async def respond(self, head):
+        request_line = head.split(b"\r\n", 1)[0].decode("latin-1")
+        parts = request_line.split(" ")
+        if len(parts) != 3:
+            return _json(400, {"error": "malformed request"})
+        method, target, _ = parts
+        if method not in ("GET", "HEAD"):
+            return _json(405, {"error": "only GET and HEAD are served"})
+        url = urlsplit(target)
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        path = unquote(url.path)
+        try:
+            if path == "/api/repositories":
+                return _json(200, {"repositories": await self.views.repositories()})
+            if path == "/api/view/services":
+                return _json(
+                    200,
+                    await self.views.service_map(
+                        _required(query, "repo"), _required(query, "snapshot")
+                    ),
+                )
+            if path == "/api/evidence":
+                return _json(
+                    200,
+                    await self.views.line_evidence(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "kind"),
+                        _required(query, "from"),
+                        _required(query, "to"),
+                    ),
+                )
+        except ValueError as error:
+            return _json(400, {"error": str(error)})
+        if path.startswith("/api/"):
+            return _json(404, {"error": "no such endpoint"})
+        return self.static(path)
+
+    def static(self, path):
+        if not (self.app_dir / "index.html").is_file():
+            return (
+                200,
+                {"Content-Type": "text/html; charset=utf-8"},
+                _MISSING_APP.encode(),
+            )
+        relative = path.lstrip("/") or "index.html"
+        file = (self.app_dir / relative).resolve()
+        if not file.is_relative_to(self.app_dir) or not file.is_file():
+            # The app routes in the browser: unknown paths get its page.
+            file = self.app_dir / "index.html"
+        kind = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+        if kind.startswith("text/") or kind in ("application/javascript",):
+            kind += "; charset=utf-8"
+        return 200, {"Content-Type": kind}, file.read_bytes()
+
+
+def _required(query, name):
+    value = query.get(name)
+    if not value:
+        raise ValueError(f"query parameter {name!r} is required")
+    return value
+
+
+def _json(status, payload):
+    body = json.dumps(payload, sort_keys=True, default=str).encode()
+    return status, {"Content-Type": "application/json"}, body
+
+
+async def serve(views, *, host="127.0.0.1", port=8765, app_dir=APP_DIR, ready=None):
+    """Serve until cancelled. ``ready`` is called with the bound URL."""
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("the viewer serves the loopback interface only")
+    server = ViewServer(views, app_dir=app_dir)
+    listener = await asyncio.start_server(
+        server.handle, host, port, limit=MAX_REQUEST_BYTES
+    )
+    bound = listener.sockets[0].getsockname()
+    url = f"http://{'[' + bound[0] + ']' if ':' in bound[0] else bound[0]}:{bound[1]}/"
+    if ready is not None:
+        ready(url)
+    async with listener:
+        await listener.serve_forever()

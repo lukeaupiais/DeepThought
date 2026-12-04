@@ -11,3 +11,5 @@ build/
 .ruff_cache/
 eval-results/
 .eval-results/
+# Built by web/ (npm run build); served by `deepthought-graph view`.
+src/deepthought/view_app/

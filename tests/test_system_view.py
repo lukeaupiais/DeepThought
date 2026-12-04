@@ -1,0 +1,349 @@
+"""The service map and line evidence the system viewer draws."""
+
+import asyncio
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from uuid import uuid4
+
+from deepthought.system_view import (
+    VIEW_FORMAT,
+    assemble_service_map,
+    line_id,
+    strongest,
+)
+from deepthought.view_server import ViewServer
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec("neo4j")
+JAVA = importlib.util.find_spec("tree_sitter_java")
+
+
+def component(name, kind="node_package", files=1, root=None):
+    return {
+        "qualified_name": "repo::" + name,
+        "display_name": name,
+        "kind": kind,
+        "root": root if root is not None else name,
+        "manifest": name + "/manifest",
+        "files": files,
+    }
+
+
+def link(kind, source, target, evidence, rule, **properties):
+    return {
+        "type": kind,
+        "source": "repo::" + source,
+        "target": "repo::" + target,
+        "properties": {"evidence_type": evidence, "rule_id": rule, **properties},
+    }
+
+
+class AssembleTests(unittest.TestCase):
+    def test_links_of_one_kind_and_direction_make_one_line(self):
+        view = assemble_service_map(
+            "repo",
+            "rev",
+            [component("web"), component("api"), component("lone")],
+            [
+                link(
+                    "USES_CONTRACT_OF",
+                    "web",
+                    "api",
+                    "pattern_matched",
+                    "r.a",
+                    contract="repo::api/x::route::1",
+                ),
+                link(
+                    "USES_CONTRACT_OF",
+                    "web",
+                    "api",
+                    "pattern_matched",
+                    "r.a",
+                    contract="repo::api/x::route::2",
+                ),
+                link("REQUIRES", "web", "api", "name_matched", "r.b"),
+                link("REQUIRES", "web", "api", "resolved", "r.c"),
+                # A link to a component outside the view is counted, not drawn.
+                link("REQUIRES", "web", "gone", "resolved", "r.c"),
+                # Relationships that are not component links are not drawn.
+                link("PART_OF", "web", "api", "resolved", "r.d"),
+            ],
+            {
+                "repo::api/x::route::1": {"name": "GET /b", "kind": "HttpRoute"},
+                "repo::api/x::route::2": {"name": "GET /a", "kind": "HttpRoute"},
+            },
+        )
+        self.assertEqual(view["format"], VIEW_FORMAT)
+        self.assertEqual([b["name"] for b in view["boxes"]], ["api", "lone", "web"])
+        self.assertEqual(
+            [
+                (
+                    line["kind"],
+                    line["links"],
+                    line["evidence_type"],
+                    line["evidence_counts"],
+                    line["rules"],
+                )
+                for line in view["lines"]
+            ],
+            [
+                (
+                    "REQUIRES",
+                    2,
+                    "resolved",
+                    {"name_matched": 1, "resolved": 1},
+                    ["r.b", "r.c"],
+                ),
+                (
+                    "USES_CONTRACT_OF",
+                    2,
+                    "pattern_matched",
+                    {"pattern_matched": 2},
+                    ["r.a"],
+                ),
+            ],
+        )
+        self.assertEqual(
+            [c["name"] for c in view["lines"][1]["contracts"]], ["GET /a", "GET /b"]
+        )
+        self.assertEqual(
+            view["lines"][0]["id"], line_id("REQUIRES", "repo::web", "repo::api")
+        )
+        self.assertEqual(view["summary"]["unconnected_boxes"], 1)
+        self.assertEqual(view["summary"]["links_left_out"], 2)
+
+    def test_deployment_units_are_grouped_apart_from_packages(self):
+        view = assemble_service_map(
+            "repo",
+            "rev",
+            [component("api"), component("api-svc", kind="compose_service")],
+            [],
+            {},
+        )
+        self.assertEqual(
+            {b["name"]: b["group"] for b in view["boxes"]},
+            {"api": "package", "api-svc": "deployment"},
+        )
+
+    def test_boxes_of_one_name_and_kind_say_so(self):
+        first = component("pay", kind="compose_service", root="pay")
+        second = {**component("pay", kind="compose_service"), "qualified_name": "x"}
+        view = assemble_service_map(
+            "repo", "rev", [first, second, component("pay")], [], {}
+        )
+        self.assertEqual(
+            [(b["kind"], b["shared_name"]) for b in view["boxes"]],
+            [
+                ("compose_service", True),
+                ("compose_service", True),
+                ("node_package", False),
+            ],
+        )
+
+    def test_strongest_evidence(self):
+        self.assertEqual(
+            strongest({"name_matched": 3, "pattern_matched": 1}), "pattern_matched"
+        )
+        self.assertEqual(strongest({}), "unknown")
+
+
+class FakeViews:
+    async def repositories(self):
+        return [{"repo_url": "repo", "snapshot_id": "rev"}]
+
+    async def service_map(self, repo, snapshot):
+        return {"repo": repo, "snapshot": snapshot}
+
+    async def line_evidence(self, repo, snapshot, kind, source, target):
+        if kind == "NOPE":
+            raise ValueError("kind must be one of ...")
+        return {"line": [kind, source, target]}
+
+
+class ServerTests(unittest.TestCase):
+    def request(self, head, app_dir=None):
+        server = ViewServer(FakeViews(), app_dir=app_dir or tempfile.gettempdir())
+        status, headers, body = asyncio.run(server.respond(head.encode() + b"\r\n\r\n"))
+        return status, headers, body
+
+    def test_endpoints(self):
+        status, _, body = self.request("GET /api/repositories HTTP/1.1")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["repositories"][0]["snapshot_id"], "rev")
+        status, _, body = self.request(
+            "GET /api/view/services?repo=a%2Fb&snapshot=s1 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body), {"repo": "a/b", "snapshot": "s1"})
+        status, _, body = self.request(
+            "GET /api/evidence?repo=r&snapshot=s&kind=REQUIRES&from=x&to=y HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["line"], ["REQUIRES", "x", "y"])
+
+    def test_refusals(self):
+        self.assertEqual(self.request("GET /api/view/services?repo=r HTTP/1.1")[0], 400)
+        self.assertEqual(
+            self.request(
+                "GET /api/evidence?repo=r&snapshot=s&kind=NOPE&from=x&to=y HTTP/1.1"
+            )[0],
+            400,
+        )
+        self.assertEqual(self.request("POST /api/repositories HTTP/1.1")[0], 405)
+        self.assertEqual(self.request("GET /api/other HTTP/1.1")[0], 404)
+
+    def test_static_files_stay_inside_the_app(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with open(os.path.join(directory, "index.html"), "w") as page:
+                page.write("<p>app</p>")
+            with open(os.path.join(directory, "app.js"), "w") as script:
+                script.write("1")
+            status, headers, body = self.request("GET /app.js HTTP/1.1", directory)
+            self.assertEqual(body, b"1")
+            self.assertIn("javascript", headers["Content-Type"])
+            # Paths outside the app and unknown paths get the app's page.
+            for target in ("/../../etc/passwd", "/%2e%2e/secret", "/plans/7"):
+                status, _, body = self.request(f"GET {target} HTTP/1.1", directory)
+                self.assertEqual((status, body), (200, b"<p>app</p>"))
+
+    def test_missing_app_explains_how_to_build_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            status, _, body = self.request("GET / HTTP/1.1", directory)
+        self.assertEqual(status, 200)
+        self.assertIn(b"npm run build", body)
+
+
+@unittest.skipUnless(
+    READY and JAVA and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j, the python extra and the java grammar",
+)
+class StoredViewTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from deepthought.analysis_tools import ComponentsTool
+        from deepthought.storage.graph import (
+            Neo4jConnectionManager,
+            WriteCoordinator,
+            setup_schema,
+        )
+        from deepthought.system_view import SystemViews
+        from test_components import DEPENDENCIES, contract_outputs, write
+
+        self.manager = Neo4jConnectionManager(
+            os.environ["DEEPTHOUGHT_NEO4J_URI"],
+            os.environ.get("DEEPTHOUGHT_NEO4J_USER", "neo4j"),
+            os.environ["DEEPTHOUGHT_NEO4J_PASSWORD"],
+            database=os.environ.get("DEEPTHOUGHT_NEO4J_DATABASE", "neo4j"),
+        )
+        await self.manager.connect()
+        self.addAsyncCleanup(self.manager.close)
+        await setup_schema(self.manager.driver, database=self.manager.database)
+        self.repo = "view-" + uuid4().hex
+        self.addAsyncCleanup(self.remove)
+        with tempfile.TemporaryDirectory() as directory:
+            outputs = await contract_outputs(directory, self.repo)
+        self.deps_repo = self.repo + "-deps"
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, DEPENDENCIES)
+            outputs.append(await ComponentsTool(directory).analyze(self.deps_repo))
+        self.snapshot = "rev-" + uuid4().hex
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs(outputs[:3], self.repo, snapshot_id=self.snapshot)
+        self.assertTrue(written.success, written.errors)
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_tool_output("components", outputs[3], self.deps_repo)
+        self.assertTrue(written.success, written.errors)
+        self.deps_snapshot = outputs[3].metadata.custom_metrics["snapshot_id"]
+        self.views = SystemViews(self.manager.driver, database=self.manager.database)
+
+    async def remove(self):
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            await (
+                await session.run(
+                    "MATCH (n) WHERE n.repo_url IN [$a, $b] DETACH DELETE n",
+                    a=self.repo,
+                    b=self.repo + "-deps",
+                )
+            ).consume()
+
+    async def test_contract_line_and_its_code_on_both_sides(self):
+        view = await self.views.service_map(self.repo, self.snapshot)
+        self.assertEqual(sorted(b["name"] for b in view["boxes"]), ["stats", "web"])
+        [line] = view["lines"]
+        self.assertEqual(
+            (
+                line["kind"],
+                line["evidence_type"],
+                line["links"],
+                [c["name"] for c in line["contracts"]],
+                [c["kind"] for c in line["contracts"]],
+            ),
+            (
+                "USES_CONTRACT_OF",
+                "pattern_matched",
+                1,
+                ["GET /stats/latest"],
+                ["HttpRoute"],
+            ),
+        )
+        evidence = await self.views.line_evidence(
+            self.repo, self.snapshot, line["kind"], line["from"], line["to"]
+        )
+        self.assertEqual(evidence["line"]["id"], line["id"])
+        [entry] = evidence["links"]
+        self.assertEqual(entry["rule_id"], "components.contract-consumer")
+        contract = entry["contract"]
+        # The two requests in web; the request stats makes to itself is not
+        # one of web's.
+        self.assertEqual(
+            [
+                (p["file_path"], p["line"], p["role"])
+                for p in contract["uses"]["places"]
+            ],
+            [
+                ("web/src/main/java/w/StatsReader.java", 5, "REQUESTS"),
+                ("web/src/main/java/w/StatsReader.java", 6, "REQUESTS"),
+            ],
+        )
+        self.assertEqual(
+            [
+                (p["file_path"], p["line"], p["role"])
+                for p in contract["provides"]["places"]
+            ],
+            [("stats/src/main/java/s/StatsController.java", 6, "HANDLES")],
+        )
+        self.assertTrue(contract["uses"]["complete"])
+        self.assertEqual(contract["declared_at"]["line"], 6)
+
+    async def test_dependency_lines_keep_each_evidence_type(self):
+        view = await self.views.service_map(self.deps_repo, self.deps_snapshot)
+        names = {b["id"]: b["name"] for b in view["boxes"]}
+        lines = {(names[x["from"]], names[x["to"]]): x for x in view["lines"]}
+        self.assertEqual(lines[("web", "core")]["evidence_type"], "name_matched")
+        self.assertEqual(lines[("web", "ui")]["evidence_type"], "resolved")
+        self.assertEqual(lines[("a", "b")]["evidence_counts"], {"resolved": 2})
+        evidence = await self.views.line_evidence(
+            self.deps_repo,
+            self.deps_snapshot,
+            "REQUIRES",
+            lines[("a", "b")]["from"],
+            lines[("a", "b")]["to"],
+        )
+        self.assertEqual(
+            sorted(e["rule_id"] for e in evidence["links"]),
+            [
+                "components.cargo-path-dependency",
+                "components.cargo-workspace-dependency",
+            ],
+        )
+
+    async def test_repositories_and_missing_snapshots(self):
+        listed = {r["repo_url"]: r for r in await self.views.repositories()}
+        self.assertEqual(listed[self.repo]["snapshot_id"], self.snapshot)
+        with self.assertRaises(ValueError):
+            await self.views.service_map(self.repo, "rev-missing")
+        with self.assertRaises(ValueError):
+            await self.views.line_evidence(self.repo, self.snapshot, "CALLS", "a", "b")

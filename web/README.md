@@ -1,0 +1,60 @@
+# DeepThought viewer
+
+A browser view of a stored DeepThought graph. The first view is the **service
+map**: one box per component that a build manifest or deploy file declares
+(packages, compose services, Kubernetes workloads and services), and one line
+per kind and direction of stored link between two boxes. Click a line to see
+every stored link behind it, the rule that produced each one, and the code on
+both sides of a shared contract. Click a box to list what it uses and what
+uses it.
+
+Nothing is inferred in the browser. Lines are drawn only from links the engine
+stored, and their dash shows the strongest evidence behind them:
+
+| Line | Evidence |
+| --- | --- |
+| solid | resolved (compiler, indexer or manifest parser) |
+| dashed | pattern-matched (an exact known pattern, such as a URL equal to a route) |
+| dotted | name-matched (a name or text match only; hidden by default) |
+
+## Run it
+
+```bash
+cd web
+npm ci
+npm run build          # writes ../src/deepthought/view_app
+cd ..
+deepthought-graph view --open
+```
+
+`deepthought-graph view` serves the built app and a read-only JSON API on
+`127.0.0.1:8765` (loopback only). It uses the same `DEEPTHOUGHT_NEO4J_*`
+settings as the other graph commands and shows the latest complete snapshot of
+each indexed repository.
+
+The view state (repository, snapshot, selected box or line) lives in the URL
+hash, so a copied link reopens the same view.
+
+To make file references clickable, give an editor link template with
+`?editor=` or the `deepthought.viewer.editorLink` local-storage key, for example
+`vscode://file/home/me/src/shop/{path}:{line}`.
+
+## Develop
+
+```bash
+npm run dev            # Vite on :5173, proxies /api to :8765
+npm run check          # type check
+npm test               # layout tests
+```
+
+`src/core` holds the host-independent viewer (React, `@xyflow/react`, ELK
+layout in a worker). Hosts supply a `GraphClient` and a `HostBridge`;
+`src/shells/standalone` is the browser host. Other hosts reuse the same core.
+
+## API
+
+| Path | Returns |
+| --- | --- |
+| `GET /api/repositories` | latest complete snapshot per repository |
+| `GET /api/view/services?repo=&snapshot=` | service map (`deepthought.view/1`) |
+| `GET /api/evidence?repo=&snapshot=&kind=&from=&to=` | the stored links behind one line |
