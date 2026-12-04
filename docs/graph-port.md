@@ -287,7 +287,11 @@ bind to the declarations the repository holds. Where nothing joins two Go
 modules of the repository (the `go.work` that would is not committed),
 gofacts type-checks each module with a copy of its go.mod that replaces every
 other module of the repository it does not already replace with that
-module's directory, as the `go.work` would.
+module's directory, as the `go.work` would. Every go.mod directory is a
+module of its own even when several declare the same path (example
+programs each named `main`): before, the service-contract reader kept one
+directory per path, and gofiber/recipes lost the routes of 14 of its 15
+`main` modules (186 of 225 route calls read, now 224).
 
 | Rule | Evidence | Meaning |
 | --- | --- | --- |
@@ -1221,6 +1225,13 @@ the chat model. The port answers from stored edges only:
   the first. Why: on hatchet's gRPC-to-ConnectRPC migration a run that
   began at the gRPC services listed 85 of the 97 places to change; a run
   that began at one server file walked file by file and listed 5.
+  An edit's re-test list (a behaviour change's users, or the users of a
+  target's other parts) comes with `retest_paste`: every one of those
+  places, one per line, and a cut list points at it. Why: the cut list
+  pointed at getPlan's group, which lists the plan's open places, not an
+  edit's re-test places; on twenty a behaviour change of the workflow
+  version entity showed 40 of 79 users, and runs left out the 9 records
+  hooks behind the cut.
   The session keeps that start. Once an edit covers every contract group
   it named (or nothing is open), the next add or drop answer names, once,
   the start items no edit covers yet, ahead of its usual `next`. A
@@ -4139,7 +4150,11 @@ for a private root package, since Yarn refuses to list the workspaces of
 any other ("Workspaces can only be enabled in private projects"). It runs
 `yarn workspaces info` with the pinned Yarn 1.22.22, from PATH or else
 installed by the engine into its cache, as is the Yarn that installs a
-Yarn 1 `yarn.lock`. An npm
+Yarn 1 `yarn.lock`. Yarn 1 refuses to run in a project whose
+`packageManager` names another manager or Yarn 2+ (the hono examples
+workspace says `npm@10.0.0`, and every file was `indexer_failed`), so the
+listing runs with `SKIP_YARN_COREPACK_CHECK=1`: it reads only the
+manifests, the same for any manager. An npm
 workspace root that is not private (apollographql/spotify-showcase, 417
 files that used to be `indexer_failed`) is indexed one tsconfig project at a
 time. `--pnpm-workspaces` runs `pnpm ls`, and pnpm 9.7 and later first
@@ -4720,7 +4735,12 @@ and `rootDir`, `src` when it names no `rootDir`). When tsconfig.json emits
 nothing there, a build config beside it (`tsconfig.build.json`,
 `tsconfig.lib.json`, any `tsconfig.*.json`) gives the `outDir`, provided the
 package.json's entry points (`main`, `module`, `types`, `typings`,
-`exports`) sit inside it; a test config's output is not linked. So a JSON-RPC client
+`exports`) sit inside it; a test config's output is not linked. An
+`outDir` the package's own tsconfig.json searches (no `include`, so the
+whole directory) is not linked: the compiler reads each file once by its
+real path, and the excluded link (`dist/`, read before `src/`) took every
+source with it, so the package's own run indexed no file (immich's server:
+`no files got indexed`; now indexed). So a JSON-RPC client
 calling the shared interface (`server.getWorkspace(...)` on a proxy typed
 `GitpodServer`) reaches the server method that implements it: on Gitpod's
 server, 150 pairs, 116 of them `GitpodServer` methods. A member the class
@@ -4899,7 +4919,9 @@ which only client requests are read:
   Hono's methods, under the app's `basePath` and the paths it is mounted
   at with `route(path, app)`, which the index resolves the same way; an
   app built as one chain of calls (`new Hono().get(...).post(...)`) is the
-  app the chain is bound to, and one mounted in place is at the root. Fastify routes
+  app the chain is bound to, and one mounted in place is at the root. A
+  parameter with a regular expression (`:id{[0-9]+}`) is a path variable
+  like `:id`. Fastify routes
   (`service_contracts/fastify.py`, rule `fastify-route`) are
   `get`/`post`/.../`all` and `route({method, url, handler})` calls on an
   instance the index resolves the method to Fastify's `FastifyInstance`
@@ -4913,7 +4935,10 @@ which only client requests are read:
   `autohooks`), adds the directory path below `dir` (unless
   `dirNameRoutePrefix: false`), a literal `autoPrefix` export in its place,
   and `options.prefix`. A prefix the code does not fix leaves the base
-  unknown; a `dir` other than `path.join(__dirname | import.meta.dirname,
+  unknown; a register call inside a function not (yet) known as a plugin
+  waits until the known prefixes settle, whatever order the files are
+  read in, so a plugin registered with a known prefix gets no unknown one
+  too. A `dir` other than `path.join(__dirname | import.meta.dirname,
   "...")` is `autoload_dir_not_literal`. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
@@ -6986,6 +7011,19 @@ imported constants. Rules `service-contracts.bull-add`,
 (`@nestjs/bull`, queue names imported from a shared library) links its 3
 queues, 4 `add` sites to their 3 processors.
 
+Go job queues are read from go/types facts as the brokers above are. asynq
+(`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
+`NewTaskWithHeaders` publish a job of that type (gofacts reports these
+package functions' first argument), and `HandleFunc`/`Handle(type, ...)` on
+its `ServeMux` consume it, matched exactly (the mux also matches by
+prefix, which is not read). machinery (v1 and v2): a `tasks.Signature`
+literal's `Name` publishes, `Server.RegisterTask(name, function)` consumes.
+Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
+`asynq-handle`, `machinery-signature`, `machinery-register-task`. A type
+passed in from a caller of a wrapper is not read: shellhub and convoy wrap
+both sides behind their own queue interface, so theirs stay unread
+(convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
 
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
@@ -7585,6 +7623,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.jpa-entity-manager` | pattern_matched | on a variable or field declared as a jakarta or javax `EntityManager`: `persist`, `merge` or `remove` (WRITES) of a parameter, local or field declared as a mapped entity, or `find`/`getReference` (READS) of its class literal |
 | Symbol\|File -[:WRITES]-> DbTable | `data-contracts.jdbc-insert-table` | pattern_matched | `withTableName(...)` of a `SimpleJdbcInsert` in such a file |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-mapper-xml` | pattern_matched | a `<select>`, `<insert>`, `<update>` or `<delete>` of a MyBatis mapper XML file (root `<mapper namespace>`), with every dynamic branch (`<if>`, `<choose>`, `<foreach>`, `<where>`, `<set>`, `<trim>`) kept, `<sql>` fragments of the same mapper included and `<selectKey>` left out; `#{}` is a bind marker and `${}` text the code does not fix; the edge starts at the mapper interface method that the namespace and id name, else at the XML file |
+| File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sql-file-query` | pattern_matched | a `SELECT`, `INSERT`, `UPDATE`, `DELETE`, `MERGE` or `WITH` statement of a SQL file (rollback migrations left out), read by sqlglot. In a file of named queries, a `-- name: x` (aiosql, sqlc, yesql) or `-- :name x` (HugSQL, PugSQL) comment names the statement below it, which a query library turns into one function for code, and the edge's `statement` is that name; the file is cut at each such comment, so a query needs no semicolon. One edge per file, name, kind and table (a seed or dump file inserting many rows has one, at its first line). Before, a SQL file's queries read and wrote nothing: simplebank's sqlc queries now give 20 edges, each the table the query uses; harbor's migrations 101 (their data inserts and updates); domain-driven-hexagon's seeds 2 |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.mybatis-annotation` | pattern_matched | a mapper method's `@Select`, `@Insert`, `@Update` or `@Delete` (`org.apache.ibatis.annotations`), array strings joined with spaces and a `<script>` value read as mapper XML |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name` | pattern_matched | a Go type of the same package whose `TableName() string` method returns a string literal (GORM's `Tabler`), in a file importing a Go SQL package |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-default-table-name` | name_matched | a GORM model without `TableName`, that is a struct embedding `gorm.Model` or passed as `&T{}` or `new(T)` (T of the file's package or another, `new(models.User)`) to `AutoMigrate` or `Model` in a file importing `gorm.io/gorm`: the name GORM's own `schema.NamingStrategy{}.TableName` gives (`UserModel` is `user_models`, `Human` is `humen`), computed by a helper (`deepthought.gorm_naming`, `gormnames/main.go`) built in a scratch copy of the model's module's go.mod and go.sum, so it runs the gorm.io/gorm and jinzhu/inflection versions that module selects; nothing of the module is compiled or run. None when the repository configures a `NamingStrategy`. A module whose graph selects no gorm.io/gorm or whose helper does not build gets none, named in a `gorm_naming_unread` warning, and the run is partial |

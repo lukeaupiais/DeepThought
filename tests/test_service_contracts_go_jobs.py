@@ -1,0 +1,124 @@
+"""Go job queues: asynq and machinery, read from go/types facts."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+
+from go_stubs import go_mod, go_stub_files, needs_go
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_go"
+)
+
+ASYNQ_CLIENT = """package api
+
+import "github.com/hibiken/asynq"
+
+const TypeWelcome = "email:welcome"
+
+func signup(c *asynq.Client) {
+\tc.Enqueue(asynq.NewTask(TypeWelcome, nil))
+}
+"""
+
+ASYNQ_WORKER = """package worker
+
+import (
+\t"context"
+
+\t"github.com/hibiken/asynq"
+)
+
+func welcome(ctx context.Context, t *asynq.Task) error { return nil }
+
+func mux() *asynq.ServeMux {
+\tm := asynq.NewServeMux()
+\tm.HandleFunc("email:welcome", welcome)
+\treturn m
+}
+"""
+
+MACHINERY = """package jobs
+
+import (
+\t"github.com/RichardKnop/machinery/v2"
+\t"github.com/RichardKnop/machinery/v2/tasks"
+)
+
+func add(a, b int64) (int64, error) { return a + b, nil }
+
+func register(s *machinery.Server) {
+\ts.RegisterTask("add", add)
+}
+
+func send() *tasks.Signature {
+\treturn &tasks.Signature{Name: "add"}
+}
+"""
+
+# Same names without the libraries mean nothing.
+PLAIN = """package plain
+
+type mux struct{}
+
+func (m *mux) HandleFunc(pattern string, f func()) {}
+func NewTask(name string) {}
+
+func run(m *mux) {
+\tm.HandleFunc("email:welcome", nil)
+\tNewTask("email:welcome")
+}
+"""
+
+FILES = {
+    **go_stub_files(),
+    "api/go.mod": go_mod("api", "github.com/hibiken/asynq"),
+    "api/signup.go": ASYNQ_CLIENT,
+    "worker/go.mod": go_mod("worker", "github.com/hibiken/asynq"),
+    "worker/mux.go": ASYNQ_WORKER,
+    "jobs/go.mod": go_mod("jobs", "github.com/RichardKnop/machinery/v2"),
+    "jobs/jobs.go": MACHINERY,
+    "plain/go.mod": "module plain\n",
+    "plain/main.go": PLAIN,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+class GoJobTests(unittest.TestCase):
+    def test_edges(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in FILES.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.type,
+                r.properties["client"],
+                r.source_match["qualified_name"].split("::")[1],
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("add", "CONSUMES", "machinery", "jobs/jobs.go", 11),
+                ("add", "PUBLISHES", "machinery", "jobs/jobs.go", 15),
+                ("email:welcome", "CONSUMES", "asynq", "worker/mux.go", 13),
+                ("email:welcome", "PUBLISHES", "asynq", "api/signup.go", 8),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

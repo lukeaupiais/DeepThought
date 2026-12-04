@@ -18,7 +18,7 @@ READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
 FILES = {
     "src/api.ts": """import { Hono } from 'hono'
 const api = new Hono().basePath('/v1')
-api.get('/posts/:id', show)
+api.get('/posts/:id{[0-9]+}', show)
 export const items = new Hono()
   .get('/items', list)
   .post('/items', list)
