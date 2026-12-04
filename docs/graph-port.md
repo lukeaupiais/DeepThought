@@ -6914,6 +6914,9 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | Spring AMQP | `convertAndSend`/`send(exchange, key, ...)`, or `(key, ...)` with the template's exchange | `@RabbitListener(queues = ...)` |
 | kafka-python | `send(topic, ...)` on a name bound once to `KafkaProducer(...)` | `KafkaConsumer(topic, ...)` |
 | pika | `basic_publish(exchange, routing_key)` | `basic_consume(queue)` |
+| confluent-kafka (Python) | `produce(topic, ...)` on a name bound once to `Producer(...)` or `SerializingProducer(...)` | `subscribe([topics])` on a `Consumer`/`DeserializingConsumer` |
+| aiokafka | `send`/`send_and_wait`/`send_batch(topic, ...)` on an `AIOKafkaProducer` | `AIOKafkaConsumer(topic, ...)`, or `subscribe(topics=[...])` on one |
+| aio-pika | `publish(message, routing_key)` on `<channel>.default_exchange` or a name bound once to `declare_exchange(name)`/`get_exchange(name)` | `consume(...)` or `iterator()` on a name bound once to `declare_queue(name)`/`get_queue(name)`, with its `bind(exchange, routing_key)` calls (the key defaults to the queue's name) |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
 | kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |

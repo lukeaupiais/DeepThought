@@ -648,6 +648,204 @@ def extract_python(sites, imports):
                 sites.add(node, "consume", "kafka", value(topic), "kafka-python")
 
 
+# Python clients whose producer or consumer is a name bound once to a
+# constructor call of the library: (module, class) -> (role, method names,
+# how topics are given).
+_PYTHON_KAFKA = {
+    "confluent_kafka.Producer": ("confluent-kafka", "publish"),
+    "confluent_kafka.Consumer": ("confluent-kafka", "consume"),
+    "confluent_kafka.DeserializingConsumer": ("confluent-kafka", "consume"),
+    "confluent_kafka.SerializingProducer": ("confluent-kafka", "publish"),
+    "aiokafka.AIOKafkaProducer": ("aiokafka", "publish"),
+    "aiokafka.AIOKafkaConsumer": ("aiokafka", "consume"),
+}
+
+
+def _unawaited(node):
+    while node is not None and node.type in ("await", "parenthesized_expression"):
+        node = node.named_children[0] if node.named_children else None
+    return node
+
+
+def _bound_call(folder, node):
+    """The call (awaited or not) the name ``node`` is bound to once."""
+    if node is None or node.type != "identifier":
+        return None
+    found = folder.binding(node)
+    value = _unawaited(found[1]) if found is not None else None
+    return value if value is not None and value.type == "call" else None
+
+
+def extract_python_clients(sites, imports):
+    """confluent-kafka and aiokafka producers and consumers, and aio-pika
+    channels, of a Python file importing the library.
+
+    - confluent-kafka: ``produce(topic, ...)`` on a name bound once to a
+      ``Producer``/``SerializingProducer``, ``subscribe([topics])`` on a
+      ``Consumer``/``DeserializingConsumer``.
+    - aiokafka: ``send``/``send_and_wait``/``send_batch(topic, ...)`` on an
+      ``AIOKafkaProducer``; the topics an ``AIOKafkaConsumer`` is constructed
+      with, or ``subscribe(topics=[...])`` on one.
+    - aio-pika: ``publish(message, routing_key)`` on an exchange, which is
+      ``<channel>.default_exchange`` or a name bound once to
+      ``declare_exchange(name)``/``get_exchange(name)``; ``consume`` or
+      ``iterator`` on a queue, a name bound once to ``declare_queue(name)``
+      or ``get_queue(name)``, which receives the default exchange keyed with
+      its name and each ``bind(exchange, routing_key)`` of it in the file (the
+      key defaults to the queue's name, as aio-pika binds).
+    """
+    content, root = sites.content, sites.root
+    modules = {origin.split(".")[0] for origin in imports.values()}
+    kafka = bool(modules & {"confluent_kafka", "aiokafka"})
+    pika = "aio_pika" in modules
+    if not kafka and not pika:
+        return
+    folder = Folder("python", root, content)
+
+    def value(node):
+        return PLACEHOLDER if node is None else folder.evaluate(node)
+
+    def topics(node):
+        """The texts of a list or tuple of topics, else of one topic."""
+        node = _unawaited(node)
+        if node is not None and node.type in ("list", "tuple"):
+            return [value(n) for n in node.named_children if n.type != "comment"]
+        if node is not None and node.type == "identifier":
+            found = folder.binding(node)
+            if found is not None and found[1].type in ("list", "tuple"):
+                return topics(found[1])
+        return [value(node)]
+
+    def client(owner):
+        call = _bound_call(folder, owner)
+        if call is None:
+            return None
+        return _PYTHON_KAFKA.get(_origin(call, imports, content)), call
+
+    def declared(owner, methods):
+        """(name node, call) of the declare/get call ``owner`` is bound to."""
+        call = _bound_call(folder, owner)
+        if call is None:
+            return None
+        function = call.child_by_field_name("function")
+        if (
+            function.type != "attribute"
+            or text(function.child_by_field_name("attribute"), content) not in methods
+        ):
+            return None
+        keywords, positional = _keywords(call.child_by_field_name("arguments"), content)
+        return _argument(keywords, positional, "name", 0), call
+
+    def queue_name(node):
+        """A queue's name; one not given, or empty, the broker chooses."""
+        name = PLACEHOLDER if node is None else value(node)
+        return PLACEHOLDER if name == "" else name
+
+    def exchange(node):
+        """The exchange name an aio-pika exchange expression is, or None."""
+        node = _unawaited(node)
+        if node is None:
+            return None
+        if node.type == "attribute":
+            if (
+                text(node.child_by_field_name("attribute"), content)
+                == "default_exchange"
+            ):
+                return ""
+            return None
+        if node.type == "string":
+            return value(node)
+        found = declared(node, ("declare_exchange", "get_exchange"))
+        return None if found is None else value(found[0])
+
+    calls = [n for n in _walk(root) if n.type == "call"]
+    bindings = []
+    if pika:
+        for node in calls:
+            function = node.child_by_field_name("function")
+            if (
+                function.type != "attribute"
+                or text(function.child_by_field_name("attribute"), content) != "bind"
+            ):
+                continue
+            queue = declared(
+                function.child_by_field_name("object"), ("declare_queue", "get_queue")
+            )
+            if queue is None:
+                continue
+            keywords, positional = _keywords(
+                node.child_by_field_name("arguments"), content
+            )
+            bound = exchange(_argument(keywords, positional, "exchange", 0))
+            if bound is None:
+                continue
+            name = queue_name(queue[0])
+            key = _argument(keywords, positional, "routing_key", 1)
+            key = name if key is None or key.type == "none" else value(key)
+            bindings.append((name, key, bound, queue[1].id))
+    for node in calls:
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if arguments is None or arguments.type != "argument_list":
+            continue
+        keywords, positional = _keywords(arguments, content)
+        if function.type != "attribute":
+            found = _PYTHON_KAFKA.get(_origin(node, imports, content))
+            if found == ("aiokafka", "consume"):
+                for topic in positional:
+                    sites.add(node, "consume", "kafka", value(topic), "aiokafka")
+            continue
+        method = text(function.child_by_field_name("attribute"), content)
+        owner = function.child_by_field_name("object")
+        if kafka and method in (
+            "produce",
+            "send",
+            "send_and_wait",
+            "send_batch",
+            "subscribe",
+        ):
+            found = client(owner)
+            if found is None or found[0] is None:
+                continue
+            (name, role), _ = found
+            if role == "publish" and (
+                (name == "confluent-kafka" and method == "produce")
+                or (
+                    name == "aiokafka" and method != "produce" and method != "subscribe"
+                )
+            ):
+                topic = _argument(keywords, positional, "topic", 0)
+                sites.add(node, "publish", "kafka", value(topic), name)
+            elif role == "consume" and method == "subscribe":
+                given = _argument(keywords, positional, "topics", 0)
+                if given is None:
+                    sites.unread.append(
+                        MessageUnread(
+                            sites.file, node.start_point.row + 1, "consume", "no_topics"
+                        )
+                    )
+                    continue
+                for topic in topics(given):
+                    sites.add(node, "consume", "kafka", topic, name)
+        elif pika and method == "publish":
+            bound = exchange(owner)
+            if bound is None:
+                continue
+            key = value(_argument(keywords, positional, "routing_key", 1))
+            sites.add(node, "publish", "amqp", f"{bound}/{key}", "aio-pika")
+        elif pika and method in ("consume", "iterator"):
+            queue = declared(owner, ("declare_queue", "get_queue"))
+            if queue is None:
+                continue
+            sites.consume_queue(
+                node,
+                queue_name(queue[0]),
+                bindings,
+                "aio-pika",
+                identity=queue[1].id,
+            )
+
+
 def _origin(call, imports, content):
     written = text(call.child_by_field_name("function"), content)
     head, _, rest = written.partition(".")
@@ -1750,7 +1948,9 @@ def extract_messaging(
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":
-        extract_python(sites, _python_imports(sites.root, content))
+        imports = _python_imports(sites.root, content)
+        extract_python(sites, imports)
+        extract_python_clients(sites, imports)
     elif language == "go":
         if go_facts is not None:
             extract_go(sites, go_facts)
