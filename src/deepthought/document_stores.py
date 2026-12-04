@@ -466,11 +466,17 @@ def collection_uses(calls, trees, definition_sites):
             return values
         name = _text(node, content)
         for candidate in _walk(function):
+            # Only assignments that end before the name: in q = q.Where(...)
+            # the q on the right is the value before this assignment.
             if (
                 candidate.type not in syntax.assignments
-                or candidate.start_byte >= node.start_byte
+                or candidate.end_byte > node.start_byte
             ):
                 continue
+            key = (file, candidate.start_point[0] + 1, candidate.start_point[1])
+            if key in seen:
+                continue
+            seen.add(key)
             left = candidate.child_by_field_name("left")
             if left is None:
                 continue
