@@ -261,6 +261,53 @@ class FailureTests(unittest.TestCase):
         self.assertEqual((calls, list(failures)), ([], ["."]))
         self.assertEqual((Path(root) / "runs").read_text(), "x\n")
 
+    def test_a_call_graph_ends_with_the_analysis_that_started_it(self):
+        import subprocess
+        import sys
+        import time
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        binary = root / "gocallgraph"
+        binary.write_text(f'#!/bin/sh\necho $$ > "{root}/pid"\nexec sleep 60\n')
+        binary.chmod(0o755)
+        # The analysis starts the call graph and is killed while a program
+        # runs.
+        analysis = (
+            "import os, subprocess, sys, time\n"
+            "p = subprocess.Popen([sys.executable, '-m', 'deepthought.go_callgraph',"
+            f" {str(root)!r}, {str(root / 'out')!r}, {str(binary)!r}, str(os.getpid())],"
+            " stdin=subprocess.PIPE, text=True)\n"
+            'p.stdin.write(\'{"": ["."]}\'); p.stdin.close()\n'
+            f"while not os.path.exists({str(root / 'pid')!r}): time.sleep(0.1)\n"
+            "print(p.pid, flush=True)\n"
+            "os._exit(0)\n"
+        )
+        started = subprocess.run(
+            [sys.executable, "-c", analysis],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=60,
+        )
+        call_graph = int(started.stdout.split()[0])
+        program = int((root / "pid").read_text())
+
+        def alive(pid):
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1]
+            except OSError:
+                return False
+            return state.split()[0] != "Z"
+
+        deadline = time.monotonic() + 10
+        while (alive(call_graph) or alive(program)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(alive(call_graph))
+        self.assertFalse(alive(program))
+
     def test_edges_outside_the_root_are_left_out(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
