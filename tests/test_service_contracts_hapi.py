@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_typescript"
@@ -50,6 +51,7 @@ router.route({ path: '/not-hapi', method: 'GET' });
 
 
 @unittest.skipUnless(READY, "tree-sitter TypeScript grammar is not installed")
+@needs_typescript
 class HapiRouteTest(unittest.TestCase):
     def test_routes_and_prefixes(self):
         with tempfile.TemporaryDirectory() as directory:
