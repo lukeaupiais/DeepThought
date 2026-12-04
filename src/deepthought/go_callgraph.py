@@ -134,6 +134,9 @@ def locate_go_callgraph(environ=None, go="go"):
 # beside others and is killed for memory runs again alone (dynamic_calls).
 WORKER_MEMORY_BYTES = 4_000_000_000
 WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
+# Free memory (less the running programs' swap) under which one of several
+# running programs is stopped until the others finish.
+PAUSE_RESERVE_BYTES = 512_000_000
 
 
 def available_memory(meminfo="/proc/meminfo", swap=True):
@@ -372,6 +375,13 @@ def _dynamic_calls(
     # time there, with the analysis process holding 3 GB.
     gate = threading.Condition()
     running = {}  # thread: the pid of its program, None until started
+    # Programs stopped (SIGSTOP) while others ran out of memory beside
+    # them, oldest first: a program outgrows its share past what admission
+    # foresaw (two of grafana's packages reached 7 GB each on a 14 GB box
+    # and paged each other for hours). A stopped program's pages swap out
+    # once and stay out, as a waiting process's do; it continues when no
+    # other program runs.
+    paused = []
     environment = {
         **_environment(go),
         "GOMEMLIMIT": str(WORKER_MEMORY_BYTES),
@@ -386,17 +396,45 @@ def _dynamic_calls(
         found = available_memory(swap=False)
         if found is None:
             return None
-        pids = [pid for pid in running.values() if pid is not None]
+        pids = [
+            pid for pid in running.values() if pid is not None and pid not in paused
+        ]
         return max(0, found - sum(swapped_bytes(pid) for pid in pids))
+
+    def balance():
+        """Stop the youngest of several running programs while free memory
+        is under the reserve, and continue the oldest stopped one when no
+        other runs. Called with the gate held."""
+        active = [pid for pid in running.values() if pid is not None]
+        moving = [pid for pid in active if pid not in paused]
+        if len(moving) > 1:
+            room = free()
+            if room is not None and room < PAUSE_RESERVE_BYTES:
+                youngest = moving[-1]
+                try:
+                    os.kill(youngest, signal.SIGSTOP)
+                except OSError:
+                    return
+                paused.append(youngest)
+                return
+        if not moving and paused:
+            oldest = paused.pop(0)
+            try:
+                os.kill(oldest, signal.SIGCONT)
+            except OSError:
+                pass
 
     def admitted():
         with gate:
-            while running and not admits(
-                free(),
-                [
-                    None if pid is None else resident_bytes(pid)
-                    for pid in running.values()
-                ],
+            while running and (
+                paused
+                or not admits(
+                    free(),
+                    [
+                        None if pid is None else resident_bytes(pid)
+                        for pid in running.values()
+                    ],
+                )
             ):
                 gate.wait(timeout=1)
             running[threading.get_ident()] = None
@@ -408,15 +446,31 @@ def _dynamic_calls(
 
     def finished():
         with gate:
-            del running[threading.get_ident()]
+            pid = running.pop(threading.get_ident())
+            if pid in paused:
+                paused.remove(pid)
+            balance()
             gate.notify_all()
 
     # The memory each program last had to grow into (free memory plus what
     # it held), sampled while it runs: what a kernel kill left it.
     rooms = {}
 
-    def watch(program, process, done):
+    def watch(program, process, done, expire):
+        """Samples the program's room, keeps the programs within memory
+        (``balance``) and expires the program after ``timeout`` seconds of
+        running, the time it spent stopped not counted."""
+        ran = 0.0
         while not done.wait(0.5):
+            with gate:
+                balance()
+                stopped = process.pid in paused
+            if stopped:
+                continue
+            ran += 0.5
+            if ran >= timeout:
+                expire()
+                return
             free, held = available_memory(), resident_bytes(process.pid)
             if free is not None and held is not None:
                 rooms[program] = free + held
@@ -445,11 +499,9 @@ def _dynamic_calls(
                 expired.set()
                 process.kill()
 
-            timer = threading.Timer(timeout, expire)
-            timer.start()
             done = threading.Event()
             watcher = threading.Thread(
-                target=watch, args=(program, process, done), daemon=True
+                target=watch, args=(program, process, done, expire), daemon=True
             )
             watcher.start()
             try:
@@ -457,7 +509,6 @@ def _dynamic_calls(
                 status = process.wait()
             finally:
                 done.set()
-                timer.cancel()
                 process.stdout.close()
                 if process.poll() is None:
                     process.kill()

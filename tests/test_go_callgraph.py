@@ -2,6 +2,7 @@ import asyncio
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import tempfile
 import unittest
@@ -233,6 +234,36 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertIn("stopped for memory", failures["."])
         self.assertEqual((Path(root) / "runs").read_text(), "x\n")
+
+    @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
+    def test_a_program_out_of_room_beside_another_waits_for_it(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        # Both admitted, then memory runs out beside them: the younger is
+        # stopped until the older finishes, then completes.
+        binary.write_text(
+            f'#!/bin/sh\nsleep 2\necho "$2" >> "{root}/ends"\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        signals = []
+        kill = os.kill
+
+        def spy(pid, number):
+            signals.append(number)
+            kill(pid, number)
+
+        with (
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", return_value=0),
+            mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
+        ):
+            calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
+        self.assertEqual(failures, {})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(signals, [signal.SIGSTOP, signal.SIGCONT])
+        self.assertEqual(len((Path(root) / "ends").read_text().split()), 2)
 
     @unittest.skipUnless(Path("/proc/self/oom_score_adj").exists(), "Linux only")
     def test_the_kernel_stops_a_program_before_the_analysis(self):
