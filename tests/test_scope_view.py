@@ -392,3 +392,27 @@ class StoredInsideTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("StatsReader", located["box"])
         with self.assertRaises(ValueError):
             await self.views.locate(self.repo, self.snapshot, "nowhere.java")
+
+
+class PlanMarkTests(unittest.TestCase):
+    def test_plan_places_are_counted_on_their_boxes(self):
+        marks = [
+            {"role": "edit", "endpoint": code("z", "svc/b/deep/z.py")},
+            {"role": "gap", "endpoint": code("x", "svc/a/x.py")},
+            {"role": "gap", "endpoint": code("y", "svc/a/y.py")},
+            {"role": "covered", "endpoint": code("U", "lib/u.ts")},
+            # A place with no file (an external declaration) is not drawn.
+            {"role": "gap", "endpoint": {"id": "ext", "file": None}},
+        ]
+        view = assemble_inside(
+            "repo", "rev", SERVICE, FILES, memberships=MEMBERSHIPS, marks=marks
+        )
+        self.assertEqual(
+            view["marks"],
+            {
+                LIBRARY["qualified_name"]: {"covered": 1},
+                "svc/a": {"gap": 2},
+                "svc/b/deep": {"edit": 1},
+            },
+        )
+        self.assertNotIn("marks", assemble_inside("repo", "rev", SERVICE, FILES))

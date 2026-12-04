@@ -4,9 +4,17 @@ import { useEffect, useMemo, useState } from 'react';
 import type { HostBridge } from './bridge';
 import { Canvas, DASH } from './Canvas';
 import type { GraphClient } from './client';
-import { BoxInspector, InsideLineInspector, LineInspector } from './Inspector';
+import { BoxInspector, InsideLineInspector, LineInspector, PlanPanel } from './Inspector';
 import { defaultFilters, layout, visible, type Filters, type Placed } from './layout';
-import { EVIDENCE_WORDS, boxLabel, type Box, type Opening, type Repository, type View } from './view';
+import {
+  EVIDENCE_WORDS,
+  boxLabel,
+  type Box,
+  type Opening,
+  type PlanFile,
+  type Repository,
+  type View,
+} from './view';
 
 export interface AppProps {
   client: GraphClient;
@@ -21,6 +29,8 @@ interface Place {
   component?: string;
   path?: string;
   symbol?: string;
+  /** A plan drawn on every view. */
+  plan?: string;
   box?: string;
   line?: string;
 }
@@ -54,6 +64,7 @@ const KIND_WORDS: Record<string, string> = {
 export function App({ client, bridge, elk }: AppProps) {
   const [place, setPlace] = useState<Place>(readHash);
   const [repos, setRepos] = useState<Repository[] | null>(null);
+  const [plans, setPlans] = useState<PlanFile[]>([]);
   const [map, setMap] = useState<View | null>(null);
   const [filters, setFilters] = useState<Filters | null>(null);
   const [placed, setPlaced] = useState<Placed | null>(null);
@@ -78,6 +89,10 @@ export function App({ client, bridge, elk }: AppProps) {
         );
       })
       .catch((e: Error) => setError(e.message));
+    client
+      .plans()
+      .then(setPlans)
+      .catch(() => setPlans([]));
   }, [client]);
 
   useEffect(() => {
@@ -87,7 +102,10 @@ export function App({ client, bridge, elk }: AppProps) {
     setPlaced(null);
     setError(null);
     const at = { component: place.component, path: place.path, symbol: place.symbol };
-    (place.component ? client.inside(place.repo, place.snapshot, at) : client.serviceMap(place.repo, place.snapshot))
+    (place.component
+      ? client.inside(place.repo, place.snapshot, at, place.plan)
+      : client.serviceMap(place.repo, place.snapshot, place.plan)
+    )
       .then((m) => {
         if (!live) return;
         setMap(m);
@@ -97,20 +115,20 @@ export function App({ client, bridge, elk }: AppProps) {
     return () => {
       live = false;
     };
-  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol]);
+  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol, place.plan]);
 
   const shown = useMemo(() => (map && filters ? visible(map, filters) : null), [map, filters]);
 
   useEffect(() => {
     if (!shown) return;
     let live = true;
-    layout(elk, shown.boxes, shown.lines)
+    layout(elk, shown.boxes, shown.lines, map?.marks)
       .then((p) => live && setPlaced(p))
       .catch((e: Error) => live && setError(`Layout failed: ${e.message}`));
     return () => {
       live = false;
     };
-  }, [elk, shown]);
+  }, [elk, shown, map]);
 
   const names = useMemo(() => new Map(map?.boxes.map((b) => [b.id, boxLabel(b)]) ?? []), [map]);
   const box = map?.boxes.find((b) => b.id === place.box);
@@ -120,7 +138,7 @@ export function App({ client, bridge, elk }: AppProps) {
   const opening = (b: Box): Opening | undefined =>
     b.open ?? (map?.level === 'services' && b.files > 0 ? { component: b.id } : undefined);
   const open = (to: Opening) =>
-    setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, ...to }));
+    setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, plan: p.plan, ...to }));
 
   const toggle = (set: Set<string>, value: string) => {
     const next = new Set(set);
@@ -157,7 +175,7 @@ export function App({ client, bridge, elk }: AppProps) {
           value={place.repo && place.snapshot ? `${place.repo}\n${place.snapshot}` : ''}
           onChange={(e) => {
             const [repo, snapshot] = e.target.value.split('\n');
-            setPlace({ repo, snapshot });
+            setPlace((p) => ({ repo, snapshot, plan: p.plan }));
           }}
         >
           {!repos?.length && <option value="">{repos ? 'No analysed repositories' : 'Loading…'}</option>}
@@ -167,6 +185,21 @@ export function App({ client, bridge, elk }: AppProps) {
             </option>
           ))}
         </select>
+        {plans.length > 0 && (
+          <select
+            aria-label="Plan"
+            value={place.plan ?? ''}
+            onChange={(e) => setPlace((p) => ({ ...p, plan: e.target.value || undefined, line: undefined }))}
+          >
+            <option value="">No plan</option>
+            {plans.map((plan) => (
+              <option key={plan.name} value={plan.name} disabled={plan.error !== null}>
+                {plan.title ?? plan.name}
+                {plan.edits ? ` (${plan.edits} edits)` : ''}
+              </option>
+            ))}
+          </select>
+        )}
         {map && filters && (
           <>
             <fieldset className="dt-filter">
@@ -232,6 +265,7 @@ export function App({ client, bridge, elk }: AppProps) {
                 lines={shown.lines}
                 placed={placed}
                 selected={{ box: place.box, line: place.line }}
+                marks={map?.marks}
                 onSelectBox={(id) => setPlace((p) => ({ ...p, box: id, line: undefined }))}
                 onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
                 onOpenBox={(b) => {
@@ -270,6 +304,15 @@ export function App({ client, bridge, elk }: AppProps) {
               bridge={bridge}
               onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
               onOpen={opening(box) ? () => open(opening(box)!) : undefined}
+              marks={map?.marks?.[box.id]}
+            />
+          ) : place.plan && place.repo && place.snapshot ? (
+            <PlanPanel
+              client={client}
+              bridge={bridge}
+              repo={place.repo}
+              snapshot={place.snapshot}
+              name={place.plan}
             />
           ) : (
             <div className="dt-inspector-body dt-muted">
