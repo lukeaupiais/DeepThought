@@ -334,6 +334,19 @@ def parser():
         "map",
         help="What the stored graph holds, as the MCP server tells the agent at startup",
     )
+    view = commands.add_parser(
+        "view",
+        help="Serve the system viewer (service map and line evidence) on this machine",
+    )
+    view.add_argument(
+        "--port", type=int, default=8765, help="Loopback port (0 picks one)"
+    )
+    view.add_argument(
+        "--app", type=Path, default=None, help="Directory of a built viewer app"
+    )
+    view.add_argument(
+        "--open", action="store_true", help="Open the viewer in the default browser"
+    )
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -767,6 +780,8 @@ async def _execute(args, scip_report, scip_indexes):
                 snapshot_id=args.snapshot,
                 max_output_bytes=args.max_output_bytes,
             )
+        if args.command == "view":
+            return await _serve_view(args, driver, config["database"])
         if args.command == "map":
             from .graph_map import graph_map
 
@@ -962,12 +977,38 @@ async def _execute(args, scip_report, scip_indexes):
         await manager.close()
 
 
+async def _serve_view(args, driver, database):
+    from .system_view import SystemViews
+    from .view_server import APP_DIR, serve
+
+    def ready(url):
+        print(f"DeepThought viewer at {url} (Ctrl+C stops it)", file=sys.stderr)
+        if args.open:
+            import webbrowser
+
+            webbrowser.open(url)
+
+    try:
+        await serve(
+            SystemViews(driver, database=database),
+            port=args.port,
+            app_dir=args.app or APP_DIR,
+            ready=ready,
+        )
+    except asyncio.CancelledError:
+        pass
+    return {"status": "stopped"}
+
+
 def main(argv=None):
     p = parser()
     args = p.parse_args(argv)
     try:
         result = asyncio.run(execute(args))
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, sort_keys=True))
+        return 0
+    except KeyboardInterrupt:
+        # The viewer runs until it is stopped.
         return 0
     except ImportError:
         print(

@@ -292,6 +292,11 @@ shared tool-output coordinator, Cypher/context query service and MCP tools.
 Provision the `neo4j` or `mcp` extra, then use `deepthought-graph` or
 `deepthought-mcp` for on-demand access. The existing local SDK stays database-free.
 
+To look at a stored graph, build the [viewer](web/README.md) and run
+`deepthought-graph view --open`. Its service map draws the components that
+manifests and deploy files declare and the stored links between them, and each
+line opens the links, rules and code behind it.
+
 AnalysisTool agent evaluations now default to verified Neo4j query access.
 [The evaluation guide](docs/evaluation.md) explains preparation, actual query
 receipts and fail-closed comparison; raw-JSON injection is an explicit control.
