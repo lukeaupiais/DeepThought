@@ -88,3 +88,14 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .react-flow__controls button svg { fill: currentColor; }
 .dt-minimap { background: var(--dt-surface); }
 @media (max-width: 860px) { .dt-main { grid-template-columns: 1fr; grid-template-rows: 1fr 40%; } .dt-inspector { border-left: 0; border-top: 1px solid var(--dt-line); } }
+
+/* Inside a component */
+.dt-trail { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; font-size: 14px; }
+.dt-trail button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; }
+.dt-trail .dt-here { font-weight: 600; }
+.dt-trail-sep { color: var(--dt-muted); }
+.dt-box-outside { background: var(--dt-deploy-soft); border-style: dashed; }
+.dt-box-contract { border-radius: 20px; border-color: var(--dt-warn); }
+.dt-open { margin: 8px 0; font: inherit; padding: 3px 10px; border-radius: 4px; border: 1px solid var(--dt-accent); background: var(--dt-accent-soft); color: var(--dt-fg); cursor: pointer; }
+.dt-hop { list-style: none; padding: 0; margin: 6px 0 0; }
+.dt-hop li { margin: 0 0 8px; font-size: 12.5px; }

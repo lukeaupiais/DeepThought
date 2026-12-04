@@ -6,16 +6,32 @@ export const VIEW_FORMAT = 'deepthought.view/1';
 
 export type EvidenceType = 'resolved' | 'pattern_matched' | 'name_matched' | string;
 
+/** Where a view opens: a component, a folder or file in it, a declaration. */
+export interface Opening {
+  component?: string;
+  path?: string;
+  symbol?: string;
+}
+
 export interface Box {
   id: string;
   name: string;
   kind: string;
-  group: 'package' | 'deployment';
+  /** package | deployment on the service map; inside | outside | contract inside a component. */
+  group: string;
   root: string | null;
   manifest: string | null;
   files: number;
   /** Another box has the same name and kind: tell them apart by manifest. */
   shared_name: boolean;
+  /** The view this box opens into, when it has one. */
+  open?: Opening;
+  file_path?: string;
+  line?: number | null;
+  /** Stored links between code inside this one box. */
+  links_within?: number;
+  /** Contracts behind a box that stands for every contract of one kind. */
+  contracts?: number;
 }
 
 export interface ContractRef {
@@ -35,6 +51,9 @@ export interface Line {
   evidence_counts: Record<string, number>;
   rules: string[];
   contracts: ContractRef[];
+  /** Inside a component: links per kind and per stored relationship. */
+  groups?: Record<string, number>;
+  relationships?: Record<string, number>;
 }
 
 export interface ServiceMap {
@@ -53,6 +72,66 @@ export interface ServiceMap {
   };
   complete: boolean;
   reading: string;
+}
+
+export interface InsideView {
+  format: string;
+  level: 'inside';
+  repo_url: string;
+  snapshot_id: string;
+  scope: {
+    component: string;
+    component_name: string;
+    component_kind: string;
+    path: string;
+    symbol: string | null;
+    kind: 'folder' | 'file' | 'declaration';
+    name: string;
+  };
+  /** From the service map down to this view; each step opens its view. */
+  trail: { name: string; open: Opening }[];
+  boxes: Box[];
+  lines: Line[];
+  summary: {
+    boxes: number;
+    lines: number;
+    links: number;
+    links_within_boxes: number;
+    unconnected_boxes: number;
+    files_in_view: number;
+  };
+  complete: boolean;
+  reading: string;
+}
+
+export type View = ServiceMap | InsideView;
+
+export interface Site {
+  name: string | null;
+  file: string | null;
+  line: number | null;
+  kind: string | null;
+}
+
+export interface InsideLink {
+  relationship: string;
+  reads_as: string;
+  evidence_type: EvidenceType;
+  rule_id: string | null;
+  /** The line of the link itself (the call, the import, the use). */
+  at: number | null;
+  source: Site;
+  target: Site;
+}
+
+export interface InsideEvidence {
+  format: string;
+  level: 'inside-evidence';
+  line: { id: string; from: string; to: string; kind: string; reads_as: string; links: number };
+  links: InsideLink[];
+  total: number;
+  complete: boolean;
+  status: string;
 }
 
 export interface Place {
@@ -122,4 +201,28 @@ export function contractKindWords(kind: string): string {
     .replace(/^Db\b/, 'database')
     .toLowerCase()
     .replace(/^http\b/, 'HTTP');
+}
+
+/** What a box is called on the canvas and in the details. */
+export function boxLabel(box: Box): string {
+  if (box.group === 'contract' && box.contracts !== undefined) {
+    return `${contractKindWords(box.kind)}s (${box.contracts})`;
+  }
+  return box.name;
+}
+
+/** What kind of thing a box is, in words. */
+export function boxKindWords(box: Box): string {
+  return box.group === 'contract' ? contractKindWords(box.kind) : kindWords(box.kind);
+}
+
+/** The small line under a box's name: kind, size, place and links inside. */
+export function boxMeta(box: Box): string {
+  const parts = [boxKindWords(box)];
+  if (box.files > 1 || (box.kind === 'folder' && box.files > 0)) {
+    parts.push(`${box.files} file${box.files === 1 ? '' : 's'}`);
+  }
+  if (box.line) parts.push(`line ${box.line}`);
+  if (box.links_within) parts.push(`${box.links_within} link${box.links_within === 1 ? '' : 's'} inside`);
+  return parts.join(' · ');
 }

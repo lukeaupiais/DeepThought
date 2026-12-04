@@ -1,5 +1,7 @@
 import type { ELK, ElkNode } from 'elkjs/lib/elk-api';
-import type { Box, Line, ServiceMap } from './view';
+import { boxLabel, boxMeta, type Box, type Line } from './view';
+
+type Drawn = { boxes: Box[]; lines: Line[] };
 
 export interface Filters {
   /** Line kinds shown (REQUIRES, USES_CONTRACT_OF, ...). */
@@ -10,7 +12,7 @@ export interface Filters {
   unlinked: boolean;
 }
 
-export function defaultFilters(map: ServiceMap): Filters {
+export function defaultFilters(map: Drawn): Filters {
   return {
     kinds: new Set(map.lines.map((l) => l.kind)),
     evidence: new Set(map.lines.flatMap((l) => Object.keys(l.evidence_counts))),
@@ -20,7 +22,7 @@ export function defaultFilters(map: ServiceMap): Filters {
 }
 
 /** The boxes and lines the filters keep, in the view's own order. */
-export function visible(map: ServiceMap, filters: Filters): { boxes: Box[]; lines: Line[] } {
+export function visible(map: Drawn, filters: Filters): { boxes: Box[]; lines: Line[] } {
   const lines = map.lines.filter(
     (l) =>
       filters.kinds.has(l.kind) &&
@@ -37,8 +39,8 @@ export const BOX_HEIGHT = 64;
 /** A box wide enough for its name (13px semibold) and its kind line. */
 export function boxWidth(box: Box): number {
   const manifest = box.shared_name ? (box.manifest ?? '').length * 6.4 : 0;
-  const longest = Math.max(box.name.length * 7.6, (box.kind.length + 12) * 6.4, manifest);
-  return Math.round(Math.min(300, Math.max(150, longest + 32)));
+  const longest = Math.max(boxLabel(box).length * 7.6, boxMeta(box).length * 6.4, manifest);
+  return Math.round(Math.min(340, Math.max(150, longest + 32)));
 }
 
 export interface Placed {

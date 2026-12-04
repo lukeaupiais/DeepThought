@@ -272,6 +272,135 @@ class SystemViews:
             contracts,
         )
 
+    async def inside(
+        self, repo_url, snapshot_id, component, path=None, symbol=None, line=None
+    ):
+        """The inside view of one component (see ``scope_view``); with
+        ``line``, the stored links behind that line of it."""
+        from .scope_view import CODE_LINKS, assemble_inside
+
+        _text(component, "component")
+        found = await self._rows(
+            "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$component}) "
+            "OPTIONAL MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:PART_OF]->(c) "
+            "RETURN properties(c) AS component, collect(f.file_path) AS files",
+            repo_url,
+            snapshot_id,
+            component=component,
+        )
+        if not found:
+            raise ValueError("no such component in this snapshot")
+        properties = decode_properties(found[0]["component"])
+        files = [f for f in found[0]["files"] if f]
+        root = properties.get("root") or ""
+        scope_path = path if path is not None else root
+        is_file = scope_path in set(files)
+        if symbol is not None and not is_file:
+            raise ValueError("symbol needs the path of its file")
+        scoped = (
+            [scope_path]
+            if is_file
+            else [f for f in files if not scope_path or f.startswith(scope_path + "/")]
+        )
+        declarations = []
+        if is_file:
+            declarations = await self._rows(
+                "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+                "file_path:$file}) "
+                "OPTIONAL MATCH (p:Symbol {repo_url:$repo_url,"
+                "snapshot_id:$snapshot_id,file_path:$file})-[:CONTAINS]->(s) "
+                "WITH s, collect(p.qualified_name)[0] AS parent "
+                "RETURN s.qualified_name AS id, "
+                "coalesce(s.display_name, s.name) AS name, s.kind AS kind, "
+                "s.start_line AS line, parent",
+                repo_url,
+                snapshot_id,
+                file=scope_path,
+            )
+        endpoint = (
+            "{{id: {n}.qualified_name, file: {n}.file_path, "
+            "name: coalesce({n}.display_name, {n}.name), "
+            "line: coalesce({n}.start_line, {n}.line), kind: {n}.kind, "
+            "is_file: {n}:File}}"
+        )
+        code_links = await self._rows(
+            "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[r]->(b:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "WHERE type(r) IN $kinds AND NOT a:Contract AND NOT b:Contract "
+            "AND a.file_path IS NOT NULL AND b.file_path IS NOT NULL "
+            "AND (a.file_path IN $files OR b.file_path IN $files) "
+            f"RETURN type(r) AS type, properties(r) AS properties, "
+            f"{endpoint.format(n='a')} AS source, {endpoint.format(n='b')} AS target",
+            repo_url,
+            snapshot_id,
+            kinds=sorted(CODE_LINKS),
+            files=scoped,
+        )
+        contract_links = await self._rows(
+            "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "WHERE NOT a:Contract AND a.file_path IN $files "
+            "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
+            "WITH a, r, k, collect(t)[0] AS t "
+            f"RETURN type(r) AS type, properties(r) AS properties, "
+            f"{endpoint.format(n='a')} AS source, "
+            "{id: k.qualified_name, name: coalesce(k.display_name, k.name), "
+            "kind: [l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0], "
+            "owner: CASE WHEN t IS NULL THEN null ELSE {id: t.qualified_name, "
+            "name: coalesce(t.display_name, t.name), "
+            "kind: [l IN labels(t) WHERE NOT l IN ['Contract', $internal]][0]} "
+            "END} AS contract",
+            repo_url,
+            snapshot_id,
+            files=scoped,
+            internal=_internal_label(),
+        )
+        own = set(files)
+        others = sorted(
+            {
+                link[side]["file"]
+                for link in code_links
+                for side in ("source", "target")
+                if link[side]["file"] not in own
+            }
+        )
+        memberships = {}
+        if others:
+            for row in await self._rows(
+                "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+                "-[:PART_OF]->(c:Component {repo_url:$repo_url,"
+                "snapshot_id:$snapshot_id}) WHERE f.file_path IN $files "
+                "RETURN f.file_path AS file, properties(c) AS component",
+                repo_url,
+                snapshot_id,
+                files=others,
+            ):
+                memberships.setdefault(row["file"], []).append(
+                    decode_properties(row["component"])
+                )
+        return assemble_inside(
+            repo_url,
+            snapshot_id,
+            properties,
+            files,
+            path=path,
+            symbol=symbol,
+            declarations=declarations,
+            code_links=[
+                {**link, "properties": decode_properties(link["properties"])}
+                for link in code_links
+            ],
+            contract_links=[
+                {**link, "properties": decode_properties(link["properties"])}
+                for link in contract_links
+            ],
+            memberships=memberships,
+            keep_links_of=line,
+        )
+
     async def line_evidence(self, repo_url, snapshot_id, kind, source, target):
         """Every stored link behind one service-map line, with code places."""
         if kind not in LINE_KINDS:

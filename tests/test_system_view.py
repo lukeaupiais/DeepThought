@@ -161,6 +161,11 @@ class FakeViews:
             raise ValueError("kind must be one of ...")
         return {"line": [kind, source, target]}
 
+    async def inside(
+        self, repo, snapshot, component, path=None, symbol=None, line=None
+    ):
+        return {"at": [component, path, symbol, line]}
+
 
 class ServerTests(unittest.TestCase):
     def request(self, head, app_dir=None):
@@ -180,6 +185,19 @@ class ServerTests(unittest.TestCase):
             "GET /api/evidence?repo=r&snapshot=s&kind=REQUIRES&from=x&to=y HTTP/1.1"
         )
         self.assertEqual(json.loads(body)["line"], ["REQUIRES", "x", "y"])
+        # An empty path is the repository root, not a missing one.
+        status, _, body = self.request(
+            "GET /api/view/inside?repo=r&snapshot=s&component=c&path= HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["at"], ["c", "", None, None])
+        status, _, body = self.request(
+            "GET /api/view/inside?repo=r&snapshot=s&component=c&path=a%2Fb.py"
+            "&symbol=x&line=l HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["at"], ["c", "a/b.py", "x", "l"])
+        self.assertEqual(
+            self.request("GET /api/view/inside?repo=r&snapshot=s HTTP/1.1")[0], 400
+        )
 
     def test_refusals(self):
         self.assertEqual(self.request("GET /api/view/services?repo=r HTTP/1.1")[0], 400)

@@ -3,13 +3,16 @@ import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import {
   EVIDENCE_WORDS,
+  boxMeta,
   contractKindWords,
-  kindWords,
   type Box,
+  type InsideEvidence,
   type Line,
   type LineEvidence,
+  type Opening,
   type Place,
   type Side,
+  type Site,
 } from './view';
 
 function Evidence({ type, count }: { type: string | null; count?: number }) {
@@ -160,12 +163,14 @@ export function BoxInspector({
   names,
   bridge,
   onSelectLine,
+  onOpen,
 }: {
   box: Box;
   lines: Line[];
   names: Map<string, string>;
   bridge: HostBridge;
   onSelectLine(id: string): void;
+  onOpen?: () => void;
 }) {
   const out = lines.filter((l) => l.from === box.id);
   const into = lines.filter((l) => l.to === box.id);
@@ -180,26 +185,145 @@ export function BoxInspector({
               {l.reads_as} <strong>{names.get(other(l))}</strong>
             </button>{' '}
             <Evidence type={l.evidence_type} />
-            {l.contracts.length > 0 && (
-              <span className="dt-muted"> {l.contracts.length} contract{l.contracts.length === 1 ? '' : 's'}</span>
-            )}
+            <span className="dt-muted">
+              {' '}
+              {l.links} link{l.links === 1 ? '' : 's'}
+              {l.contracts.length > 0
+                ? ` · ${l.contracts.length} contract${l.contracts.length === 1 ? '' : 's'}`
+                : ''}
+            </span>
           </li>
         ))}
       </ul>
     );
+  const where = box.file_path ?? (box.kind === 'file' ? box.id : null);
   return (
     <div className="dt-inspector-body">
-      <h2>{box.name}</h2>
+      <h2>{names.get(box.id) ?? box.name}</h2>
       <div className="dt-muted">
-        {kindWords(box.kind)} · {box.files} files{box.root ? ` · ${box.root || '.'}/` : ''}
+        {boxMeta(box)}
+        {box.root ? ` · ${box.root}/` : ''}
       </div>
-      <div className="dt-small">
-        Declared in <FileLink bridge={bridge} path={box.manifest} />
-      </div>
+      {box.manifest && (
+        <div className="dt-small">
+          Declared in <FileLink bridge={bridge} path={box.manifest} />
+        </div>
+      )}
+      {where && (
+        <div className="dt-small">
+          At <FileLink bridge={bridge} path={where} line={box.line} />
+        </div>
+      )}
+      {onOpen && (
+        <button type="button" className="dt-open" onClick={onOpen}>
+          Open {box.kind === 'folder' || box.kind === 'file' ? box.kind : 'inside'}
+        </button>
+      )}
       <h3>Out of this box</h3>
       {list(out, (l) => l.to)}
       <h3>Into this box</h3>
       {list(into, (l) => l.from)}
+    </div>
+  );
+}
+
+function SiteLink({ bridge, site, at }: { bridge: HostBridge; site: Site; at?: number | null }) {
+  return (
+    <>
+      <strong>{site.name ?? site.file}</strong>{' '}
+      <FileLink bridge={bridge} path={site.file} line={at ?? site.line} />
+    </>
+  );
+}
+
+/** The stored links behind one line inside a component, each with both ends. */
+export function InsideLineInspector({
+  line,
+  names,
+  client,
+  bridge,
+  repo,
+  snapshot,
+  at,
+}: {
+  line: Line;
+  names: Map<string, string>;
+  client: GraphClient;
+  bridge: HostBridge;
+  repo: string;
+  snapshot: string;
+  at: Opening;
+}) {
+  const [evidence, setEvidence] = useState<InsideEvidence | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const { component, path, symbol } = at;
+  useEffect(() => {
+    let live = true;
+    setEvidence(null);
+    setError(null);
+    client
+      .insideEvidence(repo, snapshot, { component, path, symbol }, line.id)
+      .then((e) => live && setEvidence(e))
+      .catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [client, repo, snapshot, component, path, symbol, line.id]);
+
+  return (
+    <div className="dt-inspector-body">
+      <h2>
+        {names.get(line.from)} <span className="dt-muted">{line.reads_as}</span> {names.get(line.to)}
+      </h2>
+      <div className="dt-row">
+        {Object.entries(line.evidence_counts).map(([type, count]) => (
+          <Evidence key={type} type={type} count={count} />
+        ))}
+      </div>
+      <div className="dt-muted dt-small">
+        {Object.entries(line.relationships ?? {})
+          .map(([kind, count]) => `${count} ${kind.toLowerCase().replace(/_/g, ' ')}`)
+          .join(' · ')}
+        {' · '}rule{line.rules.length === 1 ? '' : 's'} {line.rules.join(', ')}
+      </div>
+      {line.contracts.length > 0 && (
+        <>
+          <h3>Contracts</h3>
+          <ul className="dt-hop">
+            {line.contracts.map((c) => (
+              <li key={c.id}>
+                <strong>{c.name}</strong> <span className="dt-muted">{contractKindWords(c.kind)}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {error && <div className="dt-error">{error}</div>}
+      {!evidence && !error && <div className="dt-muted">Loading the links…</div>}
+      {evidence && (
+        <>
+          <h3>
+            Links{' '}
+            <span className="dt-muted">
+              {evidence.complete ? `all ${evidence.total} shown` : `first ${evidence.links.length} of ${evidence.total}`}
+            </span>
+          </h3>
+          <ul className="dt-hop">
+            {evidence.links.map((link, i) => (
+              <li key={i}>
+                <Evidence type={link.evidence_type} /> <code className="dt-rule">{link.rule_id}</code>
+                <div>
+                  <SiteLink bridge={bridge} site={link.source} at={link.at} />{' '}
+                  <span className="dt-muted">{link.reads_as}</span>
+                </div>
+                <div>
+                  <SiteLink bridge={bridge} site={link.target} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }
