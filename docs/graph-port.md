@@ -1298,6 +1298,20 @@ the chat model. The port answers from stored edges only:
   total". Other edits don't, since the copy site already reads the field.
   Why: a copy holds the same datum, so its declared type changes with the
   source's, in any language the copy rule parses.
+  A change_signature or change_behaviour edit on a field that holds a copy
+  of another field's value (a converter's `dto.Name = row.Name`) also
+  answers `copied_from`: the other readers of the copied-from field, by
+  component, up to 8 lines each, tests left out, besides the code making
+  the copy. They are a hint, not places the plan takes: they change only
+  if the copied datum itself does. A source field copied into more than 3
+  fields is a key many records refer to (an id) and is left out. Why: in
+  traced Sol runs on a Go repository every missed place read the stored
+  value an API field is converted from; the agents opened the converter
+  but never walked back to the source's other readers. On the untuned
+  wild-workouts (Go) the hints name the HTTP handlers reading the same
+  posted or stored values; on nestjs-boilerplate (TS) the other mappers
+  and services reading the domain field (User.provider: 8 places, all
+  real). Before the key limit vikunja's User.ID listed 384 readers.
   A name part is what a package name splits into at `@ / . _ : -`, so
   "grpc" matches grpcio and @grpc/grpc-js. Why: with a plain substring
   match, "mirror" in a twenty plan title listed four prosemirror
