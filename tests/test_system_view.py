@@ -174,6 +174,29 @@ class InsideCacheTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 3 + SystemViews.INSIDE_VIEWS_KEPT + 2)
 
 
+class ImpactCacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keeps_the_impact_walk_of_a_declaration(self):
+        from unittest import mock
+
+        walks = []
+
+        async def walk(service, subject, *args, **kwargs):
+            walks.append(subject)
+            return {"entry_points": [], "complete": True}
+
+        class Here(SystemViews):
+            async def _lens_here(self, repo_url, snapshot_id, path, line):
+                return {"id": f"{path}#{line}", "name": "f", "file": path, "line": line}
+
+        views = Here(driver=None)
+        with mock.patch("deepthought.blast_radius.blast_radius", walk):
+            first = await views.lens_impact("r", "s", "a.go", 3)
+            again = await views.lens_impact("r", "s", "a.go", 3)
+            await views.lens_impact("r", "s", "a.go", 9)
+        self.assertEqual(first, again)
+        self.assertEqual(walks, ["a.go#3", "a.go#9"])
+
+
 class FakeViews:
     async def repositories(self):
         return [{"repo_url": "repo", "snapshot_id": "rev"}]
