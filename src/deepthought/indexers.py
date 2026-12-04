@@ -20,12 +20,14 @@ import os
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
 
 from . import scratch as scratch_directories
 from .components import is_go_vendor
+from .go_callgraph import early_call_graph_running, wait_early
 from .js_dependencies import pnpm_workspace
 from .models import Diagnostic, is_relative_file
 
@@ -810,6 +812,20 @@ class IndexRun:
         }
 
 
+def _before_the_analysis():
+    """Have the kernel stop an indexer, when memory runs out, before the
+    analysis that runs it (oom_score_adj 500), and after the Go call graph's
+    programs (1000): a call graph program it kills gives its memory back a
+    moment later, and in that moment the next to go must not be the
+    analysis. An indexer killed beside the call graph runs again once the
+    call graph is done (run_indexer)."""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as adjust:
+            adjust.write("500")
+    except OSError:
+        pass
+
+
 def run_indexer(
     spec,
     workspace,
@@ -1044,6 +1060,7 @@ def run_indexer(
                 (shim / "pnpm").chmod(0o755)
                 env.update(_corepack_environment(env))
                 env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
+        rerun_after_call_graph = True
         while True:
             try:
                 result = subprocess.run(
@@ -1054,6 +1071,7 @@ def run_indexer(
                     timeout=timeout,
                     check=False,
                     env=env,
+                    preexec_fn=_before_the_analysis,
                 )
             except subprocess.TimeoutExpired:
                 run.reason = "indexer_timeout"
@@ -1061,6 +1079,17 @@ def run_indexer(
                 run.wall_seconds = time.monotonic() - started
                 return run
             log = (result.stdout + result.stderr)[-4000:]
+            if (
+                result.returncode == -signal.SIGKILL
+                and rerun_after_call_graph
+                and early_call_graph_running(root)
+            ):
+                # Killed for memory beside the Go call graph's programs: run
+                # again once they have finished and given it back.
+                rerun_after_call_graph = False
+                wait_early(root)
+                run.dependencies["rerun_after_call_graph"] = True
+                continue
             if spec.name != "scip-typescript" or indexed_root == root:
                 break
             missing = _missing_generated_configs(
@@ -1267,6 +1296,7 @@ def _probe_fixtures(
             env=_environment(
                 spec, copy, environ, None, dependencies, copy / base.relative_to(root)
             ),
+            preexec_fn=_before_the_analysis,
         )
     except subprocess.TimeoutExpired:
         return {**outcome, "status": "failed", "reason": "indexer_timeout"}
@@ -2442,8 +2472,6 @@ def index_for_analysis(
     )
     # A Go call graph started early runs in the room this process leaves
     # it: it finishes before the ingest below grows the process.
-    from .go_callgraph import wait_early
-
     wait_early(workspace)
 
     def analyzed(path):
