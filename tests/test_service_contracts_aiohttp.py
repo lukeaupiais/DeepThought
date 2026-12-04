@@ -103,3 +103,88 @@ class AiohttpRouteTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PARAMETER_FILES = {
+    # aiohttp-demos' layout: the application reaches the routes module as
+    # an argument, and is also stored into (app[key] = ...).
+    "polls/app/routes.py": """
+from app.views import index, poll
+
+def setup_routes(app):
+    router = app.router
+    app.router.add_get("/", index)
+    router.add_get("/poll/{question_id}", poll)
+""",
+    "polls/app/views.py": """
+async def index(request):
+    pass
+
+async def poll(request):
+    pass
+""",
+    "polls/app/main.py": """
+from aiohttp import web
+from app.routes import setup_routes
+
+async def init_app(config):
+    app = web.Application()
+    app["config"] = config
+    setup_routes(app)
+    return app
+
+def main():
+    app = init_app({})
+""",
+    # Flask: a Blueprint passed on through two functions.
+    "web/routes.py": """
+def register(bp):
+    @bp.route("/orders")
+    def orders():
+        pass
+""",
+    "web/setup.py": """
+from routes import register
+
+def install(blueprint):
+    register(blueprint)
+""",
+    "web/app.py": """
+from flask import Blueprint
+from setup import install
+
+def create():
+    api = Blueprint("api", __name__, url_prefix="/api")
+    install(api)
+""",
+    # A function no call passes a router to stays unread.
+    "web/unused.py": """
+def wire(app):
+    @app.route("/never")
+    def never():
+        pass
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter-python is not installed")
+class RouterParameterTests(unittest.TestCase):
+    def test_routers_passed_as_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in PARAMETER_FILES.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+        _, routes, _, _, _ = tool.last_facts
+        found = sorted((r.framework, r.file, r.methods, r.path) for r in routes)
+        self.assertEqual(
+            found,
+            [
+                ("aiohttp", "polls/app/routes.py", ("GET",), "/"),
+                ("aiohttp", "polls/app/routes.py", ("GET",), "/poll/{question_id}"),
+                ("flask", "web/routes.py", ("GET",), "/api/orders"),
+            ],
+        )

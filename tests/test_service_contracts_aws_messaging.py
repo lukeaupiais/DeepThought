@@ -363,3 +363,162 @@ class AwsMessagingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CDK_STACK = """import * as cdk from "aws-cdk-lib";
+import { join } from "path";
+import * as sqs from "aws-cdk-lib/aws-sqs";
+import { Topic } from "aws-cdk-lib/aws-sns";
+import * as lambda from "aws-cdk-lib/aws-lambda";
+import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
+import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
+import * as subs from "aws-cdk-lib/aws-sns-subscriptions";
+
+export class OrdersStack extends cdk.Stack {
+  constructor(scope: cdk.App, id: string) {
+    super(scope, id);
+    const queue = new sqs.Queue(this, "OrdersQueue", { queueName: "orders" });
+    const topic = new Topic(this, "Notices");
+    const sender = new lambda.Function(this, "Sender", {
+      code: lambda.Code.fromAsset(join(__dirname, "../functions")),
+      handler: "sender.handler",
+      runtime: lambda.Runtime.NODEJS_20_X,
+      environment: { QUEUE_URL: queue.queueUrl },
+    });
+    sender.addEnvironment("TOPIC_ARN", topic.topicArn);
+    const worker = new NodejsFunction(this, "Worker", {
+      entry: join(__dirname, "..", "functions", "worker.ts"),
+    });
+    const source = new SqsEventSource(queue);
+    worker.addEventSource(source);
+    topic.addSubscription(new subs.SqsSubscription(queue));
+  }
+}
+"""
+
+CDK_SENDER = """const { SQSClient, SendMessageCommand } = require("@aws-sdk/client-sqs");
+const { SNSClient, PublishCommand } = require("@aws-sdk/client-sns");
+
+async function handler() {
+  await new SQSClient({}).send(new SendMessageCommand({ QueueUrl: process.env.QUEUE_URL }));
+  await new SNSClient({}).send(new PublishCommand({ TopicArn: process.env.TOPIC_ARN }));
+}
+
+exports.handler = handler;
+"""
+
+CDK_WORKER = """export async function handler(event: unknown) {
+  return event;
+}
+"""
+
+PYTHON_STACK = """from aws_cdk import Stack
+from aws_cdk import aws_lambda as _lambda
+from aws_cdk import aws_sqs as sqs
+from aws_cdk.aws_lambda_event_sources import SqsEventSource
+
+
+class JobsStack(Stack):
+    def __init__(self, scope, construct_id):
+        super().__init__(scope, construct_id)
+        self.queue = sqs.Queue(self, "Jobs")
+        self.events = SqsEventSource(self.queue)
+        self.worker = _lambda.Function(
+            self,
+            "JobWorker",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            handler="app.consume",
+            code=_lambda.Code.from_asset(path="src"),
+            environment={"JOBS": self.queue.queue_url},
+        )
+        self.worker.add_event_source(self.events)
+"""
+
+PYTHON_WORKER = """import os
+
+import boto3
+
+
+def consume(event, context):
+    boto3.client("sqs").send_message(QueueUrl=os.environ["JOBS"], MessageBody="x")
+"""
+
+CDK_FILES = {
+    "app/cdk.json": "{}",
+    "app/lib/orders-stack.ts": CDK_STACK,
+    "app/functions/sender.js": CDK_SENDER,
+    "app/functions/worker.ts": CDK_WORKER,
+    "jobs/cdk.json": "{}",
+    "jobs/stacks/jobs_stack.py": PYTHON_STACK,
+    "jobs/src/app.py": PYTHON_WORKER,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or PyYAML are not installed")
+@needs_typescript
+class AwsCdkTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name)
+        for name, text in CDK_FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        cls.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_edges(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::message-destination::")[-1],
+                r.target_match["qualified_name"].split("::")[1],
+                r.type,
+                r.properties["client"],
+                r.source_match["qualified_name"].split("::")[1],
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.maxDiff = None
+        self.assertEqual(
+            edges,
+            sorted(
+                [
+                    ("Jobs", "sqs", "CONSUMES", "aws-lambda", "jobs/src/app.py"),
+                    ("Jobs", "sqs", "PUBLISHES", "boto3", "jobs/src/app.py"),
+                    # A topic without topicName is named by its construct id.
+                    (
+                        "Notices",
+                        "sns",
+                        "CONSUMES",
+                        "sns-subscription",
+                        "app/functions/worker.ts",
+                    ),
+                    (
+                        "Notices",
+                        "sns",
+                        "PUBLISHES",
+                        "aws-sdk-js",
+                        "app/functions/sender.js",
+                    ),
+                    (
+                        "orders",
+                        "sqs",
+                        "CONSUMES",
+                        "aws-lambda",
+                        "app/functions/worker.ts",
+                    ),
+                    (
+                        "orders",
+                        "sqs",
+                        "PUBLISHES",
+                        "aws-sdk-js",
+                        "app/functions/sender.js",
+                    ),
+                ]
+            ),
+        )
