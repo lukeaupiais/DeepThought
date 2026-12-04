@@ -7422,6 +7422,7 @@ FastStream's own examples and docs give 113 consumed and 80 published
 destinations on all four brokers, 61 published ones with a consumer (the
 rest are examples of a publisher alone, or meet topic-exchange patterns),
 router prefixes and fanout exchanges included.
+
 A Faust stream processor (`service_contracts/faust_streams.py`, rules
 `service-contracts.faust-agent` and `faust-send`) consumes Kafka topics in
 agents. As Faust documents it, `app.topic(*names)` describes topics,
