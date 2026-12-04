@@ -239,7 +239,7 @@ class LensView implements vscode.WebviewViewProvider {
 }
 
 /** Where the active editor's file and line sit in the map. */
-async function here(serverUrl: string): Promise<string> {
+async function here(serverUrl: string, quiet = false): Promise<string> {
   const editor = vscode.window.activeTextEditor;
   const repo = await repository(serverUrl);
   const start = new URLSearchParams({ repo: repo.repo_url, snapshot: repo.snapshot_id });
@@ -255,6 +255,7 @@ async function here(serverUrl: string): Promise<string> {
   });
   const { ok, body } = await getJson(`${serverUrl}/api/locate?${query}`);
   if (!ok) {
+    if (quiet) return start.toString();
     void vscode.window.showInformationMessage(
       (body as { error?: string }).error ?? `${relative} is not in the map.`,
     );
@@ -266,6 +267,35 @@ async function here(serverUrl: string): Promise<string> {
   return hash.toString();
 }
 
+/**
+ * The open map follows the cursor: once the cursor rests in code the map
+ * knows, the map shows that code's place, as "Show here on map" would.
+ * Nothing moves while the place is the one already shown, or for code the
+ * map does not hold, so the map stays where it was left.
+ */
+class MapFollower {
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private shown = '';
+
+  schedule() {
+    if (!panel?.visible || !vscode.workspace.getConfiguration('deepthought.map').get('follow', true)) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.follow(), 500);
+  }
+
+  async follow() {
+    if (!panel || !vscode.window.activeTextEditor) return;
+    try {
+      const hash = await here(settings().serverUrl, true);
+      if (!new URLSearchParams(hash).get('path') || hash === this.shown) return;
+      this.shown = hash;
+      void panel.webview.postMessage({ type: 'reveal', hash });
+    } catch {
+      // The service is gone; the next command starts it again.
+    }
+  }
+}
+
 export function activate(context: vscode.ExtensionContext) {
   const run = (action: (serverUrl: string) => Promise<void>) => async () => {
     try {
@@ -275,10 +305,17 @@ export function activate(context: vscode.ExtensionContext) {
     }
   };
   const lens = new LensView(context);
+  const map = new MapFollower();
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('deepthought.lens', lens),
-    vscode.window.onDidChangeTextEditorSelection(() => lens.schedule()),
-    vscode.window.onDidChangeActiveTextEditor(() => lens.schedule()),
+    vscode.window.onDidChangeTextEditorSelection(() => {
+      lens.schedule();
+      map.schedule();
+    }),
+    vscode.window.onDidChangeActiveTextEditor(() => {
+      lens.schedule();
+      map.schedule();
+    }),
     vscode.commands.registerCommand('deepthought.refreshLens', () => lens.follow(true)),
     vscode.commands.registerCommand(
       'deepthought.openMap',

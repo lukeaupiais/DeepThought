@@ -1,4 +1,4 @@
-"""Gin, Echo, chi and Fiber routes, as the Go type checker gives them:
+"""Gin, Echo, chi, Fiber and httprouter routes, as the Go type checker gives them:
 verbs, Any/Handle/Match, Group prefixes, routers passed to functions, and
 handlers."""
 
@@ -59,6 +59,29 @@ func main() {
 func auth() gin.HandlerFunc { return nil }
 
 func method() string { return http.MethodGet }
+"""
+
+HTTPROUTER = """package main
+
+import (
+	"net/http"
+
+	"github.com/julienschmidt/httprouter"
+)
+
+func show(w http.ResponseWriter, r *http.Request, ps httprouter.Params) {}
+
+func remove(w http.ResponseWriter, r *http.Request) {}
+
+func health(w http.ResponseWriter, r *http.Request) {}
+
+func main() {
+	router := httprouter.New()
+	router.GET("/v1/movies/:id", show)
+	router.Handle(http.MethodPost, "/v1/movies", show)
+	router.HandlerFunc(http.MethodDelete, "/v1/movies/:id", remove)
+	router.Handler("GET", "/v1/health", http.HandlerFunc(health))
+}
 """
 
 ECHO = """package main
@@ -551,6 +574,25 @@ class FiberRouterTests(unittest.TestCase):
                 (12, "fiber", ("POST",), "/api/orders", False, "Show"),
                 # Use returns the router it is called on, prefix and all.
                 (14, "fiber", ("POST",), "/todo/create", False, "Show"),
+            ],
+        )
+
+    def test_httprouter(self):
+        found = self.routes(
+            {
+                "svc/go.mod": go_mod(
+                    "example.com/svc", "github.com/julienschmidt/httprouter"
+                ),
+                "svc/main.go": HTTPROUTER,
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                (17, "httprouter", ("GET",), "/v1/movies/{id}", False, "show"),
+                (18, "httprouter", ("POST",), "/v1/movies", False, "show"),
+                (19, "httprouter", ("DELETE",), "/v1/movies/{id}", False, "remove"),
+                (20, "httprouter", ("GET",), "/v1/health", False, "health"),
             ],
         )
 

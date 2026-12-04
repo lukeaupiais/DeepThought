@@ -51,7 +51,8 @@ class HttpRoute:
     # Declarations run before the handler as middleware (Express's
     # router.use and the route's own middleware arguments).
     middleware: tuple[str, ...] = ()
-    # (line, UTF-8 byte column, name) of the handler and of middleware
+    # (line, UTF-8 byte column, name, start byte, end byte) of the handler
+    # and of middleware
     # written as names the file does not declare (imported controllers
     # and checks), for the SCIP index to resolve to their declarations.
     handler_written: tuple | None = None

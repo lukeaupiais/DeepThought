@@ -138,3 +138,17 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-box-datum { border-radius: 4px; border-color: var(--dt-accent); }
 .dt-box-component { background: var(--dt-deploy-soft); }
 .dt-box.is-start { border-width: 2.5px; }
+
+/* Zoomed out: short names only, kept readable on screen. */
+.dt-box-short { display: none; }
+.is-far .dt-box { padding: 4px 8px; display: flex; align-items: center; }
+.is-far .dt-box-name, .is-far .dt-box-meta, .is-far .dt-badges { display: none; }
+.is-far .dt-box-short {
+  display: block;
+  font-weight: 600;
+  font-size: min(calc(12px * var(--dt-unzoom, 1)), 44px);
+  line-height: 1.1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
