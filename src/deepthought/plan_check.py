@@ -88,6 +88,15 @@ _DIRECT = (
     "MATCH (t)-[r:COPIES_FIELD]->(d) WHERE $retypes "
     "AND ($parts = [] OR last(split(t.name, '.')) IN $parts) "
     "RETURN d, 'HOLDS_COPY' AS type, d.start_line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, null AS via "
+    "UNION WITH t "
+    # A method whose signature or name changes changes with every method
+    # a call to it dispatches to (an interface method's implementations, a
+    # method's overrides): they declare the same signature. With parts
+    # named, only those parts'.
+    "MATCH (t)-[r:DISPATCHES_TO]->(d) WHERE $overrides "
+    "AND ($parts = [] OR last(split(t.name, '.')) IN $parts) "
+    "RETURN d, 'IMPLEMENTS' AS type, d.start_line AS line, "
     "r.evidence_type AS evidence, r.rule_id AS rule, null AS via } "
     "WITH t, d, type, line, evidence, rule, via WHERE d.repo_url = $repo_url "
     "AND d.snapshot_id = $snapshot_id AND NOT elementId(d) IN $ids "
@@ -501,6 +510,7 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     removes=edit["op"] == "remove",
                     moves=edit["op"] in ("remove", "move", "replace"),
                     retypes=edit["op"] == "change_signature",
+                    overrides=edit["op"] in ("change_signature", "rename"),
                     parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
                     repo_url=repo_url,
                     snapshot_id=snapshot_id,
