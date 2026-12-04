@@ -28,6 +28,7 @@ import sys
 from .go_facts import (
     _cache_directory,
     _environment,
+    _go_directives,
     module_environment,
     directory_digest as _directory_digest,
     file_digest as _file_digest,
@@ -239,7 +240,79 @@ def admits(free, resident, share=WORKER_MEMORY_BYTES):
     return free >= share + growth
 
 
+def joined_modules(root, modules, go, scratch):
+    """{module directory: modfile} for each of ``modules`` (directories
+    relative to ``root`` holding a go.mod) that requires another module the
+    repository holds: a copy of its go.mod in ``scratch`` replacing each
+    held module with the repository's own directory, as the ``go.work`` a
+    developer joins the repository's modules with does (often generated,
+    not committed), with what that needs downloaded
+    (``go_facts.module_files``, ``go_facts.download``). Without it the
+    module is checked against a published release of its sibling, which
+    lacks what the sibling's code beside it declares. A vendored module
+    builds from its vendor directory and is left as it is."""
+    from .components import is_go_vendor
+    from .go_facts import download, held_modules, module_files, module_path
+
+    root = Path(root)
+    texts = {}
+    for module in modules:
+        try:
+            texts[module] = (root / module / "go.mod").read_text("utf-8", "replace")
+        except OSError:
+            continue
+    held = held_modules(root, texts)
+    found = {}
+    for module, text in sorted(texts.items()):
+        own = module_path(text)
+        required = {
+            tokens[0].strip('"')
+            for verb, tokens in _go_directives(text)
+            if verb == "require" and tokens
+        }
+        if not any(p in held and p != own for p in required):
+            continue
+        if is_go_vendor(root / module / "vendor"):
+            continue
+        place = Path(scratch) / (module or "_root")
+        place.mkdir(parents=True, exist_ok=True)
+        try:
+            modfile = module_files(root / module, place, held)
+        except OSError:
+            continue
+        download(go, root / module, modfile)
+        found[module] = modfile
+    return found
+
+
+def _module_settings(environment, root, module, modfiles):
+    """The go command's environment for ``module``: ``module_environment``,
+    reading the joined go.mod copy ``modfiles`` holds for it."""
+    settings = module_environment(environment, Path(root) / module)
+    modfile = modfiles.get(module)
+    if modfile is None:
+        return settings
+    flags = [
+        f for f in settings.get("GOFLAGS", "").split() if not f.startswith("-modfile=")
+    ]
+    return {**settings, "GOFLAGS": " ".join([*flags, f"-modfile={modfile}"])}
+
+
 def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=None):
+    """``_dynamic_calls`` over the repository's modules joined
+    (``joined_modules``)."""
+    from . import scratch as scratch_directories
+
+    with scratch_directories.temporary_directory("deepthought-gowork-") as scratch:
+        modfiles = joined_modules(root, sorted(packages), go, scratch)
+        return _dynamic_calls(
+            root, packages, binary, go, timeout, without_tests, modfiles
+        )
+
+
+def _dynamic_calls(
+    root, packages, binary, go="go", timeout=1200, without_tests=None, modfiles=None
+):
     """(dynamic call edges, failures) for ``packages``, {module directory
     relative to ``root`` ("" for the root): package directories relative to
     the module ("." for its own)}.
@@ -316,7 +389,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
         """(exit status, dynamic edges, stderr tail, timed out): the tool's
         output is read line by line, never held whole."""
         module, package = program
-        settings = module_environment(environment, root / module)
+        settings = _module_settings(environment, root, module, modfiles or {})
         if not tests:
             settings = {**settings, "GOCALLGRAPH_TESTS": "0"}
         with tempfile.TemporaryFile(mode="w+") as errors:
@@ -379,7 +452,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
             )
         return found
 
-    keys = program_keys(root, packages, binary, go, environment)
+    keys = program_keys(root, packages, binary, go, environment, modfiles)
 
     def kept(program, result):
         # Kept as soon as it finishes, so a run stopped part way through
@@ -466,7 +539,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
 RESULTS_VERSION = 1
 
 
-def program_keys(root, packages, binary, go="go", environment=None):
+def program_keys(root, packages, binary, go="go", environment=None, modfiles=None):
     """{(module, package): key} naming each program's edges by what decides
     them: the tool binary, the toolchain and build settings, and every
     package the program loads (``go list -deps -test``), a directory under
@@ -536,7 +609,7 @@ def program_keys(root, packages, binary, go="go", environment=None):
                 cwd=root / module,
                 capture_output=True,
                 text=True,
-                env=module_environment(environment, root / module),
+                env=_module_settings(environment, root, module, modfiles or {}),
                 timeout=600,
                 check=True,
             ).stdout
