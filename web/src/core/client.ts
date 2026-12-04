@@ -1,5 +1,6 @@
 import type {
   DataView,
+  LensView,
   InsideEvidence,
   InsideView,
   LineEvidence,
@@ -23,6 +24,7 @@ export interface GraphClient {
   ): Promise<LineEvidence>;
   inside(repo: string, snapshot: string, at: Opening, plan?: string): Promise<InsideView>;
   dataMap(repo: string, snapshot: string): Promise<DataView>;
+  lens(repo: string, snapshot: string, path: string, line: number): Promise<LensView>;
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
   plans(): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
@@ -68,6 +70,10 @@ export class HttpGraphClient implements GraphClient {
 
   serviceMap(repo: string, snapshot: string, plan?: string) {
     return this.get<ServiceMap>('/api/view/services', { repo, snapshot, ...(plan ? { plan } : {}) });
+  }
+
+  lens(repo: string, snapshot: string, path: string, line: number) {
+    return this.get<LensView>('/api/lens', { repo, snapshot, path, line: String(line) });
   }
 
   dataMap(repo: string, snapshot: string) {

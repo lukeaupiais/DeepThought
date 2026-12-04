@@ -5,9 +5,10 @@ import * as vscode from 'vscode';
 
 /**
  * The VS Code host for the DeepThought viewer. It shows the shared viewer
- * core in a webview panel, relays the page's requests to a local view
- * service (`deepthought-graph view`, started here when none is running),
- * and opens the code places the page links to in editor tabs.
+ * core in a webview panel and the Lens in a side view that follows the
+ * cursor, relays both pages' requests to a local view service
+ * (`deepthought-graph view`, started here when none is running), and opens
+ * the code places the pages link to in editor tabs.
  */
 
 let panel: vscode.WebviewPanel | undefined;
@@ -97,7 +98,7 @@ async function openFile(relative: string, line: number | null) {
   });
 }
 
-function page(webview: vscode.Webview, media: vscode.Uri, hash: string): string {
+function page(webview: vscode.Webview, media: vscode.Uri, hash: string, mode: 'map' | 'lens' = 'map'): string {
   const asset = (name: string) => webview.asWebviewUri(vscode.Uri.joinPath(media, name)).toString();
   const nonce = Array.from({ length: 24 }, () => Math.floor(Math.random() * 36).toString(36)).join('');
   const csp = [
@@ -117,7 +118,7 @@ function page(webview: vscode.Webview, media: vscode.Uri, hash: string): string 
 <link rel="stylesheet" href="${asset('main.css')}" />
 <title>DeepThought system map</title>
 </head>
-<body data-hash="${escaped}">
+<body data-hash="${escaped}" data-mode="${mode}">
 <div id="root"></div>
 <script type="module" nonce="${nonce}" src="${asset('main.js')}"></script>
 </body>
@@ -137,20 +138,24 @@ function openPanel(context: vscode.ExtensionContext, serverUrl: string, hash = '
     localResourceRoots: [media],
   });
   panel.webview.html = page(panel.webview, media, hash);
-  panel.webview.onDidReceiveMessage(async (message) => {
-    if (message?.type === 'request' && typeof message.url === 'string' && message.url.startsWith('/api/')) {
-      let reply;
-      try {
-        reply = await getJson(`${serverUrl}${message.url}`);
-      } catch (error) {
-        reply = { ok: false, status: 0, body: { error: `The view service did not answer: ${String(error)}` } };
-      }
-      void panel?.webview.postMessage({ type: 'response', id: message.id, ...reply });
-    } else if (message?.type === 'open' && typeof message.path === 'string') {
-      await openFile(message.path, typeof message.line === 'number' ? message.line : null);
-    }
-  });
+  const shown = panel.webview;
+  panel.webview.onDidReceiveMessage((message) => answer(shown, async () => serverUrl, message));
   panel.onDidDispose(() => (panel = undefined));
+}
+
+/** What both pages may ask of the extension: service reads and opening code. */
+async function answer(webview: vscode.Webview, server: () => Promise<string>, message: any) {
+  if (message?.type === 'request' && typeof message.url === 'string' && message.url.startsWith('/api/')) {
+    let reply;
+    try {
+      reply = await getJson(`${await server()}${message.url}`);
+    } catch (error) {
+      reply = { ok: false, status: 0, body: { error: `The view service did not answer: ${String(error)}` } };
+    }
+    void webview.postMessage({ type: 'response', id: message.id, ...reply });
+  } else if (message?.type === 'open' && typeof message.path === 'string') {
+    await openFile(message.path, typeof message.line === 'number' ? message.line : null);
+  }
 }
 
 /** The latest snapshot of the configured repository, or the newest one. */
@@ -161,6 +166,76 @@ async function repository(serverUrl: string) {
   const found = wanted ? listed.find((r) => r.repo_url === wanted) : listed[0];
   if (!found) throw new Error(wanted ? `${wanted} has no complete snapshot.` : 'No repository is indexed yet.');
   return found;
+}
+
+/** The active editor's file, relative to its workspace folder, and its 1-based line. */
+function cursor(editor = vscode.window.activeTextEditor): { path: string; line: number } | undefined {
+  if (!editor || editor.document.uri.scheme !== 'file') return undefined;
+  const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+  if (!folder) return undefined;
+  return {
+    path: path.relative(folder.uri.fsPath, editor.document.uri.fsPath).split(path.sep).join('/'),
+    line: editor.selection.active.line + 1,
+  };
+}
+
+/**
+ * The Lens side view: the code at the cursor with its flow, the contracts
+ * it shares with code elsewhere, and its impact. It follows the cursor,
+ * waiting until the cursor rests, and "Show on map" opens the map panel
+ * at the same place.
+ */
+class LensView implements vscode.WebviewViewProvider {
+  private view: vscode.WebviewView | undefined;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private last = '';
+
+  constructor(private readonly context: vscode.ExtensionContext) {}
+
+  resolveWebviewView(view: vscode.WebviewView) {
+    this.view = view;
+    const media = vscode.Uri.joinPath(this.context.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = page(view.webview, media, '', 'lens');
+    view.webview.onDidReceiveMessage(async (message) => {
+      if (message?.type === 'map' && typeof message.hash === 'string') {
+        try {
+          openPanel(this.context, await ensureService(), message.hash);
+        } catch (error) {
+          void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+        }
+      } else if (message?.type === 'ready') {
+        this.last = '';
+        void this.follow(true);
+      } else {
+        await answer(view.webview, ensureService, message);
+      }
+    });
+    view.onDidChangeVisibility(() => view.visible && void this.follow(true));
+    view.onDidDispose(() => (this.view = undefined));
+  }
+
+  /** Read the code at the cursor, after it rests for a moment. */
+  schedule() {
+    if (!this.view?.visible || !vscode.workspace.getConfiguration('deepthought.lens').get('follow', true)) return;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.follow(false), 350);
+  }
+
+  async follow(force: boolean) {
+    const view = this.view;
+    const at = cursor();
+    if (!view || !at) return;
+    const key = `${at.path}:${at.line}`;
+    if (!force && key === this.last) return;
+    this.last = key;
+    try {
+      const repo = await repository(await ensureService());
+      void view.webview.postMessage({ type: 'cursor', repo: repo.repo_url, snapshot: repo.snapshot_id, ...at });
+    } catch (error) {
+      void view.webview.postMessage({ type: 'problem', text: error instanceof Error ? error.message : String(error) });
+    }
+  }
 }
 
 /** Where the active editor's file and line sit in the map. */
@@ -199,7 +274,12 @@ export function activate(context: vscode.ExtensionContext) {
       void vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
     }
   };
+  const lens = new LensView(context);
   context.subscriptions.push(
+    vscode.window.registerWebviewViewProvider('deepthought.lens', lens),
+    vscode.window.onDidChangeTextEditorSelection(() => lens.schedule()),
+    vscode.window.onDidChangeActiveTextEditor(() => lens.schedule()),
+    vscode.commands.registerCommand('deepthought.refreshLens', () => lens.follow(true)),
     vscode.commands.registerCommand(
       'deepthought.openMap',
       run(async (serverUrl) => openPanel(context, serverUrl)),

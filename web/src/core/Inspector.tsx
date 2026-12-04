@@ -19,7 +19,7 @@ import {
   type Site,
 } from './view';
 
-function Evidence({ type, count }: { type: string | null; count?: number }) {
+export function Evidence({ type, count }: { type: string | null; count?: number }) {
   const key = type ?? 'unknown';
   return (
     <span className={`dt-pill dt-ev-${key}`}>
@@ -29,7 +29,7 @@ function Evidence({ type, count }: { type: string | null; count?: number }) {
   );
 }
 
-function FileLink({ bridge, path, line }: { bridge: HostBridge; path: string | null; line?: number | null }) {
+export function FileLink({ bridge, path, line }: { bridge: HostBridge; path: string | null; line?: number | null }) {
   if (!path) return null;
   const label = line ? `${path}:${line}` : path;
   return bridge.canOpenFiles ? (
@@ -168,6 +168,7 @@ export function BoxInspector({
   bridge,
   onSelectLine,
   onOpen,
+  onLens,
   marks,
 }: {
   marks?: Marks[string];
@@ -177,6 +178,8 @@ export function BoxInspector({
   bridge: HostBridge;
   onSelectLine(id: string): void;
   onOpen?: () => void;
+  /** Read this declaration in the Lens: its flow, coupling and impact. */
+  onLens?: () => void;
 }) {
   const out = lines.filter((l) => l.from === box.id);
   const into = lines.filter((l) => l.to === box.id);
@@ -224,6 +227,11 @@ export function BoxInspector({
       {onOpen && (
         <button type="button" className="dt-open" onClick={onOpen}>
           Open {box.kind === 'folder' || box.kind === 'file' ? box.kind : 'inside'}
+        </button>
+      )}
+      {onLens && (
+        <button type="button" className="dt-open" onClick={onLens}>
+          Lens: flow, coupling, impact
         </button>
       )}
       <h3>Out of this box</h3>
