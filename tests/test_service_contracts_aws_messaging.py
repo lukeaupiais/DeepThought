@@ -12,6 +12,7 @@ from deepthought.analysis_tools.evidence import get_rule
 from deepthought.service_contracts import aws_messaging
 
 from go_stubs import go_mod, go_stub_files, needs_go
+from typescript_ready import needs_typescript
 
 READY = all(
     importlib.util.find_spec(m)
@@ -243,6 +244,7 @@ class NameTests(unittest.TestCase):
 
 @unittest.skipUnless(READY, "tree-sitter grammars or PyYAML are not installed")
 @needs_go
+@needs_typescript
 class AwsMessagingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -453,6 +455,7 @@ CDK_FILES = {
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars or PyYAML are not installed")
+@needs_typescript
 class AwsCdkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
