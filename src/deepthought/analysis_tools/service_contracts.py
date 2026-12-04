@@ -114,6 +114,11 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts.sveltekit import (
+    endpoint_paths,
+    extract_sveltekit,
+    sveltekit_projects,
+)
 from ..service_contracts import trpc as trpc_contracts
 from ..service_contracts import litestar as litestar_routes
 from ..service_contracts import starlette as starlette_routes
@@ -824,6 +829,18 @@ ROUTE_RULES = {
             "from its directories: [x] is a variable, [...x] and [[...x]] "
             "the rest of the path, route groups and parallel slots add no "
             "segment, and a literal basePath in next.config prefixes it.",
+        )
+    ),
+    "sveltekit": register_rule(
+        EvidenceRule(
+            "service-contracts.sveltekit-route",
+            "pattern_matched",
+            "A src/routes/**/+server.{js,ts} file of a package depending on "
+            "@sveltejs/kit declares this path, one route per exported HTTP "
+            "verb (an exported fallback handles any method), from its "
+            "directories: [x] and [x=matcher] are variables, [...x] the "
+            "rest of the path, [[x]] an optional segment, groups add no "
+            "segment, and a literal paths.base in svelte.config prefixes it.",
         )
     ),
     "spring-websocket": register_rule(
@@ -5108,6 +5125,14 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        svelte_apps = sveltekit_projects(
+            root,
+            [
+                c.file
+                for c, _, _ in sources
+                if c.language in ("javascript", "typescript") and "+server." in c.file
+            ],
+        )
         trpc = None
         if any(
             b"@trpc/" in content
@@ -5427,6 +5452,19 @@ class ServiceContractTool(AnalysisTool):
                             coverage.file,
                             result.definitions,
                             next_route,
+                        )
+                    )
+            if coverage.language in ("javascript", "typescript") and svelte_apps:
+                svelte_paths = endpoint_paths(coverage.file, svelte_apps)
+                if svelte_paths:
+                    found[0].extend(
+                        extract_sveltekit(
+                            tree,
+                            content,
+                            repo_url,
+                            coverage.file,
+                            result.definitions,
+                            svelte_paths,
                         )
                     )
             if trpc is not None and trpc.covers(coverage.file):
