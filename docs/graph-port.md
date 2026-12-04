@@ -5004,6 +5004,23 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  tRPC procedures (`service_contracts/trpc.py`, rule `trpc-procedure`):
+  routers are calls of tRPC's `router`/`mergeRouters` (`t.router` of
+  `initTRPC...create()`, or a name bound or imported as one) with an object
+  literal of procedures (chains ending in `.query`, `.mutation`,
+  `.subscription`), routers and nested objects; routers no other includes
+  root the dotted procedure paths. A query or subscription is
+  `GET {endpoint}/{path}`, a mutation `POST`, at the one endpoint of the
+  repository (an `endpoint` option of an `@trpc/server/adapters` call, a
+  path an Express `use` mounts an adapter at, or a Next.js
+  `pages/api/<path>/[param]` file holding the adapter), else under an
+  unknown base. Client requests are `x.a.b.useQuery()` (and the other
+  query, mutation and subscription methods) on a tRPC value: a name bound
+  to a call of an `@trpc/` function, destructured from one, bound to a call
+  of another (`const trpc = useTRPC()`), or imported from a module binding
+  one (relative or tsconfig `paths` imports). Before, none was read:
+  create-t3-turbo 6 procedures, 8 calls linked; next-office-booking-app
+  11 and 13; t3stack-todo-app 5 and 5; trpc's prisma starter 4 and 1.
   Next.js API routes (rule `nextjs-route`) are files of a
   package whose `package.json` depends on `next`: `pages/api/**` (or
   `src/pages/api/**`) is one route for any method, handled by the default

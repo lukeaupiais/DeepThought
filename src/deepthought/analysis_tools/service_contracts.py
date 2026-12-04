@@ -103,6 +103,7 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import trpc as trpc_contracts
 from ..service_contracts.php import (
     extract_php,
     php_wrapper_facts,
@@ -655,6 +656,18 @@ ROUTE_RULES = {
             "HTTP handler for it), maps this method and path template to the "
             "rpc; additional_bindings give more routes. The gRPC method "
             "handles the route.",
+        )
+    ),
+    "trpc": register_rule(
+        EvidenceRule(
+            "service-contracts.trpc-procedure",
+            "pattern_matched",
+            "In a package depending on @trpc/server, a router (a call with one "
+            "object literal of procedures, routers and nested objects of them, "
+            "or mergeRouters) that no other includes roots the procedure paths "
+            "its keys lead to; a query is GET and a mutation POST at the "
+            "adapter's one literal endpoint, else under an unknown base. The "
+            "declaration around the procedure handles it.",
         )
     ),
     "nextjs": register_rule(
@@ -2854,6 +2867,45 @@ def _script_mount_method(references, file):
     return is_mount
 
 
+def _trpc_reader(root, sources):
+    """The tRPC routers and clients of the JavaScript and TypeScript
+    sources, with relative and tsconfig ``paths`` imports resolved."""
+    from ..data_contracts import (
+        read_tsconfig_paths,
+        resolve_script_alias,
+        resolve_script_module,
+    )
+
+    scripts = [
+        (c.file, content, tree)
+        for c, content, tree in sources
+        if c.language in ("javascript", "typescript")
+    ]
+    files = {file for file, _, _ in scripts}
+    configs, seen = {}, set()
+    for file in files:
+        for directory in PurePosixPath(file).parents:
+            key = "" if directory.as_posix() == "." else directory.as_posix()
+            if key in seen:
+                break
+            seen.add(key)
+            path = root / key / "tsconfig.json"
+            if path.is_file():
+                found = read_tsconfig_paths(
+                    f"{key}/tsconfig.json" if key else "tsconfig.json",
+                    path.read_bytes(),
+                )
+                if found is not None:
+                    configs[key] = found
+
+    def resolve(file, specifier):
+        return resolve_script_module(file, specifier, files) or (
+            resolve_script_alias(file, specifier, files, configs) if configs else None
+        )
+
+    return trpc_contracts.Trpc(root, scripts, resolve)
+
+
 def _python_router_resolver(references, routers):
     """``resolve(file, receiver)`` for Python route decorators whose
     receiver is not a router bound in their own file: the (framework, full
@@ -4609,6 +4661,13 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        trpc = None
+        if any(
+            b"@trpc/" in content
+            for c, content, _ in sources
+            if c.language in ("javascript", "typescript")
+        ):
+            trpc = _trpc_reader(root, sources)
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         scripts = _script_constants(root, sources)
         if scripts is not None:
@@ -4797,6 +4856,12 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if trpc is not None and trpc.covers(coverage.file):
+                found[1].extend(
+                    trpc_contracts.trpc_requests(
+                        trpc, repo_url, coverage.file, result.definitions
+                    )
+                )
             routes.extend(found[0])
             requests.extend(found[1])
             unread.extend(found[2])
@@ -4952,6 +5017,10 @@ class ServiceContractTool(AnalysisTool):
                 )
                 stream_sites.extend(found[0])
                 messaging_unread.extend(found[1])
+        if trpc is not None:
+            routes.extend(
+                trpc_contracts.trpc_routes(trpc, repo_url, result.definitions)
+            )
         # Django URLconf entries, identified through the scip-python index.
         found_django, unread_django = django_routes(
             [source for source in sources if source[0].language == "python"],
