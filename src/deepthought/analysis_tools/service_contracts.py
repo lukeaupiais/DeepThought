@@ -1305,6 +1305,24 @@ MESSAGE_RULES = {
         "(AddHandler, AddNoPublisherHandler, AddConsumerHandler), and the "
         "topic folds to this text: this Watermill topic." + _SAME_NAME,
     ),
+    ("dapr", "publish"): _message_rule(
+        "service-contracts.dapr-publish",
+        "A Dapr SDK publishes to a pub/sub component and topic that fold to "
+        "this text: Python publish_event(s) on a name bound to DaprClient, "
+        "JavaScript pubsub.publish on a name bound to new DaprClient from "
+        "@dapr/dapr, or a Go call go/types resolves to PublishEvent(s) of "
+        "the go-sdk client. The destination is component/topic." + _SAME_NAME,
+    ),
+    ("dapr", "consume"): _message_rule(
+        "service-contracts.dapr-subscribe",
+        "A Dapr SDK subscribes to a pub/sub component and topic that fold to "
+        "this text: Python @app.subscribe on the gRPC App or the FastAPI or "
+        "Flask DaprApp, or subscribe(_with_handler) on a DaprClient; "
+        "JavaScript pubsub.subscribe (and its variants) on a DaprServer or "
+        "DaprClient from @dapr/dapr; a Go common.Subscription or "
+        "SubscriptionOptions literal of the go-sdk. The destination is "
+        "component/topic." + _SAME_NAME,
+    ),
     ("machinery", "publish"): _message_rule(
         "service-contracts.machinery-signature",
         "go/types gives a composite literal the type tasks.Signature of "
