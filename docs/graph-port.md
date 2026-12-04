@@ -4545,7 +4545,27 @@ again; a module's files are checked against its `go.sum` whichever run
 downloaded them. The go command is
 given a copy of the module's `go.mod` and `go.sum` (`-modfile`), so the
 checksums it verifies are the module's and any it adds go to the copy; the
-workspace and the machine's own module cache (`GOMODCACHE`) are left as they were. The go
+workspace and the machine's own module cache (`GOMODCACHE`) are left as they were.
+
+A module that requires another module the repository holds (directly or
+through it, unless its `go.mod` replaces it) is built with its siblings
+instead, as the `go.work` a developer joins the repository's modules with
+does (often generated, not committed): a `go.work` in the scratch directory
+uses the module and those siblings, `go list -e -deps -test ./...` under it
+fetches what that workspace selects (checksums go to the `go.work.sum` beside
+it), and scip-go runs with `GOWORK` naming it. Without it the module was
+indexed against the published release its `go.mod` requires, which lacks
+what the sibling beside it now declares: on mattermost, 98 calls from
+`server/` into `server/public/model` functions newer than the required
+v0.6.0 were `scip_package_not_loaded`. The receipt says `joined`; the
+go.work's path stays out of it. Every other go command the indexers run
+(and scip-go for a module with no sibling) has `GOWORK=off`: river commits
+a `go.work` without its `go.work.sum`, and the go command wrote one into the
+workspace while indexing, which failed the run
+(`inputs_changed_during_indexing`). River without its `go.work` (as
+mattermost ships): 2,024 `scip_no_occurrence` calls and the files of the
+modules that failed to index before, none after; with its `go.work`, the
+run that failed now gives the same answers. The go
 command reads its usual settings (`GOPROXY`, `GOPRIVATE`, `GONOSUMDB`), so a
 mirror works, and downloading runs no module's code. A module with
 `vendor/modules.txt` downloads nothing: scip-go, gofacts and the call graph

@@ -389,6 +389,12 @@ def _environment(
         env.update(_go_environment(platform or GO_PLATFORM, tags))
         if dependencies is not None:
             env.update(_go_cache_environment(dependencies))
+            # The go.work joining the module with the repository's sibling
+            # modules it requires (go_dependencies.download), else none: a
+            # module is indexed as it was downloaded, and a go.work the
+            # repository commits without its go.work.sum would have the go
+            # command write one into the workspace.
+            env["GOWORK"] = dependencies.get("workfile") or "off"
         if is_go_vendor(Path(base or root) / "vendor"):
             # A vendored module builds from vendor/ (the dependency step
             # downloads nothing for it). Go uses vendor/ by default only
@@ -427,7 +433,16 @@ GO_PLATFORM = "linux/amd64"
 def _go_environment(platform, tags=()):
     goos, goarch = platform.split("/")
     flags = "-tags=" + ",".join(tags) if tags else ""
-    return {"GOOS": goos, "GOARCH": goarch, "CGO_ENABLED": "0", "GOFLAGS": flags}
+    # Each module is built on its own (a go.work the repository commits
+    # would have the go command write a go.work.sum into the workspace);
+    # scip-go is given the go.work joining its siblings (_environment).
+    return {
+        "GOOS": goos,
+        "GOARCH": goarch,
+        "CGO_ENABLED": "0",
+        "GOFLAGS": flags,
+        "GOWORK": "off",
+    }
 
 
 def _go_command(arguments, cwd, environ, platform=GO_PLATFORM, tags=()):
@@ -999,8 +1014,19 @@ def run_indexer(
                 environ,
                 install_timeout(timeout, environ),
             )
-            dependencies = {"modcache": prepared["modcache"]}
-            run.dependencies = prepared["modules"].get(module or ".")
+            entry = prepared["modules"].get(module or ".")
+            workfile = (entry or {}).get("workfile")
+            # The go.work's path stays out of the receipt, which names no
+            # machine's directories; that the module was joined goes in.
+            run.dependencies = (
+                {
+                    **{k: v for k, v in entry.items() if k != "workfile"},
+                    **({"joined": True} if workfile else {}),
+                }
+                if entry is not None
+                else None
+            )
+            dependencies = {"modcache": prepared["modcache"], "workfile": workfile}
         if spec.name == "scip-python":
             from .python_dependencies import install, workspace_distributions
 

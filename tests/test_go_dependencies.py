@@ -278,6 +278,49 @@ class IndexedModulesTest(_ProxyTest):
         self.assertNotIn("detail", dependencies)
         self.assertNotIn("modcache", json.dumps(receipt))
 
+    def test_a_module_is_indexed_against_its_sibling_in_the_repository(self):
+        # example.com/lib v1.0.0 is published nowhere; the repository holds
+        # it, with a function its release would not have.
+        root = self.base / "work"
+        write(root, app("example.com/lib"))
+        write(
+            root,
+            {
+                "main.go": 'package main\n\nimport "example.com/lib"\n\n'
+                "func main() { println(lib.Fresh()) }\n",
+                "lib/go.mod": "module example.com/lib\n\ngo 1.21\n",
+                "lib/lib.go": 'package lib\n\nfunc Fresh() string { return "x" }\n',
+            },
+        )
+        report = self.index_all(root)
+        runs = {r["module"]: r for r in report["runs"]}
+        self.assertEqual(runs["."]["status"], "indexed", runs["."]["detail"])
+        self.assertTrue(runs["."]["dependencies"]["joined"])
+        self.assertNotIn("joined", runs["lib"]["dependencies"])
+        self.assertNotIn("warning", report["coverage"]["main.go"])
+        from deepthought._scip import scip_pb2
+
+        index = scip_pb2.Index()
+        index.ParseFromString(Path(runs["."]["index"]).read_bytes())
+        symbols = {o.symbol for d in index.documents for o in d.occurrences}
+        self.assertTrue(
+            any("example.com/lib" in s and s.endswith("Fresh().") for s in symbols),
+            symbols,
+        )
+        # The workspace is left as it was.
+        self.assertNotIn("replace", (root / "go.mod").read_text())
+        self.assertFalse((root / "go.sum").exists())
+
+    def test_a_committed_go_work_without_its_sum_is_left_as_it_is(self):
+        # Without go.sum, the checksums the go command verifies have nowhere
+        # in the workspace to go but a go.work.sum beside the go.work.
+        root = self.base / "work"
+        write(root, {**app("example.com/dep"), "go.work": "go 1.21\n\nuse .\n"})
+        report = self.index_all(root)
+        (run,) = report["runs"]
+        self.assertEqual(run["status"], "indexed", run["detail"])
+        self.assertFalse((root / "go.work.sum").exists())
+
     def test_a_failed_download_is_named_on_each_file(self):
         _, report, run, _ = self.index("example.com/missing")
         self.assertEqual(run["dependencies"]["status"], "failed")
