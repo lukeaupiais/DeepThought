@@ -7053,7 +7053,26 @@ client's method (go/types for Go, the SCIP index for JavaScript, TypeScript
 and Python). Go passes a context first and the blocking pops take the
 timeout before their keys; a key given as a list or tuple of constants
 names each. The rules are `service-contracts.redis-list-push` and
-`service-contracts.redis-list-pop`. Redis Streams are not read.
+`service-contracts.redis-list-pop`.
+
+A Redis stream used as a queue is a destination of broker `redis-stream`,
+the stream's key (`service_contracts/redis_streams.py`). `XADD` publishes to
+it; `XREAD`, `XREADGROUP` and the consumer-group commands (`XGROUP CREATE`,
+`XACK`, `XCLAIM`, `XAUTOCLAIM`) consume from it, on calls the same type facts
+name as a Redis client's method. The key is read where each client's
+documentation puts it: go-redis `XAddArgs.Stream`, the first half of
+`XReadArgs`/`XReadGroupArgs.Streams` (keys, then ids) and the argument after
+the context of `XAck`/`XGroupCreate`; redis-py's first argument or the keys
+of the `streams` mapping; node-redis's first argument or the `key` of its
+`{key, id}` stream entries (after `commandOptions(...)` when given); ioredis's
+first argument, the key of `xgroup("CREATE", key, ...)` or the first half
+of the arguments after `"STREAMS"`. node-redis 4 clients are recognized by
+the index symbols of their command map
+(`.../commands.d.ts/_default.typeLiteralN:xAdd.`), for every Redis command
+read here. In JavaScript and TypeScript a Redis key built from parameters of
+the module-level function around the call takes each value the function's
+calls pass (as for requests). The rules are
+`service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
 
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and

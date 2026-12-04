@@ -712,6 +712,28 @@ type StringCmd struct{}
 
 func (c cmdable) Get(ctx context.Context, key string) *StringCmd { return nil }
 func (c *StringCmd) Result() (string, error)                    { return "", nil }
+
+type XAddArgs struct {
+	Stream string
+	Values interface{}
+}
+type XReadGroupArgs struct {
+	Group    string
+	Consumer string
+	Streams  []string
+}
+type XStreamSliceCmd struct{}
+
+func (c cmdable) XAdd(ctx context.Context, a *XAddArgs) *StringCmd { return nil }
+func (c cmdable) XReadGroup(ctx context.Context, a *XReadGroupArgs) *XStreamSliceCmd {
+	return nil
+}
+func (c cmdable) XAck(ctx context.Context, stream, group string, ids ...string) *IntCmd {
+	return nil
+}
+func (c cmdable) XGroupCreateMkStream(ctx context.Context, stream, group, start string) *IntCmd {
+	return nil
+}
 """,
 }
 
