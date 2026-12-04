@@ -5019,7 +5019,13 @@ which only client requests are read:
   repository-wide facts (constants, mounts, prefixes) are left out, so a
   test's stub server never becomes a route. A test's request whose base is
   unknown is not kept from its own project's routes, since tests usually
-  call their own service. The contract ground-truth scorer leaves
+  call their own service. A test's request with no host or a loopback one,
+  in a project that declares routes, matches only that project's routes:
+  it calls the service under test, often in process through a router the
+  test builds itself, so a path only another service serves (a Go test's
+  `/catalog` served by its own test router, and by a UI elsewhere) stays
+  unresolved instead of linking there. A test in a project with no routes
+  of its own (an end-to-end suite) matches every route. The contract ground-truth scorer leaves
   `test_source` links out unless asked, because the labels cover
   application code.
 
