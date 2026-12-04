@@ -42,8 +42,9 @@ NO_OCCURRENCE = "scip_no_occurrence"
 EXTERNAL = "scip_external"
 NOT_DECLARATION = "scip_target_not_declaration"
 # A Go call of a predeclared function or type (``len``, ``append``,
-# ``string(b)``) or of the predeclared ``error`` interface's ``Error``
-# method: the universe scope has no package, so scip-go records no
+# ``string(b)``), of the predeclared ``error`` interface's ``Error``
+# method, or of the compiler-implemented ``unsafe`` package
+# (``unsafe.Pointer(p)``, ``unsafe.Slice``): the universe scope has no package, so scip-go records no
 # occurrence there. A declaration of the same name in the package or a
 # function would have one, so a written name with none is the builtin.
 GO_BUILTIN = "go_builtin"
@@ -213,6 +214,14 @@ def bind_calls(
         view.definitions = shared
         for coverage in index.coverage:
             covering.setdefault(coverage.file, view)
+    # The packages each indexer's indexes define, as (scheme, manager,
+    # name): a call into a package of none of them leaves the workspace.
+    defined = {
+        tool: {tuple(key[0].split(" ", 3)[:3]) for key in shared if len(key) == 1}
+        for tool, shared in definitions_by_indexer.items()
+    }
+    for view in set(covering.values()):
+        view.defined_packages = defined.get(view.tool.split("@", 1)[0], set())
     bases = _Bases(result, definitions)
     languages = {c.file: c.language for c in result.coverage}
     resolutions, producers, disagreements, kept = [], {}, [], set()
@@ -717,6 +726,9 @@ class _IndexView:
 
     def __init__(self, index, tool, receipt):
         self.tool, self.receipt = tool, receipt
+        # (scheme, manager, name) of the packages defined beside it
+        # (bind_calls fills it in).
+        self.defined_packages = set()
         self.unspecified = _UNSPECIFIED.get(tool.split("@", 1)[0], "utf-8")
         self.dependencies_unavailable = any(
             d.code == "dependencies_unavailable" for d in index.diagnostics
@@ -792,8 +804,19 @@ def _bind(site, view, lines, in_file, by_symbol) -> CallResolution:
     ]
     if not found:
         reason = _no_occurrence(site, view, lines)
-        if reason == NO_OCCURRENCE and _package_unloaded(site, view, text):
-            reason = PACKAGE_NOT_LOADED
+        package = _package_unloaded(site, view, text)
+        if package is not None and _is_go_unsafe(package):
+            # unsafe is the compiler's own: no source declares its members,
+            # so no indexer has a symbol for them, whatever it loaded.
+            reason = GO_BUILTIN
+        elif reason == NO_OCCURRENCE and package is not None:
+            # A package of a module the workspace does not define is outside
+            # its code, loaded or not.
+            reason = (
+                PACKAGE_NOT_LOADED
+                if tuple(package.split(" ", 3)[:3]) in view.defined_packages
+                else EXTERNAL
+            )
         return CallResolution(site.id, "unresolved", reason=reason)
     targets, local, external = {}, False, False
     for reference in found:
@@ -829,24 +852,42 @@ def _no_occurrence(site, view, lines):
 
 
 def _package_unloaded(site, view, text):
-    """A Go call ``pkg.Name`` where the index names the package at ``pkg``
+    """The package symbol of a Go call ``pkg.Name`` where the index names
+    the package at ``pkg``
     but records nothing at ``Name``: scip-go resolved the import but could
     not load the package's types (the module missing from the module
     cache, a package that does not build)."""
     qualifier, dot, name = site.callee.rpartition(".")
     if not site.file.endswith(".go") or not dot or not qualifier.isidentifier():
-        return False
+        return None
     line, column = site.callee_at
     start = column - len(qualifier.encode("utf-8")) - 1
     if start < 0 or text[start:column] != f"{qualifier}.".encode("utf-8"):
-        return False
-    return any(
-        r.native_id.endswith("/") and not r.native_id.startswith("local ")
-        for encoding in sorted(view.encodings.get(site.file, ()))
-        for r in view.references.get(
-            (site.file, line, _to_index(text, start, encoding)), ()
-        )
-        if view.encoding(r) == encoding
+        return None
+    return next(
+        (
+            r.native_id
+            for encoding in sorted(view.encodings.get(site.file, ()))
+            for r in view.references.get(
+                (site.file, line, _to_index(text, start, encoding)), ()
+            )
+            if view.encoding(r) == encoding
+            and r.native_id.endswith("/")
+            and not r.native_id.startswith("local ")
+        ),
+        None,
+    )
+
+
+def _is_go_unsafe(package):
+    """Whether a scip-go package symbol names the standard library's
+    ``unsafe`` (``scip-go gomod github.com/golang/go/src <version> unsafe/``),
+    the package the Go compiler itself implements."""
+    parts = package.split(" ")
+    return (
+        len(parts) == 5
+        and parts[:3] == ["scip-go", "gomod", "github.com/golang/go/src"]
+        and parts[4] == "unsafe/"
     )
 
 

@@ -199,6 +199,8 @@ class ScipCallTests(unittest.TestCase):
             "\tdep.Run()\n"
             "\tF(err, b)\n"
             "\tb.Other()\n"
+            "\t_ = unsafe.Pointer(&b)\n"
+            "\tsub.Go()\n"
             "}\n"
         )
         result = analyze_repository(self.root, repository_id="r", languages=("go",))
@@ -209,6 +211,16 @@ class ScipCallTests(unittest.TestCase):
             # The import resolved, but nothing at Run: the package's types
             # were not loaded.
             (8, "dep", "scip-go gomod example.com/dep v1 `example.com/dep`/", False, 0),
+            # unsafe is the compiler's: none of its members has a symbol.
+            (
+                11,
+                "unsafe",
+                "scip-go gomod github.com/golang/go/src go1.26 unsafe/",
+                False,
+                0,
+            ),
+            # A package of the workspace's own module, not loaded.
+            (12, "sub", "scip-go gomod example.com/m 0 `example.com/m/sub`/", False, 0),
         ]
         ingested = self.index("go", "scip-go", [("a.go", occurrences)], 1)
 
@@ -226,10 +238,14 @@ class ScipCallTests(unittest.TestCase):
             [
                 ("F", "linked"),
                 ("b.Other", "scip_no_occurrence"),
-                ("dep.Run", scip_calls.PACKAGE_NOT_LOADED),
+                # A module the workspace does not define is outside its
+                # code, loaded or not.
+                ("dep.Run", scip_calls.EXTERNAL),
                 ("err.Error", builtin),
                 ("len", builtin),
                 ("string", builtin),
+                ("sub.Go", scip_calls.PACKAGE_NOT_LOADED),
+                ("unsafe.Pointer", builtin),
             ],
         )
         # An index made without the module's dependencies cannot type a
@@ -260,6 +276,8 @@ class ScipCallTests(unittest.TestCase):
                 ("err.Error", scip_calls.DEPENDENCIES_UNAVAILABLE),
                 ("len", builtin),
                 ("string", builtin),
+                ("sub.Go", scip_calls.DEPENDENCIES_UNAVAILABLE),
+                ("unsafe.Pointer", builtin),
             ],
         )
         self.assertIsNone(

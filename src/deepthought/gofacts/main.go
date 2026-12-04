@@ -2261,9 +2261,15 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out.Operand = reference(selector.X)
 		out.Assigned = assigned[call]
 		out.Self = reference(call)
+		described := 3
+		if recv := named(selection.Recv()); recv != nil {
+			if n, ok := widerCalls[recv.Package+"."+recv.Name+"."+selector.Sel.Name]; ok {
+				described = n
+			}
+		}
 		for i, arg := range call.Args {
 			a := argument{}
-			if i < 3 {
+			if i < described {
 				a = describe(arg)
 				a.Type = named(info.TypeOf(arg))
 				if t := info.TypeOf(arg); t != nil && types.IsInterface(t) {
@@ -2288,6 +2294,13 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 var queueFunctions = map[string]bool{
 	"github.com/hibiken/asynq.NewTask":            true,
 	"github.com/hibiken/asynq.NewTaskWithHeaders": true,
+}
+
+// Methods whose arguments past the third name what they reach, with how
+// many to describe: a Watermill router handler's publish topic is its
+// fourth (AddHandler(name, subscribeTopic, subscriber, publishTopic, ...)).
+var widerCalls = map[string]int{
+	"github.com/ThreeDotsLabs/watermill/message.Router.AddHandler": 4,
 }
 
 var chiRender = map[string]bool{
