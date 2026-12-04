@@ -4941,10 +4941,18 @@ which only client requests are read:
   `web.route(...)`) listed in `app.add_routes([...])`, on an `Application`
   or `RouteTableDef` from `aiohttp.web` bound once in its scope;
   `add_subapp(prefix, app)` prefixes the sub-application's routes, and
-  `{name:regex}` is a variable. An application that reaches the
-  registrations only as an unannotated parameter (`def setup_routes(app)`)
-  is not read: aio-libs/aiohttp's examples give 37 of 45 registrations,
-  aiohttp-demos none. A decorator whose receiver is not bound in its file
+  `{name:regex}` is a variable, and `router = app.router` is the
+  application's router. aio-libs/aiohttp's examples give 37 of 45
+  registrations. A router reaching a module-level function as an argument
+  (`def setup_routes(app)`, called with `app = web.Application()`, or a
+  Flask Blueprint passed to `register(bp)`) is that router inside the
+  function, for every framework above: the calls of the function in its
+  module or a module importing it pass it, followed through up to three
+  functions passing the parameter on; parameters given routers of
+  different frameworks are not read. aiohttp-demos: 28 of 34 registrations
+  (none before; the rest call a bound method held in a name). Assigning to
+  a subscript or attribute (`app["config"] = ...`) does not rebind the
+  name. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
