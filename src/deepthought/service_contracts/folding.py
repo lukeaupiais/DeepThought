@@ -105,7 +105,10 @@ def text(node, content):
     return content[node.start_byte : node.end_byte].decode("utf-8")
 
 
-def _python_string(node, content):
+def _python_string(node, content, folder=None, depth=0):
+    """A Python string's text: an f-string's ``{expression}`` is the value
+    ``folder`` folds it to (unknown with a conversion or format spec, or
+    without a folder)."""
     start = next((c for c in node.children if c.type == "string_start"), None)
     prefix = text(start, content).lower() if start is not None else ""
     if "b" in prefix:
@@ -118,7 +121,11 @@ def _python_string(node, content):
             value = text(child, content)
             parts.append(value if "r" in prefix else _unescape(value))
         elif child.type == "interpolation":
-            parts.append(PLACEHOLDER)
+            inner = [c for c in child.named_children if c.type != "comment"]
+            if folder is None or len(inner) != 1:
+                parts.append(PLACEHOLDER)
+            else:
+                parts.append(folder.evaluate(inner[0], depth + 1))
     return "".join(parts)
 
 
@@ -323,6 +330,8 @@ class Folder:
         function assigns again, else None. ``key`` is the property a
         destructured object parameter (``{ method, path }``) takes the name
         from, None for a plain parameter."""
+        if self.language == "python":
+            return self._python_parameter(node)
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
@@ -354,8 +363,32 @@ class Folder:
                     return scope, index, key
         return None
 
+    def _python_parameter(self, node):
+        """(function, index, None) when the Python identifier ``node`` names
+        a positional parameter of the ``def`` around it that nothing in the
+        function assigns again (index counted from the first parameter,
+        ``self`` included), else None."""
+        scope = self._scope_of(node)
+        if scope is self.root or scope.type != "function_definition":
+            return None
+        name = text(node, self.content)
+        bindings = self._collect(scope).get(name)
+        if not bindings or len(bindings) != 1 or bindings[0][0].type != "parameters":
+            return None
+        for index, parameter in enumerate(python_parameters(scope, self.content)):
+            if parameter is None:
+                return None
+            if parameter[0] == name:
+                return scope, index, None
+        return None
+
     def _default(self, function, index):
         """The default value node of parameter ``index`` of ``function``."""
+        if self.language == "python":
+            found = python_parameters(function, self.content)
+            if index < len(found) and found[index] is not None:
+                return found[index][1]
+            return None
         if _single_parameter(function) is not None:
             return None
         parameters = function.child_by_field_name("parameters")
@@ -442,6 +475,103 @@ class Folder:
         if not isinstance(fields, Fields):
             return None
         return fields.get(text(key, self.content), _MISSING)
+
+    def _format(self, template, arguments, depth):
+        """``template.format(...)``: each ``{}``, ``{0}`` or ``{name}`` field
+        takes the argument it names; a field with a conversion, a format
+        spec, an attribute or an index, or naming no argument, is unknown."""
+        positional, keywords = [], {}
+        for argument in arguments.named_children if arguments is not None else ():
+            if argument.type == "keyword_argument":
+                name = text(argument.child_by_field_name("name"), self.content)
+                keywords[name] = argument.child_by_field_name("value")
+            elif argument.type in ("list_splat", "dictionary_splat"):
+                return re.sub(r"\{[^{}]*\}", PLACEHOLDER, template)
+            elif argument.type != "comment":
+                positional.append(argument)
+        automatic = iter(range(len(positional) + 1))
+
+        def field(match):
+            name = match.group(1)
+            if name == "":
+                index = next(automatic)
+                chosen = positional[index] if index < len(positional) else None
+            elif name.isdigit():
+                index = int(name)
+                chosen = positional[index] if index < len(positional) else None
+            elif name.isidentifier():
+                chosen = keywords.get(name)
+            else:
+                chosen = None
+            return PLACEHOLDER if chosen is None else self.evaluate(chosen, depth + 1)
+
+        parts = re.split(r"(\{\{|\}\}|\{[^{}]*\})", template)
+        out = []
+        for part in parts:
+            if part == "{{":
+                out.append("{")
+            elif part == "}}":
+                out.append("}")
+            elif part.startswith("{") and part.endswith("}"):
+                inner = re.fullmatch(r"\{(\w*)\}", part)
+                out.append(field(inner) if inner else PLACEHOLDER)
+            else:
+                out.append(part)
+        return "".join(out)
+
+    def _python_item(self, node, depth):
+        """``name[key]`` of a name bound once to a dictionary literal and a
+        key that folds to text one of its string keys has: that value; None
+        when it is not such a lookup."""
+        owner = node.child_by_field_name("value")
+        if owner is None or owner.type != "identifier":
+            return None
+        found = self.binding(owner)
+        if found is None or found[1].type != "dictionary":
+            return None
+        subscripts = node.children_by_field_name("subscript")
+        if len(subscripts) != 1:
+            return None
+        key = self.evaluate(subscripts[0], depth + 1)
+        if PLACEHOLDER in key:
+            return None
+        matched = [
+            pair.child_by_field_name("value")
+            for pair in found[1].named_children
+            if pair.type == "pair"
+            and pair.child_by_field_name("key").type == "string"
+            and _python_string(pair.child_by_field_name("key"), self.content) == key
+        ]
+        if len(matched) != 1 or any(
+            c.type == "dictionary_splat" for c in found[1].named_children
+        ):
+            return None
+        if self._item_assigned(owner):
+            return None
+        return self.evaluate(matched[0], depth + 1)
+
+    def _item_assigned(self, owner):
+        """Some statement of the file assigns an item of the dictionary
+        ``owner`` names (``name[key] = ...``) or calls a method on it that
+        could change it (``update``, ``setdefault``, ``pop``)."""
+        name = text(owner, self.content)
+        for node in _python_nodes(self.root):
+            if node.type in ("assignment", "augmented_assignment"):
+                left = node.child_by_field_name("left")
+                if (
+                    left is not None
+                    and left.type == "subscript"
+                    and text(left.child_by_field_name("value"), self.content) == name
+                ):
+                    return True
+            elif node.type == "attribute":
+                if text(
+                    node.child_by_field_name("object"), self.content
+                ) == name and text(
+                    node.child_by_field_name("attribute"), self.content
+                ) in ("update", "setdefault", "pop", "popitem", "clear"):
+                    return True
+        return False
 
     def _name(self, node, depth):
         found = self.binding(node)
@@ -783,7 +913,7 @@ class Folder:
             )
         if self.language == "python":
             if kind == "string":
-                value = _python_string(node, content)
+                value = _python_string(node, content, self, depth)
                 return PLACEHOLDER if value is None else value
             if kind == "concatenated_string":
                 return "".join(self.evaluate(c, depth) for c in node.named_children)
@@ -813,7 +943,13 @@ class Folder:
                     template = self.evaluate(
                         function.child_by_field_name("object"), depth
                     )
-                    return re.sub(r"\{[^{}]*\}", PLACEHOLDER, template)
+                    return self._format(
+                        template, node.child_by_field_name("arguments"), depth
+                    )
+            if kind == "subscript":
+                value = self._python_item(node, depth)
+                if value is not None:
+                    return value
             return PLACEHOLDER
         if self.language in ("javascript", "typescript"):
             if kind == "string":
@@ -924,6 +1060,45 @@ def _declares_global(function, name, content):
             return True
         stack.extend(node.named_children)
     return False
+
+
+def python_parameters(function, content):
+    """[(name, default node or None)] of the positional parameters of a
+    Python ``def``, in order, ending with None at the first parameter that
+    is not one (``*args``, a bare ``*``, ``**kwargs``); a ``/`` marker is
+    skipped."""
+    parameters = function.child_by_field_name("parameters")
+    found = []
+    for parameter in parameters.named_children if parameters is not None else ():
+        kind = parameter.type
+        if kind == "comment" or kind == "positional_separator":
+            continue
+        if kind == "identifier":
+            found.append((text(parameter, content), None))
+        elif kind == "typed_parameter":
+            inner = parameter.named_children[0] if parameter.named_children else None
+            if inner is None or inner.type != "identifier":
+                found.append(None)
+                break
+            found.append((text(inner, content), None))
+        elif kind in ("default_parameter", "typed_default_parameter"):
+            name = parameter.child_by_field_name("name")
+            if name is None or name.type != "identifier":
+                found.append(None)
+                break
+            found.append((text(name, content), parameter.child_by_field_name("value")))
+        else:
+            found.append(None)
+            break
+    return found
+
+
+def _python_nodes(root):
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(node.named_children)
 
 
 def _single_parameter(function):

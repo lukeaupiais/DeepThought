@@ -810,26 +810,26 @@ def extract_python(context):
                     )
             if client is None:
                 continue
+            method_node = None
             if verb in _VERBS:
-                method, url_node = (
-                    _VERBS[verb],
-                    positional[0] if positional else keywords.get("url"),
-                )
+                url_node = positional[0] if positional else keywords.get("url")
             elif verb == "request":
                 method_node = positional[0] if positional else keywords.get("method")
-                method = context.folder.evaluate(method_node).upper()
-                method = method if method in HTTP_METHODS else None
                 url_node = positional[1] if len(positional) > 1 else keywords.get("url")
             else:
                 continue
             if url_node is None:
                 continue
-            context.request(
-                node,
-                method,
-                joined(client, base, context.folder.evaluate(url_node)),
-                client,
-            )
+
+            def compute(folder, verb=verb, method_node=method_node, url_node=url_node):
+                if verb in _VERBS:
+                    method = _VERBS[verb]
+                else:
+                    method = folder.evaluate(method_node).upper()
+                    method = method if method in HTTP_METHODS else None
+                return method, joined(client, base, folder.evaluate(url_node))
+
+            context.request_folded(node, compute, client)
 
 
 # -- JavaScript / TypeScript ------------------------------------------------
