@@ -4949,7 +4949,16 @@ which only client requests are read:
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
   `flask-route-imported-router`, `fastapi-route-imported-router`). Without
-  an index those decorators are not read. A JavaScript or TypeScript call
+  an index those decorators are not read. Litestar handlers
+  (`service_contracts/litestar.py`, rule `litestar-route`) are functions
+  decorated with `get`/`post`/`put`/`patch`/`delete`/`head` or
+  `route(path, http_method=...)` imported from `litestar`; a path list is
+  one route per path. A method's class is a Controller (Litestar reads
+  handler methods only there, whatever base it reaches `Controller`
+  through), so its `path` attribute comes first. Handlers, Controllers and
+  Routers listed in `Router(path=..., route_handlers=[...])` take that
+  Router's path, joined through the Routers listing it in turn, across
+  imports; `{name:type}` is the variable `{name}`. A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,
@@ -7126,6 +7135,26 @@ read here. In JavaScript and TypeScript a Redis key built from parameters of
 the module-level function around the call takes each value the function's
 calls pass (as for requests). The rules are
 `service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
+
+A NATS subject is a destination of broker `nats`
+(`service_contracts/nats.py`). Publishing and requests publish to it:
+nats.go `Publish`, `PublishMsg` (the `Subject` of a `nats.Msg` literal),
+`PublishRequest`, `PublishAsync`, `Request`, `RequestWithContext` (subject
+after the context), the `jetstream` package's `Publish(ctx, subject, ...)`;
+nats-py and nats.js `publish` and `request`. Subscriptions consume from it:
+nats.go `Subscribe`, `QueueSubscribe`, `ChanSubscribe`, `ChanQueueSubscribe`,
+`PullSubscribe` and the Sync forms; nats-py `subscribe` (also by `subject=`)
+and `pull_subscribe`; nats.js `subscribe`. The calls are recognized by type
+facts, as for Redis: go/types for nats.go (`Conn`, `EncodedConn`,
+`JetStreamContext`, `jetstream`), scip-python for the nats-py, nats-core and
+nats-jetstream distributions, and scip-typescript for the `nats` and
+`@nats-io/*` packages. A subject whose variable parts are whole tokens
+(`"orders." + id`) is the family with `*` there (`orders.*`). A subscription
+with wildcards (`*` one token, a final `>` one or more) stays a destination
+as written and also consumes each subject published in the graph that it
+matches, as the server delivers. The rules are
+`service-contracts.nats-go-publish`/`-subscribe`, `nats-py-...` and
+`nats-js-...`.
 
 A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
 (the two store jobs differently, so never share one), named by the queue

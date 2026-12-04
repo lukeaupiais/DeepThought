@@ -65,6 +65,7 @@ from ..service_contracts import (
     script_jobs,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
+from ..service_contracts import nats as nats_subjects
 from ..service_contracts import python_payloads
 from ..scip_calls import ScipReferences
 from ..service_contracts.gateways import (
@@ -110,6 +111,7 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import litestar as litestar_routes
 from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
@@ -757,6 +759,17 @@ ROUTE_RULES = {
             "handles the route.",
         )
     ),
+    "litestar": register_rule(
+        EvidenceRule(
+            "service-contracts.litestar-route",
+            "pattern_matched",
+            "A function decorated with Litestar's get, post, put, patch, delete, "
+            "head or route (imported from litestar) declares this path (each "
+            "of a list), under the path of the Controller class it is a "
+            "method of and of the Routers listing it in route_handlers, "
+            "resolved through the file's imports.",
+        )
+    ),
     "hapi": register_rule(
         EvidenceRule(
             "service-contracts.hapi-route",
@@ -1186,6 +1199,30 @@ MESSAGE_RULES = {
         "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
         "this list, used as a queue." + _SAME_NAME,
     ),
+    **{
+        (client, "publish"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-publish",
+            "The language's type facts resolve the call to a NATS client's "
+            "publish or request (nats.go Publish, PublishMsg with a Msg "
+            "literal's Subject, PublishRequest, PublishAsync, Request; nats-py "
+            "and nats.js publish and request by their SCIP index), and its "
+            "subject folds to this text (variable whole tokens read as *)."
+            + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
+    **{
+        (client, "consume"): _message_rule(
+            f"service-contracts.{client.replace('.', '-')}-subscribe",
+            "The language's type facts resolve the call to a NATS client's "
+            "subscription (nats.go Subscribe, QueueSubscribe, ChanSubscribe, "
+            "PullSubscribe and their Sync forms; nats-py subscribe and "
+            "pull_subscribe; nats.js subscribe), and its subject folds to this "
+            "text; a wildcard subject also consumes each published subject it "
+            "matches." + _SAME_NAME,
+        )
+        for client in ("nats.go", "nats-py", "nats.js")
+    },
     ("redis-stream", "publish"): _message_rule(
         "service-contracts.redis-stream-add",
         "The language's type facts resolve the call to a Redis client's "
@@ -4867,6 +4904,15 @@ class ServiceContractTool(AnalysisTool):
             Unread(file, line, "route", reason)
             for file, line, reason in go_route_unread
         )
+        # Litestar: the Routers and apps listing handlers, across files.
+        litestar_found = {
+            coverage.file: litestar_routes.registrations(tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python" and b"litestar" in content
+        }
+        litestar_prefixes = (
+            litestar_routes.compose(litestar_found) if litestar_found else {}
+        )
         next_apps = next_projects(
             root,
             [
@@ -5103,6 +5149,17 @@ class ServiceContractTool(AnalysisTool):
                     dataclasses.replace(r, test_source=True) for r in found[1]
                 )
                 continue
+            if coverage.language == "python" and litestar_found:
+                read, not_read = litestar_routes.extract_litestar(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    litestar_prefixes,
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             if coverage.language in ("javascript", "typescript") and next_apps:
                 next_route = route_of(coverage.file, next_apps)
                 if next_route is not None:
@@ -5222,6 +5279,7 @@ class ServiceContractTool(AnalysisTool):
                 and (
                     b"publish" in content
                     or b"subscribe" in content
+                    or b"request" in content
                     or any(
                         word in content.lower()
                         for word in (b"push", b"pop", b"xadd", b"xread", b"xack")
@@ -5232,7 +5290,8 @@ class ServiceContractTool(AnalysisTool):
                 package = _node_package(root, coverage.file)
                 if package not in redis_packages:
                     redis_packages[package] = bool(
-                        _package_dependencies(root, package) & REDIS_PACKAGES
+                        _package_dependencies(root, package)
+                        & (REDIS_PACKAGES | nats_subjects.SCRIPT_PACKAGES)
                     )
                 if redis_packages[package]:
                     redis_candidates.extend(
@@ -5393,6 +5452,14 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
+        # NATS subjects of Python code (scip-python).
+        for c, content, tree in sources:
+            if c.language == "python" and c.file not in tests and b"nats" in content:
+                found = nats_subjects.python_endpoints(
+                    c.file, tree, content, indexed.symbols, repo_url, result.definitions
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         # Redis lists and streams used as queues by Python code (scip-python).
         for c, content, tree in sources:
             if (
@@ -5621,6 +5688,9 @@ class ServiceContractTool(AnalysisTool):
             ),
             served=served,
         )
+        # A NATS subscription with wildcards receives each subject published
+        # in the graph that it matches.
+        endpoints = nats_subjects.expand_wildcards(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
         self.last_messages = (endpoints, messaging_unread)
