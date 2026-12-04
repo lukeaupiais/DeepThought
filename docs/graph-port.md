@@ -7991,6 +7991,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-statement` | pattern_matched | SQLAlchemy's `select` (READS) or `insert`, `update`, `delete` (WRITES) on a mapped class |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlmodel-default-table` | pattern_matched | a class with the `table=True` class keyword and no `__tablename__` that inherits from `sqlmodel.SQLModel` (bases followed through a SCIP index, or by name in the same file): SQLModel's default name, the class name lowercased |
 | Symbol\|File -[:READS]-> DbTable | `data-contracts.flask-sqlalchemy-model-query` | pattern_matched | Flask-SQLAlchemy's `Model.query` (an attribute read, not a call) on the one mapped class of the repository with that name |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-generic-binding` | resolved | a generic repository's lookups on the model it holds (`select(self.model)` after `self.model = model` for an `__init__` parameter typed `type[M]`) give their table to each class binding `M` through its bases and each function constructing the repository with a model argument; every name resolved through the scip-python index |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-scip-query`, `-scip-statement`, `-scip-model-query`, `-scip-get` | resolved | the same `.query(Model)`, statement and `Model.query` forms, and `.get(Model, key)` or `.select_from(Model)`, where a scip-python index resolves the written name to a mapped class; they replace the name rules in the files the index covers |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-scip-instance` | resolved | `session.add(x)`, `delete(x)`, `merge(x)` (WRITES) or `refresh(x)` (READS) with one variable argument, where the scip-python index resolves the method to SQLAlchemy's `Session`, `scoped_session`, `AsyncSession` or `async_scoped_session` and `x` is a mapped class: the type scip-python documents for the local, else its declared type (a parameter's or variable's annotation, through `Annotated`, `Optional`, `T \| None` and module-level aliases, the return annotation of the function it is assigned from, or `Session.get(Model, ...)`), every name resolved through the index; there is no name rule for it |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.sqlalchemy-column` | pattern_matched | an attribute of a mapped class (`sqlalchemy-tablename`, SQLModel's default name, or a single-table subclass: no `__tablename__` and no primary key of its own, mapped to its base's table), or of a mixin or single-table base it inherits, assigned `Column(...)` or `mapped_column(...)` (also wrapped in `column_property(...)` or `deferred(...)`), annotated `Mapped[...]` alone, or an annotated field of a SQLModel `table=True` class (including the fields of the non-table SQLModel classes it extends; `sa_column=Column(...)` names its column). The column is the name written in the call (first string argument or `name=`), else the attribute's name: SQLAlchemy computes no column name, and running its declarative mapper would import the project's models. `relationship`, `synonym`, `association_proxy`, `ClassVar`, dunder names and SQLModel private attributes hold no column (an underscored column attribute such as `_password = Column("password")` is a column); a joined-inheritance base keeps its own table's columns. Columns are declared unless SQL migrations give the table's columns, which they then map to. Counted in `sqlalchemy_columns` |
@@ -8657,7 +8658,27 @@ linked. The metric
 `instance_no_scip_index`, `instance_method_unresolved` (the index resolves
 the method to nothing outside the file, as when the app's dependencies
 were not installed for the indexer), `instance_not_session` and
-`instance_type_unknown`.
+`instance_type_unknown`, and under `generic` the lookups of
+`sqlalchemy-generic-binding`.
+
+A generic repository (`class Repo[M]` or `class Repo(Generic[M])`) takes its
+model as a value (`__init__(self, model: type[M])`), keeps it
+(`self.model = model`) and queries it (`select(self.model)`,
+`session.query(self.model)`): the lookup names no model, so the rules above
+give it no table. `data-contracts.sqlalchemy-generic-binding` (resolved)
+links the place that names the model instead: each class binding the
+parameter by extending the repository, directly or through generic bases
+(`class Users(Scoped[User])` with `class Scoped[M](Repo[M])`), and each
+function constructing it with a model argument (`Repo(session, User)`,
+positional or keyword), READS (and WRITES) the mapped class's table for the
+repository's read (and write) lookups, with the repository (`generic`) and
+`bound_by` (`class` or `call`) on the edge. The attribute the lookup reads,
+the classes in the bases and the model argument are all resolved through the
+scip-python index; nothing is matched by name. `generic` counts `lookups`
+(on a held model), `lookups_unbound` (repositories nothing binds),
+`classes` and `calls`. On mealie (`RepositoryGeneric[Schema, Model]`), 6
+lookups bind through 36 class bindings and 40 constructor calls: 74 edges,
+each to the table of the model the call or class names.
 
 Why not hand rules: the misses were name resolution. Superset's migrations
 redefine `Slice`, `Dashboard` and other models under the same names, so the
