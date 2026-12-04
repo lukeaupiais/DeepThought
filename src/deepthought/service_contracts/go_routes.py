@@ -1,7 +1,7 @@
 """Go HTTP routes from the Go type checker's facts (``go_facts``).
 
 A route is a method call whose receiver go/types types as a router of gin,
-Echo, chi or Fiber, so the router is known by its type, not by the name the
+Echo, chi, Fiber or httprouter, so the router is known by its type, not by the name the
 code gives it. The router's prefix is followed through the references
 gofacts gives: the variable or struct field it is assigned to, the call it
 is (``r.Group("/v1").GET(...)``), the parameter of a module function a call
@@ -123,6 +123,21 @@ _FIBER_V3 = _Framework(
     roots=frozenset({"App"}),
 )
 
+# julienschmidt/httprouter: GET(path, handle) and the other verbs;
+# Handle/Handler/HandlerFunc(method, path, handler). No groups or
+# middleware: a Router is the root.
+_HTTPROUTER = _Framework(
+    "httprouter",
+    _UPPER,
+    {},
+    {"Handle": (1, 2), "Handler": (1, 2), "HandlerFunc": (1, 2)},
+    0,
+    frozenset(),
+    frozenset(),
+    types=frozenset({"Router"}),
+    roots=frozenset({"Router"}),
+)
+
 ROUTER_PACKAGES = {
     "github.com/gin-gonic/gin": _GIN,
     "github.com/labstack/echo/v4": _ECHO,
@@ -131,6 +146,7 @@ ROUTER_PACKAGES = {
     "github.com/go-chi/chi": _CHI,
     "github.com/gofiber/fiber/v2": _FIBER_V2,
     "github.com/gofiber/fiber/v3": _FIBER_V3,
+    "github.com/julienschmidt/httprouter": _HTTPROUTER,
 }
 
 

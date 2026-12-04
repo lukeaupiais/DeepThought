@@ -690,6 +690,17 @@ ROUTE_RULES = {
             "variable before the path is assumed to add no segments.",
         )
     ),
+    "httprouter": register_rule(
+        EvidenceRule(
+            "service-contracts.httprouter-route",
+            "pattern_matched",
+            "A GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS call (path, handle) or a "
+            "Handle/Handler/HandlerFunc call (method, path, handler) on a "
+            "julienschmidt/httprouter Router declares this path. The Go type "
+            "checker types the receiver as the library's Router, so the "
+            "router is known by its type, not its name.",
+        )
+    ),
     "gin": register_rule(
         EvidenceRule(
             "service-contracts.gin-route",
