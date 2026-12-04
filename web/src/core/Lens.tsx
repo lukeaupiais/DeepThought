@@ -4,21 +4,24 @@ import type { GraphClient } from './client';
 import { Evidence, FileLink } from './Inspector';
 import { contractKindWords, kindWords, type LensComponent, type LensFlow, type LensView, type Opening } from './view';
 
-const ROLE_WORDS: Record<string, string> = {
-  api: 'route or RPC handlers',
-  consumer: 'message consumers',
-  test: 'tests',
-  main: 'main functions',
-  ui: 'UI files',
-  module: 'module-level code',
-  uncalled: 'declarations nothing calls',
-  managed: 'framework-run methods',
-  interface: 'interface methods',
-  run: 'jobs run inside it',
-  receives_value: 'code receiving its values',
+const ROLE_WORDS: Record<string, [string, string]> = {
+  api: ['route or RPC handler', 'route or RPC handlers'],
+  consumer: ['message consumer', 'message consumers'],
+  test: ['test', 'tests'],
+  main: ['main function', 'main functions'],
+  ui: ['UI file', 'UI files'],
+  module: ['piece of module-level code', 'pieces of module-level code'],
+  uncalled: ['declaration nothing calls', 'declarations nothing calls'],
+  managed: ['framework-run method', 'framework-run methods'],
+  interface: ['interface method', 'interface methods'],
+  run: ['job run inside it', 'jobs run inside it'],
+  receives_value: ['place receiving its values', 'places receiving its values'],
 };
 
-const roleWords = (role: string) => ROLE_WORDS[role] ?? role.replace(/_/g, ' ');
+const roleWords = (role: string, n: number) => {
+  const words = ROLE_WORDS[role] ?? [role.replace(/_/g, ' '), role.replace(/_/g, ' ')];
+  return `${n} ${n === 1 ? words[0] : words[1]}`;
+};
 
 function Where({ component }: { component: LensComponent | null }) {
   if (!component) return <span className="dt-muted">in no component</span>;
@@ -150,7 +153,12 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
               {c.others.map((o) => (
                 <li key={`${o.qualified_name}:${o.role}`}>
                   <strong>{o.name}</strong> {o.role}
-                  {o.via.length > 0 && <span className="dt-muted"> {o.via.join(', ')}</span>}{' '}
+                  {o.via.length > 0 && (
+                    <span className="dt-muted" title={o.via.join(', ')}>
+                      {' '}
+                      {o.via.length > 2 ? `${o.via.length} columns` : o.via.join(', ')}
+                    </span>
+                  )}{' '}
                   <Evidence type={o.evidence_type} />
                   {o.elsewhere && (
                     <>
@@ -185,7 +193,7 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
             <p className="dt-small">
               Run from:{' '}
               {Object.entries(impact.entry_points)
-                .map(([role, n]) => `${n} ${roleWords(role)}`)
+                .map(([role, n]) => roleWords(role, n))
                 .join(', ')}
             </p>
           )}
@@ -195,9 +203,7 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
           <ul className="dt-hop">
             {impact.groups.map((g) => (
               <li key={g.id}>
-                <strong>
-                  {g.count} {roleWords(g.role)}
-                </strong>{' '}
+                <strong>{roleWords(g.role, g.count)}</strong>{' '}
                 {g.file && <FileLink bridge={bridge} path={g.file} />}
                 {g.examples.map((e, i) => (
                   <div key={i} className="dt-muted dt-small dt-chain">
