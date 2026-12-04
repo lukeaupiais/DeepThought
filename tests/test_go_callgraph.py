@@ -261,6 +261,53 @@ class FailureTests(unittest.TestCase):
         self.assertEqual((calls, list(failures)), ([], ["."]))
         self.assertEqual((Path(root) / "runs").read_text(), "x\n")
 
+    def test_a_call_graph_ends_with_the_analysis_that_started_it(self):
+        import subprocess
+        import sys
+        import time
+
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        binary = root / "gocallgraph"
+        binary.write_text(f'#!/bin/sh\necho $$ > "{root}/pid"\nexec sleep 60\n')
+        binary.chmod(0o755)
+        # The analysis starts the call graph and is killed while a program
+        # runs.
+        analysis = (
+            "import os, subprocess, sys, time\n"
+            "p = subprocess.Popen([sys.executable, '-m', 'deepthought.go_callgraph',"
+            f" {str(root)!r}, {str(root / 'out')!r}, {str(binary)!r}, str(os.getpid())],"
+            " stdin=subprocess.PIPE, text=True)\n"
+            'p.stdin.write(\'{"": ["."]}\'); p.stdin.close()\n'
+            f"while not os.path.exists({str(root / 'pid')!r}): time.sleep(0.1)\n"
+            "print(p.pid, flush=True)\n"
+            "os._exit(0)\n"
+        )
+        started = subprocess.run(
+            [sys.executable, "-c", analysis],
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=60,
+        )
+        call_graph = int(started.stdout.split()[0])
+        program = int((root / "pid").read_text())
+
+        def alive(pid):
+            try:
+                state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1]
+            except OSError:
+                return False
+            return state.split()[0] != "Z"
+
+        deadline = time.monotonic() + 10
+        while (alive(call_graph) or alive(program)) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(alive(call_graph))
+        self.assertFalse(alive(program))
+
     def test_edges_outside_the_root_are_left_out(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
@@ -358,6 +405,43 @@ class CallgraphToolTests(unittest.TestCase):
                 ("main.go", 19, "one", 21),
             ],
         )
+
+    def test_a_module_requiring_a_sibling_is_checked_against_the_sibling(self):
+        # app requires a release of shared that was never published, as a
+        # repository whose go.work is generated, not committed: its code is
+        # the directory beside it.
+        _write(
+            self.root,
+            {
+                "shared/go.mod": "module example.com/shared\n\ngo 1.21\n",
+                "shared/shared.go": (
+                    "package shared\n\n"
+                    "type Shape interface{ Area() int }\n\n"
+                    "type Square struct{}\n\n"
+                    "func (Square) Area() int { return 1 }\n\n"
+                    "func New() Shape { return Square{} }\n"
+                ),
+                "app/go.mod": (
+                    "module example.com/app\n\ngo 1.21\n\n"
+                    "require example.com/shared v0.1.0\n"
+                ),
+                "app/main.go": (
+                    "package main\n\n"
+                    'import "example.com/shared"\n\n'
+                    "func main() { _ = shared.New().Area() }\n"
+                ),
+            },
+        )
+        calls, failures = dynamic_calls(
+            self.root, {"app": ["."], "shared": ["."]}, _pinned()
+        )
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            [(c.file, c.line, c.callee_file, c.callee_line) for c in calls],
+            [("app/main.go", 5, "shared/shared.go", 7)],
+        )
+        # The repository's own go.mod is left as it was.
+        self.assertNotIn("replace", (Path(self.root) / "app/go.mod").read_text())
 
     def test_a_program_whose_inputs_are_unchanged_is_not_run_again(self):
         binary = _pinned()
@@ -590,6 +674,24 @@ class CallgraphWorkersTest(unittest.TestCase):
         memory = go_callgraph.available_memory()
         if memory is not None:
             self.assertGreater(memory, 0)
+
+    def test_memory_in_swap_is_not_available(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        meminfo = root / "meminfo"
+        meminfo.write_text(
+            "MemTotal:       15000000 kB\n"
+            "MemAvailable:    5000000 kB\n"
+            "SwapTotal:       8000000 kB\n"
+            "SwapFree:        5000000 kB\n"
+        )
+        with mock.patch.object(go_callgraph, "_cgroup_v1_room", return_value=None):
+            free = go_callgraph.available_memory(meminfo)
+        # 3 GB in swap is memory the programs take back as they run.
+        if not Path("/sys/fs/cgroup/memory.max").exists():
+            self.assertEqual(free, 2_000_000 * 1024)
+        else:
+            self.assertLessEqual(free, 2_000_000 * 1024)
 
     def test_a_cgroup_v1_limit_bounds_the_memory_available(self):
         root = Path(tempfile.mkdtemp())

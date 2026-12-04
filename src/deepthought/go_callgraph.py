@@ -22,12 +22,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 
 from .go_facts import (
     _cache_directory,
     _environment,
+    _go_directives,
     module_environment,
     directory_digest as _directory_digest,
     file_digest as _file_digest,
@@ -134,19 +136,25 @@ WORKER_MEMORY_BYTES = 4_000_000_000
 WORKERS_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_WORKERS"
 
 
-def available_memory():
+def available_memory(meminfo="/proc/meminfo"):
     """Bytes this process may still use: the smaller of the kernel's
     MemAvailable and the room left under a cgroup v2 or v1 memory limit
     (page cache counted as free, as MemAvailable counts it); None when none
-    can be read."""
+    can be read. Memory swapped out is not free: what processes hold in swap
+    they take back as they run, so MemAvailable is less the swap in use (a
+    box with swap otherwise seems to have room while it pages programs and
+    the analysis out)."""
     limits = []
     try:
-        with open("/proc/meminfo") as meminfo:
-            for line in meminfo:
-                if line.startswith("MemAvailable:"):
-                    limits.append(int(line.split()[1]) * 1024)
-                    break
-    except (OSError, ValueError, IndexError):
+        with open(meminfo) as lines:
+            found = {
+                fields[0].rstrip(":"): int(fields[1]) * 1024
+                for fields in (line.split() for line in lines)
+                if len(fields) >= 2 and fields[1].isdigit()
+            }
+        swapped = found.get("SwapTotal", 0) - found.get("SwapFree", 0)
+        limits.append(max(0, found["MemAvailable"] - max(0, swapped)))
+    except (OSError, ValueError, KeyError):
         pass
     try:
         maximum = Path("/sys/fs/cgroup/memory.max").read_text().strip()
@@ -219,13 +227,21 @@ def callgraph_workers(environ=None, cpus=None):
 
 
 def resident_bytes(pid):
-    """The resident memory of process ``pid``, or None when it cannot be
-    read."""
+    """The memory process ``pid`` holds, resident or swapped out (it takes
+    the swapped pages back as it runs), or None when it cannot be read."""
     try:
         pages = int(Path(f"/proc/{pid}/statm").read_text().split()[1])
     except (OSError, ValueError, IndexError):
         return None
-    return pages * os.sysconf("SC_PAGE_SIZE")
+    swapped = 0
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmSwap:"):
+                swapped = int(line.split()[1]) * 1024
+                break
+    except (OSError, ValueError, IndexError):
+        pass
+    return pages * os.sysconf("SC_PAGE_SIZE") + swapped
 
 
 def admits(free, resident, share=WORKER_MEMORY_BYTES):
@@ -239,7 +255,79 @@ def admits(free, resident, share=WORKER_MEMORY_BYTES):
     return free >= share + growth
 
 
+def joined_modules(root, modules, go, scratch):
+    """{module directory: modfile} for each of ``modules`` (directories
+    relative to ``root`` holding a go.mod) that requires another module the
+    repository holds: a copy of its go.mod in ``scratch`` replacing each
+    held module with the repository's own directory, as the ``go.work`` a
+    developer joins the repository's modules with does (often generated,
+    not committed), with what that needs downloaded
+    (``go_facts.module_files``, ``go_facts.download``). Without it the
+    module is checked against a published release of its sibling, which
+    lacks what the sibling's code beside it declares. A vendored module
+    builds from its vendor directory and is left as it is."""
+    from .components import is_go_vendor
+    from .go_facts import download, held_modules, module_files, module_path
+
+    root = Path(root)
+    texts = {}
+    for module in modules:
+        try:
+            texts[module] = (root / module / "go.mod").read_text("utf-8", "replace")
+        except OSError:
+            continue
+    held = held_modules(root, texts)
+    found = {}
+    for module, text in sorted(texts.items()):
+        own = module_path(text)
+        required = {
+            tokens[0].strip('"')
+            for verb, tokens in _go_directives(text)
+            if verb == "require" and tokens
+        }
+        if not any(p in held and p != own for p in required):
+            continue
+        if is_go_vendor(root / module / "vendor"):
+            continue
+        place = Path(scratch) / (module or "_root")
+        place.mkdir(parents=True, exist_ok=True)
+        try:
+            modfile = module_files(root / module, place, held)
+        except OSError:
+            continue
+        download(go, root / module, modfile)
+        found[module] = modfile
+    return found
+
+
+def _module_settings(environment, root, module, modfiles):
+    """The go command's environment for ``module``: ``module_environment``,
+    reading the joined go.mod copy ``modfiles`` holds for it."""
+    settings = module_environment(environment, Path(root) / module)
+    modfile = modfiles.get(module)
+    if modfile is None:
+        return settings
+    flags = [
+        f for f in settings.get("GOFLAGS", "").split() if not f.startswith("-modfile=")
+    ]
+    return {**settings, "GOFLAGS": " ".join([*flags, f"-modfile={modfile}"])}
+
+
 def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=None):
+    """``_dynamic_calls`` over the repository's modules joined
+    (``joined_modules``)."""
+    from . import scratch as scratch_directories
+
+    with scratch_directories.temporary_directory("deepthought-gowork-") as scratch:
+        modfiles = joined_modules(root, sorted(packages), go, scratch)
+        return _dynamic_calls(
+            root, packages, binary, go, timeout, without_tests, modfiles
+        )
+
+
+def _dynamic_calls(
+    root, packages, binary, go="go", timeout=1200, without_tests=None, modfiles=None
+):
     """(dynamic call edges, failures) for ``packages``, {module directory
     relative to ``root`` ("" for the root): package directories relative to
     the module ("." for its own)}.
@@ -316,7 +404,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
         """(exit status, dynamic edges, stderr tail, timed out): the tool's
         output is read line by line, never held whole."""
         module, package = program
-        settings = module_environment(environment, root / module)
+        settings = _module_settings(environment, root, module, modfiles or {})
         if not tests:
             settings = {**settings, "GOCALLGRAPH_TESTS": "0"}
         with tempfile.TemporaryFile(mode="w+") as errors:
@@ -379,7 +467,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
             )
         return found
 
-    keys = program_keys(root, packages, binary, go, environment)
+    keys = program_keys(root, packages, binary, go, environment, modfiles)
 
     def kept(program, result):
         # Kept as soon as it finishes, so a run stopped part way through
@@ -466,7 +554,7 @@ def dynamic_calls(root, packages, binary, go="go", timeout=1200, without_tests=N
 RESULTS_VERSION = 1
 
 
-def program_keys(root, packages, binary, go="go", environment=None):
+def program_keys(root, packages, binary, go="go", environment=None, modfiles=None):
     """{(module, package): key} naming each program's edges by what decides
     them: the tool binary, the toolchain and build settings, and every
     package the program loads (``go list -deps -test``), a directory under
@@ -536,7 +624,7 @@ def program_keys(root, packages, binary, go="go", environment=None):
                 cwd=root / module,
                 capture_output=True,
                 text=True,
-                env=module_environment(environment, root / module),
+                env=_module_settings(environment, root, module, modfiles or {}),
                 timeout=600,
                 check=True,
             ).stdout
@@ -606,12 +694,58 @@ def _store(key, edges):
 def _first_to_go():
     """Have the kernel stop this call graph program first when memory runs
     out, before the analysis that runs it (oom_score_adj 1000); a killed
-    program runs again alone."""
+    program runs again alone. The program also ends with the process that
+    started it (``_end_with_parent``)."""
     try:
         with open("/proc/self/oom_score_adj", "w") as adjust:
             adjust.write("1000")
     except OSError:
         pass
+    _end_with_parent()
+
+
+# PR_SET_PDEATHSIG: the signal Linux sends a process when the thread that
+# started it ends. prctl is looked up here, not in the forked child, where
+# loading a library could wait on a lock another thread held at the fork.
+_PR_SET_PDEATHSIG = 1
+try:
+    import ctypes
+
+    _PRCTL = ctypes.CDLL(None, use_errno=True).prctl
+except (ImportError, OSError, AttributeError):
+    _PRCTL = None
+
+
+def _end_with_parent():
+    """In a child about to run a program: have Linux kill it when the
+    thread that started it ends (its process killed or stopped), so a
+    stopped analysis leaves no program behind; nothing elsewhere. Each
+    starting thread waits for its program, so it ends only with its
+    process."""
+    if _PRCTL is None or not sys.platform.startswith("linux"):
+        return
+    parent = os.getppid()
+    if _PRCTL(_PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0) != 0:
+        return
+    if os.getppid() != parent:  # the parent ended before the signal was set
+        os._exit(1)
+
+
+def _exit_with(parent, interval=1.0):
+    """Watch, in a thread, for process ``parent`` ending (this process
+    then has another parent) and end this process at once: an early call
+    graph whose analysis was stopped or killed would otherwise keep
+    starting programs for no one. Its running programs end with it
+    (``_end_with_parent``)."""
+    import threading
+    import time
+
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(interval)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _relative(root, path):
@@ -718,7 +852,7 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
     if not packages:
         return
     try:
-        locate_go_callgraph()
+        binary = locate_go_callgraph()
     except GoCallgraphUnavailable:
         return
     handle, output = tempfile.mkstemp(
@@ -726,7 +860,15 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
     )
     os.close(handle)
     process = subprocess.Popen(
-        [sys.executable, "-m", "deepthought.go_callgraph", str(root), output],
+        [
+            sys.executable,
+            "-m",
+            "deepthought.go_callgraph",
+            str(root),
+            output,
+            str(binary),
+            str(os.getpid()),
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         text=True,
@@ -803,12 +945,11 @@ def _running(pid):
 
 
 def _main(argv):
-    root, output = argv
+    root, output, binary, parent = argv
+    _exit_with(int(parent))
     packages = json.loads(sys.stdin.read())
     without_tests = {}
-    calls, failures = dynamic_calls(
-        root, packages, locate_go_callgraph(), without_tests=without_tests
-    )
+    calls, failures = dynamic_calls(root, packages, binary, without_tests=without_tests)
     Path(output).write_text(
         json.dumps(
             {

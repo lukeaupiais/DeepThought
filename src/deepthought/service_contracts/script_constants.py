@@ -451,10 +451,16 @@ def fold_through_calls(folder, compute, calls_of, unknown=None):
     if len(folder.parameters_seen) != 1:
         return [(value, ())]
     function = next(iter(folder.parameters_seen.values()))
-    outer = _callable_name(function, folder.content)
+    # Python and Go: ``calls_of(function node)``
+    # (``indexed_calls.IndexedCalls``).
+    outer = (
+        (function,)
+        if folder.language in ("python", "go")
+        else _callable_name(function, folder.content)
+    )
     if outer is None:
         found = None
-    elif outer[1] is None:
+    elif len(outer) == 1 or outer[1] is None:
         found = calls_of(outer[0])
     else:
         found = calls_of(*outer)
