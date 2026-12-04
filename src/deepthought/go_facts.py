@@ -70,6 +70,9 @@ class GoValue:
     field: str | None = None
     # An environment lookup: the variable's name.
     env: str | None = None
+    # With env: the text the code uses when the variable is unset or empty,
+    # when it gives one (a function returning the lookup, else a constant).
+    default: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1149,6 +1152,7 @@ def _value(item):
         else (result["line"], result["column"] - 1, result["index"], result["field"]),
         item.get("field"),
         item.get("env"),
+        item.get("default"),
     )
 
 

@@ -1,0 +1,209 @@
+"""NATS subjects (service_contracts.nats): nats.go calls and Msg literals
+from the Go type checker's facts, nats-py calls the scip-python index names,
+the variable-token family, and wildcard subscriptions."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.service_contracts import nats
+from deepthought.service_contracts.messaging import MessageEndpoint
+from go_stubs import go_mod, go_stub_files, needs_go
+
+PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_python"
+)
+GO = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_go"
+)
+
+ORDERS = """package orders
+
+import (
+\t"context"
+
+\t"github.com/nats-io/nats.go"
+)
+
+const Created = "orders.created"
+
+func Run(ctx context.Context, nc *nats.Conn, id string) {
+\tnc.Publish(Created, nil)
+\tnc.PublishMsg(&nats.Msg{Subject: "orders.paid"})
+\tnc.RequestWithContext(ctx, "billing.quote", nil)
+\tjs, _ := nc.JetStream()
+\tjs.Publish("orders."+id, nil)
+}
+"""
+
+BILLING = """package billing
+
+import "github.com/nats-io/nats.go"
+
+func Run(nc *nats.Conn) {
+\tnc.QueueSubscribe("orders.created", "billing", func(m *nats.Msg) {})
+\tnc.Subscribe("billing.quote", func(m *nats.Msg) {})
+\tnc.Subscribe("orders.>", func(m *nats.Msg) {})
+}
+"""
+
+PY_SOURCE = b"""
+import nats
+
+PAID = "orders.paid"
+
+async def run(nc, js, order_id):
+    await nc.publish(PAID, b"x")
+    await nc.subscribe(subject="orders.created", queue="billing")
+    await js.publish(f"orders.{order_id}.shipped", b"x")
+    await nc.request(order_id, b"x")
+"""
+
+PY_CLIENT = "scip-python python nats-py 2.9.0 `nats.aio.client`/Client#{}()."
+
+
+class SubjectTests(unittest.TestCase):
+    def test_wildcards_match_as_the_server_delivers(self):
+        self.assertTrue(nats.matches("orders.*", "orders.created"))
+        self.assertFalse(nats.matches("orders.*", "orders.a.b"))
+        self.assertTrue(nats.matches("orders.>", "orders.a.b"))
+        self.assertFalse(nats.matches("orders.>", "orders"))
+        self.assertFalse(nats.matches("orders.created", "orders.paid"))
+
+    def test_go_arguments(self):
+        self.assertEqual(nats.go_argument(nats.GO_CORE, "Publish"), ("publish", 0))
+        self.assertEqual(
+            nats.go_argument(nats.GO_CORE, "RequestWithContext"), ("publish", 1)
+        )
+        self.assertEqual(nats.go_argument(nats.GO_JETSTREAM, "Publish"), ("publish", 1))
+        self.assertIsNone(nats.go_argument("example.com/other", "Publish"))
+
+    def test_expand_wildcards(self):
+        def endpoint(role, destination):
+            return MessageEndpoint(
+                id=f"{role}:{destination}",
+                file="f",
+                line=1,
+                column=0,
+                declaration_id=None,
+                role=role,
+                broker="nats",
+                destination=destination,
+                client="nats.go",
+            )
+
+        expanded = nats.expand_wildcards(
+            [
+                endpoint("publish", "orders.created"),
+                endpoint("publish", "orders.*"),
+                endpoint("consume", "orders.>"),
+            ]
+        )
+        self.assertEqual(
+            sorted((e.role, e.destination) for e in expanded),
+            [
+                ("consume", "orders.>"),
+                ("consume", "orders.created"),
+                ("publish", "orders.*"),
+                ("publish", "orders.created"),
+            ],
+        )
+
+
+@unittest.skipUnless(PYTHON, "tree-sitter Python grammar is not installed")
+class PythonNatsTests(unittest.TestCase):
+    def test_python_endpoints(self):
+        from deepthought.syntax import make_parser, parse_source
+
+        tree = parse_source(make_parser("python", ".py"), "python", ".py", PY_SOURCE)
+        lines = {
+            i + 1: (PY_CLIENT.format(m),)
+            for i, text in enumerate(PY_SOURCE.decode().split("\n"))
+            for m in ("publish", "subscribe", "request")
+            if f".{m}(" in text
+        }
+        endpoints, unread = nats.python_endpoints(
+            "worker.py",
+            tree,
+            PY_SOURCE,
+            lambda file, line, column: lines.get(line, ()),
+            "repo",
+            [],
+        )
+        self.assertEqual(
+            sorted((e.role, e.destination, e.line) for e in endpoints),
+            [
+                ("consume", "orders.created", 8),
+                ("publish", "orders.*.shipped", 9),
+                ("publish", "orders.paid", 7),
+            ],
+        )
+        self.assertEqual(
+            [(u.line, u.role, u.reason) for u in unread],
+            [(10, "publish", "destination_not_literal")],
+        )
+
+
+@unittest.skipUnless(GO, "tree-sitter Go grammar is not installed")
+@needs_go
+class GoNatsTests(unittest.TestCase):
+    def test_go_subjects(self):
+        files = {
+            **go_stub_files(),
+            "shop/go.mod": go_mod("shop", "github.com/nats-io/nats.go"),
+            "shop/orders/orders.go": ORDERS,
+            "shop/billing/billing.go": BILLING,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.target_match["qualified_name"]
+                .split("::", 1)[-1]
+                .replace("::message-destination::", " "),
+                r.type,
+                r.source_match["qualified_name"].split("::")[1],
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        orders, billing = "shop/orders/orders.go", "shop/billing/billing.go"
+        self.assertEqual(
+            edges,
+            [
+                ("nats billing.quote", "CONSUMES", billing, 7),
+                ("nats billing.quote", "PUBLISHES", orders, 14),
+                ("nats orders.*", "PUBLISHES", orders, 16),
+                ("nats orders.>", "CONSUMES", billing, 8),
+                ("nats orders.created", "CONSUMES", billing, 6),
+                ("nats orders.created", "CONSUMES", billing, 8),
+                ("nats orders.created", "PUBLISHES", orders, 12),
+                ("nats orders.paid", "CONSUMES", billing, 8),
+                ("nats orders.paid", "PUBLISHES", orders, 13),
+            ],
+        )
+        rules = {
+            r.properties["rule_id"]
+            for r in output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        }
+        self.assertEqual(
+            rules,
+            {
+                "service-contracts.nats-go-publish",
+                "service-contracts.nats-go-subscribe",
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

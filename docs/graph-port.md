@@ -432,11 +432,14 @@ the name), `scip_external` (a symbol defined outside the index),
 as a variable) or `multiple_declarations` (more than one target, with the
 candidates). In a Go file, a call with no reference is named for why:
 `go_builtin` (a predeclared function or conversion such as `len`, `append`
-or `string(b)`, or `Error()` of the predeclared `error` interface: the
-universe scope has no package, so scip-go records nothing there, and is
-counted as external), `scip_package_not_loaded` (`pkg.Name` where the index
-names the package at `pkg` but nothing at `Name`: scip-go could not load
-the package's types). In any non-Python file whose indexer ran without some
+or `string(b)`, `Error()` of the predeclared `error` interface, or a member
+of the standard library's `unsafe`, which the compiler implements with no
+source: the universe scope and `unsafe` have no declarations, so scip-go
+records nothing there, and is counted as external), `scip_package_not_loaded`
+(`pkg.Name` where the index names the package at `pkg`, a package of a module
+the workspace's indexes define, but nothing at `Name`: scip-go could not load
+the package's types). A package of any other module is outside the
+workspace's code whether or not it loaded: such a call is `scip_external`. In any non-Python file whose indexer ran without some
 of the project's dependencies (`go mod download` failed or was partial, the
 run's `dependencies` record), the reason is `scip_dependencies_unavailable`;
 the index carries a `dependencies_unavailable` diagnostic naming the module
@@ -2025,6 +2028,7 @@ set it to the code that reads it:
 | Go | `os.Getenv`, `os.LookupEnv`, `syscall.Getenv`, which go/types resolves to the standard library (`gofacts`), with the name as gofacts folds it (constants, locals assigned once); and calls of the module's environment helpers, functions that pass a parameter unchanged to a lookup or another helper (`mustMapEnv(&addr, "CART_ADDR")`, edge `via`: the helper; 8 in otel-demo's checkout and product-catalog) | `service-contracts.env-go-os-getenv`, `-os-lookupenv`, `-syscall-getenv` | resolved |
 | Python | `os.getenv(name)`, `os.environ[name]`, `os.environ.get`, `.setdefault`, `.pop` and `name in os.environ`, where the file's imports bind `os` (or `environ`, `getenv`); assignments to `os.environ[name]` are not reads | `service-contracts.env-python-*` | pattern_matched |
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
+| Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
 | Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
 
 Code also sets variables for the processes it starts: a Go keyed literal
@@ -2134,6 +2138,21 @@ whatever they are called; a password or database option is not read:
 |---------|------|------|----------|
 | a property chain, read whole without a method it calls, keyed by the chain after its root object (after `this` and its field), at least two keys, lowercased | `ConfigKey redis.address` | `service-contracts.datastore-address-script-config` | name_matched: the key joins the deployed configuration's key of that name |
 | `process.env.NAME` | `EnvironmentVariable NAME` | `service-contracts.datastore-address-script-env` | name_matched: the variable joins the deployment's of that name |
+
+A Python client is built where the scip-python index resolves a call to a
+Redis client distribution's client or pool class (redis-py's `Redis`,
+`StrictRedis`, `RedisCluster`, `ConnectionPool`, `BlockingConnectionPool`,
+their asyncio forms, aioredis, coredis, valkey) or to `from_url`. The
+address is `from_url`'s URL or `url`, a client's positional host and port
+and its `host`, `port` and `unix_socket_path` keywords; a password or
+database is not read. Its variables are the environment reads in that value
+(`os.getenv`, `os.environ`, as above) and in the values of the names it
+uses: a name the file binds once, and a name the index resolves to another
+module's assignment or to a settings class field (whose read is the field's
+variable, see "Environment variables code reads"; a field whose alias is
+not literal gives none). The test of a conditional expression is not part
+of its value. Rule `service-contracts.datastore-address-python-env`,
+resolved, node `EnvironmentVariable NAME`.
 
 The components tool links each setting whose value names a service (the
 CONNECTS_TO links above) to that service with a NAMES_SERVICE edge, from
@@ -2854,10 +2873,13 @@ program (its tests and all they import) the peak resident size fell from
 edges. Programs run side by side, one per CPU
 (`DEEPTHOUGHT_GO_CALLGRAPH_WORKERS` overrides this), each starting only
 while free memory (the kernel's `MemAvailable`, or less under a
-container's cgroup v1 or v2 memory limit, page cache counted as free)
-holds 4 GB for it and the room each running one may still
+container's cgroup v1 or v2 memory limit, page cache counted as free,
+less the swap in use) holds 4 GB for it and the room each running one
+(what it holds, resident or swapped out) may still
 grow into up to 4 GB, which is also each one's Go memory limit
-(`GOMEMLIMIT`). The kernel is told to stop a call graph program before the
+(`GOMEMLIMIT`). Swapped-out memory counts as held, not free: on a 15 GB
+box with 8 GB of swap, counting only resident memory let three programs of
+4 to 6.5 GB each run at once and paged the analysis itself out. The kernel is told to stop a call graph program before the
 analysis that runs it (`oom_score_adj` 1000), and a program stopped by a
 signal it did not ask for (not its timeout) runs again alone, so a crowded
 moment costs time, not edges: reserving 6 GB for each running program on
@@ -2882,7 +2904,7 @@ failed with an empty reason, their dynamic calls lost.
 The programs depend only on the workspace's Go packages (the directories
 of the .go files the analysis reads, outside `testdata`, each in the
 innermost module), so a run starts them in a process of its own first,
-beside its indexers, and waits for them before it ingests the indexes. The kernel stops a call graph program first when memory runs out (`oom_score_adj` 1000), then an indexer (500), and the analysis last: a program it kills gives its memory back a moment later, and an indexer asking for memory in that moment is stopped instead of the analysis (coder's main process was lost that way beside a 5 GB program and scip-typescript). An indexer stopped by SIGKILL while the early call graph runs runs again once the call graph is done (`rerun_after_call_graph` on its run); the
+beside its indexers, and waits for them before it ingests the indexes. A module that requires another module the repository holds is built against that module's directory, not a published release of it, as the `go.work` a developer joins the modules with does (often generated, not committed): each such module reads a copy of its go.mod replacing the held modules, with what that needs downloaded, as gofacts does. On river (eleven modules joined by a committed `go.work` the engine does not read) 68 of 72 programs failed to type-check against published releases with 1 edge; joined, 2 fail (a helper module's own missing dependency and a Go 1.17 module) with 9,064 edges. That process ends within a second of the analysis that started it, and each program with the process that started it (Linux `PR_SET_PDEATHSIG`), so an analysis stopped or killed for memory leaves no call graph starting programs for no one. The kernel stops a call graph program first when memory runs out (`oom_score_adj` 1000), then an indexer (500), and the analysis last: a program it kills gives its memory back a moment later, and an indexer asking for memory in that moment is stopped instead of the analysis (coder's main process was lost that way beside a 5 GB program and scip-typescript). An indexer stopped by SIGKILL while the early call graph runs runs again once the call graph is done (`rerun_after_call_graph` on its run); the
 call graph stage then takes their result when the analysis found the same
 packages, and runs them itself otherwise. Started after the analysis had
 grown, they ran one at a time: coder's 375 packages, each program 4 to 6 GB
@@ -4941,10 +4963,18 @@ which only client requests are read:
   `web.route(...)`) listed in `app.add_routes([...])`, on an `Application`
   or `RouteTableDef` from `aiohttp.web` bound once in its scope;
   `add_subapp(prefix, app)` prefixes the sub-application's routes, and
-  `{name:regex}` is a variable. An application that reaches the
-  registrations only as an unannotated parameter (`def setup_routes(app)`)
-  is not read: aio-libs/aiohttp's examples give 37 of 45 registrations,
-  aiohttp-demos none. A decorator whose receiver is not bound in its file
+  `{name:regex}` is a variable, and `router = app.router` is the
+  application's router. aio-libs/aiohttp's examples give 37 of 45
+  registrations. A router reaching a module-level function as an argument
+  (`def setup_routes(app)`, called with `app = web.Application()`, or a
+  Flask Blueprint passed to `register(bp)`) is that router inside the
+  function, for every framework above: the calls of the function in its
+  module or a module importing it pass it, followed through up to three
+  functions passing the parameter on; parameters given routers of
+  different frameworks are not read. aiohttp-demos: 28 of 34 registrations
+  (none before; the rest call a bound method held in a name). Assigning to
+  a subscript or attribute (`app["config"] = ...`) does not rebind the
+  name. A decorator whose receiver is not bound in its file
   (`from app.api import bp`, then `@bp.route(...)`) is read when the
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
@@ -5117,6 +5147,23 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  tRPC procedures (`service_contracts/trpc.py`, rule `trpc-procedure`):
+  routers are calls of tRPC's `router`/`mergeRouters` (`t.router` of
+  `initTRPC...create()`, or a name bound or imported as one) with an object
+  literal of procedures (chains ending in `.query`, `.mutation`,
+  `.subscription`), routers and nested objects; routers no other includes
+  root the dotted procedure paths. A query or subscription is
+  `GET {endpoint}/{path}`, a mutation `POST`, at the one endpoint of the
+  repository (an `endpoint` option of an `@trpc/server/adapters` call, a
+  path an Express `use` mounts an adapter at, or a Next.js
+  `pages/api/<path>/[param]` file holding the adapter), else under an
+  unknown base. Client requests are `x.a.b.useQuery()` (and the other
+  query, mutation and subscription methods) on a tRPC value: a name bound
+  to a call of an `@trpc/` function, destructured from one, bound to a call
+  of another (`const trpc = useTRPC()`), or imported from a module binding
+  one (relative or tsconfig `paths` imports). Before, none was read:
+  create-t3-turbo 6 procedures, 8 calls linked; next-office-booking-app
+  11 and 13; t3stack-todo-app 5 and 5; trpc's prisma starter 4 and 1.
   hapi routes (`service_contracts/hapi.py`, rule `hapi-route`): in a
   package depending on `@hapi/hapi` or `hapi`, `x.route(config)` with an
   object literal holding `path` and `method` (a verb, `*` or a list), or a
@@ -5214,6 +5261,16 @@ which only client requests are read:
   two branches fold to the same text has that text, whatever the condition;
   otherwise it is unknown text. JavaScript and TypeScript also read
   `this.NAME` and constants shared between modules (below).
+- **Unknown bases.** A URL that starts with unknown text keeps the path after
+  it when the path follows directly (`base + "/orders"`), after a port
+  (`host + ":" + port + "/orders"`, `host + ":8080/orders"`) or after the rest
+  of an authority (`scheme + "://" + host + "/orders"`). Any other text after
+  the unknown base (`prefix + "orders/" + id`) may continue a path the base
+  started, so the request is unresolved with reason `base_not_separated`.
+  dapr-quickstarts `service_invocation`: the Go and JavaScript checkouts post
+  to `daprHost + ":" + daprHttpPort + "/orders"`; they now match the five
+  `/orders` routes as the Python checkout already did, which is ambiguous
+  because each language's order processor serves `/orders`.
 
 #### Angular HttpClient
 
@@ -5256,7 +5313,10 @@ a constant another module exports (`deepthought.service_contracts.web`,
   that initializes a `const` (`as const` or not), or the single string
   literal type the checker gives it. A name two `export *` give is
   ambiguous (the compiler's TS2308) and has no value. `let` and `var` take
-  none. The folders of JavaScript/TypeScript files take the compiler's
+  none. A call without arguments of a function without parameters (a
+  declaration, or a `const` arrow or function expression) whose body is
+  one returned expression has that expression's value (a config getter,
+  `apiBase()`). The folders of JavaScript/TypeScript files take the compiler's
   value before anything else. Node.js and the compiler are required:
   `typescript` (pinned, `ts_facts.TYPESCRIPT_VERSION`) is installed with npm
   into the cache directory on first use, or read from
@@ -7049,6 +7109,51 @@ file fixes, and Python reads `self.NAME` for a class attribute assigned
 once in the class body and never through an attribute assignment. A
 destination with unknown text is counted as unread.
 
+A Python destination that names another module's constant (`TOPIC` after
+`from app.config import TOPIC`, or `config.TOPIC`) takes the value that
+module gives it (`service_contracts.python_constants`): the scip-python
+index resolves the reference, and when its definition is a name another
+analyzed module binds exactly once at its top level by an assignment, the
+name folds to that assignment's value as it folds in that module (its own
+constants, and its environment reads resolved where the importing file
+runs, as below). Names bound more than once and files no index covers are
+not followed, nor are class attributes, except the fields of a settings
+class: a class whose bases, as the index names them through the
+repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or
+pydantic-settings). Such a field reads the environment variable named by
+the class's `env_prefix` and the field name, or by its `Field` alias
+(`validation_alias`, `alias`, v1 `env`) as written, matched without case
+unless the class sets `case_sensitive`; where the deployments leave it
+unset, the field's default. The prefix and case come from
+`model_config = SettingsConfigDict(...)` (or a dict) or v1's `class Config`
+when written as literals, inherited from base settings classes.
+
+A destination read from an environment variable takes the value the
+deployments running the file set (Compose services and Kubernetes
+containers that build its directory, see "Environment variables deployments
+set"), and, where they leave it unset or none runs the file, the code's own
+fallback; when the deployments set text that is not literal, or disagree,
+or the variable is unset with no fallback, the destination is unknown. The
+reads are those of `environment_reads`:
+
+- Python: `os.getenv(name, default)`, `os.environ.get(name, default)` and
+  `os.environ[name]`, also in Redis list queues and Python task queues.
+- JavaScript and TypeScript: `process.env.NAME`, `process.env[name]`,
+  `import.meta.env.NAME`, and those written `read || text` or
+  `read ?? text`; also, as the TypeScript compiler resolves them through
+  imports and re-exports (`ts_facts`), a const initialized with such a
+  read and a call without arguments of a function without parameters
+  whose body returns one (`export const getTopic = () =>
+  process.env.TOPIC || "orders"` in a config module).
+- Go: `os.Getenv(name)` (and `os.LookupEnv`, `syscall.Getenv`) given
+  directly; a call of a module function without parameters whose every
+  return gives either one variable's lookup (direct, or a local that the
+  lookup defines and nothing writes again) or one constant string, the
+  constant being the fallback (`func topic() string { if t :=
+  os.Getenv("TOPIC"); t != "" { return t }; return "orders" }`); or a
+  package variable such a call initializes that nothing in the module
+  assigns or takes the address of.
+
 In Node, the `Kafka` class must be imported from `kafkajs`, by `import` or
 by a `require` (destructured too). An amqplib channel is a name, in a file
 that imports `amqplib` or `amqplib/callback_api`, of one of these kinds:
@@ -7125,6 +7230,26 @@ the module-level function around the call takes each value the function's
 calls pass (as for requests). The rules are
 `service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
 
+A NATS subject is a destination of broker `nats`
+(`service_contracts/nats.py`). Publishing and requests publish to it:
+nats.go `Publish`, `PublishMsg` (the `Subject` of a `nats.Msg` literal),
+`PublishRequest`, `PublishAsync`, `Request`, `RequestWithContext` (subject
+after the context), the `jetstream` package's `Publish(ctx, subject, ...)`;
+nats-py and nats.js `publish` and `request`. Subscriptions consume from it:
+nats.go `Subscribe`, `QueueSubscribe`, `ChanSubscribe`, `ChanQueueSubscribe`,
+`PullSubscribe` and the Sync forms; nats-py `subscribe` (also by `subject=`)
+and `pull_subscribe`; nats.js `subscribe`. The calls are recognized by type
+facts, as for Redis: go/types for nats.go (`Conn`, `EncodedConn`,
+`JetStreamContext`, `jetstream`), scip-python for the nats-py, nats-core and
+nats-jetstream distributions, and scip-typescript for the `nats` and
+`@nats-io/*` packages. A subject whose variable parts are whole tokens
+(`"orders." + id`) is the family with `*` there (`orders.*`). A subscription
+with wildcards (`*` one token, a final `>` one or more) stays a destination
+as written and also consumes each subject published in the graph that it
+matches, as the server delivers. The rules are
+`service-contracts.nats-go-publish`/`-subscribe`, `nats-py-...` and
+`nats-js-...`.
+
 A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
 (the two store jobs differently, so never share one), named by the queue
 (`service_contracts/script_jobs.py`). These are the libraries' documented
@@ -7153,6 +7278,26 @@ Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
 passed in from a caller of a wrapper is not read: shellhub and convoy wrap
 both sides behind their own queue interface, so theirs stay unread
 (convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
+Watermill (`github.com/ThreeDotsLabs/watermill` and its Pub/Sub modules,
+`watermill-kafka`, `watermill-amqp`, `watermill-sql` and the rest) is read
+the same way. Every Pub/Sub implements `message.Publisher` and
+`message.Subscriber`, so a call go/types resolves to `Publish(topic,
+messages...)` or `Subscribe(ctx, topic)`, on the interface or on a Pub/Sub's
+own type, publishes to or consumes that topic; a `message.Router` handler
+consumes its subscribe topic (`AddHandler`, `AddNoPublisherHandler`,
+`AddConsumerHandler`) and publishes its results to `AddHandler`'s publish
+topic, the fourth argument (gofacts describes it for that method alone). The
+CQRS component's buses are left out: their topic is generated from the
+message's name. A topic is Watermill's own name, which each Pub/Sub maps to
+its broker in its own way (a Kafka topic, an AMQP exchange and queue, a SQL
+table), so the destination's broker is `watermill`: it does not meet a
+Kafka topic of the same name written by another client, and two Pub/Subs of
+one program that reuse a topic name share the destination. Rules
+`service-contracts.watermill-publish` and `watermill-subscribe`. Untuned:
+Watermill's own examples (one repository of 34 small modules) give 85
+links; the realtime feed's producer publishes `posts_published`, which the
+consumer's two handlers read, one publishing `posts_count`.
 
 
 A background job of a Python task queue is a destination named by the job,
@@ -7248,6 +7393,45 @@ instead, each value a call of that function passes:
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
 | Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
+
+Python and Go HTTP request sites (requests, httpx, aiohttp and the other
+Python clients above; net/http's `Get`, `Head`, `Post`, `PostForm`,
+`NewRequest` and `NewRequestWithContext`) are followed the same way, with
+the language's SCIP index (scip-python, scip-go) saying which calls reach
+the function (`service_contracts.indexed_calls`). A Go function or method
+declaration takes its calls' arguments in order (a method's receiver is not
+a parameter; arguments from a variadic parameter on, or after a spread
+`args...`, are not read); a function literal is not followed. Go folding
+also fills `fmt.Sprintf`'s plain `%s`, `%v` and `%d` with the argument each
+consumes (others stay unknown) and reads net/http's `http.MethodPost`-style
+constants as their method. For Python: when a
+request's URL (or `request`'s method) is built from parameters of the `def`
+around the site, each call whose callee name the index resolves to that
+`def` gives its arguments: positional ones in order, keyword ones by
+parameter name, a call through an object (`self._get(path)`,
+`client.fetch(...)`) filling the parameters after `self` or `cls` (not for
+a `@staticmethod`). The arguments fold in the calling file, and an argument
+built from the calling function's own parameters takes, in turn, what calls
+of that function pass, up to three levels. A function nested in another is
+not followed, nor are arguments after a `*args`; a keyword the function has
+no parameter for is left out. A call in a test file gives values only to
+sites in test files. Folding in Python also fills `str.format` fields
+(`{}`, `{0}`, `{name}`) and f-string fields with the arguments' values (a
+field with a conversion or format spec stays unknown), and takes
+`NAME["key"]` from a dictionary literal bound once to `NAME`, unless the
+file assigns an item of it or calls `update`, `setdefault`, `pop`,
+`popitem` or `clear` on it.
+
+| Repository | Wrapper calls | Outcome |
+|---|---|---|
+| istio/istio `samples/bookinfo` | `send_request(url)` called with `reviews['name'] + "/" + reviews['endpoint'] + ...`, the dictionaries built by `"http://{0}{1}:{2}".format(...)` | The one request site becomes three: `GET .../details/{?}`, `.../reviews/{?}`, `.../ratings/{?}` (the host is read from the environment, so unknown). The services are Ruby and Java, so they stay unresolved |
+| getredash/redash | `self._get(path)`-style helpers in 5 query runners | 5 request sites become 12 URLs from 14 calls, every one the path the caller builds (all external APIs, so unresolved) |
+| Haidra-Org/AI-Horde | request helpers in its load and stress tests, and f-string URLs | 13 test and tool request sites take the Horde API paths their callers pass or their f-strings build; 5 more requests linked to the Horde's own routes, none lost |
+| full-stack-fastapi-template, ycc140/fastapi_messaging, otel-demo (Python services), KERELKO/microservices, Sprint-Log backend | no request built from a parameter | Unchanged |
+| frain-dev/convoy (Go) | `makeRequest[T](ctx, client, config, method, path, body)` in its billing client, and e2e test helpers | The billing requests take each caller's method (the path is rewritten inside the helper, so the URL stays unknown); 3 e2e helper requests take the query URLs their tests build |
+| shellhub-io/shellhub (Go) | request helpers in its gateway and end-to-end tests | 33 request sites become 53: the helpers take the paths each test passes (`/info`, `/api/namespaces`, `/healthz`), and one more request links to the gateway's own `/healthz` route |
+| ory/keto (Go) | the generated client's `prepareRequest(ctx, path, method, ...)` and the e2e REST client helpers | The generated client's two request sites take each operation's method (its paths are built by `strings.Replace`, so they stay unknown); the e2e helpers take `/namespaces` and the methods their callers pass. No link changes |
+| GoogleCloudPlatform/microservices-demo, ThreeDotsLabs/wild-workouts, go-microservices, distributedJobscheduler (Go) | no request built from a parameter | Unchanged |
 
 Go is read from the type checker's facts (see "Go facts from the type
 checker"), not from import patterns: a call counts when go/types resolves
@@ -7386,8 +7570,25 @@ TypeScript re-export `export { default as h } from "./x"` is followed), and
 for Go the function passed to `lambda.Start`. A subscription with protocol
 `sqs` delivers its topic to the queue: every consumer of the queue consumes
 the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
-template setting is counted as `destination_from_environment`. AWS CDK
-stacks are not read.
+template setting is counted as `destination_from_environment`.
+
+AWS CDK apps in TypeScript, JavaScript and Python are read the same way
+(`deepthought.service_contracts.aws_cdk`): each stack file is one
+template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
+`topicName`, else the construct id. Functions are `aws_lambda.Function`
+(`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
+or `<stack file>.<id>.ts`), `PythonFunction` (`entry`, `index`, `handler`)
+and `GoFunction` (`entry`), with `environment` and `addEnvironment`. Event
+sources are `SqsEventSource`/`SnsEventSource` given to `addEventSource` or in
+`events`, `EventSourceMapping` and `addEventSourceMapping`; topics deliver
+through `addSubscription(new SqsSubscription(q))` or `LambdaSubscription`.
+References are names bound once (`const q = new Queue(...)`, `self.q =
+sqs.Queue(...)`) and their attributes (`queue.queueUrl`, `topic.topic_arn`).
+Paths are strings relative to the app (the directory holding `cdk.json`),
+`path.join`/`path.resolve` of `__dirname`, `os.path.join(os.path.dirname(
+__file__), ...)` and `Path(__file__).parent / "x"`. Constructs passed from
+one file to another (a stack's props, a path from `app.py`) and Go or Java
+CDK apps are not read.
 
 | Repository | Sites | Outcome |
 |---|---|---|
@@ -7395,6 +7596,9 @@ stacks are not read.
 | serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
 | aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
 | aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/serverless-patterns (`sns-sqs-lambda`, `lambda-sns-lambda`, `apigw-sqs-lambda`, `apigw-sqs-lambda-ddb`, `cwlogs-lambda-sns-sqs`; CDK) | 3 sends, 5 event sources, 1 subscription | All read; senders reach their topics through `environment`, and the SQS subscription delivers the topic to the queue's consumer |
+| aws-samples/serverless-test-samples `apigw-lambda-sqs-sns-datadog` (CDK) | 1 send, 1 event source, 1 subscription | All read: the publisher's topic reaches the worker through the queue |
+| aws-samples/aws-cdk-examples (4 TypeScript and Python SQS/SNS apps) | 1 send, 3 event sources | 3 read; the Python chain takes its code path from `app.py` and is not read |
 | aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
 
 No edge is wrong.
