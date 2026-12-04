@@ -333,6 +333,23 @@ class GoModel:
 
 
 @dataclass(frozen=True)
+class GoInstance:
+    """A place a file instantiates a generic type or function ("instance" in
+    gofacts): the generic declaration (import path, name), and per type
+    argument a named type (import path, name) or the name and index of a
+    type parameter of ``owner``, the declaration the place is written in
+    (a generic type, or a function, or for a method its receiver's base
+    type; "" outside them)."""
+
+    file: str
+    line: int
+    column: int  # 0-based
+    generic: tuple[str, str]
+    owner: str
+    arguments: tuple  # of ("type", (import path, name)) or ("parameter", name, index)
+
+
+@dataclass(frozen=True)
 class GoImplements:
     """A named type (or a pointer to it) that implements an interface, as
     the type checker decides it, both declared in the repository: each
@@ -388,6 +405,7 @@ class GoFacts:
     servers: list[GoServer] = field(default_factory=list)
     wire_calls: list[GoWireCall] = field(default_factory=list)
     implementations: set = field(default_factory=set)  # of GoImplements
+    instances: list[GoInstance] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
     partial: dict[str, str] = field(default_factory=dict)  # file -> first error
@@ -1527,6 +1545,27 @@ def _read(text, directory, members, facts):
                     pairs.append(ends)
             facts.implementations.add(
                 GoImplements(type_, interface, tuple(sorted(pairs)))
+            )
+        elif kind == "instance":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "instance")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.instances.append(
+                GoInstance(
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    _type(item["type"]),
+                    item.get("method", ""),
+                    tuple(
+                        ("parameter", a["parameter"], a.get("index", 0))
+                        if a.get("parameter")
+                        else ("type", _type(a.get("type")))
+                        for a in item.get("type_arguments") or ()
+                    ),
+                )
             )
         elif kind == "table_name":
             file = relative(item["file"])

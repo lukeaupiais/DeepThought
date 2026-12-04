@@ -42,6 +42,10 @@
 //   - "grpc_server" with Declared "generated": every call passing a value
 //     to a generated function's parameter whose interface generated code
 //     dispatches wire methods to (see wireContracts).
+//   - "instance": every place a file instantiates a generic type or
+//     function declared outside the standard library, with its type
+//     arguments and the declaration the place is written in (see
+//     instances).
 //   - "error": a package that did not type-check completely; its facts are
 //     still printed where go/types could type them.
 //
@@ -611,6 +615,18 @@ type fact struct {
 	Constant string `json:"constant,omitempty"`
 	// grpc_wire_call: the "/package.Service/Method" names the call sends.
 	Wires []string `json:"wires,omitempty"`
+	// instance: the type arguments of an instantiated generic type or
+	// function (see instances).
+	TypeArguments []typeArgument `json:"type_arguments,omitempty"`
+}
+
+// typeArgument is one type argument of an instance: a named type (through
+// pointers, slices and arrays), or a type parameter of the declaration the
+// instance is written in, by name and index.
+type typeArgument struct {
+	Type      *namedType `json:"type,omitempty"`
+	Parameter string     `json:"parameter,omitempty"`
+	Index     int        `json:"index,omitempty"`
 }
 
 // declaredAt is where a type or method is declared, its file relative to
@@ -830,6 +846,7 @@ func main() {
 			Defs:       map[*ast.Ident]types.Object{},
 			Uses:       map[*ast.Ident]types.Object{},
 			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Instances:  map[*ast.Ident]types.Instance{},
 		}
 		var problems []string
 		conf := types.Config{
@@ -1504,6 +1521,7 @@ func messagesIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string, defaults map[string]environmentDefault) {
 	structs(file, info, emit, where)
 	protoFiles(file, info, emit, where, named)
+	instances(file, info, emit, where, named)
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.TYPE {
@@ -5383,4 +5401,90 @@ func listenAddresses(file *ast.File, info *types.Info, emit func(fact), where fu
 		}
 		return true
 	})
+}
+
+// instances emits an "instance" fact for each place the file instantiates
+// a generic type or function declared outside the standard library
+// (Repo[User], NewRepo[User](db), and instantiations go/types infers): the
+// generic declaration (Type), its type arguments, and the declaration the
+// place is written in (Method: a generic type, or a function, or for a
+// method its receiver's base type), so that a type parameter passed on
+// (Repo[T] inside Scoped[T]) can be followed to the places binding it.
+func instances(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType) {
+	visit := func(owner string, node ast.Node) {
+		ast.Inspect(node, func(n ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			instance, ok := info.Instances[id]
+			if !ok || instance.TypeArgs == nil {
+				return true
+			}
+			obj := info.Uses[id]
+			if obj == nil {
+				obj = info.Defs[id]
+			}
+			if obj == nil || obj.Pkg() == nil || !strings.Contains(strings.SplitN(obj.Pkg().Path(), "/", 2)[0], ".") {
+				return true
+			}
+			out := fact{Kind: "instance", Type: &namedType{Package: obj.Pkg().Path(), Name: obj.Name()}, Method: owner}
+			out.File, out.Line, out.Column = where(id.Pos())
+			for i := 0; i < instance.TypeArgs.Len(); i++ {
+				arg := instance.TypeArgs.At(i)
+				inner := arg
+				for {
+					switch u := types.Unalias(inner).(type) {
+					case *types.Pointer:
+						inner = u.Elem()
+						continue
+					case *types.Slice:
+						inner = u.Elem()
+						continue
+					case *types.Array:
+						inner = u.Elem()
+						continue
+					}
+					break
+				}
+				if tp, ok := types.Unalias(inner).(*types.TypeParam); ok {
+					out.TypeArguments = append(out.TypeArguments, typeArgument{Parameter: tp.Obj().Name(), Index: tp.Index()})
+				} else {
+					out.TypeArguments = append(out.TypeArguments, typeArgument{Type: named(arg)})
+				}
+			}
+			emit(out)
+			return true
+		})
+	}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			owner := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) == 1 {
+				base := d.Recv.List[0].Type
+				if star, ok := base.(*ast.StarExpr); ok {
+					base = star.X
+				}
+				switch b := base.(type) {
+				case *ast.IndexExpr:
+					base = b.X
+				case *ast.IndexListExpr:
+					base = b.X
+				}
+				if id, ok := base.(*ast.Ident); ok {
+					owner = id.Name
+				}
+			}
+			visit(owner, d)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				if ts, ok := spec.(*ast.TypeSpec); ok {
+					visit(ts.Name.Name, ts)
+				} else {
+					visit("", spec)
+				}
+			}
+		}
+	}
 }
