@@ -65,6 +65,10 @@ const Placeholder = "\uE000"
 
 var variable = regexp.MustCompile(`^\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 
+// A port mapping: [host-ip:]host-port:container-port[/protocol], ports
+// possibly ranges, with Placeholder where a variable was.
+var portMapping = regexp.MustCompile(`^(\[?[0-9A-Fa-f.:]*\]?:)?[0-9\x{E000}-]*:[0-9\x{E000}-]+(/[a-z]+)?$`)
+
 type request struct {
 	Kind      string   `json:"kind"`
 	Directory string   `json:"directory"`
@@ -180,6 +184,14 @@ func compose(r request) fact {
 		files = append(files, composetypes.ConfigFile{Filename: filepath.Join(root, f)})
 	}
 	details := composetypes.ConfigDetails{WorkingDir: directory, ConfigFiles: files, Environment: environment}
+	// portShaped: on a second load, a scalar shaped as a port mapping
+	// ("${HOST_PORT}:5432") whose variables nothing sets is written with
+	// port 1 there, so that the mapping parses; nothing read from the
+	// project is a port.
+	portShaped := false
+	// The port-shaped texts written with port 1, back to the Placeholder
+	// form: an environment value shaped the same keeps it.
+	ported := map[string]string{}
 	load := func(envFiles bool) (*composetypes.Project, error) {
 		return composeloader.LoadWithContext(context.Background(), details, func(o *composeloader.Options) {
 			o.SetProjectName("project", true)
@@ -219,7 +231,12 @@ func compose(r request) fact {
 				return Placeholder, nil
 			}
 			o.Interpolate.Substitute = func(text string, mapping template.Mapping) (string, error) {
-				return template.SubstituteWithOptions(text, mapping, template.WithReplacementFunction(replace), template.WithoutLogging)
+				out, err := template.SubstituteWithOptions(text, mapping, template.WithReplacementFunction(replace), template.WithoutLogging)
+				if err == nil && portShaped && strings.Contains(out, Placeholder) && strings.Contains(out, ":") && portMapping.MatchString(out) {
+					ported[strings.ReplaceAll(out, Placeholder, "1")] = out
+					out = strings.ReplaceAll(out, Placeholder, "1")
+				}
+				return out, err
 			}
 		})
 	}
@@ -230,6 +247,12 @@ func compose(r request) fact {
 		// own environment is still the project's.
 		project, err = load(false)
 		unreadEnvFiles = true
+	}
+	if err != nil && strings.Contains(err.Error(), "Port") && strings.Contains(err.Error(), Placeholder) {
+		// A port mapping built from variables only the deploy sets
+		// (often a git-ignored .env copied from an example).
+		portShaped = true
+		project, err = load(!unreadEnvFiles)
 	}
 	if err != nil {
 		return fact{Kind: "error", Request: r, Message: err.Error()}
@@ -281,6 +304,11 @@ func compose(r request) fact {
 		if len(s.Environment) > 0 {
 			item.Environment = map[string]*string{}
 			for k, v := range s.Environment {
+				if v != nil {
+					if original, ok := ported[*v]; ok {
+						v = &original
+					}
+				}
 				item.Environment[k] = v
 			}
 		}

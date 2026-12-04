@@ -179,6 +179,31 @@ class DeployFactsTests(unittest.TestCase):
         )
         self.assertEqual(facts.errors, [])
 
+    def test_compose_ports_from_variables_only_the_deploy_sets(self):
+        # The ports come from a git-ignored .env copied from an example.
+        _write(
+            self.root,
+            {
+                "docker-compose.yaml": "services:\n"
+                "  api:\n"
+                "    build: .\n"
+                "    ports:\n"
+                '      - "${APP_PORT}:${APP_PORT}"\n'
+                '      - "${DB_PORT}:5432"\n'
+                "    environment:\n"
+                "      PORT: ${APP_PORT}\n"
+                "      LINK: ${HOST}:${APP_PORT}\n",
+            },
+        )
+        facts = deploy_facts.collect(self.root)
+        self.assertEqual(facts.errors, [])
+        (project,) = facts.compose
+        self.assertEqual(project.missing, ("APP_PORT", "DB_PORT", "HOST"))
+        (api,) = project.services
+        # The environment is the service's as before: unset, not a port.
+        self.assertEqual(dict(api.environment)["PORT"], "\x00")
+        self.assertEqual(dict(api.environment)["LINK"], "\x00:\x00")
+
     def test_compose_units(self):
         _write(self.root, COMPOSE)
         units = {u.label: u for u in compose_units(self.root)}
@@ -287,7 +312,7 @@ class DeployFactsTests(unittest.TestCase):
         _write(
             self.root,
             {
-                "compose.yaml": "services:\n  a:\n    ports: ['${PORT}:80']\n",
+                "compose.yaml": "services:\n  a:\n    ports: ['web:80']\n",
                 "chart/Chart.yaml": (
                     "apiVersion: v2\nname: c\nversion: 1.0.0\n"
                     "dependencies:\n  - name: redis\n    version: 1.0.0\n"

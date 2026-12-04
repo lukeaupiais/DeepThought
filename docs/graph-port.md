@@ -1813,9 +1813,13 @@ no variable sets is unknown (an image keeps it as `{?}`, and an image
 whose name is unknown is not recorded). A required variable
 (`${DOMAIN?message}`, `${DOMAIN:?message}`) that nothing sets is unknown
 text too, and listed under `missing`, rather than rejecting the file: the
-run that deploys it sets it. A file the loader rejects (for
-example a port that only an unset variable gives) is a diagnostic and
-declares nothing. A service's root is its build context; one that only
+run that deploys it sets it. A port mapping whose ports only unset
+variables give (`${APP_PORT}:${APP_PORT}`, from a git-ignored `.env` an
+example file seeds) is loaded with port 1 there: nothing read from the
+project is a port, and an environment value shaped the same stays
+unknown. Why: nestjs-boilerplate's compose files did not load, and the
+whole repository could not be published. A file the loader still rejects
+is a diagnostic and declares nothing. A service's root is its build context; one that only
 names an `image`, builds from a remote URL or from a directory an unset
 variable names has no root and no files. Files under a build context are
 PART_OF every service built from it.
