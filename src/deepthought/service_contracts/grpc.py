@@ -626,6 +626,8 @@ GO_SERVER_IMPLEMENTER = "service-contracts.grpc-go-server-implementer"
 GO_GENERATED_REGISTRATION = "service-contracts.grpc-go-generated-registration"
 CONNECT_TS_IMPL = "service-contracts.grpc-ts-service-impl"
 GRPC_JS_SERVER = "service-contracts.grpc-js-server-interface"
+NEST_METHOD = "service-contracts.grpc-nest-method"  # connect_clients.NEST_METHOD
+NEST_CONTROLLER = "service-contracts.grpc-nest-controller-methods"
 PYTHON_SERVICER = "service-contracts.grpc-python-servicer"
 JAVA_IMPL_BASE = "service-contracts.grpc-java-impl-base"
 CSHARP_SERVICE_BASE = "service-contracts.grpc-csharp-service-base"
@@ -1417,10 +1419,16 @@ def collect(
         if language in ("javascript", "typescript")
     }
     if scripts and index.full:
-        from .connect_clients import Scripts, extract as connect_calls, providers
+        from .connect_clients import (
+            Scripts,
+            extract as connect_calls,
+            nest_handlers,
+            providers,
+        )
 
         read = Scripts(scripts, script_resolver(root, scripts))
         handlers.update(providers(read, definitions, index))
+        handlers.update(nest_handlers(read, definitions, index))
         seen = {(c.file, c.line, c.column) for c in calls}
         for call in connect_calls(read, repository_id, definitions):
             if (call.file, call.line, call.column) not in seen:

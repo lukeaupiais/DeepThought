@@ -10,7 +10,13 @@ import unittest
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
 from deepthought.data_contracts import satisfies, workspace_links
-from deepthought.service_contracts.connect_clients import CONNECT_CALL, CONNECT_IMPL
+from deepthought.service_contracts.connect_clients import (
+    CONNECT_CALL,
+    CONNECT_IMPL,
+    NEST_CALL,
+    NEST_CONTROLLER,
+    NEST_METHOD,
+)
 from typescript_ready import needs_typescript
 
 READY = all(
@@ -436,6 +442,175 @@ class GrpcJsClientTests(unittest.TestCase):
                     10,
                     CONNECT_CALL,
                 ),
+            ],
+        )
+
+
+NEST_PROTO = """\
+syntax = "proto3";
+package heroes.v1;
+message H {}
+service HeroService {
+  rpc FindOne (H) returns (H);
+  rpc AddOne (H) returns (H);
+  rpc Watch (stream H) returns (stream H);
+}
+service Villains { rpc findAll (H) returns (H); rpc Count (H) returns (H); }
+"""
+
+# ts-proto's nestJs=true output: the service's name as a constant, and a
+# class decorator that applies GrpcMethod to the rpcs' methods.
+NEST_GENERATED = """\
+import { GrpcMethod, GrpcStreamMethod } from "@nestjs/microservices";
+
+export const HERO_SERVICE_NAME = "HeroService";
+
+export function HeroServiceControllerMethods() {
+  return function (constructor: Function) {
+    const grpcMethods: string[] = ["findOne", "addOne"];
+    for (const method of grpcMethods) {
+      const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
+      GrpcMethod("HeroService", method)(constructor.prototype[method], method, descriptor);
+    }
+    const grpcStreamMethods: string[] = ["watch"];
+    for (const method of grpcStreamMethods) {
+      const descriptor: any = Reflect.getOwnPropertyDescriptor(constructor.prototype, method);
+      GrpcStreamMethod("HeroService", method)(constructor.prototype[method], method, descriptor);
+    }
+  };
+}
+"""
+
+NEST_HEROES = """\
+import { Controller } from "@nestjs/common";
+import { HeroServiceControllerMethods } from "./gen/heroes";
+
+@Controller()
+@HeroServiceControllerMethods()
+export class HeroesController {
+  findOne(request: {}) { return {}; }
+  addOne(request: {}) { return {}; }
+  watch(request: {}) { return {}; }
+  helper() {}
+}
+"""
+
+# The service defaults to the class's name and the rpc to the method's
+# name capitalized: findAll routes "FindAll", which Villains lacks.
+NEST_VILLAINS = """\
+import { GrpcMethod as Rpc } from "@nestjs/microservices";
+
+export class Villains {
+  @Rpc()
+  count(request: {}) { return {}; }
+
+  @Rpc("Villains", "findAll")
+  list(request: {}) { return {}; }
+
+  @Rpc()
+  findAll(request: {}) { return {}; }
+}
+"""
+
+NEST_GATEWAY = """\
+import { ClientGrpc } from "@nestjs/microservices";
+import { HERO_SERVICE_NAME } from "./gen/heroes";
+
+export class Gateway {
+  private heroes: any;
+  private villains: any;
+
+  constructor(private readonly client: ClientGrpc) {}
+
+  onModuleInit() {
+    this.heroes = this.client.getService(HERO_SERVICE_NAME);
+    this.villains = this.client.getService<any>("Villains");
+  }
+
+  run() {
+    this.heroes.findOne({});
+    this.villains.findAll({});
+    this.villains.count({});
+    this.client.getService("HeroService").addOne({});
+  }
+}
+"""
+
+# getService of something other than NestJS's client.
+NEST_OTHER = """\
+export function lookup(container: any) {
+  container.getService("Villains").count({});
+}
+"""
+
+NEST_FILES = {
+    "package.json": json.dumps({"name": "heroes", "private": True}),
+    "heroes.proto": NEST_PROTO,
+    "src/gen/heroes.ts": NEST_GENERATED,
+    "src/heroes.controller.ts": NEST_HEROES,
+    "src/villains.controller.ts": NEST_VILLAINS,
+    "src/gateway.ts": NEST_GATEWAY,
+    "src/other.ts": NEST_OTHER,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars or grpcio-tools are missing")
+@needs_typescript
+class NestGrpcTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in NEST_FILES.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            cls.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    def edges(self, kind, index):
+        return sorted(
+            (
+                r.source_match["qualified_name"].split("::")[index],
+                r.target_match["qualified_name"].rpartition("::")[2],
+                r.properties["rule_id"],
+            )
+            for r in self.output.relationships
+            if r.type == kind and r.target_labels == ["GrpcMethod", "Contract"]
+        )
+
+    def test_clients(self):
+        self.assertEqual(
+            [(f, m, r) for f, m, r in self.edges("REQUESTS", 1)],
+            [
+                ("src/gateway.ts", "heroes.v1.HeroService/AddOne", NEST_CALL),
+                ("src/gateway.ts", "heroes.v1.HeroService/FindOne", NEST_CALL),
+                ("src/gateway.ts", "heroes.v1.Villains/Count", NEST_CALL),
+                ("src/gateway.ts", "heroes.v1.Villains/findAll", NEST_CALL),
+            ],
+        )
+        self.assertEqual(get_rule(NEST_CALL).evidence_type, "pattern_matched")
+
+    def test_controllers(self):
+        self.assertEqual(
+            self.edges("HANDLES", 2),
+            [
+                (
+                    "HeroesController.addOne",
+                    "heroes.v1.HeroService/AddOne",
+                    NEST_CONTROLLER,
+                ),
+                (
+                    "HeroesController.findOne",
+                    "heroes.v1.HeroService/FindOne",
+                    NEST_CONTROLLER,
+                ),
+                (
+                    "HeroesController.watch",
+                    "heroes.v1.HeroService/Watch",
+                    NEST_CONTROLLER,
+                ),
+                ("Villains.count", "heroes.v1.Villains/Count", NEST_METHOD),
+                ("Villains.list", "heroes.v1.Villains/findAll", NEST_METHOD),
             ],
         )
 

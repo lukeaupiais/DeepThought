@@ -6996,6 +6996,28 @@ Java, JavaScript and C# sources (`deepthought.service_contracts.grpc`).
   Gitpod: ws-manager-bridge's `ClusterService implements
   IClusterServiceServer` now handles ClusterService's 4 rpcs, the provider
   the Go clients' REQUESTS had lacked.
+- **NestJS gRPC.** `service-contracts.grpc-nest-client-call`: in a file
+  importing from `@nestjs/microservices`, `x.getService(name)` (ClientGrpc)
+  makes a client of the proto service `name` (a string literal, or a string
+  constant followed through imports such as ts-proto's `X_SERVICE_NAME`); the
+  client is followed like the Connect clients above (`this.x = ...getService`
+  then `this.x.m()`, names bound only to it, exported values), and the method
+  names an rpc as the proto writes it or in lowerCamel, as NestJS's
+  proto-loader client exposes both. `service-contracts.grpc-nest-method`: a
+  method decorated `@GrpcMethod(service?, rpc?)` (or `@GrpcStreamMethod`,
+  `@GrpcStreamCall`) imported from `@nestjs/microservices` serves the rpc
+  NestJS routes to it: the service defaults to the class's name and the rpc
+  to the method's name with its first letter capitalized, matched as the
+  proto writes it or in lowerCamel (so a default `findAll` does not serve a
+  proto rpc written `findAll`, and NestJS does not route it either).
+  `service-contracts.grpc-nest-controller-methods`: a class decorated with a
+  function whose body applies GrpcMethod for one service (ts-proto's
+  generated `XControllerMethods()`) serves each of the service's rpcs by its
+  method named lowerCamel. Untuned NestJS repositories, none linked before:
+  a REST-gateway-plus-three-services monorepo gains 9 handlers and 12
+  gateway calls, a three-service example 4 handlers and 4 calls, and
+  ts-proto's own NestJS integration project 6 controller handlers and 5
+  client calls (all checked against the source).
 
 A simple service name must belong to one proto package and the written
 method must be one of its rpcs (exactly, or as the only lowerCamel match);

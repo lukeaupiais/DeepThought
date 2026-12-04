@@ -1897,6 +1897,32 @@ GRPC_SERVER_RULES[grpc_contracts.GRPC_JS_SERVER] = register_rule(
         "are not read; where the class is registered is not checked.",
     )
 )
+GRPC_SERVER_RULES[grpc_contracts.NEST_METHOD] = register_rule(
+    EvidenceRule(
+        grpc_contracts.NEST_METHOD,
+        "pattern_matched",
+        "A TypeScript class method decorated @GrpcMethod(service?, rpc?) "
+        "(or @GrpcStreamMethod, @GrpcStreamCall) imported from "
+        "@nestjs/microservices serves the rpc NestJS routes to it: of the "
+        "service named (a string literal or a string constant followed "
+        "through imports; by default the class's name), the rpc named (by "
+        "default the method's name with its first letter capitalized), as "
+        "the proto writes it or in lowerCamel. Test files are not read; "
+        "where the controller is registered is not checked.",
+    )
+)
+GRPC_SERVER_RULES[grpc_contracts.NEST_CONTROLLER] = register_rule(
+    EvidenceRule(
+        grpc_contracts.NEST_CONTROLLER,
+        "pattern_matched",
+        "A TypeScript class decorated with a function (followed through "
+        "imports) whose body applies @nestjs/microservices's GrpcMethod (or "
+        "a streaming form) for one service X, as ts-proto's generated "
+        "XControllerMethods() does; the class's method named as an rpc of X "
+        "(lowerCamel) serves it. Test files are not read; where the "
+        "controller is registered is not checked.",
+    )
+)
 # The registration is matched by its generated name; the Go type checker
 # gives the serving value's type. Contract coverage reports sites as
 # parser_rules, so these are pattern_matched like the other site rules.
@@ -2371,6 +2397,21 @@ GRPC_CONNECT_CALL_RULE = register_rule(
         "imports, and the receiver is a name bound in its file only to "
         "clients of X. The method names one of X's rpcs. The transport's "
         "address is not read.",
+    )
+)
+GRPC_NEST_CALL_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.grpc-nest-client-call",
+        "pattern_matched",
+        "A TypeScript or JavaScript method call on a NestJS gRPC client: "
+        "the value of x.getService(name) in a file importing from "
+        "@nestjs/microservices (ClientGrpc), with name a string literal or "
+        "a string constant followed through imports (ts-proto's "
+        "X_SERVICE_NAME); the client is followed as Connect clients are "
+        "(names bound in the file only to it, this.x fields, exported "
+        "values). The method names an rpc of the service of that name, as "
+        "the proto writes it or in lowerCamel. The client's address and "
+        "package options are not read.",
     )
 )
 GRPC_CALL_RULE = register_rule(
@@ -7008,6 +7049,7 @@ class ServiceContractTool(AnalysisTool):
                         **_evidence(
                             {
                                 GRPC_CONNECT_CALL_RULE.rule_id: GRPC_CONNECT_CALL_RULE,
+                                GRPC_NEST_CALL_RULE.rule_id: GRPC_NEST_CALL_RULE,
                                 GRPC_GO_TYPED_CALL_RULE.rule_id: (
                                     GRPC_GO_TYPED_CALL_RULE
                                 ),

@@ -34,6 +34,19 @@ _TEST_FILE = re.compile(
 )
 _FULL_NAME = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*")
 CLIENT_TYPES = frozenset({"PromiseClient", "Client", "CallbackClient"})
+# NestJS's gRPC transport: ClientGrpc.getService(name) makes a client of
+# the proto service of that name; @GrpcMethod(service?, rpc?) (and its
+# streaming forms) routes an rpc to the decorated controller method.
+NEST_MODULE = "@nestjs/microservices"
+NEST_DECORATORS = frozenset({"GrpcMethod", "GrpcStreamMethod", "GrpcStreamCall"})
+NEST_CALL = "service-contracts.grpc-nest-client-call"
+NEST_METHOD = "service-contracts.grpc-nest-method"
+NEST_CONTROLLER = "service-contracts.grpc-nest-controller-methods"
+
+
+class _NestService(str):
+    """A service name ClientGrpc.getService gave: the simple (or full)
+    name as written, marked so its calls carry ``NEST_CALL``."""
 
 
 def _text(node, content):
@@ -325,6 +338,24 @@ def _enclosing_class(node, content):
     return found
 
 
+def _constants(root, content):
+    """{name: string} of the file's top-level constants holding a string
+    literal (ts-proto's ``export const X_SERVICE_NAME = "XService"``)."""
+    found = {}
+    for name, value, declaration, _ in _exported(root):
+        if name is None or declaration.type != "variable_declarator":
+            continue
+        parent = declaration.parent
+        if parent is None or parent.type != "lexical_declaration":
+            continue
+        if not any(c.type == "const" for c in parent.children):
+            continue
+        text = _string(_strip(value), content)
+        if text is not None:
+            found[_text(name, content)] = text
+    return found
+
+
 def _return_types(root, content):
     """{name: declared return type node} of the file's top-level
     functions."""
@@ -351,6 +382,7 @@ class Scripts:
         self.implementations, self.returns = {}, {}
         self.constructors = {}
         self.fields, self.classes = {}, {}
+        self.strings, self.controllers = {}, {}
         for path, (content, tree) in trees.items():
             root = tree.root_node
             self.imports[path] = imports(root, content)
@@ -367,11 +399,61 @@ class Scripts:
             }
             self.fields[path] = _class_fields(root, content)
             self.classes[path] = {name: (path, name) for name in self.fields[path]}
+            self.strings[path] = _constants(root, content)
+        for path, (content, tree) in trees.items():
+            self.controllers[path] = self._controller_functions(
+                path, tree.root_node, content
+            )
         self.exported = {}  # {path: {name: full service}}
         self._reexport_table = {}
         self._wrapper_table = {
             p: dict.fromkeys(w, True) for p, w in self.wrappers.items()
         }
+
+    def nest(self, file):
+        """{local name: export} of the names a file imports from
+        @nestjs/microservices."""
+        return {
+            local: export
+            for local, (module, export) in self.imports[file].items()
+            if module == NEST_MODULE and export is not None
+        }
+
+    def text(self, file, node, content):
+        """The string a literal, or a constant followed through imports,
+        holds; else None."""
+        node = _strip(node)
+        return _string(node, content) or self._lookup(self.strings, file, node, content)
+
+    def _controller_functions(self, file, root, content):
+        """{name: service} of the file's top-level functions whose body
+        applies @nestjs/microservices's GrpcMethod (or a streaming form)
+        with one service name, as ts-proto's ``XControllerMethods()``
+        class decorator does to the methods of the class it decorates."""
+        decorators = {
+            local
+            for local, export in self.nest(file).items()
+            if export in NEST_DECORATORS
+        }
+        found = {}
+        if not decorators:
+            return found
+        for name, value, declaration, _ in _exported(root):
+            function = (
+                declaration if declaration.type == "function_declaration" else value
+            )
+            if name is None or function is None:
+                continue
+            services = {
+                self.text(file, _first_argument(n), content)
+                for n in _walk(function)
+                if n.type == "call_expression"
+                and _callee(n, content) in decorators
+                and n.child_by_field_name("function").type == "identifier"
+            }
+            if len(services) == 1 and None not in services:
+                found[_text(name, content)] = services.pop()
+        return found
 
     def origin(self, file, name):
         """(file, export) an imported name comes from, else None."""
@@ -491,6 +573,14 @@ class Scripts:
         if node.type != "call_expression":
             return None
         function = node.child_by_field_name("function")
+        if (
+            function is not None
+            and function.type == "member_expression"
+            and _callee(node, content) == "getService"
+            and NEST_MODULE in {m for m, _ in self.imports[file].values()}
+        ):
+            service = self.text(file, _first_argument(node), content)
+            return None if service is None else _NestService(service)
         # A repository function declared to return a client type
         # (``function createEventsRpc(t): EventsServiceClient``).
         returned = self._lookup(self.returns, file, function, content)
@@ -671,6 +761,128 @@ def providers(scripts, definitions, index):
     return found
 
 
+def _decorators(node):
+    """The decorators written on a class declaration (also those on the
+    ``export`` statement around it) or, for a class member, the ones
+    written just before it in the class body."""
+    found = [c for c in node.named_children if c.type == "decorator"]
+    if node.type in ("class_declaration", "abstract_class_declaration"):
+        parent = node.parent
+        if parent is not None and parent.type == "export_statement":
+            found = [c for c in parent.named_children if c.type == "decorator"] + found
+        return found
+    sibling = node.prev_named_sibling
+    while sibling is not None and sibling.type == "decorator":
+        found.insert(0, sibling)
+        sibling = sibling.prev_named_sibling
+    return found
+
+
+def nest_handlers(scripts, definitions, index):
+    """GrpcHandlers of NestJS gRPC controllers.
+
+    A method decorated ``@GrpcMethod(service?, rpc?)`` (or
+    ``GrpcStreamMethod``/``GrpcStreamCall``), imported from
+    @nestjs/microservices, serves the rpc of ``service`` (by default the
+    class's name) named ``rpc`` (by default the method's name with its
+    first letter capitalized), as NestJS routes it: the rpc as the proto
+    writes it or in lowerCamel. A class decorated with a function that
+    applies GrpcMethod for one service (ts-proto's ``XControllerMethods()``)
+    serves each rpc of that service by its method named lowerCamel."""
+    from .grpc import GrpcHandler, lower_camel
+
+    by_file = {}
+    for d in definitions:
+        if d.kind in ("Class", "Method"):
+            by_file.setdefault(d.file, []).append(d)
+    found = set()
+    for file, (content, tree) in scripts.trees.items():
+        if _TEST_FILE.search(file):
+            continue
+        own = by_file.get(file, [])
+        nest = {
+            local
+            for local, export in scripts.nest(file).items()
+            if export in NEST_DECORATORS
+        }
+        for node in _walk(tree.root_node):
+            if node.type not in ("class_declaration", "abstract_class_declaration"):
+                continue
+            name = node.child_by_field_name("name")
+            body = node.child_by_field_name("body")
+            line = node.start_point.row + 1
+            owners = [d for d in own if d.kind == "Class" and d.line == line]
+            if name is None or body is None or len(owners) != 1:
+                continue
+            owner = owners[0]
+
+            def method(written):
+                return [
+                    d
+                    for d in own
+                    if d.kind == "Method" and d.symbol == f"{owner.symbol}.{written}"
+                ]
+
+            for decorator in _decorators(node):
+                call = decorator.named_children[0] if decorator.named_children else None
+                if call is None or call.type != "call_expression":
+                    continue
+                simple = scripts._lookup(
+                    scripts.controllers,
+                    file,
+                    call.child_by_field_name("function"),
+                    content,
+                )
+                service = None if simple is None else index.service(simple)[0]
+                if service is None:
+                    continue
+                for rpc in sorted({m for s, m in index.methods if s == service}):
+                    found.update(
+                        GrpcHandler(d.file, d.line, d.id, service, rpc, NEST_CONTROLLER)
+                        for d in method(lower_camel(rpc))
+                    )
+            if not nest:
+                continue
+            for member in body.named_children:
+                if member.type != "method_definition":
+                    continue
+                key = member.child_by_field_name("name")
+                if key is None:
+                    continue
+                written = _text(key, content)
+                for decorator in _decorators(member):
+                    call = (
+                        decorator.named_children[0]
+                        if decorator.named_children
+                        else None
+                    )
+                    if (
+                        call is None
+                        or call.type != "call_expression"
+                        or _callee(call, content) not in nest
+                        or call.child_by_field_name("function").type != "identifier"
+                    ):
+                        continue
+                    arguments = call.child_by_field_name("arguments")
+                    given = [
+                        scripts.text(file, a, content)
+                        for a in (arguments.named_children if arguments else ())
+                    ]
+                    simple = (given[0] if given else None) or _text(name, content)
+                    rpc_name = (given[1] if len(given) > 1 else None) or (
+                        written[:1].upper() + written[1:]
+                    )
+                    service = index.service(simple)[0]
+                    rpc = None if service is None else index.method(service, rpc_name)
+                    if rpc is None:
+                        continue
+                    found.update(
+                        GrpcHandler(d.file, d.line, d.id, service, rpc, NEST_METHOD)
+                        for d in method(written)
+                    )
+    return found
+
+
 def _bound(scripts, file, content, root):
     """{name: {full service or None}} of the names a file binds: variables,
     assignments (``this.x = ...``), class fields and parameters."""
@@ -785,7 +997,9 @@ def extract(scripts, repository_id, definitions):
                     caller_id=find(node),
                     service=service,
                     method=_text(method, content),
-                    rule=CONNECT_CALL,
+                    rule=NEST_CALL
+                    if isinstance(service, _NestService)
+                    else (CONNECT_CALL),
                 )
             )
     return calls
