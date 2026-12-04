@@ -638,6 +638,45 @@ RENAME TABLE m TO n;
         ]
         self.assertEqual(tables, ["users"])
 
+    def test_an_undo_section_of_a_migration_file_is_not_schema(self):
+        # Runners that keep a migration's undo in the same file mark where
+        # it starts; the undo statements run only on rollback.
+        files = {
+            "package.json": '{"name": "app"}',
+            "db/migrations/0001_init.sql": "-- +goose Up\n"
+            "CREATE TABLE users (id int, token text);\n"
+            "CREATE TABLE events (id int);\n"
+            "-- +goose Down\n"
+            "DROP TABLE events;\n"
+            "DROP TABLE users;\n",
+            "db/migrations/0002_rename.sql": "-- migrate:up\n"
+            "ALTER TABLE users RENAME COLUMN token TO auth_key;\n"
+            "ALTER TABLE users ADD COLUMN provider text;\n"
+            "-- migrate:down\n"
+            "ALTER TABLE users DROP COLUMN provider;\n"
+            "ALTER TABLE users RENAME COLUMN auth_key TO token;\n",
+            "db/migrations/0003_audit.sql": "CREATE TABLE audit (id int);\n"
+            "---- create above / drop below ----\n"
+            "DROP TABLE audit;\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, files)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["python"])
+            )
+        tables = sorted(
+            n.properties["name"] for n in output.nodes if "DbTable" in n.labels
+        )
+        self.assertEqual(tables, ["audit", "events", "users"])
+        columns = sorted(
+            r.target_match["qualified_name"].split("::")[-1]
+            for r in output.relationships
+            if r.type == "DECLARES"
+            and "DbColumn" in r.target_labels
+            and r.target_match["qualified_name"].split("::")[-3] == "users"
+        )
+        self.assertEqual(columns, ["auth_key", "id", "provider"])
+
     def test_column_changes(self):
         text = b"""ALTER TABLE users ADD COLUMN email text, ADD age int;
 ALTER TABLE users DROP COLUMN IF EXISTS age, DROP COLUMN nick;

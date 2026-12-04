@@ -245,17 +245,53 @@ def _without_copy_data(text):
     return "\n".join(lines)
 
 
+# The comments with which migration runners that keep a migration's undo in
+# the same file as the migration split the two (the markers sqlc's own
+# schema reader stops at): goose (-- +goose Up / -- +goose Down),
+# sql-migrate (-- +migrate Up / Down), dbmate (-- migrate:up / down) and
+# tern (---- create above / drop below ----, the undo to the end).
+_IN_FILE_DOWN = re.compile(
+    r"\s*(?:--\s*\+(?:goose|migrate)\s+down\b|--\s*migrate:down\b"
+    r"|----\s*create above\s*/\s*drop below\s*----)",
+    re.IGNORECASE,
+)
+_IN_FILE_UP = re.compile(
+    r"\s*(?:--\s*\+(?:goose|migrate)\s+up\b|--\s*migrate:up\b)", re.IGNORECASE
+)
+
+
+def _without_rollback(text):
+    """``text`` with the undo sections of a migration file blanked: the
+    lines from a down marker of _IN_FILE_DOWN up to the next up marker or
+    the end of the file. Line numbers stay the same. The undo runs only
+    when the migration is rolled back, so it is not part of the schema the
+    migrations build (as is_rollback_migration says of a whole file)."""
+    if "down" not in text.lower() and "drop below" not in text.lower():
+        return text
+    lines = text.split("\n")
+    inside = False
+    for number, line in enumerate(lines):
+        if _IN_FILE_DOWN.match(line):
+            inside = True
+        elif inside and _IN_FILE_UP.match(line):
+            inside = False
+        if inside:
+            lines[number] = ""
+    return "\n".join(lines)
+
+
 def _ddl_statements(content: bytes):
     """(text, statements) of a SQL file, each statement a list of sqlglot
     tokens split at semicolons, or None when the file is not UTF-8 or no
     dialect of DDL_DIALECTS tokenizes it. The rows of a psql COPY ... FROM
-    STDIN (a pg_dump file) are blank lines in ``text``."""
+    STDIN (a pg_dump file) and the undo sections of a migration file
+    (_without_rollback) are blank lines in ``text``."""
     import sqlglot
     from sqlglot.errors import SqlglotError
     from sqlglot.tokens import TokenType
 
     try:
-        text = _without_copy_data(content.decode("utf-8"))
+        text = _without_rollback(_without_copy_data(content.decode("utf-8")))
     except UnicodeDecodeError:
         return None
     tokens = None
