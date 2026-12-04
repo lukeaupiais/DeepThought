@@ -462,11 +462,12 @@ class SystemViews:
         # where boxes are files and folders; a file in view, or the links
         # behind one line, need each link with its declarations.
         detailed = is_file or line is not None
+        entries = _shown_files(scoped, scope_path, detailed)
         code_links = await self._code_links(
-            repo_url, snapshot_id, scoped, sorted(CODE_LINKS), detailed
+            repo_url, snapshot_id, entries, sorted(CODE_LINKS), detailed
         )
         contract_links = await self._contract_links(
-            repo_url, snapshot_id, scoped, detailed
+            repo_url, snapshot_id, entries, detailed
         )
         summary, marks = None, []
         if plan is not None:
@@ -535,8 +536,12 @@ class SystemViews:
 
     # The nodes of a list of files: their declarations and the files
     # themselves, each found through its index.
+    # ``$files`` holds {path, shown}: the file read, and the file its links
+    # are reported from (a file standing for the box it is drawn in, so
+    # links are counted per box rather than per file).
     _FILE_NODES = (
-        "UNWIND $files AS path "
+        "UNWIND $files AS entry "
+        "WITH entry.path AS path, entry.shown AS shown "
         "CALL (path) { "
         "MATCH (a:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
         "file_path:path}) RETURN a "
@@ -555,7 +560,7 @@ class SystemViews:
         """Code links with at least one end in ``files``: each link with its
         ends, or with ``detailed`` false, one row per file pair, kind,
         evidence type and rule with its ``count``."""
-        inside = set(files)
+        inside = {entry["path"] for entry in files}
         rows = []
         for arrow, near, far in (
             ("-[r]->", "source", "target"),
@@ -575,12 +580,18 @@ class SystemViews:
                 )
             else:
                 query = match + (
-                    "RETURN type(r) AS type, path AS near_file, "
-                    "b.file_path AS far_file, r.evidence_type AS evidence_type, "
+                    "RETURN type(r) AS type, shown AS near_file, "
+                    "coalesce($shown_of[b.file_path], b.file_path) AS far_file, "
+                    "r.evidence_type AS evidence_type, "
                     "r.rule_id AS rule_id, count(*) AS count"
                 )
             for row in await self._rows(
-                query, repo_url, snapshot_id, files=files, kinds=kinds
+                query,
+                repo_url,
+                snapshot_id,
+                files=files,
+                kinds=kinds,
+                shown_of={e["path"]: e["shown"] for e in files},
             ):
                 if detailed:
                     near_end, far_end = row["near"], row["far"]
@@ -624,7 +635,7 @@ class SystemViews:
             "WHERE k.repo_url = $repo_url AND k.snapshot_id = $snapshot_id "
             "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
             "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
-            "WITH path, a, r, k, collect(t)[0] AS t "
+            "WITH shown, a, r, k, collect(t)[0] AS t "
         )
         if detailed:
             query = match + (
@@ -633,7 +644,7 @@ class SystemViews:
             )
         else:
             query = match + (
-                "RETURN type(r) AS type, path AS file, "
+                "RETURN type(r) AS type, shown AS file, "
                 "r.evidence_type AS evidence_type, r.rule_id AS rule_id, "
                 f"{contract}, count(*) AS count"
             )
@@ -943,3 +954,19 @@ def _internal_label():
     from .graph_queries import INTERNAL_LABEL
 
     return INTERNAL_LABEL
+
+
+def _shown_files(files, scope_path, detailed):
+    """Each file of an inside view with the file its links are reported
+    from. Above a single file, boxes are the folders and files right under
+    the scope, so every file stands in for the first file of its box and
+    the database counts links per box instead of per file."""
+    if detailed:
+        return [{"path": f, "shown": f} for f in files]
+    first = {}
+    entries = []
+    for f in files:
+        rest = f[len(scope_path) + 1 :] if scope_path else f
+        head = rest.split("/", 1)[0]
+        entries.append({"path": f, "shown": first.setdefault(head, f)})
+    return entries
