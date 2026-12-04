@@ -427,6 +427,12 @@ class SpringContractTests(unittest.TestCase):
             for n in output.nodes
             if "File" in n.labels
         }
+        # Every handler's and caller's declaring file is written, so a symbol
+        # in a language the tree-sitter pass does not parse by default has a
+        # file to be found by (and a component through it).
+        for node in output.nodes:
+            if "Symbol" in node.labels:
+                self.assertIn(node.properties["file_path"], files)
         client = files["account/src/main/java/a/StatisticsClient.java"]
         self.assertEqual(
             client["unresolved_http_requests"],

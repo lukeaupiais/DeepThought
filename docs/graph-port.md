@@ -4963,7 +4963,9 @@ below):
   type's `@RequestMapping` path and the service's context path; each path and
   type path gives its own route, and `@RequestMapping` without `method` accepts
   any method. Each route is an `HttpRoute` node linked from its handler by
-  `HANDLES`.
+  `HANDLES`. The handler's declaring `File` node is written with it, since
+  the tree-sitter pass parses Java only when asked: without it the handler
+  had no file, and so no component, to be found by.
 - **Requests.** Methods of a `@FeignClient` interface (its `name`, `path` and
   `url`, then each method's mapping), `RestTemplate`/`RestOperations` calls
   (`getForObject`, `postForEntity`, `exchange` with an `HttpMethod` argument,
