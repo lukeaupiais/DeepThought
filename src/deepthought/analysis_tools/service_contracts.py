@@ -59,6 +59,7 @@ from ..service_contracts import (
     python_jobs,
     redis_lists,
     redis_pubsub,
+    script_jobs,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
@@ -932,6 +933,39 @@ MESSAGE_RULES = {
         "service-contracts.kafka-python-consumer",
         "kafka.KafkaConsumer is constructed with this topic." + _SAME_NAME,
     ),
+    ("confluent-kafka", "publish"): _message_rule(
+        "service-contracts.confluent-kafka-produce",
+        "produce on a name bound once to confluent_kafka.Producer (or "
+        "SerializingProducer) names this topic." + _SAME_NAME,
+    ),
+    ("confluent-kafka", "consume"): _message_rule(
+        "service-contracts.confluent-kafka-subscribe",
+        "subscribe on a name bound once to confluent_kafka.Consumer (or "
+        "DeserializingConsumer) lists this topic." + _SAME_NAME,
+    ),
+    ("aiokafka", "publish"): _message_rule(
+        "service-contracts.aiokafka-send",
+        "send, send_and_wait or send_batch on a name bound once to "
+        "aiokafka.AIOKafkaProducer names this topic." + _SAME_NAME,
+    ),
+    ("aiokafka", "consume"): _message_rule(
+        "service-contracts.aiokafka-consumer",
+        "aiokafka.AIOKafkaConsumer is constructed with this topic, or "
+        "subscribe on a name bound once to one lists it." + _SAME_NAME,
+    ),
+    ("aio-pika", "publish"): _message_rule(
+        "service-contracts.aio-pika-publish",
+        "publish on an aio-pika exchange (a channel's default_exchange, or a "
+        "name bound once to declare_exchange/get_exchange), in a file "
+        "importing aio_pika, names this exchange and routing key." + _SAME_NAME,
+    ),
+    ("aio-pika", "consume"): _message_rule(
+        "service-contracts.aio-pika-consume",
+        "consume or iterator on a name bound once to declare_queue/get_queue, "
+        "in a file importing aio_pika, consumes a queue that receives this "
+        "destination: the default exchange keyed with the queue name, or a "
+        "bind of that queue in the same file." + _SAME_NAME,
+    ),
     ("pika", "publish"): _message_rule(
         "service-contracts.pika-publish",
         "basic_publish in a file importing pika names this exchange and routing "
@@ -1215,6 +1249,28 @@ MESSAGE_RULES = {
         "function), and the name folds to this text: the function the worker "
         "runs for this task." + _SAME_NAME,
     ),
+    **{
+        (broker, role): _message_rule(
+            f"service-contracts.{broker}-{verb}",
+            f"The file imports {broker}'s API (or NestJS's module for it), and "
+            f"{how}, whose queue name folds to this text: this job queue." + _SAME_NAME,
+        )
+        for broker in ("bull", "bullmq")
+        for role, verb, how in (
+            (
+                "publish",
+                "add",
+                "add or addBulk is called on a Queue constructed in the file "
+                "or a field injected with @InjectQueue(name)",
+            ),
+            (
+                "consume",
+                "process",
+                "a Worker is constructed, a class is decorated "
+                "@Processor(name), or a Bull Queue's process is called",
+            ),
+        )
+    },
     **{
         (library, "publish"): _message_rule(
             f"service-contracts.{library}-enqueue",
@@ -5089,6 +5145,22 @@ class ServiceContractTool(AnalysisTool):
                         else None
                     ),
                     go_facts=go_messaging.get(coverage.file),
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            if coverage.language in ("javascript", "typescript") and (
+                b"bull" in content
+            ):
+                found = script_jobs.endpoints(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    coverage.language,
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

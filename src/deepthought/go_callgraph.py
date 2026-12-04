@@ -736,6 +736,12 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
     _EARLY[str(root)] = (os.getpid(), process, packages, output)
 
 
+def early_call_graph_running(root):
+    """Whether a call graph started early for ``root`` still runs."""
+    entry = _EARLY.get(str(Path(root).resolve()))
+    return entry is not None and _running(entry[1].pid)
+
+
 def wait_early(root):
     """Wait for the early start of ``root``'s call graph, if one runs: a
     run that is about to grow (ingesting its indexes) lets the programs
