@@ -6316,6 +6316,10 @@ class ServiceContractTool(AnalysisTool):
             d = definitions[definition_id]
             name = f"{repo_url}::{d.file}::{d.symbol}::{d.id}"
             if definition_id not in symbols:
+                # The declaring file, which no language tool writes for a
+                # language outside its parsed set (a Spring controller in
+                # Java): without it the symbol has no file to be found by.
+                file_node(d.file)
                 symbols[definition_id] = NodeData(
                     [d.kind, "Symbol"],
                     {
