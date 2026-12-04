@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -606,12 +607,58 @@ def _store(key, edges):
 def _first_to_go():
     """Have the kernel stop this call graph program first when memory runs
     out, before the analysis that runs it (oom_score_adj 1000); a killed
-    program runs again alone."""
+    program runs again alone. The program also ends with the process that
+    started it (``_end_with_parent``)."""
     try:
         with open("/proc/self/oom_score_adj", "w") as adjust:
             adjust.write("1000")
     except OSError:
         pass
+    _end_with_parent()
+
+
+# PR_SET_PDEATHSIG: the signal Linux sends a process when the thread that
+# started it ends. prctl is looked up here, not in the forked child, where
+# loading a library could wait on a lock another thread held at the fork.
+_PR_SET_PDEATHSIG = 1
+try:
+    import ctypes
+
+    _PRCTL = ctypes.CDLL(None, use_errno=True).prctl
+except (ImportError, OSError, AttributeError):
+    _PRCTL = None
+
+
+def _end_with_parent():
+    """In a child about to run a program: have Linux kill it when the
+    thread that started it ends (its process killed or stopped), so a
+    stopped analysis leaves no program behind; nothing elsewhere. Each
+    starting thread waits for its program, so it ends only with its
+    process."""
+    if _PRCTL is None or not sys.platform.startswith("linux"):
+        return
+    parent = os.getppid()
+    if _PRCTL(_PR_SET_PDEATHSIG, int(signal.SIGKILL), 0, 0, 0) != 0:
+        return
+    if os.getppid() != parent:  # the parent ended before the signal was set
+        os._exit(1)
+
+
+def _exit_with(parent, interval=1.0):
+    """Watch, in a thread, for process ``parent`` ending (this process
+    then has another parent) and end this process at once: an early call
+    graph whose analysis was stopped or killed would otherwise keep
+    starting programs for no one. Its running programs end with it
+    (``_end_with_parent``)."""
+    import threading
+    import time
+
+    def watch():
+        while os.getppid() == parent:
+            time.sleep(interval)
+        os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
 
 
 def _relative(root, path):
@@ -718,7 +765,7 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
     if not packages:
         return
     try:
-        locate_go_callgraph()
+        binary = locate_go_callgraph()
     except GoCallgraphUnavailable:
         return
     handle, output = tempfile.mkstemp(
@@ -726,7 +773,15 @@ def start_early(root, include=("*",), exclude=(), scratch=None):
     )
     os.close(handle)
     process = subprocess.Popen(
-        [sys.executable, "-m", "deepthought.go_callgraph", str(root), output],
+        [
+            sys.executable,
+            "-m",
+            "deepthought.go_callgraph",
+            str(root),
+            output,
+            str(binary),
+            str(os.getpid()),
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         text=True,
@@ -803,12 +858,11 @@ def _running(pid):
 
 
 def _main(argv):
-    root, output = argv
+    root, output, binary, parent = argv
+    _exit_with(int(parent))
     packages = json.loads(sys.stdin.read())
     without_tests = {}
-    calls, failures = dynamic_calls(
-        root, packages, locate_go_callgraph(), without_tests=without_tests
-    )
+    calls, failures = dynamic_calls(root, packages, binary, without_tests=without_tests)
     Path(output).write_text(
         json.dumps(
             {
