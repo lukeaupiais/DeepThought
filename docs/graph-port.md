@@ -4919,7 +4919,9 @@ which only client requests are read:
   Hono's methods, under the app's `basePath` and the paths it is mounted
   at with `route(path, app)`, which the index resolves the same way; an
   app built as one chain of calls (`new Hono().get(...).post(...)`) is the
-  app the chain is bound to, and one mounted in place is at the root. Fastify routes
+  app the chain is bound to, and one mounted in place is at the root. A
+  parameter with a regular expression (`:id{[0-9]+}`) is a path variable
+  like `:id`. Fastify routes
   (`service_contracts/fastify.py`, rule `fastify-route`) are
   `get`/`post`/.../`all` and `route({method, url, handler})` calls on an
   instance the index resolves the method to Fastify's `FastifyInstance`
