@@ -1135,14 +1135,25 @@ async def add_edit(service, session_id, edit):
     ask = _ask(session["id"])
     if new_gaps:
         answer["must_change"] = fmt.grouped(_places(new_gaps), ask=ask)
+
+    # The places to re-test are this edit's own, not the plan's open places:
+    # a cut list points at its own paste, which holds every one.
+    def ask_retest(group):
+        return "every one is in retest_paste"
+
+    retest = None
     if parsed["op"] not in BREAKING and parsed["op"] != "add" and state["retest"]:
         key = "to_migrate_later" if parsed["op"] == "deprecate" else "retest"
-        answer[key] = fmt.grouped(_places(state["retest"].values()), ask=ask)
+        retest = _places(state["retest"].values())
+        answer[key] = fmt.grouped(retest, ask=ask_retest)
     if state.get("retest_parts"):
         stay = {}
         for users in state["retest_parts"].values():
             stay.update(users)
-        answer["retest"] = fmt.grouped(_places(stay.values()), ask=ask)
+        retest = _places(stay.values())
+        answer["retest"] = fmt.grouped(retest, ask=ask_retest)
+    if retest:
+        answer["retest_paste"] = _paste(retest, session["id"])
     answer["complete"] = _complete(session)
     answer["next"] = _session_next(
         session, [s for s in places.values() if not s["covered_by"]], new_gaps

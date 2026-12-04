@@ -1881,6 +1881,19 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				return true
 			}
 		}
+		// Job queue constructors whose first argument names the job's
+		// type (asynq.NewTask(typename, payload)).
+		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
+			if pkg := function.Pkg(); pkg != nil && queueFunctions[pkg.Path()+"."+function.Name()] {
+				f, line, column := where(call.Pos())
+				emit(fact{
+					Kind: "call", File: f, Line: line, Column: column,
+					Method: function.Name(), Declared: pkg.Path(),
+					Arguments: []argument{describe(call.Args[0])},
+				})
+				return true
+			}
+		}
 		// go-chi/render's package functions that decode a request body
 		// into, or render a response from, their last argument.
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok {
@@ -1948,6 +1961,13 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 
 // chiRender names go-chi/render's functions whose last argument is the
 // request body decoded or the response rendered.
+// Package functions of job queue libraries that create a job of the type
+// their first argument names.
+var queueFunctions = map[string]bool{
+	"github.com/hibiken/asynq.NewTask":            true,
+	"github.com/hibiken/asynq.NewTaskWithHeaders": true,
+}
+
 var chiRender = map[string]bool{
 	"JSON": true, "Render": true, "Respond": true,
 	"Bind": true, "Decode": true, "DecodeJSON": true,
