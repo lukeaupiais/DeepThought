@@ -7289,6 +7289,34 @@ Watermill's own examples (one repository of 34 small modules) give 85
 links; the realtime feed's producer publishes `posts_published`, which the
 consumer's two handlers read, one publishing `posts_count`.
 
+Dapr pub/sub is read from its SDKs in Python, JavaScript and Go
+(`extract_python_dapr`, `extract_javascript_dapr`, and `extract_go` for the
+Go SDK). Every Dapr publish and subscription names a pub/sub component and
+a topic, so the destination is `component/topic` of broker `dapr`, which
+meets across languages: a Go publisher and a Python subscriber of
+`orderpubsub/orders` share it. Publishing: Python `publish_event(s)`
+(`pubsub_name`, `topic_name`) on a name every assignment or `with ... as`
+in the file binds to `DaprClient` (sync or `dapr.aio`); JavaScript
+`X.pubsub.publish(Bulk)(pubsub, topic, ...)` on a name or `this.NAME`
+bound to `new DaprClient` from `@dapr/dapr`; a Go call go/types resolves to
+`PublishEvent`, `PublishEvents` or `PublishEventfromCustomContent` of the
+go-sdk `client` package. Subscribing: Python `@app.subscribe` on the gRPC
+`App` (`pubsub_name`, `topic`) or the FastAPI or Flask `DaprApp` (`pubsub`,
+`topic`), and the streaming `subscribe(_with_handler)` on a `DaprClient`;
+JavaScript `X.pubsub.subscribe` on a `DaprServer` or `DaprClient`, and
+`subscribeWithOptions`, `subscribeToRoute`, `subscribeBulk` on a
+`DaprServer`; a Go `common.Subscription` (what `AddTopicEventHandler`
+takes) or `client.SubscriptionOptions` (the streaming `Subscribe`) literal.
+Subscriptions declared outside the SDK (a `Subscription` YAML resource, or
+the JSON an app returns from `/dapr/subscribe`) are not read yet. Rules
+`service-contracts.dapr-publish` and `dapr-subscribe`. Untuned: the
+dapr-quickstarts `pub_sub` sample links its Python, JavaScript and Go
+publishers and its three SDK subscribers on `orderpubsub/orders`; the
+SDKs' own examples give 5 publishes and 7 subscriptions (Python), 5 and 6
+(Go), 8 and 5 (JavaScript), every one checked against the source, and the
+topics they read from arguments or the environment are unread
+(`destination_not_literal`).
+
 
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
