@@ -1,4 +1,4 @@
-import type { LineEvidence, Repository, ServiceMap } from './view';
+import type { InsideEvidence, InsideView, LineEvidence, Opening, Repository, ServiceMap } from './view';
 
 /** How the core asks for views. Every shell hands the core one of these. */
 export interface GraphClient {
@@ -11,6 +11,15 @@ export interface GraphClient {
     from: string,
     to: string,
   ): Promise<LineEvidence>;
+  inside(repo: string, snapshot: string, at: Opening): Promise<InsideView>;
+  insideEvidence(repo: string, snapshot: string, at: Opening, line: string): Promise<InsideEvidence>;
+}
+
+function opening(at: Opening): Record<string, string> {
+  const query: Record<string, string> = { component: at.component ?? '' };
+  if (at.path !== undefined) query.path = at.path;
+  if (at.symbol) query.symbol = at.symbol;
+  return query;
 }
 
 /** A GraphClient over the view service's HTTP endpoints. */
@@ -35,5 +44,13 @@ export class HttpGraphClient implements GraphClient {
 
   lineEvidence(repo: string, snapshot: string, kind: string, from: string, to: string) {
     return this.get<LineEvidence>('/api/evidence', { repo, snapshot, kind, from, to });
+  }
+
+  inside(repo: string, snapshot: string, at: Opening) {
+    return this.get<InsideView>('/api/view/inside', { repo, snapshot, ...opening(at) });
+  }
+
+  insideEvidence(repo: string, snapshot: string, at: Opening, line: string) {
+    return this.get<InsideEvidence>('/api/view/inside', { repo, snapshot, ...opening(at), line });
   }
 }

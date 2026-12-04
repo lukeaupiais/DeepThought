@@ -8,6 +8,15 @@ every stored link behind it, the rule that produced each one, and the code on
 both sides of a shared contract. Click a box to list what it uses and what
 uses it.
 
+Double-click a box (or use **Open** in its details) to see it from the
+inside, one level at a time and by the same rule at every level: a component
+or folder shows its child folders and files, a file shows its top-level
+declarations, and a declaration shows what it contains. Lines there are the
+stored code links (calls, type uses, data access, imports) between the
+children, and to the nearest sibling folder, file, declaration or other
+component they reach outside. Links to contracts end at contract boxes. The
+path at the top leads back up to the service map.
+
 Nothing is inferred in the browser. Lines are drawn only from links the engine
 stored, and their dash shows the strongest evidence behind them:
 
@@ -32,7 +41,7 @@ deepthought-graph view --open
 settings as the other graph commands and shows the latest complete snapshot of
 each indexed repository.
 
-The view state (repository, snapshot, selected box or line) lives in the URL
+The view state (repository, snapshot, component, folder or file, declaration, selected box or line) lives in the URL
 hash, so a copied link reopens the same view.
 
 To make file references clickable, give an editor link template with
@@ -58,3 +67,5 @@ layout in a worker). Hosts supply a `GraphClient` and a `HostBridge`;
 | `GET /api/repositories` | latest complete snapshot per repository |
 | `GET /api/view/services?repo=&snapshot=` | service map (`deepthought.view/1`) |
 | `GET /api/evidence?repo=&snapshot=&kind=&from=&to=` | the stored links behind one line |
+| `GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=]` | one component, folder, file or declaration from the inside |
+| `GET /api/view/inside?...&line=` | the stored links behind one line of that view |

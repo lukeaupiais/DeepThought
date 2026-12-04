@@ -4,9 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import type { HostBridge } from './bridge';
 import { Canvas, DASH } from './Canvas';
 import type { GraphClient } from './client';
-import { BoxInspector, LineInspector } from './Inspector';
+import { BoxInspector, InsideLineInspector, LineInspector } from './Inspector';
 import { defaultFilters, layout, visible, type Filters, type Placed } from './layout';
-import { EVIDENCE_WORDS, type Repository, type ServiceMap } from './view';
+import { EVIDENCE_WORDS, boxLabel, type Box, type Opening, type Repository, type View } from './view';
 
 export interface AppProps {
   client: GraphClient;
@@ -17,6 +17,10 @@ export interface AppProps {
 interface Place {
   repo?: string;
   snapshot?: string;
+  /** Inside a component: the component, the folder or file, the declaration. */
+  component?: string;
+  path?: string;
+  symbol?: string;
   box?: string;
   line?: string;
 }
@@ -40,12 +44,17 @@ const KIND_WORDS: Record<string, string> = {
   DEPLOYS: 'deploys',
   SELECTS: 'routes to',
   CONNECTS_TO: 'connects to (config)',
+  CALLS: 'calls',
+  TYPES: 'uses types',
+  DATA: 'uses data',
+  IMPORTS: 'imports',
+  CONTRACT: 'contracts',
 };
 
 export function App({ client, bridge, elk }: AppProps) {
   const [place, setPlace] = useState<Place>(readHash);
   const [repos, setRepos] = useState<Repository[] | null>(null);
-  const [map, setMap] = useState<ServiceMap | null>(null);
+  const [map, setMap] = useState<View | null>(null);
   const [filters, setFilters] = useState<Filters | null>(null);
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,17 +82,22 @@ export function App({ client, bridge, elk }: AppProps) {
 
   useEffect(() => {
     if (!place.repo || !place.snapshot) return;
+    let live = true;
     setMap(null);
     setPlaced(null);
     setError(null);
-    client
-      .serviceMap(place.repo, place.snapshot)
+    const at = { component: place.component, path: place.path, symbol: place.symbol };
+    (place.component ? client.inside(place.repo, place.snapshot, at) : client.serviceMap(place.repo, place.snapshot))
       .then((m) => {
+        if (!live) return;
         setMap(m);
         setFilters(defaultFilters(m));
       })
-      .catch((e: Error) => setError(e.message));
-  }, [client, place.repo, place.snapshot]);
+      .catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol]);
 
   const shown = useMemo(() => (map && filters ? visible(map, filters) : null), [map, filters]);
 
@@ -98,9 +112,15 @@ export function App({ client, bridge, elk }: AppProps) {
     };
   }, [elk, shown]);
 
-  const names = useMemo(() => new Map(map?.boxes.map((b) => [b.id, b.name]) ?? []), [map]);
+  const names = useMemo(() => new Map(map?.boxes.map((b) => [b.id, boxLabel(b)]) ?? []), [map]);
   const box = map?.boxes.find((b) => b.id === place.box);
   const line = map?.lines.find((l) => l.id === place.line);
+
+  /** The view a box opens into: a component from the service map, or what the box names. */
+  const opening = (b: Box): Opening | undefined =>
+    b.open ?? (map?.level === 'services' && b.files > 0 ? { component: b.id } : undefined);
+  const open = (to: Opening) =>
+    setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, ...to }));
 
   const toggle = (set: Set<string>, value: string) => {
     const next = new Set(set);
@@ -112,7 +132,26 @@ export function App({ client, bridge, elk }: AppProps) {
   return (
     <div className="dt-app">
       <header className="dt-bar">
-        <strong className="dt-title">Service map</strong>
+        {map?.level === 'inside' ? (
+          <nav className="dt-trail" aria-label="Where you are">
+            {map.trail.map((step, i) =>
+              i === map.trail.length - 1 ? (
+                <span key={i} className="dt-here">
+                  {step.name}
+                </span>
+              ) : (
+                <span key={i}>
+                  <button type="button" onClick={() => open(step.open)}>
+                    {step.name}
+                  </button>
+                  <span className="dt-trail-sep"> ›</span>
+                </span>
+              ),
+            )}
+          </nav>
+        ) : (
+          <strong className="dt-title">Service map</strong>
+        )}
         <select
           aria-label="Repository"
           value={place.repo && place.snapshot ? `${place.repo}\n${place.snapshot}` : ''}
@@ -178,9 +217,9 @@ export function App({ client, bridge, elk }: AppProps) {
         )}
       </header>
       <main className="dt-main">
-        <section className="dt-canvas" aria-label="Service map">
+        <section className="dt-canvas" aria-label={map?.level === 'inside' ? 'Inside view' : 'Service map'}>
           {error && <div className="dt-error dt-center">{error}</div>}
-          {!error && !placed && <div className="dt-muted dt-center">Drawing the service map…</div>}
+          {!error && !placed && <div className="dt-muted dt-center">Drawing…</div>}
           {!error && placed && shown && shown.boxes.length === 0 && (
             <div className="dt-muted dt-center">
               No components to show. The map draws what build manifests and deploy files declare.
@@ -195,12 +234,26 @@ export function App({ client, bridge, elk }: AppProps) {
                 selected={{ box: place.box, line: place.line }}
                 onSelectBox={(id) => setPlace((p) => ({ ...p, box: id, line: undefined }))}
                 onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
+                onOpenBox={(b) => {
+                  const to = opening(b);
+                  if (to) open(to);
+                }}
               />
             </ReactFlowProvider>
           )}
         </section>
         <aside className="dt-inspector" aria-label="Details">
-          {line && place.repo && place.snapshot ? (
+          {line && place.repo && place.snapshot && map?.level === 'inside' ? (
+            <InsideLineInspector
+              line={line}
+              names={names}
+              client={client}
+              bridge={bridge}
+              repo={place.repo}
+              snapshot={place.snapshot}
+              at={{ component: place.component, path: place.path, symbol: place.symbol }}
+            />
+          ) : line && place.repo && place.snapshot ? (
             <LineInspector
               line={line}
               names={names}
@@ -216,10 +269,14 @@ export function App({ client, bridge, elk }: AppProps) {
               names={names}
               bridge={bridge}
               onSelectLine={(id) => setPlace((p) => ({ ...p, line: id }))}
+              onOpen={opening(box) ? () => open(opening(box)!) : undefined}
             />
           ) : (
             <div className="dt-inspector-body dt-muted">
-              <p>Click a box to see what it uses and what uses it. Click a line to see the code that proves it.</p>
+              <p>
+                Click a box to see what it uses and what uses it. Click a line to see the code that proves it.
+                Double-click a box to open it.
+              </p>
               {map && <p className="dt-small">{map.reading}</p>}
             </div>
           )}

@@ -13,7 +13,7 @@ import {
 } from '@xyflow/react';
 import { memo, useMemo } from 'react';
 import { routePath, type Placed } from './layout';
-import { kindWords, type Box, type Line } from './view';
+import { boxLabel, boxMeta, type Box, type Line } from './view';
 
 type BoxData = { box: Box; dimmed: boolean };
 type LineData = { line: Line; route: { x: number; y: number }[]; dimmed: boolean };
@@ -25,14 +25,14 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
     className={`dt-box dt-box-${data.box.group}${selected ? ' is-selected' : ''}${
       data.dimmed ? ' is-dimmed' : ''
     }`}
-    title={data.box.root ? `${data.box.name} · ${data.box.root}/` : data.box.name}
+    title={
+      (data.box.root ? `${boxLabel(data.box)} · ${data.box.root}/` : boxLabel(data.box)) +
+      (data.box.open ? '\nDouble-click to open' : '')
+    }
   >
     <Handle type="target" position={Position.Top} className="dt-handle" isConnectable={false} />
-    <div className="dt-box-name">{data.box.name}</div>
-    <div className="dt-box-meta">
-      {kindWords(data.box.kind)}
-      {data.box.files ? ` · ${data.box.files} files` : ''}
-    </div>
+    <div className="dt-box-name">{boxLabel(data.box)}</div>
+    <div className="dt-box-meta">{boxMeta(data.box)}</div>
     {data.box.shared_name && data.box.manifest && (
       <div className="dt-box-meta" title={data.box.manifest}>
         {data.box.manifest}
@@ -74,9 +74,11 @@ export interface CanvasProps {
   selected: { box?: string; line?: string };
   onSelectBox(id: string | undefined): void;
   onSelectLine(id: string | undefined): void;
+  /** Double-click on a box that opens into a view of its own. */
+  onOpenBox(box: Box): void;
 }
 
-export function Canvas({ boxes, lines, placed, selected, onSelectBox, onSelectLine }: CanvasProps) {
+export function Canvas({ boxes, lines, placed, selected, onSelectBox, onSelectLine, onOpenBox }: CanvasProps) {
   // With a box selected, everything not touching it steps back.
   const focus = useMemo(() => {
     if (!selected.box) return null;
@@ -141,6 +143,8 @@ export function Canvas({ boxes, lines, placed, selected, onSelectBox, onSelectLi
       maxZoom={2.5}
       proOptions={{ hideAttribution: false }}
       onNodeClick={(_, node) => onSelectBox(node.id)}
+      onNodeDoubleClick={(_, node) => onOpenBox((node as BoxNodeType).data.box)}
+      zoomOnDoubleClick={false}
       onEdgeClick={(_, edge) => onSelectLine(edge.id)}
       onPaneClick={() => {
         onSelectBox(undefined);

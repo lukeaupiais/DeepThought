@@ -1,11 +1,14 @@
 """A small local HTTP server for the system viewer.
 
-``deepthought-graph view`` serves the built viewer app and three read-only
+``deepthought-graph view`` serves the built viewer app and four read-only
 JSON endpoints over ``SystemViews``:
 
 - ``GET /api/repositories``: each repository's latest complete snapshot;
 - ``GET /api/view/services?repo=&snapshot=``: the service map;
-- ``GET /api/evidence?repo=&snapshot=&kind=&from=&to=``: one line's evidence.
+- ``GET /api/evidence?repo=&snapshot=&kind=&from=&to=``: one line's evidence;
+- ``GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=][&line=]``:
+  one component, folder, file or declaration from the inside, or with
+  ``line`` the stored links behind one of its lines.
 
 It listens on the loopback interface only, answers GET and HEAD, and uses no
 web framework, so it adds no dependency to the package. The database password
@@ -78,7 +81,9 @@ class ViewServer:
         if method not in ("GET", "HEAD"):
             return _json(405, {"error": "only GET and HEAD are served"})
         url = urlsplit(target)
-        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        query = {
+            k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()
+        }
         path = unquote(url.path)
         try:
             if path == "/api/repositories":
@@ -99,6 +104,18 @@ class ViewServer:
                         _required(query, "kind"),
                         _required(query, "from"),
                         _required(query, "to"),
+                    ),
+                )
+            if path == "/api/view/inside":
+                return _json(
+                    200,
+                    await self.views.inside(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "component"),
+                        path=query.get("path"),
+                        symbol=query.get("symbol") or None,
+                        line=query.get("line") or None,
                     ),
                 )
         except ValueError as error:
