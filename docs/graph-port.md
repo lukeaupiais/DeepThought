@@ -5004,6 +5004,16 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  hapi routes (`service_contracts/hapi.py`, rule `hapi-route`): in a
+  package depending on `@hapi/hapi` or `hapi`, `x.route(config)` with an
+  object literal holding `path` and `method` (a verb, `*` or a list), or a
+  list of them. A named function of the file as `handler` (or
+  `options`/`config` `handler`) handles it, else the file. `{id}`/`{id?}`
+  are variables, `{rest*}` the rest of the path. A plugin registered with
+  `routes: {prefix}` (in `server.register` or a glue manifest, the plugin
+  a relative module path or a name bound to `require` of one) prefixes
+  its file's routes. Before, hapi was not read: jedireza/frame 0 -> 57
+  routes, rjmreis/hapi-api 0 -> 3 under its `/api` plugin prefix.
   Next.js API routes (rule `nextjs-route`) are files of a
   package whose `package.json` depends on `next`: `pages/api/**` (or
   `src/pages/api/**`) is one route for any method, handled by the default
