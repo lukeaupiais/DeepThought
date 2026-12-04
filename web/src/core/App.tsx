@@ -9,6 +9,7 @@ import { defaultFilters, layout, visible, type Filters, type Placed } from './la
 import {
   EVIDENCE_WORDS,
   boxLabel,
+  contractKindWords,
   type Box,
   type Opening,
   type PlanFile,
@@ -31,6 +32,8 @@ interface Place {
   symbol?: string;
   /** A plan drawn on every view. */
   plan?: string;
+  /** "data" for the data-flow view; the service map otherwise. */
+  view?: string;
   box?: string;
   line?: string;
 }
@@ -59,6 +62,14 @@ const KIND_WORDS: Record<string, string> = {
   DATA: 'uses data',
   IMPORTS: 'imports',
   CONTRACT: 'contracts',
+  WRITES: 'writes',
+  READS: 'reads',
+  PUBLISHES: 'publishes',
+  CONSUMES: 'consumes',
+  REQUESTS: 'requests',
+  HANDLES: 'handles',
+  DEFINES: 'defines',
+  USES: 'uses a store',
 };
 
 export function App({ client, bridge, elk }: AppProps) {
@@ -104,7 +115,9 @@ export function App({ client, bridge, elk }: AppProps) {
     const at = { component: place.component, path: place.path, symbol: place.symbol };
     (place.component
       ? client.inside(place.repo, place.snapshot, at, place.plan)
-      : client.serviceMap(place.repo, place.snapshot, place.plan)
+      : place.view === 'data'
+        ? client.dataMap(place.repo, place.snapshot)
+        : client.serviceMap(place.repo, place.snapshot, place.plan)
     )
       .then((m) => {
         if (!live) return;
@@ -115,7 +128,7 @@ export function App({ client, bridge, elk }: AppProps) {
     return () => {
       live = false;
     };
-  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol, place.plan]);
+  }, [client, place.repo, place.snapshot, place.component, place.path, place.symbol, place.plan, place.view]);
 
   const shown = useMemo(() => (map && filters ? visible(map, filters) : null), [map, filters]);
 
@@ -133,10 +146,22 @@ export function App({ client, bridge, elk }: AppProps) {
   const names = useMemo(() => new Map(map?.boxes.map((b) => [b.id, boxLabel(b)]) ?? []), [map]);
   const box = map?.boxes.find((b) => b.id === place.box);
   const line = map?.lines.find((l) => l.id === place.line);
+  const repo = place.repo;
+  const snapshot = place.snapshot;
+  const loadData = useMemo(
+    () =>
+      repo && snapshot ? (id: string) => client.dataEvidence(repo, snapshot, id) : undefined,
+    [client, repo, snapshot],
+  );
+  const contractKinds = useMemo(
+    () =>
+      [...new Set(map?.boxes.filter((b) => b.components !== undefined).map((b) => b.kind) ?? [])].sort(),
+    [map],
+  );
 
   /** The view a box opens into: a component from the service map, or what the box names. */
   const opening = (b: Box): Opening | undefined =>
-    b.open ?? (map?.level === 'services' && b.files > 0 ? { component: b.id } : undefined);
+    b.open ?? (map?.level !== 'inside' && b.group !== 'contract' && b.files > 0 ? { component: b.id } : undefined);
   const open = (to: Opening) =>
     setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, plan: p.plan, ...to }));
 
@@ -168,14 +193,29 @@ export function App({ client, bridge, elk }: AppProps) {
             )}
           </nav>
         ) : (
-          <strong className="dt-title">Service map</strong>
+          <div className="dt-switch" role="group" aria-label="View">
+            <button
+              type="button"
+              aria-pressed={place.view !== 'data'}
+              onClick={() => setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, plan: p.plan }))}
+            >
+              Service map
+            </button>
+            <button
+              type="button"
+              aria-pressed={place.view === 'data'}
+              onClick={() => setPlace((p) => ({ repo: p.repo, snapshot: p.snapshot, plan: p.plan, view: 'data' }))}
+            >
+              Data flow
+            </button>
+          </div>
         )}
         <select
           aria-label="Repository"
           value={place.repo && place.snapshot ? `${place.repo}\n${place.snapshot}` : ''}
           onChange={(e) => {
             const [repo, snapshot] = e.target.value.split('\n');
-            setPlace((p) => ({ repo, snapshot, plan: p.plan }));
+            setPlace((p) => ({ repo, snapshot, plan: p.plan, view: p.component ? undefined : p.view }));
           }}
         >
           {!repos?.length && <option value="">{repos ? 'No analysed repositories' : 'Loading…'}</option>}
@@ -231,6 +271,29 @@ export function App({ client, bridge, elk }: AppProps) {
                 </label>
               ))}
             </fieldset>
+            {map.level === 'data' && contractKinds.length > 0 && (
+              <fieldset className="dt-filter">
+                <legend>Contracts</legend>
+                {contractKinds.map((kind) => (
+                  <label key={kind}>
+                    <input
+                      type="checkbox"
+                      checked={filters.contractKinds.has(kind)}
+                      onChange={() => setFilters({ ...filters, contractKinds: toggle(filters.contractKinds, kind) })}
+                    />
+                    {contractKindWords(kind)}
+                  </label>
+                ))}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={filters.onlyShared}
+                    onChange={() => setFilters({ ...filters, onlyShared: !filters.onlyShared })}
+                  />
+                  only shared ({map.boxes.filter((b) => b.shared && filters.contractKinds.has(b.kind)).length})
+                </label>
+              </fieldset>
+            )}
             <label className="dt-filter">
               <input
                 type="checkbox"
@@ -250,7 +313,7 @@ export function App({ client, bridge, elk }: AppProps) {
         )}
       </header>
       <main className="dt-main">
-        <section className="dt-canvas" aria-label={map?.level === 'inside' ? 'Inside view' : 'Service map'}>
+        <section className="dt-canvas" aria-label={map?.level === 'inside' ? 'Inside view' : map?.level === 'data' ? 'Data flow' : 'Service map'}>
           {error && <div className="dt-error dt-center">{error}</div>}
           {!error && !placed && <div className="dt-muted dt-center">Drawing…</div>}
           {!error && placed && shown && shown.boxes.length === 0 && (
@@ -277,7 +340,17 @@ export function App({ client, bridge, elk }: AppProps) {
           )}
         </section>
         <aside className="dt-inspector" aria-label="Details">
-          {line && place.repo && place.snapshot && map?.level === 'inside' ? (
+          {line && place.repo && place.snapshot && map?.level === 'data' ? (
+            <InsideLineInspector
+              line={line}
+              names={names}
+              client={client}
+              bridge={bridge}
+              repo={place.repo}
+              snapshot={place.snapshot}
+              load={loadData}
+            />
+          ) : line && place.repo && place.snapshot && map?.level === 'inside' ? (
             <InsideLineInspector
               line={line}
               names={names}

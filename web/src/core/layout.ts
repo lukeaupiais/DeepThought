@@ -10,6 +10,9 @@ export interface Filters {
   evidence: Set<string>;
   /** Show boxes that no shown line touches. */
   unlinked: boolean;
+  /** Data-flow view: the contract kinds shown, and whether only contracts more than one component touches. */
+  contractKinds: Set<string>;
+  onlyShared: boolean;
 }
 
 export function defaultFilters(map: Drawn): Filters {
@@ -18,20 +21,55 @@ export function defaultFilters(map: Drawn): Filters {
     evidence: new Set(map.lines.flatMap((l) => Object.keys(l.evidence_counts))),
     // A large system reads better without its unlinked packages at first.
     unlinked: map.boxes.length <= 40,
+    contractKinds: dataKinds(map),
+    onlyShared: false,
   };
 }
 
 /** The boxes and lines the filters keep, in the view's own order. */
+/** Line kinds that carry a call rather than data: the service map already draws them. */
+const CALL_KINDS = new Set(['REQUESTS', 'HANDLES']);
+
+/**
+ * The contract kinds a data-flow view starts with: every kind some data
+ * reaches (written, read, published, consumed, defined). Kinds only ever
+ * requested or handled, such as routes, start hidden when there are others,
+ * because calls are what the service map shows and they crowd out the data.
+ */
+function dataKinds(map: Drawn): Set<string> {
+  const contracts = new Map(map.boxes.filter((b) => b.components !== undefined).map((b) => [b.id, b.kind]));
+  const all = new Set(contracts.values());
+  const data = new Set<string>();
+  for (const l of map.lines) {
+    if (CALL_KINDS.has(l.kind)) continue;
+    for (const end of [l.from, l.to]) {
+      const kind = contracts.get(end);
+      if (kind) data.add(kind);
+    }
+  }
+  return data.size ? data : all;
+}
+
 export function visible(map: Drawn, filters: Filters): { boxes: Box[]; lines: Line[] } {
   const lines = map.lines.filter(
     (l) =>
       filters.kinds.has(l.kind) &&
       Object.keys(l.evidence_counts).some((e) => filters.evidence.has(e)),
   );
-  const linked = new Set(lines.flatMap((l) => [l.from, l.to]));
-  const boxes = map.boxes.filter((b) => filters.unlinked || linked.has(b.id));
+  const dropped = new Set(
+    map.boxes
+      .filter(
+        (b) =>
+          b.components !== undefined &&
+          (!filters.contractKinds.has(b.kind) || (filters.onlyShared && !b.shared)),
+      )
+      .map((b) => b.id),
+  );
+  const keptLines = lines.filter((l) => !dropped.has(l.from) && !dropped.has(l.to));
+  const linked = new Set(keptLines.flatMap((l) => [l.from, l.to]));
+  const boxes = map.boxes.filter((b) => !dropped.has(b.id) && (filters.unlinked || linked.has(b.id)));
   const kept = new Set(boxes.map((b) => b.id));
-  return { boxes, lines: lines.filter((l) => kept.has(l.from) && kept.has(l.to)) };
+  return { boxes, lines: keptLines.filter((l) => kept.has(l.from) && kept.has(l.to)) };
 }
 
 export const BOX_HEIGHT = 64;

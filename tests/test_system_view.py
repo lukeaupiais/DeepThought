@@ -177,6 +177,9 @@ class FakeViews:
     ):
         return {"at": [component, path, symbol, line]}
 
+    async def data_map(self, repo, snapshot, line=None):
+        return {"data": [repo, snapshot, line]}
+
 
 class ServerTests(unittest.TestCase):
     def request(self, head, app_dir=None):
@@ -224,6 +227,12 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(
             self.request("GET /api/view/inside?repo=r&snapshot=s HTTP/1.1")[0], 400
         )
+        status, _, body = self.request("GET /api/view/data?repo=r&snapshot=s HTTP/1.1")
+        self.assertEqual(json.loads(body)["data"], ["r", "s", None])
+        status, _, body = self.request(
+            "GET /api/view/data?repo=r&snapshot=s&line=l1 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["data"], ["r", "s", "l1"])
         status, _, body = self.request(
             "GET /api/locate?repo=r&snapshot=s&path=a.py&line=7 HTTP/1.1"
         )

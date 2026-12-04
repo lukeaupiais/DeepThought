@@ -37,6 +37,9 @@ code, .dt-file, .dt-rule { font-family: ui-monospace, SFMono-Regular, Menlo, mon
 .dt-app { display: flex; flex-direction: column; height: 100%; }
 .dt-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 12px; background: var(--dt-surface); border-bottom: 1px solid var(--dt-line); }
 .dt-title { font-size: 15px; }
+.dt-switch { display: inline-flex; border: 1px solid var(--dt-line); border-radius: 6px; overflow: hidden; }
+.dt-switch button { border: 0; border-radius: 0; background: transparent; color: inherit; padding: 4px 10px; font: inherit; cursor: pointer; }
+.dt-switch button[aria-pressed='true'] { background: var(--dt-accent); color: var(--dt-surface); font-weight: 600; }
 .dt-bar select { max-width: 340px; font: inherit; padding: 2px 4px; background: var(--dt-surface); color: var(--dt-fg); border: 1px solid var(--dt-line); border-radius: 4px; }
 .dt-filter { display: flex; align-items: center; gap: 10px; border: 0; margin: 0; padding: 0; font-size: 12.5px; }
 .dt-filter legend { float: left; color: var(--dt-muted); margin-right: 2px; }

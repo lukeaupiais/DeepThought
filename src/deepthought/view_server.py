@@ -11,6 +11,9 @@ endpoints over ``SystemViews``:
   ``line`` the stored links behind one of its lines;
 - ``GET /api/locate?repo=&snapshot=&path=[&line=]``: the component, file and
   top-level declaration that a file and line are drawn in;
+- ``GET /api/view/data?repo=&snapshot=[&line=]``: the data-flow view (which
+  components write, read, publish, consume, serve and call each contract),
+  or with ``line`` the stored links behind one of its lines;
 - ``GET /api/plans`` and ``GET /api/plan?repo=&snapshot=&plan=``: the plans
   in the directory given with ``--plans``, and one checked against a
   snapshot. ``plan=`` on either view draws that plan's places on it.
@@ -100,6 +103,15 @@ class ViewServer:
                         _required(query, "repo"),
                         _required(query, "snapshot"),
                         **_plan(query),
+                    ),
+                )
+            if path == "/api/view/data":
+                return _json(
+                    200,
+                    await self.views.data_map(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        line=query.get("line") or None,
                     ),
                 )
             if path == "/api/plans":
