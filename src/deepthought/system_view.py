@@ -401,6 +401,42 @@ class SystemViews:
             keep_links_of=line,
         )
 
+    async def locate(self, repo_url, snapshot_id, path, line=None):
+        """Where a file, and the declaration at a line of it, sit in the
+        inside view: the component it is drawn in, the file, and the
+        top-level declaration holding the line (the box to select)."""
+        from .scope_view import home_component
+
+        _text(path, "path")
+        rows = await self._rows(
+            "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "file_path:$path})-[:PART_OF]->(c:Component {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id}) RETURN properties(c) AS component",
+            repo_url,
+            snapshot_id,
+            path=path,
+        )
+        home = home_component([decode_properties(r["component"]) for r in rows])
+        if home is None:
+            raise ValueError(f"{path} is not part of any component in this snapshot")
+        box = None
+        if line is not None:
+            found = await self._rows(
+                "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+                "file_path:$path}) "
+                "WHERE s.start_line <= $line AND coalesce(s.end_line, s.start_line) >= $line "
+                "AND NOT EXISTS { MATCH (:Symbol {repo_url:$repo_url,"
+                "snapshot_id:$snapshot_id,file_path:$path})-[:CONTAINS]->(s) } "
+                "RETURN s.qualified_name AS id "
+                "ORDER BY s.start_line DESC, s.qualified_name LIMIT 1",
+                repo_url,
+                snapshot_id,
+                path=path,
+                line=line,
+            )
+            box = found[0]["id"] if found else None
+        return {"component": home["qualified_name"], "path": path, "box": box}
+
     async def line_evidence(self, repo_url, snapshot_id, kind, source, target):
         """Every stored link behind one service-map line, with code places."""
         if kind not in LINE_KINDS:

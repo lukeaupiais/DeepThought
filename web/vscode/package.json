@@ -1,0 +1,57 @@
+{
+  "name": "deepthought-viewer",
+  "displayName": "DeepThought system map",
+  "description": "See the services, contracts and code links DeepThought stored for this repository, starting from the file you are in.",
+  "version": "0.1.0",
+  "publisher": "deepthought",
+  "license": "Apache-2.0",
+  "private": true,
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": ["Visualization", "Other"],
+  "main": "./out/extension.js",
+  "activationEvents": [],
+  "contributes": {
+    "commands": [
+      {
+        "command": "deepthought.openMap",
+        "title": "Open system map",
+        "category": "DeepThought"
+      },
+      {
+        "command": "deepthought.showHere",
+        "title": "Show this code in the system map",
+        "category": "DeepThought"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "deepthought.showHere",
+          "group": "navigation@90"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "DeepThought",
+      "properties": {
+        "deepthought.viewer.serverUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8765",
+          "description": "Address of a running `deepthought-graph view`. When nothing answers there, the extension starts one with the command below."
+        },
+        "deepthought.viewer.command": {
+          "type": "string",
+          "default": "deepthought-graph",
+          "description": "The deepthought-graph executable used to start the view service. It reads the DEEPTHOUGHT_NEO4J_* settings from the environment VS Code was started in."
+        },
+        "deepthought.viewer.repository": {
+          "type": "string",
+          "default": "",
+          "description": "Repository id to show. Empty: the most recently indexed one."
+        }
+      }
+    }
+  }
+}

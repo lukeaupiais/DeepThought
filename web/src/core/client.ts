@@ -22,15 +22,29 @@ function opening(at: Opening): Record<string, string> {
   return query;
 }
 
-/** A GraphClient over the view service's HTTP endpoints. */
+/** One GET to the view service: the status and the parsed JSON body. */
+export type Transport = (url: string) => Promise<{ ok: boolean; status: number; body: unknown }>;
+
+const fetchTransport: Transport = async (url) => {
+  const response = await fetch(url);
+  return { ok: response.ok, status: response.status, body: await response.json() };
+};
+
+/**
+ * A GraphClient over the view service's HTTP endpoints. A host that cannot
+ * reach the service from its page (an editor webview, say) passes a
+ * transport that relays each request.
+ */
 export class HttpGraphClient implements GraphClient {
-  constructor(private readonly base: string = '') {}
+  constructor(
+    private readonly base: string = '',
+    private readonly transport: Transport = fetchTransport,
+  ) {}
 
   private async get<T>(path: string, query: Record<string, string> = {}): Promise<T> {
     const search = new URLSearchParams(query).toString();
-    const response = await fetch(`${this.base}${path}${search ? `?${search}` : ''}`);
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error ?? `${response.status} ${response.statusText}`);
+    const { ok, status, body } = await this.transport(`${this.base}${path}${search ? `?${search}` : ''}`);
+    if (!ok) throw new Error((body as { error?: string })?.error ?? `request failed (${status})`);
     return body as T;
   }
 

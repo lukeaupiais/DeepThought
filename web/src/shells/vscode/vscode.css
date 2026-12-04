@@ -1,0 +1,11 @@
+/* Follow the editor's theme. */
+:root {
+  --dt-bg: var(--vscode-editor-background);
+  --dt-surface: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  --dt-fg: var(--vscode-foreground);
+  --dt-muted: var(--vscode-descriptionForeground);
+  --dt-line: var(--vscode-panel-border, var(--vscode-widget-border, #8884));
+  --dt-accent: var(--vscode-textLink-foreground);
+  --dt-accent-soft: var(--vscode-list-activeSelectionBackground, var(--vscode-editor-selectionBackground));
+}
+body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); }

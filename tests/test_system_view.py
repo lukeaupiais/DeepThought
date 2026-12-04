@@ -161,6 +161,9 @@ class FakeViews:
             raise ValueError("kind must be one of ...")
         return {"line": [kind, source, target]}
 
+    async def locate(self, repo, snapshot, path, line=None):
+        return {"located": [path, line]}
+
     async def inside(
         self, repo, snapshot, component, path=None, symbol=None, line=None
     ):
@@ -197,6 +200,16 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(json.loads(body)["at"], ["c", "a/b.py", "x", "l"])
         self.assertEqual(
             self.request("GET /api/view/inside?repo=r&snapshot=s HTTP/1.1")[0], 400
+        )
+        status, _, body = self.request(
+            "GET /api/locate?repo=r&snapshot=s&path=a.py&line=7 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["located"], ["a.py", 7])
+        self.assertEqual(
+            self.request("GET /api/locate?repo=r&snapshot=s&path=a.py&line=x HTTP/1.1")[
+                0
+            ],
+            400,
         )
 
     def test_refusals(self):
