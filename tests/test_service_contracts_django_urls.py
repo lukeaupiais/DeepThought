@@ -83,16 +83,19 @@ OCCURRENCES = {
 }
 
 
-def scip_index(directory):
+HANDLERS = []
+
+
+def scip_index(directory, files=FILES, occurrences=OCCURRENCES):
     import deepthought
     from deepthought._scip import scip_pb2 as wire
 
     index = wire.Index()
     index.metadata.tool_info.name = "scip-python"
     index.metadata.tool_info.version = "0.6.8"
-    for path, found in OCCURRENCES.items():
+    for path, found in occurrences.items():
         document = index.documents.add(relative_path=path)
-        lines = FILES[path].split("\n")
+        lines = files[path].split("\n")
         for line, name, nth, symbol, definition in found:
             column = -1
             for _ in range(nth + 1):
@@ -107,16 +110,16 @@ def scip_index(directory):
     return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
 
 
-def analyze(indexed):
+def analyze(indexed, files=FILES, occurrences=OCCURRENCES):
     with (
         tempfile.TemporaryDirectory() as directory,
         tempfile.TemporaryDirectory() as scratch,
     ):
-        for path, text in FILES.items():
+        for path, text in files.items():
             (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
             (Path(directory) / path).write_text(text)
         tool = ServiceContractTool(Path(directory))
-        indexes = [scip_index(scratch)] if indexed else []
+        indexes = [scip_index(scratch, files, occurrences)] if indexed else []
         output = asyncio.run(
             tool.analyze("r", languages={"python"}, scip_indexes=indexes)
         )
@@ -129,10 +132,129 @@ def analyze(indexed):
             for r in output.relationships
             if r.type == "HANDLES"
         )
+        from deepthought.syntax import extract, make_parser, parse_source
+
+        names = {}
+        for path, text in files.items():
+            tree = parse_source(
+                make_parser("python", ".py"), "python", ".py", text.encode()
+            )
+            for d in extract(tree, text.encode(), "r", path):
+                names[d.id] = d.symbol
+        HANDLERS[:] = sorted(
+            names.get(i, i)
+            for i in (
+                r.source_match["qualified_name"].rsplit("::", 1)[-1]
+                for r in output.relationships
+                if r.type == "HANDLES"
+            )
+        )
         return (
             sorted((r.file, r.methods, r.path) for r in routes),
             sorted((u.file, u.line, u.reason) for u in unread),
             handlers,
+        )
+
+
+CLASS_VIEWS = {
+    "cbv/__init__.py": "",
+    "cbv/views.py": """from rest_framework import generics
+from django.views.generic import TemplateView
+
+
+class Base:
+    def post(self, request):
+        pass
+
+
+class Follow(Base):
+    def delete(self, request):
+        pass
+
+
+class Profile(generics.RetrieveUpdateAPIView):
+    def retrieve(self, request):
+        pass
+
+    def update(self, request):
+        pass
+
+
+class Home(TemplateView):
+    pass
+
+
+class Unknown(Elsewhere):
+    def get(self, request):
+        pass
+""",
+    "cbv/urls.py": """from django.urls import path
+from .views import Follow, Profile, Home, Unknown
+
+urlpatterns = [
+    path("follow/", Follow.as_view()),
+    path("profile/", Profile.as_view()),
+    path("", Home.as_view()),
+    path("unknown/", Unknown.as_view()),
+]
+""",
+}
+CBV = APP + "`cbv.views`/"
+DRF_GENERIC = (
+    "scip-python python djangorestframework 3.15.0 `rest_framework.generics`/"
+    "RetrieveUpdateAPIView#"
+)
+TEMPLATE_VIEW = (
+    "scip-python python Django 5.1.0 `django.views.generic.base`/TemplateView#"
+)
+CLASS_VIEW_OCCURRENCES = {
+    "cbv/__init__.py": [],
+    "cbv/views.py": [
+        (4, "Base", 0, CBV + "Base#", True),
+        (9, "Follow", 0, CBV + "Follow#", True),
+        (9, "Base", 0, CBV + "Base#", False),
+        (14, "Profile", 0, CBV + "Profile#", True),
+        (14, "RetrieveUpdateAPIView", 0, DRF_GENERIC, False),
+        (22, "Home", 0, CBV + "Home#", True),
+        (22, "TemplateView", 0, TEMPLATE_VIEW, False),
+        (26, "Unknown", 0, CBV + "Unknown#", True),
+    ],
+    "cbv/urls.py": [
+        (line, name, 0, symbol, False)
+        for line, view in ((4, "Follow"), (5, "Profile"), (6, "Home"), (7, "Unknown"))
+        for name, symbol in (("path", DJANGO + "path."), (view, CBV + view + "#"))
+    ],
+}
+
+
+class ClassBasedViewTest(unittest.TestCase):
+    def test_each_method_goes_to_its_handler(self):
+        routes, _, _ = analyze(True, CLASS_VIEWS, CLASS_VIEW_OCCURRENCES)
+        handlers = HANDLERS
+        self.assertEqual(
+            [(methods, path) for _, methods, path in routes],
+            [
+                (("*",), "/unknown"),
+                (("DELETE",), "/follow"),
+                (("GET",), "/"),
+                (("GET",), "/profile"),
+                (("PATCH", "PUT"), "/profile"),
+                (("POST",), "/follow"),
+            ],
+        )
+        # Follow.delete and the post it inherits; Profile's retrieve and the
+        # update PATCH calls too; Home's GET is TemplateView's own; Unknown
+        # has a base the index does not resolve: the class takes every method.
+        self.assertEqual(
+            handlers,
+            [
+                "Base.post",
+                "Follow.delete",
+                "Home",
+                "Profile.retrieve",
+                "Profile.update",
+                "Unknown",
+            ],
         )
 
 

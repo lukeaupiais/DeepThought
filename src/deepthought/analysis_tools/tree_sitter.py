@@ -1049,7 +1049,7 @@ def _go_dynamic_calls(result, root):
         if p.kind == "module" and p.file.endswith("go.mod")
     )
     if not modules:
-        return {"targets": {}, "failures": {}, "packages": 0}
+        return {"targets": {}, "failures": {}, "without_tests": {}, "packages": 0}
     # Each module's packages are the directories of its analyzed Go files,
     # named one by one: ``./...`` skips directories starting with "_" or
     # ".", which the go tool still builds when named (chi's _examples).
@@ -1069,13 +1069,17 @@ def _go_dynamic_calls(result, root):
     # The run started these programs before anything else, when it could.
     early = go_callgraph.early_result(root, packages)
     if early is not None:
-        calls, failures = early
+        calls, failures, without_tests = early
     else:
         binary = go_callgraph.locate_go_callgraph()
-        calls, failures = go_callgraph.dynamic_calls(root, packages, binary)
+        without_tests = {}
+        calls, failures = go_callgraph.dynamic_calls(
+            root, packages, binary, without_tests=without_tests
+        )
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
         "failures": failures,
+        "without_tests": without_tests,
         "packages": sum(len(p) for p in packages.values()),
     }
 
@@ -2399,6 +2403,10 @@ class TreeSitterTool(AnalysisTool):
                 f"go call graph: package {directory} not loaded: {error}"
                 for directory, error in sorted(go_dynamic["failures"].items())
             ]
+            + [
+                f"go call graph: package {directory} {why}"
+                for directory, why in sorted(go_dynamic["without_tests"].items())
+            ]
             + ([f"jelly_failed: {points_to['error']}"] if points_to["error"] else [])
             + [grammar_gaps.diagnostic_text(gap) for gap in grammar_gaps_found],
             custom_metrics={
@@ -2435,6 +2443,7 @@ class TreeSitterTool(AnalysisTool):
                     "edges": sum(len(t) for t in go_dynamic["targets"].values()),
                     "packages": go_dynamic["packages"],
                     "failed_packages": go_dynamic["failures"],
+                    "without_tests": go_dynamic["without_tests"],
                 },
                 "scip_uses": dict(sorted(use_counts.items())),
                 "scip_fields": len(fields),
