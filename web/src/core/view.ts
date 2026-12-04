@@ -334,6 +334,8 @@ export function contractKindWords(kind: string): string {
 /** What a box is called on the canvas and in the details. */
 export function boxLabel(box: Box): string {
   if (box.group === 'contract' && box.contracts !== undefined) {
+    // Data flow: the unshared contracts of one kind that one component uses.
+    if (box.components !== undefined) return `${box.contracts} ${contractKindWords(box.kind)}s ${box.name}`;
     return `${contractKindWords(box.kind)}s (${box.contracts})`;
   }
   return box.name;
@@ -405,7 +407,18 @@ export interface LensView {
     other_count: number;
     other_components: number;
   }[];
-  impact: {
+  impact: LensImpact | null;
+  reading: string;
+}
+
+export interface LensImpactView {
+  format: string;
+  level: 'lens-impact';
+  qualified_name: string;
+  impact: LensImpact | null;
+}
+
+export interface LensImpact {
     dependents: number;
     files: number;
     entry_points: Record<string, number>;
@@ -421,6 +434,4 @@ export interface LensView {
     crosses_contracts: string[];
     walk: string | null;
     unlinked_calls: number;
-  } | null;
-  reading: string;
 }

@@ -11,7 +11,9 @@ answers three questions from the stored graph:
   same contract. That code shares no call or import with the declaration,
   so a reader of the source alone cannot see it;
 - **impact**: what depends on it up to the entry points that run it, from
-  ``blast_radius`` (the same walk the agent tools answer with).
+  ``blast_radius`` (the same walk the agent tools answer with). The walk
+  can take far longer than the rest on code many things depend on, so it is
+  its own answer (``lens_impact``) and a pane shows the rest first.
 
 A class or other container is read with its members. Nothing here is
 specific to a language or framework: the relationships are the graph's own
@@ -205,6 +207,18 @@ def _impact(radius):
         "walk": completeness.get("walk"),
         "unlinked_calls": (completeness.get("ambiguous_calls_naming_these") or 0)
         + (completeness.get("unresolved_calls_with_these_names") or 0),
+    }
+
+
+def lens_impact(repo_url, snapshot_id, here, radius):
+    """The impact part of the Lens, answered on its own."""
+    return {
+        "format": VIEW_FORMAT,
+        "level": "lens-impact",
+        "repo_url": repo_url,
+        "snapshot_id": snapshot_id,
+        "qualified_name": here.get("id"),
+        "impact": _impact(radius),
     }
 
 

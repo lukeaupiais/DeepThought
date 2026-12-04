@@ -10,7 +10,10 @@ through what. Boxes are components and the contracts their code touches
 - requesting a route: component -> route; handling it: route -> component.
 
 A column is drawn as its table. A contract only one component touches is
-kept, and marked unshared, so a viewer can hide it. Lines come only from
+kept, and marked unshared, so a viewer can hide it. When one component
+touches more than ``FOLD_OVER`` unshared contracts of one kind (a service
+with its own hundred tables), they are drawn as one box for that component
+and kind; the lines to it name every contract behind it. Lines come only from
 stored links from code to contract nodes, with their evidence; the role
 names are the graph's own relationship types, nothing here is specific to a
 language, framework or datastore.
@@ -56,6 +59,37 @@ CODE_WORDS = {
     "USES": "uses",
 }
 LINKS_PER_LINE = 200
+FOLD_OVER = 8
+
+
+def _homes_of(links, homes):
+    """Each link's component (or None) and the contract box it touches."""
+    for link in links:
+        home = home_component(homes.get(link["source"].get("file"), []))
+        contract = link["contract"]
+        yield link, home, contract.get("owner") or contract
+
+
+def _folds(links, homes):
+    """Contract id -> the box it is folded into, for unshared contracts of
+    a component that has more than FOLD_OVER of one kind."""
+    users, kinds = {}, {}
+    for link, home, owner in _homes_of(links, homes):
+        if home is None or link["type"] not in ROLES:
+            continue
+        users.setdefault(owner["id"], set()).add(home["qualified_name"])
+        kinds[owner["id"]] = owner.get("kind") or "contract"
+    groups = {}
+    for contract_id, components in users.items():
+        if len(components) == 1:
+            (component,) = components
+            groups.setdefault((component, kinds[contract_id]), []).append(contract_id)
+    folds = {}
+    for (component, kind), members in groups.items():
+        if len(members) > FOLD_OVER:
+            for contract_id in members:
+                folds[contract_id] = (f"fold:{component}:{kind}", kind, len(members))
+    return folds
 
 
 def assemble_data_map(repo_url, snapshot_id, links, homes, keep_links_of=None):
@@ -70,6 +104,7 @@ def assemble_data_map(repo_url, snapshot_id, links, homes, keep_links_of=None):
     boxes, lines, kept = {}, {}, []
     touched = {}
     left_out = 0
+    folds = _folds(links, homes)
     for link in links:
         role = ROLES.get(link["type"])
         source = link["source"]
@@ -98,10 +133,12 @@ def assemble_data_map(repo_url, snapshot_id, links, homes, keep_links_of=None):
                 "open": {"component": component_id},
             },
         )
-        boxes.setdefault(
-            owner["id"],
+        fold = folds.get(owner["id"])
+        box_id = fold[0] if fold else owner["id"]
+        box = boxes.setdefault(
+            box_id,
             {
-                "id": owner["id"],
+                "id": box_id,
                 "name": owner.get("name") or owner["id"],
                 "kind": owner.get("kind") or "contract",
                 "group": "contract",
@@ -111,10 +148,11 @@ def assemble_data_map(repo_url, snapshot_id, links, homes, keep_links_of=None):
                 "shared_name": False,
             },
         )
-        touched.setdefault(owner["id"], set()).add(component_id)
-        start, end = (
-            (component_id, owner["id"]) if into else (owner["id"], component_id)
-        )
+        if fold:
+            box["name"] = f"only {boxes[component_id]['name']} uses"
+            box["contracts"] = fold[2]
+        touched.setdefault(box_id, set()).add(component_id)
+        start, end = (component_id, box_id) if into else (box_id, component_id)
         key = (kind, start, end)
         line = lines.get(key)
         if line is None:

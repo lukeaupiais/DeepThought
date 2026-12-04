@@ -215,6 +215,11 @@ class StoredLensTests(unittest.IsolatedAsyncioTestCase):
         others = {(o["name"], o["role"], o["elsewhere"]) for o in route["others"]}
         self.assertIn(("StatsReader.read", "requests", True), others)
         self.assertIn(("StatsReader.again", "requests", True), others)
-        self.assertGreaterEqual(lens["impact"]["dependents"], 2)
+        self.assertIsNone(lens["impact"])
+        impact = await self.views.lens_impact(
+            self.repo, self.snapshot, "stats/src/main/java/s/StatsController.java", 6
+        )
+        self.assertEqual(impact["qualified_name"], lens["here"]["qualified_name"])
+        self.assertGreaterEqual(impact["impact"]["dependents"], 2)
         with self.assertRaises(ValueError):
             await self.views.lens(self.repo, self.snapshot, "nowhere.java", 1)

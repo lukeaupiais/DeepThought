@@ -349,14 +349,17 @@ def assemble_inside(
                 "rules": [],
                 "contracts": [],
             }
-        line["links"] += 1
-        line["groups"][group] = line["groups"].get(group, 0) + 1
+        # A row may stand for several links with the same ends, kind,
+        # evidence and rule (``count``), when they were counted in the query.
+        n = link.get("count", 1)
+        line["links"] += n
+        line["groups"][group] = line["groups"].get(group, 0) + n
         line["relationships"][relationship] = (
-            line["relationships"].get(relationship, 0) + 1
+            line["relationships"].get(relationship, 0) + n
         )
         properties = link["properties"]
         evidence = properties.get("evidence_type") or "unknown"
-        line["evidence_counts"][evidence] = line["evidence_counts"].get(evidence, 0) + 1
+        line["evidence_counts"][evidence] = line["evidence_counts"].get(evidence, 0) + n
         rule = properties.get("rule_id")
         if rule and rule not in line["rules"]:
             line["rules"].append(rule)
@@ -389,8 +392,8 @@ def assemble_inside(
                 del boxes[added]
             continue
         if source_box == target_box:
-            boxes[source_box]["links_within"] += 1
-            links_within += 1
+            boxes[source_box]["links_within"] += link.get("count", 1)
+            links_within += link.get("count", 1)
             continue
         link_to(
             source_box,
