@@ -349,6 +349,13 @@ jobs:
           npm run build:vscode
           test -f vscode/media/main.js && test -f vscode/media/main.css && test -f vscode/out/extension.js
           npm run test:vscode
+      - name: Test the desktop shell
+        working-directory: web/desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
 
   ci-ok:
     name: ${{ needs.attribution.outputs.gate || 'ci-ok' }}

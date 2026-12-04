@@ -1,0 +1,15 @@
+{
+  "name": "deepthought-viewer-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The DeepThought viewer as a desktop window that runs its own view service.",
+  "license": "Apache-2.0",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/desktop.test.cjs"
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  }
+}
