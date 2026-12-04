@@ -1398,8 +1398,7 @@ MESSAGE_RULES = {
         "temporalio callable other than Worker, or scip-typescript resolves a "
         "taskQueue property to an @temporalio options type other than "
         "WorkerOptions, and the task queue folds to this text: the workflow "
-        "or activity is put on this task queue."
-        + _SAME_NAME,
+        "or activity is put on this task queue." + _SAME_NAME,
     ),
     ("temporal", "consume"): _message_rule(
         "service-contracts.temporal-worker",
