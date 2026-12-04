@@ -1,3 +1,4 @@
+import { dependents, type Dependent } from './dependents';
 import { useEffect, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
@@ -19,7 +20,7 @@ import {
   type Site,
 } from './view';
 
-function Evidence({ type, count }: { type: string | null; count?: number }) {
+export function Evidence({ type, count }: { type: string | null; count?: number }) {
   const key = type ?? 'unknown';
   return (
     <span className={`dt-pill dt-ev-${key}`}>
@@ -29,7 +30,7 @@ function Evidence({ type, count }: { type: string | null; count?: number }) {
   );
 }
 
-function FileLink({ bridge, path, line }: { bridge: HostBridge; path: string | null; line?: number | null }) {
+export function FileLink({ bridge, path, line }: { bridge: HostBridge; path: string | null; line?: number | null }) {
   if (!path) return null;
   const label = line ? `${path}:${line}` : path;
   return bridge.canOpenFiles ? (
@@ -168,19 +169,28 @@ export function BoxInspector({
   bridge,
   onSelectLine,
   onOpen,
+  onLens,
   marks,
+  runtime,
+  onSelectBox,
 }: {
   marks?: Marks[string];
+  /** On a service map: every line of the map and the boxes this box stands
+   * for, to list what stops working when it does. */
+  runtime?: { lines: Line[]; members: string[]; shown: boolean; onShow(show: boolean): void };
+  onSelectBox?(id: string): void;
   box: Box;
   lines: Line[];
   names: Map<string, string>;
   bridge: HostBridge;
   onSelectLine(id: string): void;
   onOpen?: () => void;
+  /** Read this declaration in the Lens: its flow, coupling and impact. */
+  onLens?: () => void;
 }) {
   const out = lines.filter((l) => l.from === box.id);
   const into = lines.filter((l) => l.to === box.id);
-  const list = (items: Line[], other: (l: Line) => string) =>
+  const list = (items: Line[], other: (l: Line) => string, incoming = false) =>
     items.length === 0 ? (
       <div className="dt-muted">None shown.</div>
     ) : (
@@ -188,7 +198,15 @@ export function BoxInspector({
         {items.map((l) => (
           <li key={l.id}>
             <button type="button" onClick={() => onSelectLine(l.id)}>
-              {l.reads_as} <strong>{names.get(other(l))}</strong>
+              {incoming ? (
+                <>
+                  <strong>{names.get(other(l))}</strong> {l.reads_as} this
+                </>
+              ) : (
+                <>
+                  {l.reads_as} <strong>{names.get(other(l))}</strong>
+                </>
+              )}
             </button>{' '}
             <Evidence type={l.evidence_type} />
             <span className="dt-muted">
@@ -226,11 +244,79 @@ export function BoxInspector({
           Open {box.kind === 'folder' || box.kind === 'file' ? box.kind : 'inside'}
         </button>
       )}
+      {onLens && (
+        <button type="button" className="dt-open" onClick={onLens}>
+          Lens: flow, coupling, impact
+        </button>
+      )}
       <h3>Out of this box</h3>
       {list(out, (l) => l.to)}
       <h3>Into this box</h3>
-      {list(into, (l) => l.from)}
+      {list(into, (l) => l.from, true)}
+      {runtime && <StopsWorking runtime={runtime} names={names} onSelectBox={onSelectBox} />}
     </div>
+  );
+}
+
+/** What needs this box while running, directly or through other boxes. */
+function StopsWorking({
+  runtime,
+  names,
+  onSelectBox,
+}: {
+  runtime: { lines: Line[]; members: string[]; shown: boolean; onShow(show: boolean): void };
+  names: Map<string, string>;
+  onSelectBox?(id: string): void;
+}) {
+  const found = dependents(runtime.members, runtime.lines);
+  const direct = found.filter((d) => d.depth === 1);
+  const further = found.filter((d) => d.depth > 1);
+  const name = (id: string) =>
+    onSelectBox ? (
+      <button type="button" className="dt-linkbtn" onClick={() => onSelectBox(id)}>
+        <strong>{names.get(id) ?? id}</strong>
+      </button>
+    ) : (
+      <strong>{names.get(id) ?? id}</strong>
+    );
+  const how = (d: Dependent) => [...new Set(d.lines.map((l) => l.reads_as))].join(', ');
+  return (
+    <>
+      <h3>If this stops working</h3>
+      <p className="dt-muted dt-small">
+        Boxes that use its contracts, point at it in their configuration or route to it, and the boxes that need
+        those in turn. Manifest dependencies and deployments are left out: they do not stop when it does.
+      </p>
+      {found.length === 0 ? (
+        <div className="dt-muted">Nothing on this map needs it while running.</div>
+      ) : (
+        <>
+          <div className="dt-small">
+            {direct.length} need{direct.length === 1 ? 's' : ''} it directly
+            {further.length ? `, ${further.length} more through them` : ''}.{' '}
+            <button type="button" className="dt-linkbtn" onClick={() => runtime.onShow(!runtime.shown)}>
+              {runtime.shown ? 'Show the whole map' : 'Show them on the map'}
+            </button>
+          </div>
+          <ul className="dt-lines">
+            {direct.map((d) => (
+              <li key={d.id}>
+                {name(d.id)} <span className="dt-muted">{how(d)} it</span>
+              </li>
+            ))}
+            {further.map((d) => (
+              <li key={d.id}>
+                {name(d.id)}{' '}
+                <span className="dt-muted">
+                  {how(d)} {names.get(d.through!) ?? d.through}
+                  {d.depth > 2 ? ` (${d.depth} steps away)` : ''}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
   );
 }
 

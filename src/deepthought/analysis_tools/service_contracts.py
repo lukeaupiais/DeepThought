@@ -691,6 +691,17 @@ ROUTE_RULES = {
             "variable before the path is assumed to add no segments.",
         )
     ),
+    "httprouter": register_rule(
+        EvidenceRule(
+            "service-contracts.httprouter-route",
+            "pattern_matched",
+            "A GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS call (path, handle) or a "
+            "Handle/Handler/HandlerFunc call (method, path, handler) on a "
+            "julienschmidt/httprouter Router declares this path. The Go type "
+            "checker types the receiver as the library's Router, so the "
+            "router is known by its type, not its name.",
+        )
+    ),
     "gin": register_rule(
         EvidenceRule(
             "service-contracts.gin-route",
@@ -799,6 +810,27 @@ ROUTE_RULES = {
             "its keys lead to; a query is GET and a mutation POST at the "
             "adapter's one literal endpoint, else under an unknown base. The "
             "declaration around the procedure handles it.",
+        )
+    ),
+    "ninja": register_rule(
+        EvidenceRule(
+            "service-contracts.django-ninja-route",
+            "pattern_matched",
+            "A function decorated with get, post, put, patch or delete of a "
+            "Django Ninja NinjaAPI or Router (imported from ninja) declares "
+            "this path, joined with the prefixes add_router mounts the Router "
+            "at (the Router given, or named by its dotted path); the Django "
+            "URL the API is included under is not read, so the base is "
+            "unknown.",
+        )
+    ),
+    "ninja-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.django-ninja-route-imported-router",
+            "pattern_matched",
+            "A route decorator whose receiver the scip-python index resolves "
+            "to a Django Ninja Router another module binds; the prefixes "
+            "add_router mounts it at are joined.",
         )
     ),
     "litestar": register_rule(
@@ -3478,17 +3510,36 @@ def _trpc_reader(root, sources):
     return trpc_contracts.Trpc(root, scripts, resolve)
 
 
-def _indexed_handlers(routes, references):
+def _indexed_handlers(routes, references, assigned=None, definitions=()):
     """``routes`` with the handler and middleware written as names their
     file does not declare (an imported controller's ``users.create``, an
     imported ``auth`` check) resolved to the declarations the SCIP index
     resolves those references to, where it resolves one. Which declaration
-    a name is, through imports and re-exports, is the index's answer."""
+    a name is, through imports and re-exports, is the index's answer.
+
+    A member another file declares by assignment (CommonJS ``exports.create
+    = ...``), which an index may name only as a local, is the function
+    declared on the line the TypeScript compiler gives for it (``assigned``,
+    ``ts_facts.TsFacts.assigned``), else handled by that file."""
+    functions = defaultdict(list)
+    for d in definitions:
+        if d.kind in ("Function", "Method"):
+            functions[(d.file, d.line)].append(d.id)
 
     def declared(route, written):
         """(declaration id, None) the name resolves to, else (None, the one
         other file the index defines it in), else (None, None)."""
-        line, column, name = written
+        line, column, name, start, end = written
+        found = _declared(route, line, column, name)
+        if found != (None, None) or assigned is None:
+            return found
+        target = assigned.get(route.file, {}).get((start, end))
+        if target is None:
+            return None, None
+        ids = functions.get(target, [])
+        return (ids[0], None) if len(ids) == 1 else (None, target[0])
+
+    def _declared(route, line, column, name):
         sites, seen = [(route.file, line, column)], set()
         # An index may define the name where it is exported rather than
         # declared (``module.exports = { create }``, ``export { create }``):
@@ -6324,7 +6375,12 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         gateways, gateway_unread = _gateways(root, config, sources)
-        routes = _indexed_handlers(routes, indexed)
+        routes = _indexed_handlers(
+            routes,
+            indexed,
+            None if scripts is None else scripts.compiler.assigned,
+            result.definitions,
+        )
         routes, requests = _deployed(root, deployments, routes, requests)
         # A google.api.http route is served by the Go files that register
         # its service's generated HTTP handlers.

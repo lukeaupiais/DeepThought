@@ -30,6 +30,8 @@ export interface Box {
   line?: number | null;
   /** Stored links between code inside this one box. */
   links_within?: number;
+  /** On a large map: how many boxes point at this one, its lines not drawn. */
+  used_by?: number;
   /** Contracts behind a box that stands for every contract of one kind. */
   contracts?: number;
   /** Data-flow view: how many components touch this contract, and whether more than one does. */
@@ -334,6 +336,8 @@ export function contractKindWords(kind: string): string {
 /** What a box is called on the canvas and in the details. */
 export function boxLabel(box: Box): string {
   if (box.group === 'contract' && box.contracts !== undefined) {
+    // Data flow: the unshared contracts of one kind that one component uses.
+    if (box.components !== undefined) return `${box.contracts} ${contractKindWords(box.kind)}s ${box.name}`;
     return `${contractKindWords(box.kind)}s (${box.contracts})`;
   }
   return box.name;
@@ -354,5 +358,122 @@ export function boxMeta(box: Box): string {
   }
   if (box.line) parts.push(`line ${box.line}`);
   if (box.links_within) parts.push(`${box.links_within} link${box.links_within === 1 ? '' : 's'} inside`);
+  if (box.used_by) parts.push(`used by ${box.used_by}`);
   return parts.join(' · ');
+}
+
+/** The Lens: what the code at the cursor is part of. */
+export interface LensComponent {
+  id: string;
+  name: string;
+  kind: string | null;
+}
+
+export interface LensPlace {
+  name: string | null;
+  qualified_name: string | null;
+  kind: string | null;
+  file: string | null;
+  line: number | null;
+  component: LensComponent | null;
+  /** In another component than the code at the cursor. */
+  elsewhere: boolean;
+  evidence_type: EvidenceType;
+}
+
+export interface LensFlow {
+  count: number;
+  complete: boolean;
+  items: (LensPlace & { relations: string[]; at: number[] })[];
+}
+
+export interface LensView {
+  format: string;
+  level: 'lens';
+  repo_url: string;
+  snapshot_id: string;
+  here: {
+    name: string | null;
+    qualified_name: string;
+    kind: string | null;
+    file: string;
+    line: number;
+    end_line: number | null;
+    members: number;
+    component: LensComponent | null;
+  };
+  flow: { callers: LensFlow; callees: LensFlow };
+  coupling: {
+    contract: { id: string; name: string; kind: string | null };
+    here: string[];
+    others: (LensPlace & { role: string; via: string[] })[];
+    other_count: number;
+    other_components: number;
+  }[];
+  impact: LensImpact | null;
+  reading: string;
+}
+
+export interface LensImpactView {
+  format: string;
+  level: 'lens-impact';
+  qualified_name: string;
+  impact: LensImpact | null;
+}
+
+export interface LensImpact {
+    dependents: number;
+    files: number;
+    entry_points: Record<string, number>;
+    by_component: { id: string; dependents: number; entry_points: Record<string, number> }[];
+    groups: {
+      id: string;
+      role: string;
+      count: number;
+      file?: string;
+      examples: { entry?: string; line?: number; serves?: string; chain?: string; caught_at?: string }[];
+    }[];
+    groups_left_out: number;
+    crosses_contracts: string[];
+    walk: string | null;
+    unlinked_calls: number;
+}
+
+/**
+ * Short names for a zoomed-out map: the last part of each box's name by
+ * path, with as many parts before it as tell two boxes apart (and the
+ * part before a very short last part). Names that are not paths are kept
+ * whole.
+ */
+export function shortNames(boxes: Box[]): Map<string, string> {
+  const parts = new Map(boxes.map((b) => [b.id, boxLabel(b).split('/').filter(Boolean)]));
+  const short = new Map<string, string>();
+  // A last part of a few letters ("api", "go") says little on its own.
+  const take = new Map(
+    boxes.map((b) => {
+      const p = parts.get(b.id)!;
+      return [b.id, p.length > 1 && p[p.length - 1].length < 4 ? 2 : 1];
+    }),
+  );
+  for (let round = 0; round < 6; round += 1) {
+    const seen = new Map<string, string[]>();
+    for (const b of boxes) {
+      const p = parts.get(b.id)!;
+      const name = p.length ? p.slice(-take.get(b.id)!).join('/') : boxLabel(b);
+      short.set(b.id, name);
+      seen.set(name, [...(seen.get(name) ?? []), b.id]);
+    }
+    let clash = false;
+    for (const ids of seen.values()) {
+      if (ids.length < 2) continue;
+      for (const id of ids) {
+        if (take.get(id)! < parts.get(id)!.length) {
+          take.set(id, take.get(id)! + 1);
+          clash = true;
+        }
+      }
+    }
+    if (!clash) break;
+  }
+  return short;
 }

@@ -61,6 +61,10 @@ class TsFacts:
     # [(file, {generator, ...})]: the protobuf types generated code
     # declares (``protoFacts`` in tsfacts/main.js).
     protos: list = field(default_factory=list)
+    # {file: {(start byte, end byte): (file, line)}}: members written there
+    # that another file declares by assignment (CommonJS ``exports.name =
+    # ...``), with the line of that assignment.
+    assigned: dict = field(default_factory=dict)
 
 
 def _cache_directory():
@@ -177,6 +181,13 @@ def collect(root, files, defines=(), *, timeout=1800):
                     (t["file"], t["name"], t["line"], t["column"])
                     for t in item["types"]
                 )
+            )
+        elif "assigned" in item:
+            facts.assigned.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = (
+                item["assigned"]["file"],
+                item["assigned"]["line"],
             )
         elif "program" in item:
             facts.programs[item["file"]] = item["program"]

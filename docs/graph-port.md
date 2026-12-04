@@ -1137,9 +1137,16 @@ the chat model. The port answers from stored edges only:
   by the file the index defines it in. On the untuned
   node-express-boilerplate, 13 of its 15 routes now carry their imported
   `auth`/`validate` middleware (none before) and each is handled by its
-  controller's file rather than the route file. Controllers written as
-  `exports.name = ...` (hackathon-starter) stay unresolved: scip-typescript
-  indexes those names as locals. A FastAPI endpoint
+  controller's file rather than the route file. A function a CommonJS
+  module exports by assignment (`exports.name = ...`, `module.exports.name
+  = ...` at its top level) is a declaration of `name`; scip-typescript
+  indexes those names only as locals, so a route's member access to one
+  (`homeController.index`) takes the declaration on the line the
+  TypeScript compiler gives for the assignment (tsfacts `assigned`). On
+  the untuned hackathon-starter, 76 of 101 routes now have their
+  controller function as handler (none before) and 25 carry
+  `isAuthenticated` middleware; the rest are written in place or are
+  library handlers. A FastAPI endpoint
   injecting the check (`Depends(check)`, in its parameters or its
   decorator's `dependencies`) calls it. On the untuned gin realworld app
   every route behind `v1.Use(AuthMiddleware(...))` carries it and the
@@ -5147,7 +5154,19 @@ which only client requests are read:
   path of every `Mount` holding it, through `Router`/`Starlette(routes=...)`
   apps, `Host`, lists and the names binding them (`routes = [...]`,
   `.append`/`.extend`, `+=`, a function returning them), in the file and
-  across imports. A JavaScript or TypeScript call
+  across imports. Django Ninja routes (rule `django-ninja-route`, and
+  `django-ninja-route-imported-router` for a receiver another module
+  binds) are functions decorated with `get`/`post`/`put`/`patch`/`delete`
+  of a `NinjaAPI` or `Router` imported from `ninja`. A Router takes the
+  prefixes `add_router(prefix, router)` mounts it at, the router given or
+  named by its dotted path (`"app.api.router"`, which Ninja imports);
+  `{int:id}` is the variable `{id}` and `{path:name}` several segments. The
+  Django URL that includes `api.urls` is not read, so every Ninja route's
+  base is unknown, as is that of a Router mounted on an API the reader does
+  not know (a parameter, a subclass from another library). On the untuned
+  ArchiveBox all 66 Ninja endpoints are read with their router prefixes
+  (none before); on django-nextjs-backend-api 5 of 7 (the other two are on
+  a `NinjaExtraAPI`, a subclass from django-ninja-extra). A JavaScript or TypeScript call
   whose method the scip-typescript index resolves to a router library's
   registration method is a route whatever its receiver is called or
   where it was made: Express `get`/`post`/.../`all` of `IRouter`,
@@ -5251,7 +5270,13 @@ which only client requests are read:
   (any method); Fiber `Get`/.../`Patch`, `All` (any method) and `Add` (one
   method in v2, a `[]string` in v3), and the verbs of the `Register` a v3
   `Route(path)` returns, which take no path. The handler is the last
-  argument in Gin and chi, and the first after the path in Echo. Fiber
+  argument in Gin and chi, and the first after the path in Echo.
+  julienschmidt/httprouter routes (rule `httprouter-route`) are the verbs
+  `GET`/.../`OPTIONS(path, handle)` and `Handle`/`Handler`/`HandlerFunc
+  (method, path, handler)` on its `Router`, which has no groups; on four
+  untuned repositories (audiodeck, open-local, go-auth, watchdog) they read
+  27 routes (none before; watchdog's helper registering a path parameter
+  is unread, the path not literal). Fiber
   (v2 and v3) runs a route's handlers in the order written and stops at
   one that does not call `c.Next()`, so the endpoint is the first handler
   argument that never calls `Next` on its context: the type checker gives

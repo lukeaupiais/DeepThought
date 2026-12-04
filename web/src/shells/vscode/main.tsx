@@ -3,9 +3,9 @@ import '../../core/styles.css';
 import './vscode.css';
 import ELK from 'elkjs/lib/elk-api';
 import elkWorker from 'elkjs/lib/elk-worker.min.js?raw';
-import { StrictMode } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, HttpGraphClient, type HostBridge, type Transport } from '../../core';
+import { App, HttpGraphClient, Lens, type HostBridge, type Transport } from '../../core';
 
 /**
  * The VS Code shell: the core in a webview panel. The extension owns the
@@ -20,9 +20,13 @@ interface VsCodeApi {
 }
 declare function acquireVsCodeApi(): VsCodeApi;
 
+type Cursor = { repo: string; snapshot: string; path: string; line: number };
+
 type FromExtension =
   | { type: 'response'; id: number; ok: boolean; status: number; body: unknown }
-  | { type: 'reveal'; hash: string };
+  | { type: 'reveal'; hash: string }
+  | ({ type: 'cursor' } & Cursor)
+  | { type: 'problem'; text: string };
 
 const vscode = acquireVsCodeApi();
 const pending = new Map<number, (r: { ok: boolean; status: number; body: unknown }) => void>();
@@ -63,13 +67,61 @@ const bridge: HostBridge = {
   },
 };
 
-// Layout runs in a worker made from the bundled script, as webviews only
-// allow workers from blob URLs.
-const workerUrl = URL.createObjectURL(new Blob([elkWorker], { type: 'text/javascript' }));
-const elk = new ELK({ workerUrl });
+const client = new HttpGraphClient('', transport);
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App client={new HttpGraphClient('', transport)} bridge={bridge} elk={elk} />
-  </StrictMode>,
-);
+/** The Lens side view: reads whatever code the extension says the cursor is on. */
+function LensPane() {
+  const [at, setAt] = useState<Cursor | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  useEffect(() => {
+    const listen = (event: MessageEvent<FromExtension>) => {
+      const message = event.data;
+      if (message.type === 'cursor') {
+        setProblem(null);
+        setAt({ repo: message.repo, snapshot: message.snapshot, path: message.path, line: message.line });
+      } else if (message.type === 'problem') {
+        setProblem(message.text);
+      }
+    };
+    window.addEventListener('message', listen);
+    vscode.postMessage({ type: 'ready' });
+    return () => window.removeEventListener('message', listen);
+  }, []);
+  if (problem) return <div className="dt-inspector-body dt-muted">{problem}</div>;
+  if (!at) return <div className="dt-inspector-body dt-muted">Put the cursor in a file of the indexed repository.</div>;
+  return (
+    <Lens
+      client={client}
+      bridge={bridge}
+      repo={at.repo}
+      snapshot={at.snapshot}
+      path={at.path}
+      line={at.line}
+      onShowOnMap={(place) => {
+        const hash = new URLSearchParams({ repo: at.repo, snapshot: at.snapshot });
+        for (const [key, value] of Object.entries(place)) if (value) hash.set(key, value);
+        vscode.postMessage({ type: 'map', hash: hash.toString() });
+      }}
+    />
+  );
+}
+
+const root = createRoot(document.getElementById('root')!);
+if (document.body.dataset.mode === 'lens') {
+  document.body.classList.add('dt-lens-pane');
+  root.render(
+    <StrictMode>
+      <LensPane />
+    </StrictMode>,
+  );
+} else {
+  // Layout runs in a worker made from the bundled script, as webviews only
+  // allow workers from blob URLs.
+  const workerUrl = URL.createObjectURL(new Blob([elkWorker], { type: 'text/javascript' }));
+  const elk = new ELK({ workerUrl });
+  root.render(
+    <StrictMode>
+      <App client={client} bridge={bridge} elk={elk} />
+    </StrictMode>,
+  );
+}

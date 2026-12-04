@@ -686,6 +686,26 @@ def go_mod(module, *requires, depth=1):
     return "\n".join(lines) + "\n"
 
 
+STUBS["github.com/julienschmidt/httprouter"] = {
+    "router.go": """package httprouter
+
+import "net/http"
+
+type Params []struct{ Key, Value string }
+type Handle func(http.ResponseWriter, *http.Request, Params)
+type Router struct{}
+
+func New() *Router { return &Router{} }
+
+func (r *Router) GET(path string, handle Handle)                          {}
+func (r *Router) POST(path string, handle Handle)                         {}
+func (r *Router) DELETE(path string, handle Handle)                       {}
+func (r *Router) Handle(method, path string, handle Handle)               {}
+func (r *Router) Handler(method, path string, handler http.Handler)       {}
+func (r *Router) HandlerFunc(method, path string, handler http.HandlerFunc) {}
+"""
+}
+
 STUBS["github.com/redis/go-redis/v9"] = {
     "redis.go": """package redis
 
