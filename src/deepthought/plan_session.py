@@ -1163,10 +1163,13 @@ async def add_edit(service, session_id, edit):
     return json.loads(json.dumps(answer))
 
 
-async def add_edits(service, session_id, edits):
+async def add_edits(service, session_id, edits, *, brief=False):
     """Add several edits in one call: their files read at once, then added
     in order. The answer is the last edit's, with every edit's line under
-    ``added`` and every new place under ``must_change`` and ``paste``."""
+    ``added`` and every new place under ``must_change`` and ``paste``.
+    ``brief`` answers with a short acknowledgement instead: the edit ids
+    added, how many places are new and how many the plan must still change
+    (getPlan lists them), completeness and the next step."""
     session = _session(service, session_id)
     edits = [dict(e) for e in edits]
     if len(session["edits"]) + len(edits) > MAX_EDITS:
@@ -1220,6 +1223,10 @@ async def add_edits(service, session_id, edits):
     new_gaps = [
         st for n, st in places.items() if not st["covered_by"] and n not in before
     ]
+    if brief:
+        return json.loads(
+            json.dumps(_brief(session, answers, answer, places, new_gaps))
+        )
     answer.pop("must_change", None)
     answer.pop("paste", None)
     if new_gaps:
@@ -1230,6 +1237,36 @@ async def add_edits(service, session_id, edits):
         "must change with them, listed."
     )
     return json.loads(json.dumps(answer))
+
+
+def _brief(session, answers, answer, places, new_gaps):
+    """A short acknowledgement of edits added together: what was added,
+    what was not, and how much is still open, with the open places left to
+    getPlan."""
+    added = [a["edit"] for a in answers if a.get("edit") and "status" not in a]
+    gap = sum(1 for st in places.values() if not st["covered_by"])
+    out = {
+        "session_id": session["id"],
+        "says": (
+            f"Added {len(added)} edit(s). {len(new_gaps)} new place(s) must "
+            f"change with them; {gap} place(s) in all are still open"
+            + (f' (getPlan(session_id="{session["id"]}") lists them).' if gap else ".")
+        ),
+        "added": added,
+        "new_places": len(new_gaps),
+        "open_places": gap,
+    }
+    if answer.get("not_added"):
+        out["not_added"] = answer["not_added"]
+    out["complete"] = answer.get("complete")
+    # The next step after the last edit that was added, not after a refused
+    # one; the start reminder is given once, as in the long answer.
+    ok = [a for a in answers if "status" not in a]
+    out["next"] = ok[-1].get("next") if ok else answer.get("next")
+    reminder = [a["next"] for a in ok if a.get("next", "").startswith(_START_LEFT)]
+    if reminder and not out["next"].startswith(_START_LEFT):
+        out["next"] = reminder[0]
+    return out
 
 
 async def drop_edit(service, session_id, edit_id):

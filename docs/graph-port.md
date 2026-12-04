@@ -1337,6 +1337,11 @@ the chat model. The port answers from stored edges only:
   once; `added` lists each, `must_change` and `paste` hold every new
   place), and `next` says so when an edit adds more than one new place.
   Why: on Sol twenty runs made 80 to 106 addPlanEdit calls, one per place.
+  addPlanEdit also takes `edits`, several edits of any ops in one call
+  (each as for checkPlan), and answers briefly: the edit ids `added`,
+  `not_added`, `new_places`, `open_places`, `complete` and `next`; getPlan
+  lists the open places. Why: traced Sol runs added edits of different
+  ops one call each and got the whole open list back every time.
   Removing, moving, replacing or renaming a target also lists up to four
   other declarations or contracts with the same name in any case ("also
   named alike: Task (class, entity.ts:1); target one of these if it is
