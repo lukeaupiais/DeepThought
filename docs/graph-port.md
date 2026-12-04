@@ -8662,8 +8662,9 @@ were not installed for the indexer), `instance_not_session` and
 `sqlalchemy-generic-binding`.
 
 A generic repository (`class Repo[M]` or `class Repo(Generic[M])`) takes its
-model as a value (`__init__(self, model: type[M])`), keeps it
-(`self.model = model`) and queries it (`select(self.model)`,
+model as a value (`__init__(self, model: type[M])`) and keeps it
+(`self.model = model`), or declares it as a class attribute
+(`model: type[M]`), and queries it (`select(self.model)`,
 `session.query(self.model)`): the lookup names no model, so the rules above
 give it no table. `data-contracts.sqlalchemy-generic-binding` (resolved)
 links the place that names the model instead: each class binding the
@@ -8678,7 +8679,9 @@ scip-python index; nothing is matched by name. `generic` counts `lookups`
 (on a held model), `lookups_unbound` (repositories nothing binds),
 `classes` and `calls`. On mealie (`RepositoryGeneric[Schema, Model]`), 6
 lookups bind through 36 class bindings and 40 constructor calls: 74 edges,
-each to the table of the model the call or class names.
+each to the table of the model the call or class names. On polar
+(`RepositoryBase[M]` with `model: type[M]`), 3 lookups give 105 repository
+classes READS and WRITES of their model's table, each correct.
 
 Why not hand rules: the misses were name resolution. Superset's migrations
 redefine `Slice`, `Dashboard` and other models under the same names, so the

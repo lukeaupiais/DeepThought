@@ -90,20 +90,50 @@ def _model_parameters(init, content, parameters):
             or written.type not in ("subscript", "generic_type")
         ):
             continue
-        text = _text(written, content).replace(" ", "")
-        for wrapper in ("type[", "Type[", "typing.Type["):
-            if text.startswith(wrapper) and text.endswith("]"):
-                inner = text[len(wrapper) : -1]
-                if inner in parameters:
-                    found.append(
-                        (
-                            _text(name, content),
-                            None if keyword_only else position - 1,
-                            parameters.index(inner),
-                        )
-                    )
-                break
+        index = _held_parameter(written, content, parameters)
+        if index is not None:
+            found.append(
+                (
+                    _text(name, content),
+                    None if keyword_only else position - 1,
+                    index,
+                )
+            )
     return found
+
+
+def _held_parameter(written, content, parameters):
+    """The index of the type parameter ``P`` a type written ``type[P]`` (or
+    ``Type[P]``) holds, else None."""
+    text = _text(written, content).replace(" ", "")
+    for wrapper in ("type[", "Type[", "typing.Type["):
+        if text.startswith(wrapper) and text.endswith("]"):
+            inner = text[len(wrapper) : -1]
+            return parameters.index(inner) if inner in parameters else None
+    return None
+
+
+def _class_attributes(body, content, parameters):
+    """(name node, type parameter index) of each attribute a class body
+    declares holding a type parameter's class (``model: type[M]``)."""
+    for statement in body.named_children if body is not None else ():
+        if statement.type != "expression_statement":
+            continue
+        for assignment in statement.named_children:
+            if assignment.type != "assignment":
+                continue
+            left = assignment.child_by_field_name("left")
+            annotation = assignment.child_by_field_name("type")
+            written = (
+                annotation.named_children[0]
+                if annotation is not None and annotation.named_children
+                else None
+            )
+            if left is None or left.type != "identifier" or written is None:
+                continue
+            index = _held_parameter(written, content, parameters)
+            if index is not None:
+                yield left, index
 
 
 def _point(node):
@@ -182,6 +212,12 @@ def generic_uses(python_trees, result, references, accesses):
                         entries.append(written_class(file, argument, content))
                 bases[owner].append((target, entries))
             body = node.child_by_field_name("body")
+            # A class attribute holding the model (model: type[M]), which
+            # the binding class sets or the base's type argument gives.
+            for attribute, index in _class_attributes(body, content, names):
+                line, column = _point(attribute)
+                for symbol in references.defined(file, line, column) or ():
+                    fields[symbol] = (owner, index)
             init = next(
                 (
                     c

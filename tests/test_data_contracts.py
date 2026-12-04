@@ -1719,11 +1719,13 @@ SQLALCHEMY_GENERIC = {
     "class Note(Base):\n"
     '    __tablename__ = "notes"\n'
     "class Tag(Base):\n"
-    '    __tablename__ = "tags"\n',
+    '    __tablename__ = "tags"\n'
+    "class Label(Base):\n"
+    '    __tablename__ = "labels"\n',
     # Repositories that take their model as a value and query it.
     "app/repo.py": "from typing import Generic, Type, TypeVar\n"
     "from sqlalchemy import delete, select\n"
-    "from .models import Note, Tag, User\n"
+    "from .models import Label, Note, Tag, User\n"
     "class Repo[M]:\n"
     "    def __init__(self, session, model: type[M]):\n"
     "        self.session = session\n"
@@ -1746,7 +1748,14 @@ SQLALCHEMY_GENERIC = {
     "    def first(self):\n"
     "        return self.session.query(self.model).first()\n"
     "class Tags(Store[Tag]):\n"
-    "    pass\n",
+    "    pass\n"
+    # The model held in a class attribute.
+    "class Holder[M]:\n"
+    "    model: type[M]\n"
+    "    def first(self, session):\n"
+    "        return session.scalars(select(self.model)).first()\n"
+    "class Labels(Holder[Label]):\n"
+    "    model = Label\n",
 }
 
 
@@ -1790,6 +1799,7 @@ class SqlAlchemyGenericTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                ("READS", "Labels", "labels", "Holder", "class"),
                 ("READS", "Tags", "tags", "Store", "class"),
                 ("READS", "Users", "users", "Repo", "class"),
                 ("READS", "notes", "notes", "Repo", "call"),
@@ -1799,7 +1809,7 @@ class SqlAlchemyGenericTests(unittest.TestCase):
         )
         self.assertEqual(
             output.metadata.custom_metrics["sqlalchemy_access_resolution"]["generic"],
-            {"lookups": 3, "lookups_unbound": 0, "classes": 3, "calls": 2},
+            {"lookups": 4, "lookups_unbound": 0, "classes": 4, "calls": 2},
         )
 
 
