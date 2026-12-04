@@ -7246,8 +7246,25 @@ TypeScript re-export `export { default as h } from "./x"` is followed), and
 for Go the function passed to `lambda.Start`. A subscription with protocol
 `sqs` delivers its topic to the queue: every consumer of the queue consumes
 the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
-template setting is counted as `destination_from_environment`. AWS CDK
-stacks are not read.
+template setting is counted as `destination_from_environment`.
+
+AWS CDK apps in TypeScript, JavaScript and Python are read the same way
+(`deepthought.service_contracts.aws_cdk`): each stack file is one
+template. `aws_sqs.Queue` and `aws_sns.Topic` are named by `queueName`/
+`topicName`, else the construct id. Functions are `aws_lambda.Function`
+(`Code.fromAsset(path)`, `handler`, `runtime`), `NodejsFunction` (`entry`,
+or `<stack file>.<id>.ts`), `PythonFunction` (`entry`, `index`, `handler`)
+and `GoFunction` (`entry`), with `environment` and `addEnvironment`. Event
+sources are `SqsEventSource`/`SnsEventSource` given to `addEventSource` or in
+`events`, `EventSourceMapping` and `addEventSourceMapping`; topics deliver
+through `addSubscription(new SqsSubscription(q))` or `LambdaSubscription`.
+References are names bound once (`const q = new Queue(...)`, `self.q =
+sqs.Queue(...)`) and their attributes (`queue.queueUrl`, `topic.topic_arn`).
+Paths are strings relative to the app (the directory holding `cdk.json`),
+`path.join`/`path.resolve` of `__dirname`, `os.path.join(os.path.dirname(
+__file__), ...)` and `Path(__file__).parent / "x"`. Constructs passed from
+one file to another (a stack's props, a path from `app.py`) and Go or Java
+CDK apps are not read.
 
 | Repository | Sites | Outcome |
 |---|---|---|
@@ -7255,6 +7272,9 @@ stacks are not read.
 | serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
 | aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
 | aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/serverless-patterns (`sns-sqs-lambda`, `lambda-sns-lambda`, `apigw-sqs-lambda`, `apigw-sqs-lambda-ddb`, `cwlogs-lambda-sns-sqs`; CDK) | 3 sends, 5 event sources, 1 subscription | All read; senders reach their topics through `environment`, and the SQS subscription delivers the topic to the queue's consumer |
+| aws-samples/serverless-test-samples `apigw-lambda-sqs-sns-datadog` (CDK) | 1 send, 1 event source, 1 subscription | All read: the publisher's topic reaches the worker through the queue |
+| aws-samples/aws-cdk-examples (4 TypeScript and Python SQS/SNS apps) | 1 send, 3 event sources | 3 read; the Python chain takes its code path from `app.py` and is not read |
 | aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
 
 No edge is wrong.
