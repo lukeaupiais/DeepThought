@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from deepthought.system_view import (
     VIEW_FORMAT,
+    SystemViews,
     assemble_service_map,
     line_id,
     strongest,
@@ -147,6 +148,30 @@ class AssembleTests(unittest.TestCase):
             strongest({"name_matched": 3, "pattern_matched": 1}), "pattern_matched"
         )
         self.assertEqual(strongest({}), "unknown")
+
+
+class InsideCacheTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keeps_inside_views_of_a_snapshot_but_not_plan_marks(self):
+        calls = []
+
+        class Counted(SystemViews):
+            async def _inside(self, *args):
+                calls.append(args)
+                return {"boxes": [{"id": args[3] or "root"}]}
+
+        views = Counted(driver=None)
+        first = await views.inside("r", "s", "c", path="a")
+        first["boxes"].clear()
+        again = await views.inside("r", "s", "c", path="a")
+        self.assertEqual(again, {"boxes": [{"id": "a"}]})
+        self.assertEqual(len(calls), 1)
+        await views.inside("r", "s", "c", path="a", plan="p")
+        await views.inside("r", "s", "c", path="a", plan="p")
+        self.assertEqual(len(calls), 3)
+        for n in range(SystemViews.INSIDE_VIEWS_KEPT + 1):
+            await views.inside("r", "s", "c", path=f"p{n}")
+        await views.inside("r", "s", "c", path="a")
+        self.assertEqual(len(calls), 3 + SystemViews.INSIDE_VIEWS_KEPT + 2)
 
 
 class FakeViews:
