@@ -81,6 +81,29 @@ def test_order():
 
 def test_unknown_base(base_url):
     requests.get(base_url + "/orders/8")
+
+
+def test_in_process():
+    requests.get("/catalog")
+"""
+
+PY_SHOP = """\
+from flask import Flask
+
+app = Flask(__name__)
+
+
+@app.route("/catalog")
+def catalog():
+    return ""
+"""
+
+PY_E2E = """\
+import requests
+
+
+def test_catalog():
+    requests.get("/catalog")
 """
 
 PY_CLIENT = """\
@@ -100,6 +123,10 @@ FILES = {
     "orders/app.py": PY_APP,
     "orders/client.py": PY_CLIENT,
     "orders/tests/test_orders.py": PY_TEST,
+    "shop/requirements.txt": "flask\n",
+    "shop/app.py": PY_SHOP,
+    "e2e/requirements.txt": "requests\n",
+    "e2e/test_catalog.py": PY_E2E,
 }
 
 
@@ -121,16 +148,21 @@ class TestSourceCallTests(unittest.TestCase):
     def test_http(self):
         _, routes, requests, _, resolutions = self.tool.last_facts
         # A route a test declares is not read.
-        self.assertEqual([r.path for r in routes], ["/orders/{var}"])
+        self.assertEqual(sorted(r.path for r in routes), ["/catalog", "/orders/{var}"])
         status = {r.request_id: r.status for r in resolutions}
         self.assertEqual(
             sorted((q.file, q.line, q.test_source, status[q.id]) for q in requests),
             [
+                # An end-to-end suite with no routes of its own calls any.
+                ("e2e/test_catalog.py", 5, True, "linked"),
                 # Application code with an unknown base skips its own project.
                 ("orders/client.py", 5, False, "unresolved"),
                 ("orders/tests/test_orders.py", 14, True, "linked"),
                 # A test's unknown base may be its own project.
                 ("orders/tests/test_orders.py", 18, True, "linked"),
+                # A test in a project that serves routes calls its own
+                # service, not another that serves the same path.
+                ("orders/tests/test_orders.py", 22, True, "unresolved"),
             ],
         )
         marked = [
@@ -138,7 +170,7 @@ class TestSourceCallTests(unittest.TestCase):
             for r in self.output.relationships
             if r.type == "REQUESTS" and "HttpRoute" in r.target_labels
         ]
-        self.assertEqual(marked, [True, True])
+        self.assertEqual(marked, [True, True, True])
 
     def test_grpc(self):
         grpc = self.tool.last_grpc

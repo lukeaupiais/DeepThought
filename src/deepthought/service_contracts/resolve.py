@@ -61,7 +61,12 @@ def resolve_requests(
     of its own project (``project``: file -> project directory) are not
     candidates. A file whose project is not known (``project`` gives
     None) excludes nothing, nor does a test's request, since tests
-    usually call their own project's service.
+    usually call their own project's service. A test's request with no
+    host or a loopback one, in a project that declares routes, has only
+    that project's routes as candidates: it calls the service under test
+    (often in process, through a router the test builds), not another
+    service that happens to serve the same path. A test in a project with
+    no routes of its own (an end-to-end suite) keeps every route.
 
     A route declared under an unknown base written as text
     (``base_written``, such as a FastAPI prefix read from settings, or Go's
@@ -148,6 +153,20 @@ def resolve_requests(
                     candidates = [
                         c for c in candidates if project(route_files[c[0]]) != own
                     ]
+            if (
+                project is not None
+                and not forwarded
+                and getattr(request, "test_source", False)
+                and (target.host is None or target.host in LOOPBACK)
+            ):
+                own = project(request.file)
+                served_here = [
+                    c
+                    for c in candidates
+                    if own is not None and project(route_files[c[0]]) == own
+                ]
+                if served_here:
+                    candidates = served_here
             rule, none_reason = HTTP_PATH, "no_route"
             programs = (ports or {}).get(target.port)
             if target.host in LOOPBACK and programs and not forwarded:
