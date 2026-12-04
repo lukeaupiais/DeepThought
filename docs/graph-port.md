@@ -7351,6 +7351,8 @@ file assigns an item of it or calls `update`, `setdefault`, `pop`,
 | Haidra-Org/AI-Horde | request helpers in its load and stress tests, and f-string URLs | 13 test and tool request sites take the Horde API paths their callers pass or their f-strings build; 5 more requests linked to the Horde's own routes, none lost |
 | full-stack-fastapi-template, ycc140/fastapi_messaging, otel-demo (Python services), KERELKO/microservices, Sprint-Log backend | no request built from a parameter | Unchanged |
 | frain-dev/convoy (Go) | `makeRequest[T](ctx, client, config, method, path, body)` in its billing client, and e2e test helpers | The billing requests take each caller's method (the path is rewritten inside the helper, so the URL stays unknown); 3 e2e helper requests take the query URLs their tests build |
+| shellhub-io/shellhub (Go) | request helpers in its gateway and end-to-end tests | 33 request sites become 53: the helpers take the paths each test passes (`/info`, `/api/namespaces`, `/healthz`), and one more request links to the gateway's own `/healthz` route |
+| ory/keto (Go) | the generated client's `prepareRequest(ctx, path, method, ...)` and the e2e REST client helpers | The generated client's two request sites take each operation's method (its paths are built by `strings.Replace`, so they stay unknown); the e2e helpers take `/namespaces` and the methods their callers pass. No link changes |
 | GoogleCloudPlatform/microservices-demo, ThreeDotsLabs/wild-workouts, go-microservices, distributedJobscheduler (Go) | no request built from a parameter | Unchanged |
 
 Go is read from the type checker's facts (see "Go facts from the type
