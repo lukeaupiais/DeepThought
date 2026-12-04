@@ -63,6 +63,7 @@ from ..service_contracts import (
     datastores,
     error_codes,
     faststream_brokers,
+    faust_streams,
     python_jobs,
     redis_lists,
     redis_pubsub,
@@ -1041,6 +1042,19 @@ MESSAGE_RULES = {
         "@broker.subscriber on a Kafka, RabbitMQ, NATS or Redis broker or "
         "router, and the destination its arguments name, with the router's "
         "prefix, is this text." + _SAME_NAME,
+    ),
+    ("faust", "publish"): _message_rule(
+        "service-contracts.faust-send",
+        "scip-python resolves the call to Faust's send on a topic described "
+        "by app.topic(names), on an agent (send, cast, ask, map, ...), or "
+        "to App.send(channel), or the topic is in an agent's sink list, and "
+        "the topic is this text." + _SAME_NAME,
+    ),
+    ("faust", "consume"): _message_rule(
+        "service-contracts.faust-agent",
+        "scip-python resolves the function's decorator to Faust's "
+        "App.agent, and its channel is this topic: an app.topic(names), a "
+        "topic name, or, given none, <app id>-<agent name>." + _SAME_NAME,
     ),
     ("aiokafka", "consume"): _message_rule(
         "service-contracts.aiokafka-consumer",
@@ -5994,6 +6008,43 @@ class ServiceContractTool(AnalysisTool):
                         content,
                         indexed,
                         faststream_declared,
+                        repo_url,
+                        result.definitions,
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # Faust stream processors (scip-python): every file's apps, topics
+        # and agents first, then each file's agents and sends.
+        faust_sources = [
+            (c, content, tree)
+            for c, content, tree in sources
+            if c.language == "python" and c.file not in tests and b"faust" in content
+        ]
+        if faust_sources:
+            from ..indexers import python_source_roots
+
+            faust_declared = faust_streams.Declarations()
+            faust_roots = python_source_roots(Path(root))
+            for c, content, tree in faust_sources:
+                # Declared names fold as the declaring file runs them.
+                with environment_scope(c.file, c.language, tree, content):
+                    faust_declared.read(c.file, tree, content, indexed, faust_roots)
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                if not (
+                    faust_declared.apps
+                    or faust_declared.topics
+                    or faust_declared.agents
+                ):
+                    continue
+                with environment_scope(c.file, c.language, tree, content):
+                    found = faust_streams.endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        faust_declared,
                         repo_url,
                         result.definitions,
                     )
