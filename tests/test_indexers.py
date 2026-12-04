@@ -25,6 +25,14 @@ FAKE = textwrap.dedent(
     from deepthought._scip import scip_pb2
     argv = sys.argv[1:]
     time.sleep(float(os.environ.get("FAKE_SLEEP", "0")))
+    if os.environ.get("FAKE_ADJUST"):
+        with open("/proc/self/oom_score_adj") as adjust, open(os.environ["FAKE_ADJUST"], "a") as log:
+            log.write(adjust.read().strip() + "\\n")
+    if os.environ.get("FAKE_KILLED_ONCE") and not os.path.exists(os.environ["FAKE_KILLED_ONCE"]):
+        # As the kernel stops a process when memory runs out.
+        open(os.environ["FAKE_KILLED_ONCE"], "w").close()
+        import signal
+        os.kill(os.getpid(), signal.SIGKILL)
     output = argv[argv.index("--output") + 1]
     if "--infer-tsconfig" in argv:
         # As scip-typescript does: the inferred config lands in the workspace.
@@ -68,6 +76,11 @@ FAKE = textwrap.dedent(
             occurrence.symbol = "local " + str(line)
     with open(os.environ.get("FAKE_ARGS", os.devnull), "w") as log:
         log.write(" ".join(argv) + "\\n" + os.environ.get("PYTHONPATH", ""))
+        if os.environ.get("FAKE_RUN"):
+            # As scip-typescript runs `pnpm ls` or `yarn workspaces info`.
+            import subprocess
+            ran = subprocess.run(os.environ["FAKE_RUN"].split(), capture_output=True, text=True)
+            log.write("\\n" + ran.stdout.strip())
     with open(output, "wb") as stream:
         stream.write(index.SerializeToString())
     sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
@@ -168,6 +181,43 @@ class IndexersTest(unittest.TestCase):
         )
         # Files inside a virtual environment are not workspace sources.
         self.assertNotIn("env/site.py", report["coverage"])
+
+    def test_an_indexer_killed_beside_the_call_graph_runs_again_after_it(self):
+        from deepthought import go_callgraph
+
+        self.fake("scip-python")
+        killed = Path(self.out) / "killed"
+        adjust = Path(self.out) / "adjust"
+        # A call graph started early for this workspace, still running.
+        program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+        self.addCleanup(program.wait)
+        key = str(Path(self.root).resolve())
+        go_callgraph._EARLY[key] = (os.getpid(), program, {}, os.devnull)
+        self.addCleanup(go_callgraph._EARLY.pop, key, None)
+        report = indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=("python",),
+            environ=self.environ(FAKE_KILLED_ONCE=str(killed), FAKE_ADJUST=str(adjust)),
+        )
+        run = report["runs"][0]
+        self.assertEqual(run["status"], "indexed", run)
+        self.assertTrue(killed.exists())
+        self.assertIsNotNone(program.poll())
+        # Both runs: below the call graph's programs, above the analysis.
+        self.assertEqual(adjust.read_text().split(), ["500", "500"])
+        # Without a call graph to wait for, a killed indexer fails.
+        killed.unlink()
+        (Path(self.out) / "again").mkdir()
+        report = indexers.index_workspace(
+            self.root,
+            Path(self.out) / "again",
+            languages=("python",),
+            environ=self.environ(
+                FAKE_KILLED_ONCE=str(killed), FAKE_DOCUMENTS="src/pkg/b.py"
+            ),
+        )
+        self.assertEqual(report["runs"][0]["reason"], "indexer_failed")
 
     def test_indexed_files_are_covered_and_others_say_why_not(self):
         self.fake("scip-python")
@@ -285,6 +335,36 @@ class IndexersTest(unittest.TestCase):
         self.assertNotIn("--infer-tsconfig", argv)
         self.assertTrue(argv[-1].endswith("tsconfig.json"), argv)
         self.assertFalse(Path(argv[-1]).is_relative_to(self.root.resolve()))
+
+    def test_the_pnpm_release_engines_names_lists_the_workspaces(self):
+        # scip-typescript runs `pnpm ls`, which a pnpm release that
+        # engines.pnpm does not name refuses.
+        (self.root / "pnpm-workspace.yaml").write_text("packages:\n  - web\n")
+        (self.root / "package.json").write_text(
+            json.dumps({"name": "mono", "engines": {"pnpm": "12.3.4"}})
+        )
+        (self.root / "web").mkdir()
+        (self.root / "web" / "a.ts").write_text("export const a = 1;\n")
+        corepack = self.bin / "corepack"
+        corepack.write_text('#!/bin/sh\necho "corepack $* $COREPACK_NPM_REGISTRY"\n')
+        corepack.chmod(0o755)
+        self.fake("scip-typescript")
+        indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=("typescript",),
+            environ=self.environ(
+                FAKE_NAME="scip-typescript",
+                FAKE_VERSION="0.6.2",
+                FAKE_DOCUMENTS="web/a.ts",
+                FAKE_RUN="pnpm ls -r",
+                PATH=f"{self.bin}{os.pathsep}/bin",
+                npm_config_registry="http://mirror.example/",
+            ),
+        )
+        argv, _, listed = self.args_log.read_text().split("\n")
+        self.assertIn("--pnpm-workspaces", argv)
+        self.assertEqual(listed, "corepack pnpm@12.3.4 ls -r http://mirror.example/")
 
     def test_files_outside_every_tsconfig_get_a_second_pass(self):
         (self.root / "tsconfig.json").write_text("{}")
