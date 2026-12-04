@@ -985,3 +985,41 @@ func (p *Publisher) Publish(topic string, msgs ...any) error {
 }
 """,
 }
+
+
+STUBS["github.com/dapr/go-sdk"] = {
+    "client/client.go": """package client
+
+import "context"
+
+type Client interface {
+\tPublishEvent(ctx context.Context, pubsubName, topicName string, data interface{}) error
+\tPublishEvents(ctx context.Context, pubsubName, topicName string, events []interface{}) error
+}
+
+type SubscriptionOptions struct {
+\tPubsubName string
+\tTopic      string
+}
+
+func NewClient() (Client, error) { return nil, nil }
+""",
+    "service/common/type.go": """package common
+
+import "context"
+
+type Subscription struct {
+\tPubsubName string
+\tTopic      string
+\tRoute      string
+}
+
+type TopicEvent struct{}
+
+type TopicEventHandler func(ctx context.Context, e *TopicEvent) (bool, error)
+
+type Service interface {
+\tAddTopicEventHandler(sub *Subscription, fn TopicEventHandler) error
+}
+""",
+}

@@ -499,7 +499,8 @@ conversion or `isinstance`, a function passed as a value (a handler, a
 callback, an entry in a lookup table), a field read or written. In a file a
 SCIP index covers, every reference that is not at a call's name, not in an
 import statement, not a base a class declaration names (its INHERITS_FROM
-edge) and not a declaration's own name (scip-python records a redefinition as
+edge; the type arguments it gives the base, `Store<User>` or `Store[User]`,
+are the class's uses) and not a declaration's own name (scip-python records a redefinition as
 a reference) becomes a use edge
 (`deepthought.scip_uses`), from the innermost parsed declaration around it
 (or its file), all `resolved`:
@@ -5190,12 +5191,22 @@ which only client requests are read:
   `src/pages/api/**`) is one route for any method, handled by the default
   export, with `index` naming its directory; `app/**/route.{js,ts}` (or under
   `src/app`) is one route per HTTP verb the module exports (a function, a
-  `const`, or `export { local as VERB }`), handled by that definition. Route
+  `const`, or `export { local as VERB }`), handled by that definition (a
+  `const` bound to a function's name, `export const GET = handler`, is
+  handled by that function). Route
   groups `(name)` and parallel slots `@name` add no segment; `_private`
   directories and intercepting routes `(.)name` are not routes; `[x]` is a
   route variable and `[...x]`/`[[...x]]` match the rest of the path. A
   single literal `basePath` in `next.config.{js,mjs,cjs,ts}` prefixes every
-  route; rewrites and middleware are not read. Flask `<id>`, Express
+  route; rewrites and middleware are not read. SvelteKit endpoints (rule
+  `sveltekit-route`) are `src/routes/**/+server.{js,ts}` files of a package
+  depending on `@sveltejs/kit`: one route per exported HTTP verb, and an
+  exported `fallback` handles any method. Groups `(name)` add no segment;
+  `[x]` and `[x=matcher]` are variables, also inside a segment
+  (`[id].json`), `[...x]` matches the rest of the path, and an optional
+  `[[x]]` gives the route with and without that segment. A single literal
+  `paths.base` in `svelte.config.{js,mjs,cjs,ts}` prefixes every route; page
+  loads and form actions are not routes. Flask `<id>`, Express
   `:id` and Go `{id}` are route variables; Flask `<path:x>`, FastAPI
   `{x:path}` and Go `{x...}` match the rest of the path. A Go path after a base
   path variable (`baseUrl + "/cart"`) is matched as if the base added no
@@ -5809,8 +5820,9 @@ only new edge is apssouza22's `/socket-todos` endpoint.
 Each root field (`Query.x`, `Mutation.x`, `Subscription.x`) of a GraphQL
 server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 `protocol` `graphql`), scoped to the Node package (the nearest
-`package.json`) of the files that declare or resolve it
-(`deepthought.service_contracts.graphql`):
+`package.json`) of the files that declare or resolve it, or, for a Python
+server or a schema file outside any Node package, to its project (the
+nearest directory with a build manifest) (`deepthought.service_contracts.graphql`):
 
 - Schema files (`*.graphql`, `*.gql`) declare the fields of `type Query`,
   `type Mutation` and `type Subscription`, including `extend type` blocks.
@@ -5850,6 +5862,38 @@ server is one `GraphqlField` node (labels `GraphqlField`, `Contract`;
 - In those packages, GraphQL templates declare fields as schema files do:
   templates tagged `gql` or `graphql`, marked by a `/* GraphQL */` comment,
   or starting with `#graphql`. A substitution (`${fragment}`) is not read.
+- Python servers (`deepthought.service_contracts.python_graphql`).
+  Strawberry and Graphene build the schema from classes, and the schema
+  call says which class is which root: `strawberry.Schema(query=Query,
+  mutation=Mutation)` (and Strawberry's federation `Schema`),
+  `graphene.Schema(query=Query, ...)`. The fields of the root class and of
+  every class it inherits from (`class Query(UsersQuery, PostsQuery)`) are
+  root fields; a class named in another module is followed to its
+  definition as the scip-python index resolves the name, a name bound to
+  Strawberry's `merge_types(name, (A, B))` merges its classes, and bases
+  given as `*list` are unread (`bases_not_read`). Strawberry: a method
+  decorated `field`, `mutation`, `subscription` or `connection` of
+  `strawberry` or another `strawberry*` package (`strawberry_django`), and
+  an attribute assigned one of those calls or only annotated; the edge
+  anchors to the method or the `resolver=` function. Graphene: an attribute
+  assigned a call (`users = graphene.List(User)`, `create_user =
+  CreateUser.Field()`), resolved by the `resolve_<name>` method of the class
+  or a base, else the `resolver=` function, else the mutation class's
+  `mutate`. Both libraries name a field by camel-casing its Python name
+  (their `to_camel_case`: `all_users` is `allUsers`) unless the schema
+  turns it off (`auto_camelcase=False`, `auto_camel_case=False`); a literal
+  `name=` wins. Ariadne: `@query.field("name")` and `query.set_field("name",
+  fn)` on a name bound once to `QueryType()`, `MutationType()`,
+  `SubscriptionType()` or `ObjectType("Query")` (and the other roots); its
+  `gql("...")` schema text declares fields. Rules
+  `service-contracts.strawberry-resolver`, `graphene-resolver` and
+  `ariadne-resolver` (pattern_matched). Untuned: dagster's
+  `dagster-graphql` server (Graphene, with the scip-python index) resolves
+  its 65 query, 41 mutation and 3 subscription fields, each anchored to its
+  `resolve_*` method or its mutation class's `mutate`, and the 220 root
+  fields its TypeScript UI (`js_modules/ui-core`, Apollo Client) selects now
+  link to those resolvers; before, the only server they could reach was the
+  UI's own copy of the schema, which resolves nothing.
 
 Clients: in a Node package that depends on a GraphQL client
 (`@apollo/client`, `apollo-client`, `apollo-boost`, `react-apollo`,
@@ -7300,6 +7344,34 @@ Watermill's own examples (one repository of 34 small modules) give 85
 links; the realtime feed's producer publishes `posts_published`, which the
 consumer's two handlers read, one publishing `posts_count`.
 
+Dapr pub/sub is read from its SDKs in Python, JavaScript and Go
+(`extract_python_dapr`, `extract_javascript_dapr`, and `extract_go` for the
+Go SDK). Every Dapr publish and subscription names a pub/sub component and
+a topic, so the destination is `component/topic` of broker `dapr`, which
+meets across languages: a Go publisher and a Python subscriber of
+`orderpubsub/orders` share it. Publishing: Python `publish_event(s)`
+(`pubsub_name`, `topic_name`) on a name every assignment or `with ... as`
+in the file binds to `DaprClient` (sync or `dapr.aio`); JavaScript
+`X.pubsub.publish(Bulk)(pubsub, topic, ...)` on a name or `this.NAME`
+bound to `new DaprClient` from `@dapr/dapr`; a Go call go/types resolves to
+`PublishEvent`, `PublishEvents` or `PublishEventfromCustomContent` of the
+go-sdk `client` package. Subscribing: Python `@app.subscribe` on the gRPC
+`App` (`pubsub_name`, `topic`) or the FastAPI or Flask `DaprApp` (`pubsub`,
+`topic`), and the streaming `subscribe(_with_handler)` on a `DaprClient`;
+JavaScript `X.pubsub.subscribe` on a `DaprServer` or `DaprClient`, and
+`subscribeWithOptions`, `subscribeToRoute`, `subscribeBulk` on a
+`DaprServer`; a Go `common.Subscription` (what `AddTopicEventHandler`
+takes) or `client.SubscriptionOptions` (the streaming `Subscribe`) literal.
+Subscriptions declared outside the SDK (a `Subscription` YAML resource, or
+the JSON an app returns from `/dapr/subscribe`) are not read yet. Rules
+`service-contracts.dapr-publish` and `dapr-subscribe`. Untuned: the
+dapr-quickstarts `pub_sub` sample links its Python, JavaScript and Go
+publishers and its three SDK subscribers on `orderpubsub/orders`; the
+SDKs' own examples give 5 publishes and 7 subscriptions (Python), 5 and 6
+(Go), 8 and 5 (JavaScript), every one checked against the source, and the
+topics they read from arguments or the environment are unread
+(`destination_not_literal`).
+
 
 A background job of a Python task queue is a destination named by the job,
 of broker `celery`, `rq` or `dramatiq` (`service_contracts/python_jobs.py`).
@@ -8058,9 +8130,10 @@ component roll-up like HTTP routes and message destinations:
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.typeorm-default-table-name` | name_matched | `@Entity()` without a name: the name TypeORM's own `DefaultNamingStrategy.tableName` gives the class (`HTTPRequestLog` is `http_request_log`), run by `deepthought.typeorm_naming` (`typeormnames/names.js`) at the typeorm release the entity's project pins: installed `node_modules/typeorm`, else a lockfile entry (npm, pnpm, yarn, bun), else the newest release of the declared range (`npm view`), installed into the cache with `npm install --ignore-scripts`. Custom naming strategies are not read. An entity whose release cannot be found or installed gets no table, named in a `typeorm_naming_unread` warning, and the run is partial |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.typeorm-child-entity` | pattern_matched | a class decorated with `@ChildEntity` (single-table inheritance): the table of the entity it extends by name, through any number of child levels |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-repository` | pattern_matched | `getRepository(Entity)` or `@InjectRepository(Entity)` in a file importing `typeorm` or `@nestjs/typeorm`, resolved like Prisma models by class name. A repository called with a read method (`find`, `findOne`, `count` and the like) only READS, one called with a write method (`save`, `update`, `delete`, `remove` and the like) only WRITES, and any other use does both. Where a scip-typescript index resolves the `getRepository` or `@InjectRepository` name, `typeorm-scip` reads each call, and this rule gives way in a file where that reading linked the entity's table and typed every repository call's entity (`typeorm_name_rule_replaced` counts them); elsewhere in such a file (the checker typed no `Repository<E>` receiver) it still links, as weaker evidence (`typeorm_name_rule_kept`); where the index covers the file but records no symbol, or only a local one, there (its imports did not resolve) it read nothing, and the use is counted as `typeorm_index_unresolved` |
-| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-scip` | resolved | each call whose method the scip-typescript index resolves to a read (READS) or write (WRITES) method of TypeORM's `Repository`, `TreeRepository`, `MongoRepository` or `EntityManager`, at the method's name; the entity is the receiver's declared type `Repository<E>`, or a project class the index resolves it to that extends `Repository<E>` (a property, constructor parameter property, parameter or variable, or `this` in a class extending it), TypeORM's `getRepository(E)` called on a `DataSource`, `Connection` or `EntityManager` (or a variable holding it), or an entity manager method's first argument, every name resolved through the index. `create`, `merge` and other methods that touch no table give no edge. A query builder (`createQueryBuilder` that the index resolves to TypeORM's, on a repository, entity manager, data source, connection or query runner) gives one edge on that line to its root table: the repository's entity, the entity argument, else the entity class or literal table name of the chain's first `from`, `into` or `update` (a name the chain declares with `addCommonTableExpression` is not a table). It is WRITES when the chain calls TypeORM's `insert`, `update`, `delete`, `softDelete` or `restore`, else READS; joined relations give no edge. A `relation(...)` builder writes the related side (a foreign key, or a many-to-many junction table), not its root, so it gives no edge (`relation_builders`). The metric `typeorm_scip` counts `linked`, `no_scip_index`, `not_typeorm`, `entity_unknown`, `not_an_entity`, `builders` (linked query builders) and `relation_builders`. The TypeScript checker types the receivers only with TypeORM's declarations in `node_modules`: a workspace without them (a fresh checkout: the indexers install into a copy they remove) is copied and installed as for scip-typescript, and the checker reads the copy; `receiver_packages` says how (`present`, `installed`, `partial`, `failed`). On Gitpod, without it, 192 repository calls had no entity and 17 linked; with it 3 and 206. An `@Entity` imported from a `typeorm/...` deep path counts as TypeORM's |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-scip` | resolved | each call whose method the scip-typescript index resolves to a read (READS) or write (WRITES) method of TypeORM's `Repository`, `TreeRepository`, `MongoRepository` or `EntityManager`, at the method's name; the entity is the receiver's declared type `Repository<E>`, or a project class the index resolves it to that extends `Repository<E>` (a property, constructor parameter property, parameter or variable, or `this` in a class extending it), TypeORM's `getRepository(E)` called on a `DataSource`, `Connection` or `EntityManager` (or a variable holding it), or an entity manager method's first argument, every name resolved through the index. `create`, `merge` and other methods that touch no table give no edge. A query builder (`createQueryBuilder` that the index resolves to TypeORM's, on a repository, entity manager, data source, connection or query runner) gives one edge on that line to its root table: the repository's entity, the entity argument, else the entity class or literal table name of the chain's first `from`, `into` or `update` (a name the chain declares with `addCommonTableExpression` is not a table). It is WRITES when the chain calls TypeORM's `insert`, `update`, `delete`, `softDelete` or `restore`, else READS; joined relations give no edge. A `relation(...)` builder writes the related side (a foreign key, or a many-to-many junction table), not its root, so it gives no edge (`relation_builders`). The metric `typeorm_scip` counts `linked`, `no_scip_index`, `not_typeorm`, `entity_unknown`, `not_an_entity`, `builders` (linked query builders), `relation_builders` and `generic_bindings` (`typeorm-generic-binding`). The TypeScript checker types the receivers only with TypeORM's declarations in `node_modules`: a workspace without them (a fresh checkout: the indexers install into a copy they remove) is copied and installed as for scip-typescript, and the checker reads the copy; `receiver_packages` says how (`present`, `installed`, `partial`, `failed`). On Gitpod, without it, 192 repository calls had no entity and 17 linked; with it 3 and 206. An `@Entity` imported from a `typeorm/...` deep path counts as TypeORM's |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-sql` | resolved | a `query` call that the scip-typescript index resolves to TypeORM's (`Repository`, `EntityManager`, `DataSource`, `Connection` or `QueryRunner`), whose SQL (string literals, template strings and `+` joins, unfixed parts dropped) names the table, read by the statement reader; no SQL driver import is needed |
 | DbTable -[:HAS_COLUMN]-> DbColumn, File -[:DECLARES]-> DbColumn | `data-contracts.typeorm-column` | resolved | a property of a TypeORM entity, or of a class it extends, decorated with a column decorator (`@Column`, `@PrimaryGeneratedColumn`, `@CreateDateColumn` and the like), or a `@ManyToOne` (or `@OneToOne` with `@JoinColumn`) holding a foreign key. Its column is the name its options give, else the name TypeORM's own `DefaultNamingStrategy` gives at the release the project pins (`columnName`, or `joinColumnName` of the related entity's single primary column: `role` gives `roleId`), run by `deepthought.typeorm_naming`. Where the table's migrations give its columns, the property maps to one of them (exactly, else case-insensitively; else counted `not_a_table_column`) and none is declared; else the column is declared. A project that sets a `namingStrategy` to `new X()` gets X's names instead (`naming_strategy_run`): X's file alone is compiled with the project's typescript and evaluated in a fresh context whose imports are the pinned typeorm's own modules (anything else is an empty module), under Node's permission model. When X cannot be found once (several strategy classes, none exported, no typescript), only the names its options give (`named_by_project_strategy`; the reason in `typeorm_naming_strategy_unread`). Counted in `typeorm_columns` |
+| Symbol -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.typeorm-generic-binding` | resolved | a generic class's repository calls (as `typeorm-scip` reads them, query builders aside) whose receiver the TypeScript checker types by one of the class's own type parameters (`Repository<T>` in `class Store<T>`) have no entity of their own (`entity_unknown`); each workspace class that binds that parameter to a TypeORM entity by extending the generic class, directly or through generic bases (`class Users extends Scoped<User>` with `class Scoped<T> extends Store<T>`), as the checker resolves it, READS (and WRITES) the entity's table for the generic class's read (and write) calls. The edge is the binding class's, with the generic class (`generic`) and its methods (`methods`) on it: what calls the binding class's inherited lookups reaches the table through it. On crud (`TypeOrmCrudService<T>` holding a `Repository<T>`), 12 service classes bind it to 9 entities: 9 lookups the index left without an entity now reach their tables |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.typeorm-scip-column-access` | resolved | a reference the scip-typescript index resolves to a column property (`typeorm-column`): an assignment to it writes the column; an object key naming it reads it under a find option (`where`, `order`, `select`...), in an object a TypeORM find option type is declared for (an annotation, `as`, `satisfies`, or the parameter type of the project function called, as the index resolves them: `FindOptions*`, `Find*Options`), and in the criteria or arguments of a method the index resolves to TypeORM's `Repository` or `EntityManager` that reads (`update`'s first argument after the entity); it writes in values (`save`, `create`, `update`'s second, `DeepPartial`/`QueryDeepPartialEntity`, or a project's own method such as `update(values)`); a destructured name and any other access read it; a reference inside `typeof` is a type, not an access. A property a base class declares for several entities is not attributed (`reads_unattributed` on its columns) |
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.typeorm-column-key` | pattern_matched | a key of a TypeORM repository call's arguments (`typeorm-scip`) naming a column property of the call's entity: find options `where` (arrays of objects too, relations followed to the related entity), `select` (objects and string arrays), `order` and `relations` (the foreign key a joined relation holds) read; an `EntityManager` call's arguments are read after its entity argument; the criteria of `findBy`, `countBy`, `delete`, `softDelete`, `update` and the like read; the values of `save`, `insert`, `upsert` (through a nested `create(...)`) and `update` write, a relation there writing the foreign key it holds. A value that is not an object literal (a variable, a member, an awaited or non-`create` call, or a spread of one) is a whole entity object: it writes every column the entity maps (`entity_written_whole` on the edge). A query builder's `values()` and `set()` objects write and an object given to `where()`, `andWhere()` or `orWhere()` reads (SQL text is not read). Objects are read through conditionals and `...(cond && {...})` spreads. scip-typescript does not resolve keys of TypeORM's mapped option types (FindOptionsWhere and the like) to the entity's properties, so they are read against the entity's metadata; a key the index already resolved is not repeated. The call's READS or WRITES edge carries `columns_resolved: true` when every argument is an object literal whose keys name properties or find options, and, for a find, a `select` limits the row; a query builder's edge carries it only for a write |
 | File -[:DECLARES]-> DbTable | `data-contracts.drizzle-table` | pattern_matched | a variable holding a Drizzle table: `pgTable`, `mysqlTable`, `sqliteTable` or `singlestoreTable` imported from drizzle-orm's core modules, a schema's `.table`, or a `*TableCreator` whose function only wraps the name in fixed text (`` (name) => `app_${name}` ``), called with a literal name |
