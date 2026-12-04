@@ -5055,8 +5055,12 @@ which only client requests are read:
   `self.NAME` in the class), and Locust `self.client` calls in files importing
   `locust`. A literal `base_url` prefixes the path: httpx appends it to the
   base path and aiohttp joins it as a relative reference; an absolute URL, or
-  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`), `axios`, `request` and
-  `superagent` (`.get(url)`, or `request({uri, method})`), and the same
+  a base that is not a literal, leaves the URL as written. JavaScript `fetch` (with `options.method`; options
+  given as a name bound once to an object literal are read the same way,
+  and options that are no object literal leave the method unknown),
+  `axios`, `request` and `superagent` (`.get(url)`, `.del(url)` for DELETE,
+  or `request({uri, method})`; an agent made by `superagent-promise` is
+  superagent), and the same
   verb calls, `request({url, method})` or a call of the instance itself on an
   axios instance: a name bound once to `axios.create(config)`, `this.NAME`
   given that call as its one value in the class (a field initializer or a
@@ -7027,14 +7031,18 @@ NestJS `ClientProxy`) and every JavaScript/TypeScript HTTP client site
 (fetch, axios, superagent, request, `$http`, Angular `HttpClient` and
 `httpResource`, WebSocket and SockJS handshakes). When the destination, URL
 or method at a site is built from parameters of the module-level function
-around it (a `function` declaration, or a top-level `const` whose value is
-the function) that the function never assigns again, the site takes,
+around it (a `function` declaration, a top-level `const` whose value is
+the function, or a member of an object literal a top-level `const` holds,
+`const requests = { get: url => ... }`) that the function never assigns
+again, the site takes,
 instead, each value a call of that function passes:
 
 - **Calls.** Calls in the function's own module, and in modules that import
   it by name (`import { publishEvent as send } from './broker'`) or as a
   namespace (`ns.publishEvent(...)`), resolved as for constants across
-  modules. A local name that shadows the function is not a call of it. A
+  modules. A member of an object literal takes `holder.key(...)` in its own
+  module and `local.key(...)` where the holder is imported by name. A local
+  name that shadows the function is not a call of it. A
   class method (not static, not an accessor) takes the calls
   `this.method(...)` in its own class body, where `this` is the instance:
   directly in a method or in an arrow function, not in a plain `function`
@@ -7048,7 +7056,14 @@ instead, each value a call of that function passes:
   literal argument with fixed keys gives its properties to `options.key`,
   and `options.key ?? fallback` (or `||`) takes the fallback when the
   literal has no such key (`api(path, { method: 'POST' })`,
-  `options.method ?? 'GET'`).
+  `options.method ?? 'GET'`). A destructured parameter (`send({ method,
+  path })`) takes the literal's property, or the pattern's default. A
+  parameter written without parentheses (`url => ...`) is a parameter too.
+- **Levels.** An argument that is itself built from parameters of one
+  function around the call takes, in turn, what calls of that function pass,
+  up to three levels (`api.get('articles')` → `get(path)` →
+  `send({ method: 'GET', path })` → `fetch`); `argument_from` names the
+  outermost calls.
 - **Edges.** One site is added per distinct value, with `argument_from`
   listing the calls (`file:line`) that give it. A message site takes rule
   `service-contracts.destination-argument` (its own rule is kept as
