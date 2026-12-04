@@ -36,6 +36,14 @@ details panel lists the verdict, each edit and every place with its file and
 line. The plan is checked against the snapshot in view and never written to
 it.
 
+Put the change beside a plan as `NAME.diff` or `NAME.patch` (a unified diff
+from the snapshot in view, such as a pull request's diff) and the plan is
+drawn as a **review** of that change: each box shows the planned edits the
+diff **done** and **not done**, places **updated** because an edit needed
+them, places changed **outside the plan**, and places the graph says must
+change with a done edit that the diff **left unchanged**. The comparison is
+`deepthought-graph gate-plan`'s; the viewer only places its answer.
+
 Nothing is inferred in the browser. Lines are drawn only from links the engine
 stored, and their dash shows the strongest evidence behind them:
 

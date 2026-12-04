@@ -13,7 +13,9 @@ from deepthought.plan_view import (  # noqa: E402
     plan_files,
     plan_places,
     plan_summary,
+    read_diff,
     read_plan,
+    review_places,
 )
 
 try:
@@ -118,8 +120,68 @@ class PlanFileTests(unittest.TestCase):
             ],
         )
         summary = plan_summary("rename", REPORT)
+        self.assertNotIn("review", summary)
         self.assertEqual(summary["places"], {"edit": 1, "gap": 1, "covered": 1})
         self.assertEqual((summary["verdict"], summary["complete"]), ("gaps", True))
+
+
+class ReviewTests(unittest.TestCase):
+    def test_a_diff_beside_a_plan_makes_it_a_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "a.json").write_text('{"edits": []}')
+            Path(directory, "b.json").write_text('{"edits": []}')
+            Path(directory, "b.patch").write_text("--- a/x\n")
+            self.assertEqual(
+                [(p["name"], p["review"]) for p in plan_files(directory)],
+                [("a", False), ("b", True)],
+            )
+            self.assertIsNone(read_diff(directory, "a"))
+            self.assertEqual(read_diff(directory, "b"), "--- a/x\n")
+            with self.assertRaises(ValueError):
+                read_diff(directory, "../b")
+
+    def test_review_places_split_what_the_change_did(self):
+        review = {
+            "verdict": "diverges",
+            "edits": [
+                {"id": "e1", "status": "done"},
+                {"id": "e2", "status": "not_done"},
+            ],
+            "planned_not_done": {"count": 1},
+            "done_not_planned": {
+                "count": 2,
+                "items": [
+                    {"name": "g", "file": "b.py", "changed_lines": [4, 6]},
+                    {"name": "h", "file": "c.py", "in_plan_scope": True},
+                ],
+            },
+            "users_left_unchanged": {
+                "count": 1,
+                "items": [{"name": "k", "file": "d.py", "lines": [9]}],
+            },
+        }
+        checked = {
+            "edits": [
+                {"id": "e1", "resolved": {"name": "f", "file": "a.py", "line": 2}},
+                {"id": "e2", "resolved": {"name": "m", "file": "e.py", "line": 1}},
+            ]
+        }
+        places = review_places(checked, review)
+        self.assertEqual(
+            [(p["role"], p["name"], p["line"]) for p in places],
+            [
+                ("done", "f", 2),
+                ("not_done", "m", 1),
+                ("unplanned", "g", 4),
+                ("updated", "h", None),
+                ("left", "k", 9),
+            ],
+        )
+        summary = plan_summary("p", REPORT, review)["review"]
+        self.assertEqual(
+            summary["places"],
+            {"done": 1, "not_done": 1, "updated": 1, "unplanned": 1, "left": 1},
+        )
 
 
 @unittest.skipUnless(
@@ -208,3 +270,46 @@ class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(marked["stats"]["edit"], 1)
         with self.assertRaises(ValueError):
             await self.views.plan(self.repo, self.snapshot, "../route")
+
+    async def test_a_diff_beside_the_plan_is_reviewed_against_it(self):
+        Path(self.plans.name, "route.diff").write_text(REVIEWED_DIFF)
+        self.assertTrue(self.views.plans()[0]["review"])
+        plan = await self.views.plan(self.repo, self.snapshot, "route")
+        self.assertEqual(plan["review"]["verdict"], "diverges")
+        roles = {(p["role"], p["file"], p["name"]) for p in plan["places"]}
+        self.assertIn(
+            ("done", "stats/src/main/java/s/StatsController.java", "GET /stats/latest"),
+            roles,
+        )
+        self.assertIn(
+            ("updated", "web/src/main/java/w/StatsReader.java", "StatsReader.read"),
+            roles,
+        )
+        self.assertIn(
+            ("left", "web/src/main/java/w/StatsReader.java", "StatsReader.again"), roles
+        )
+        self.assertNotIn("unplanned", {p["role"] for p in plan["places"]})
+
+        view = await self.views.service_map(self.repo, self.snapshot, plan="route")
+        names = {b["id"]: b["name"] for b in view["boxes"]}
+        marks = {names[k]: v for k, v in view["marks"].items()}
+        self.assertEqual(marks["stats"]["done"], 1)
+        self.assertEqual(marks["web"]["updated"], 1)
+        self.assertGreaterEqual(marks["web"]["left"], 1)
+        review = view["plan"]["review"]
+        self.assertEqual(review["places"]["done"], 1)
+        self.assertEqual(review["places"]["updated"], 1)
+
+
+REVIEWED_DIFF = """\
+--- a/stats/src/main/java/s/StatsController.java
++++ b/stats/src/main/java/s/StatsController.java
+@@ -6 +6 @@
+-  public String latest() { return ""; }
++  public String latest(int count) { return ""; }
+--- a/web/src/main/java/w/StatsReader.java
++++ b/web/src/main/java/w/StatsReader.java
+@@ -5 +5 @@
+-  public String read() { return rest.getForObject("http://stats/stats/latest", String.class); }
++  public String read() { return rest.getForObject("http://stats/stats/latest?count=1", String.class); }
+"""
