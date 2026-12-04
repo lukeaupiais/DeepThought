@@ -49,7 +49,9 @@ from ..service_contracts.folding import (
     Folder,
     compiler_values,
     environment_values,
+    module_constants,
 )
+from ..service_contracts.python_constants import ModuleConstants
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 
@@ -5043,21 +5045,38 @@ class ServiceContractTool(AnalysisTool):
                 name, fallback, units
             )
 
+        python_modules = ModuleConstants(
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in sources
+                if c.language == "python"
+            },
+        )
+
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
-            the values the deployments running it give (message and job
-            destinations)."""
-            if language not in ("python", "javascript", "typescript") or not (
+            the values the deployments running it give, and (Python) the
+            constants it imports to the values their modules give (message
+            and job destinations)."""
+            if language not in ("python", "javascript", "typescript"):
+                return contextlib.nullcontext()
+            scope = contextlib.ExitStack()
+            if language == "python":
+                scope.enter_context(module_constants({content: python_modules}))
+            if language == "python" or (
                 b"environ" in content or b"getenv" in content or b".env" in content
             ):
-                return contextlib.nullcontext()
-            return environment_values(
-                {
-                    content: environment_reads.EnvironmentValues(
-                        language, tree.root_node, content, environment_of(file)
+                scope.enter_context(
+                    environment_values(
+                        {
+                            content: environment_reads.EnvironmentValues(
+                                language, tree.root_node, content, environment_of(file)
+                            )
+                        }
                     )
-                }
-            )
+                )
+            return scope
 
         scripts = _script_constants(root, sources)
         if scripts is not None:
