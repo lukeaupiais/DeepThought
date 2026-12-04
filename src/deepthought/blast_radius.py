@@ -1248,6 +1248,32 @@ async def _observers(tx, nodes, parent, sinks, entries):
     return quiet, doubles - quiet
 
 
+def _reached_through(left, parent):
+    """``left`` and what the walk reached only through one of them: a
+    declaration whose first hop leads back to a left-out node goes with it
+    (a test calling a mock that receives the value)."""
+    out = set(left)
+    known = {}
+
+    def through(node):
+        seen = []
+        while node not in known:
+            if node in out:
+                known[node] = True
+                break
+            hop = parent.get(node)
+            if hop is None or hop[0] in seen or hop[0] == node:
+                known[node] = False
+                break
+            seen.append(node)
+            node = hop[0]
+        for item in seen:
+            known[item] = known[node]
+        return known[node]
+
+    return out | {node for node in parent if through(node)}
+
+
 def _left_out(quiet, doubles, entries):
     """The line that counts the receivers left out, or None."""
     parts = []
@@ -1862,10 +1888,11 @@ async def _walk(
     # Receivers that only log, count or trace the value, and test doubles
     # that receive it, are counted, not listed.
     quiet, doubles = await _observers(tx, nodes, parent, sinks, entries)
-    for node in quiet | doubles:
+    dropped = _reached_through(quiet | doubles, parent)
+    for node in dropped:
         for held_in in (nodes, depth, parent):
             held_in.pop(node, None)
-    entries = [e for e in entries if e[2] not in quiet and e[2] not in doubles]
+    entries = [e for e in entries if e[2] not in dropped]
     left_out = _left_out(quiet, doubles, entries)
     owners = await _owners(
         tx,
