@@ -7342,6 +7342,33 @@ instead, each value a call of that function passes:
 | Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
+Python HTTP request sites (requests, httpx, aiohttp and the other clients
+above) are followed the same way, with the scip-python index saying which
+calls reach the function (`service_contracts.python_calls`). When a
+request's URL (or `request`'s method) is built from parameters of the `def`
+around the site, each call whose callee name the index resolves to that
+`def` gives its arguments: positional ones in order, keyword ones by
+parameter name, a call through an object (`self._get(path)`,
+`client.fetch(...)`) filling the parameters after `self` or `cls` (not for
+a `@staticmethod`). The arguments fold in the calling file, and an argument
+built from the calling function's own parameters takes, in turn, what calls
+of that function pass, up to three levels. A function nested in another is
+not followed, nor are arguments after a `*args`; a keyword the function has
+no parameter for is left out. A call in a test file gives values only to
+sites in test files. Folding in Python also fills `str.format` fields
+(`{}`, `{0}`, `{name}`) and f-string fields with the arguments' values (a
+field with a conversion or format spec stays unknown), and takes
+`NAME["key"]` from a dictionary literal bound once to `NAME`, unless the
+file assigns an item of it or calls `update`, `setdefault`, `pop`,
+`popitem` or `clear` on it.
+
+| Repository | Wrapper calls | Outcome |
+|---|---|---|
+| istio/istio `samples/bookinfo` | `send_request(url)` called with `reviews['name'] + "/" + reviews['endpoint'] + ...`, the dictionaries built by `"http://{0}{1}:{2}".format(...)` | The one request site becomes three: `GET .../details/{?}`, `.../reviews/{?}`, `.../ratings/{?}` (the host is read from the environment, so unknown). The services are Ruby and Java, so they stay unresolved |
+| getredash/redash | `self._get(path)`-style helpers in 5 query runners | 5 request sites become 12 URLs from 14 calls, every one the path the caller builds (all external APIs, so unresolved) |
+| Haidra-Org/AI-Horde | request helpers in its load and stress tests, and f-string URLs | 13 test and tool request sites take the Horde API paths their callers pass or their f-strings build; 5 more requests linked to the Horde's own routes, none lost |
+| full-stack-fastapi-template, ycc140/fastapi_messaging, otel-demo (Python services), KERELKO/microservices, Sprint-Log backend | no request built from a parameter | Unchanged |
+
 Go is read from the type checker's facts (see "Go facts from the type
 checker"), not from import patterns: a call counts when go/types resolves
 its method to the client package (`Publish` of an `amqp.Channel`, `Consume`

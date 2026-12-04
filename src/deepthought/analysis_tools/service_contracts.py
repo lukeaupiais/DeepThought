@@ -130,6 +130,7 @@ from ..service_contracts.spring import (
     java_constants,
     java_constructions,
 )
+from ..service_contracts.python_calls import PythonCalls
 from ..service_contracts.script_constants import (
     ScriptCalls,
     ScriptConstants,
@@ -5131,6 +5132,15 @@ class ServiceContractTool(AnalysisTool):
             return axios_imports(tree, content, exports_of)
 
         calls = ScriptCalls(scripts) if scripts is not None else None
+        python_calls = PythonCalls(
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language == "python"
+            },
+            tests=[c.file for c, _, _ in test_sources],
+        )
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
                 known_script = scripts is not None and coverage.file in scripts.sources
@@ -5252,7 +5262,9 @@ class ServiceContractTool(AnalysisTool):
                         else None
                     ),
                     calls_of=(
-                        functools.partial(calls.calls, coverage.file)
+                        functools.partial(python_calls.calls, coverage.file)
+                        if coverage.language == "python"
+                        else functools.partial(calls.calls, coverage.file)
                         if calls is not None and coverage.file in scripts.sources
                         else None
                     ),
