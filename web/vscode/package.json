@@ -9,7 +9,10 @@
   "engines": {
     "vscode": "^1.95.0"
   },
-  "categories": ["Visualization", "Other"],
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
   "main": "./out/extension.js",
   "activationEvents": [],
   "contributes": {
@@ -50,6 +53,11 @@
           "type": "string",
           "default": "",
           "description": "Repository id to show. Empty: the most recently indexed one."
+        },
+        "deepthought.viewer.plans": {
+          "type": "string",
+          "default": ".deepthought/plans",
+          "description": "Folder of plan files (*.json, as `deepthought-graph check-plan` reads) to draw on the map, relative to the workspace folder. Used when the extension starts the view service."
         }
       }
     }

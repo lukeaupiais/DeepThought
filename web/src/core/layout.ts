@@ -1,5 +1,5 @@
 import type { ELK, ElkNode } from 'elkjs/lib/elk-api';
-import { boxLabel, boxMeta, type Box, type Line } from './view';
+import { boxLabel, boxMeta, type Box, type Line, type Marks } from './view';
 
 type Drawn = { boxes: Box[]; lines: Line[] };
 
@@ -43,6 +43,16 @@ export function boxWidth(box: Box): number {
   return Math.round(Math.min(340, Math.max(150, longest + 32)));
 }
 
+function badgesWidth(marks?: Marks[string]): number {
+  if (!marks) return 0;
+  const words = [
+    marks.edit ? `${marks.edit} edited` : '',
+    marks.gap ? `${marks.gap} not planned` : '',
+    marks.covered ? `${marks.covered} covered` : '',
+  ].filter(Boolean);
+  return Math.min(340, words.reduce((n, w) => n + w.length * 6 + 16, 24));
+}
+
 export interface Placed {
   boxes: Map<string, { x: number; y: number; width: number; height: number }>;
   /** Each line's route: start, bends, end. */
@@ -56,7 +66,7 @@ export interface Placed {
  * filters always give the same picture: ELK's layered algorithm is
  * deterministic and the input keeps the view's order.
  */
-export async function layout(elk: ELK, boxes: Box[], lines: Line[]): Promise<Placed> {
+export async function layout(elk: ELK, boxes: Box[], lines: Line[], marks?: Marks): Promise<Placed> {
   const graph: ElkNode = {
     id: 'root',
     layoutOptions: {
@@ -72,8 +82,8 @@ export async function layout(elk: ELK, boxes: Box[], lines: Line[]): Promise<Pla
     },
     children: boxes.map((b) => ({
       id: b.id,
-      width: boxWidth(b),
-      height: b.shared_name ? BOX_HEIGHT + 16 : BOX_HEIGHT,
+      width: Math.max(boxWidth(b), badgesWidth(marks?.[b.id])),
+      height: BOX_HEIGHT + (b.shared_name ? 16 : 0) + (marks?.[b.id] ? 20 : 0),
     })),
     edges: lines.map((l) => ({ id: l.id, sources: [l.from], targets: [l.to] })),
   };

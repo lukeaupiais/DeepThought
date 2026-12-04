@@ -153,8 +153,16 @@ class FakeViews:
     async def repositories(self):
         return [{"repo_url": "repo", "snapshot_id": "rev"}]
 
-    async def service_map(self, repo, snapshot):
-        return {"repo": repo, "snapshot": snapshot}
+    async def service_map(self, repo, snapshot, plan=None):
+        return {"repo": repo, "snapshot": snapshot} | ({"plan": plan} if plan else {})
+
+    def plans(self):
+        return [{"name": "p"}]
+
+    async def plan(self, repo, snapshot, name):
+        if name != "p":
+            raise ValueError("no such plan")
+        return {"name": name}
 
     async def line_evidence(self, repo, snapshot, kind, source, target):
         if kind == "NOPE":
@@ -184,6 +192,21 @@ class ServerTests(unittest.TestCase):
             "GET /api/view/services?repo=a%2Fb&snapshot=s1 HTTP/1.1"
         )
         self.assertEqual(json.loads(body), {"repo": "a/b", "snapshot": "s1"})
+        status, _, body = self.request(
+            "GET /api/view/services?repo=r&snapshot=s&plan=p HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["plan"], "p")
+        self.assertEqual(
+            json.loads(self.request("GET /api/plans HTTP/1.1")[2])["plans"],
+            [{"name": "p"}],
+        )
+        status, _, body = self.request(
+            "GET /api/plan?repo=r&snapshot=s&plan=p HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body), {"name": "p"})
+        self.assertEqual(
+            self.request("GET /api/plan?repo=r&snapshot=s&plan=..%2Fx HTTP/1.1")[0], 400
+        )
         status, _, body = self.request(
             "GET /api/evidence?repo=r&snapshot=s&kind=REQUIRES&from=x&to=y HTTP/1.1"
         )

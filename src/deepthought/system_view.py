@@ -168,10 +168,76 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
 class SystemViews:
     """Whole-snapshot reads for viewers, over the same driver the tools use."""
 
-    def __init__(self, driver, database="neo4j", *, timeout=30):
+    def __init__(self, driver, database="neo4j", *, timeout=30, plans=None):
         self.driver = driver
         self.database = _text(database, "database")
         self.timeout = timeout
+        # The directory plans are read from (``plan_view``), if one was given.
+        self.plans_dir = plans
+        self._checked = {}
+
+    def plans(self):
+        """The plans the viewer can draw."""
+        from .plan_view import plan_files
+
+        return plan_files(self.plans_dir)
+
+    async def plan(self, repo_url, snapshot_id, name):
+        """Plan ``name`` checked against the snapshot: the check's answer
+        and the places it names. Kept until the plan file changes."""
+        from .plan_view import PLAN_PLACES, plan_places, read_plan
+
+        _text(repo_url, "repo_url")
+        _text(snapshot_id, "snapshot_id")
+        text = read_plan(self.plans_dir, name)
+        key = (repo_url, snapshot_id, name, text)
+        if key not in self._checked:
+            report = await GraphQueryService(self.driver, self.database).check_plan(
+                text, repo_url, snapshot_id=snapshot_id, max_sites=PLAN_PLACES
+            )
+            # One check per plan text and snapshot is kept.
+            self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
+            self._checked[key] = (report, plan_places(report))
+        report, places = self._checked[key]
+        return {
+            "format": VIEW_FORMAT,
+            "level": "plan",
+            "repo_url": repo_url,
+            "snapshot_id": snapshot_id,
+            "name": name,
+            "report": report,
+            "places": [{k: v for k, v in p.items() if k != "endpoint"} for p in places],
+        }
+
+    async def _plan_marks(self, repo_url, snapshot_id, name):
+        from .plan_view import plan_summary
+
+        await self.plan(repo_url, snapshot_id, name)
+        report, places = next(
+            v
+            for k, v in self._checked.items()
+            if k[:3] == (repo_url, snapshot_id, name)
+        )
+        return plan_summary(name, report), places
+
+    async def _homes(self, repo_url, snapshot_id, files):
+        """Each file's components, for files drawn outside a component."""
+        homes = {}
+        if not files:
+            return homes
+        for row in await self._rows(
+            "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:PART_OF]->(c:Component {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id}) WHERE f.file_path IN $files "
+            "RETURN f.file_path AS file, properties(c) AS component",
+            repo_url,
+            snapshot_id,
+            files=sorted(files),
+        ):
+            homes.setdefault(row["file"], []).append(
+                decode_properties(row["component"])
+            )
+        return homes
 
     async def _rows(self, query, repo_url, snapshot_id, **parameters):
         """Every row of a read on one complete snapshot, rolled back after."""
@@ -210,7 +276,27 @@ class SystemViews:
             finally:
                 await tx.rollback()
 
-    async def service_map(self, repo_url, snapshot_id):
+    async def service_map(self, repo_url, snapshot_id, plan=None):
+        view = await self._service_map(repo_url, snapshot_id)
+        if plan is None:
+            return view
+        from .scope_view import home_component
+
+        summary, places = await self._plan_marks(repo_url, snapshot_id, plan)
+        homes = await self._homes(
+            repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
+        )
+        marks = {}
+        for place in places:
+            home = home_component(homes.get(place["file"], []))
+            key = home["qualified_name"] if home else "outside:none"
+            counts = marks.setdefault(key, {})
+            counts[place["role"]] = counts.get(place["role"], 0) + 1
+        view["plan"] = summary
+        view["marks"] = {key: marks[key] for key in sorted(marks)}
+        return view
+
+    async def _service_map(self, repo_url, snapshot_id):
         components = await self._rows(
             "MATCH (c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
             "OPTIONAL MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
@@ -273,7 +359,14 @@ class SystemViews:
         )
 
     async def inside(
-        self, repo_url, snapshot_id, component, path=None, symbol=None, line=None
+        self,
+        repo_url,
+        snapshot_id,
+        component,
+        path=None,
+        symbol=None,
+        line=None,
+        plan=None,
     ):
         """The inside view of one component (see ``scope_view``); with
         ``line``, the stored links behind that line of it."""
@@ -358,30 +451,18 @@ class SystemViews:
             files=scoped,
             internal=_internal_label(),
         )
+        summary, marks = None, []
+        if plan is not None:
+            summary, marks = await self._plan_marks(repo_url, snapshot_id, plan)
         own = set(files)
-        others = sorted(
-            {
-                link[side]["file"]
-                for link in code_links
-                for side in ("source", "target")
-                if link[side]["file"] not in own
-            }
-        )
-        memberships = {}
-        if others:
-            for row in await self._rows(
-                "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id})"
-                "-[:PART_OF]->(c:Component {repo_url:$repo_url,"
-                "snapshot_id:$snapshot_id}) WHERE f.file_path IN $files "
-                "RETURN f.file_path AS file, properties(c) AS component",
-                repo_url,
-                snapshot_id,
-                files=others,
-            ):
-                memberships.setdefault(row["file"], []).append(
-                    decode_properties(row["component"])
-                )
-        return assemble_inside(
+        others = {
+            link[side]["file"]
+            for link in code_links
+            for side in ("source", "target")
+            if link[side]["file"] not in own
+        } | {m["file"] for m in marks if m["file"] and m["file"] not in own}
+        memberships = await self._homes(repo_url, snapshot_id, others)
+        view = assemble_inside(
             repo_url,
             snapshot_id,
             properties,
@@ -399,7 +480,11 @@ class SystemViews:
             ],
             memberships=memberships,
             keep_links_of=line,
+            marks=marks,
         )
+        if summary is not None and line is None:
+            view["plan"] = summary
+        return view
 
     async def locate(self, repo_url, snapshot_id, path, line=None):
         """Where a file, and the declaration at a line of it, sit in the

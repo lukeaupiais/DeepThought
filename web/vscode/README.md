@@ -23,6 +23,9 @@ environment VS Code was started in. Its log is in the **DeepThought** output
 channel. Requests go from the extension to the service, never from the page,
 and the service listens on loopback only.
 
+Plans in the workspace's `.deepthought/plans` folder (or the folder set in
+`deepthought.viewer.plans`) can be drawn on the map from the panel's header.
+
 File paths in the graph are relative to the repository root, so open the
 repository's root folder as a workspace folder for file links to resolve.
 
