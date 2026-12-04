@@ -1264,6 +1264,26 @@ def _probe_fixtures(
 _KEPT_INDEXERS = {"scip-go", "scip-typescript"}
 
 
+# The engine's code that installs or fetches what each indexer's runs read
+# beside the workspace (``deepthought.js_dependencies`` and so on).
+_DEPENDENCY_STEPS = {
+    "scip-typescript": ("js_dependencies.py",),
+    "scip-go": ("go_dependencies.py",),
+    "scip-python": ("python_dependencies.py",),
+}
+
+
+def _dependency_steps(spec):
+    """A digest of the engine code that prepares an indexer's dependencies:
+    an index kept by an engine that installed them another way (a directory
+    it left out) is not this engine's index, though the workspace and the
+    indexer are the same."""
+    digest = sha256()
+    for name in _DEPENDENCY_STEPS.get(spec.name, ()):
+        digest.update((Path(__file__).with_name(name)).read_bytes())
+    return digest.hexdigest()
+
+
 def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name):
     if spec.name not in _KEPT_INDEXERS:
         return None
@@ -1278,6 +1298,7 @@ def _cache_slot(spec, root, module, platform, files, exclude_dirs, project_name)
             "files": sorted(files) if files is not None else None,
             "exclude_dirs": sorted(exclude_dirs),
             "project_name": project_name,
+            "dependency_steps": _dependency_steps(spec),
         }
     )
     return _cache_directory() / "scip-indexes" / name
