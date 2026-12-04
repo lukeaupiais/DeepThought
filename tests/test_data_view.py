@@ -99,6 +99,33 @@ class DataMapTests(unittest.TestCase):
             assemble_data_map("r", "s", LINKS, HOMES, keep_links_of="no-such-line")
 
 
+class FoldTests(unittest.TestCase):
+    def test_many_unshared_contracts_of_one_component_fold_into_one_box(self):
+        from deepthought.data_view import FOLD_OVER
+
+        tables = [(f"t{i}", "Table") for i in range(FOLD_OVER + 2)]
+        links = [link("WRITES", "orders/w.go", t) for t in tables]
+        links += [link("READS", "billing/r.go", tables[0])]
+        view = assemble_data_map("r", "s", links, HOMES)
+        boxes = {b["id"]: b for b in view["boxes"]}
+        # t0 is shared with billing, so it stays; the other tables fold.
+        self.assertIn("t0", boxes)
+        folded = [b for b in view["boxes"] if b["id"].startswith("fold:")]
+        self.assertEqual(len(folded), 1)
+        self.assertEqual(folded[0]["contracts"], FOLD_OVER + 1)
+        self.assertEqual(folded[0]["name"], "only orders uses")
+        line = next(x for x in view["lines"] if x["to"] == folded[0]["id"])
+        self.assertEqual(line["links"], FOLD_OVER + 1)
+        self.assertEqual(len(line["contracts"]), FOLD_OVER + 1)
+        evidence = assemble_data_map("r", "s", links, HOMES, keep_links_of=line["id"])
+        self.assertEqual(len(evidence["links"]), FOLD_OVER + 1)
+
+    def test_a_few_unshared_contracts_stay_apart(self):
+        links = [link("WRITES", "orders/w.go", (f"t{i}", "Table")) for i in range(3)]
+        view = assemble_data_map("r", "s", links, HOMES)
+        self.assertFalse([b for b in view["boxes"] if b["id"].startswith("fold:")])
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j, the python extra and the java grammar",

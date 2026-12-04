@@ -180,6 +180,9 @@ class FakeViews:
     async def lens(self, repo, snapshot, path, line):
         return {"lens": [path, line]}
 
+    async def lens_impact(self, repo, snapshot, path, line):
+        return {"impact": [path, line]}
+
     async def data_map(self, repo, snapshot, line=None):
         return {"data": [repo, snapshot, line]}
 
@@ -230,6 +233,21 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(
             self.request("GET /api/view/inside?repo=r&snapshot=s HTTP/1.1")[0], 400
         )
+        status, _, body = self.request(
+            "GET /api/lens?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["lens"], ["a.py", 4])
+        status, _, body = self.request(
+            "GET /api/lens/impact?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["impact"], ["a.py", 4])
+        for bad in ("line=0", "line=x", "line="):
+            self.assertEqual(
+                self.request(
+                    f"GET /api/lens?repo=r&snapshot=s&path=a.py&{bad} HTTP/1.1"
+                )[0],
+                400,
+            )
         status, _, body = self.request("GET /api/view/data?repo=r&snapshot=s HTTP/1.1")
         self.assertEqual(json.loads(body)["data"], ["r", "s", None])
         status, _, body = self.request(
