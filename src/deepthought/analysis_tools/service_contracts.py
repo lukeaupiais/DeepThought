@@ -5057,8 +5057,10 @@ class ServiceContractTool(AnalysisTool):
             """The text an environment variable read holds where ``file``
             runs (environment_reads.environment_value)."""
             units = deployments.running(file)
-            return lambda name, fallback: environment_reads.environment_value(
-                name, fallback, units
+            return lambda name, fallback, case_sensitive=True: (
+                environment_reads.environment_value(
+                    name, fallback, units, case_sensitive
+                )
             )
 
         python_modules = ModuleConstants(

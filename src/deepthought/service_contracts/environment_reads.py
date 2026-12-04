@@ -155,17 +155,29 @@ def go_sets(literals):
 # -- Values -------------------------------------------------------------
 
 
-def environment_value(name, fallback, units):
+def _unit_env(unit, name, case_sensitive):
+    if case_sensitive:
+        return unit.env(name)
+    wanted = name.lower()
+    values = {v for k, v in unit.environment if k.lower() == wanted}
+    if len(values) > 1:
+        return None
+    return values.pop() if values else ""
+
+
+def environment_value(name, fallback, units, case_sensitive=True):
     """The text a variable read holds where ``units`` run the code
     (``deployed.Deployed``): what they all set it to, else ``fallback`` (the
     code's own text for an unset or empty variable, None when it gives none)
     where they leave it unset; with no unit, ``fallback``. PLACEHOLDER when
-    a unit sets it to text that is not literal, or the units disagree."""
+    a unit sets it to text that is not literal, or the units disagree. A
+    name not ``case_sensitive`` matches the variables of any case (as
+    pydantic settings read them by default)."""
     if not _known(name):
         return PLACEHOLDER
     found = set()
     for unit in units or (None,):
-        value = "" if unit is None else unit.env(name)
+        value = "" if unit is None else _unit_env(unit, name, case_sensitive)
         if value is None:
             return PLACEHOLDER
         found.add(value if value else fallback)
