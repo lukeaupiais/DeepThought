@@ -12,6 +12,7 @@ from deepthought import svelte_sfc
 from deepthought.analysis_tools.service_contracts import ServiceContractTool
 from deepthought.engine import analyze_repository
 from deepthought.ts_modules import with_compiler_modules
+from typescript_ready import needs_typescript
 
 
 def _available():
@@ -136,6 +137,7 @@ class ComponentTests(unittest.TestCase):
             [("$lib/helper", 8)],
         )
 
+    @needs_typescript
     def test_requests_in_a_component_are_read(self):
         tool = ServiceContractTool(self.root)
         asyncio.run(tool.analyze("r", languages=["typescript"]))
