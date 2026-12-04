@@ -1027,6 +1027,23 @@ def run_indexer(
                 return run
             env["PATH"] = str(yarn.parent) + os.pathsep + env.get("PATH", "")
             env.update(YARN_ENVIRONMENT)
+        if "--pnpm-workspaces" in argv:
+            # pnpm refuses a project whose engines.pnpm its release does not
+            # meet, `pnpm ls` too: the exact release named there lists the
+            # workspaces, through corepack, as it installed them.
+            from .js_dependencies import _corepack_environment, _engines_release
+
+            release = _engines_release(cwd, "pnpm")
+            corepack = shutil.which("corepack", path=env.get("PATH"))
+            if release and corepack:
+                shim = Path(scratch) / "pnpm-release"
+                shim.mkdir(exist_ok=True)
+                (shim / "pnpm").write_text(
+                    f'#!/bin/sh\nexec "{corepack}" "pnpm@{release}" "$@"\n'
+                )
+                (shim / "pnpm").chmod(0o755)
+                env.update(_corepack_environment(env))
+                env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         while True:
             try:
                 result = subprocess.run(

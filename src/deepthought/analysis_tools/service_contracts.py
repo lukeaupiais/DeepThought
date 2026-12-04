@@ -37,6 +37,7 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
+from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.deployed import (
     Deployments,
@@ -451,6 +452,41 @@ ROUTE_RULES = {
             "is registered.",
         )
     ),
+    "flask-url-rule": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-add-url-rule",
+            "pattern_matched",
+            "An add_url_rule call the scip-python index resolves to Flask's, on "
+            "a Flask app or Blueprint, names a view function or View.as_view() "
+            "class of the repository; a class view's HTTP methods go to its get, "
+            "post, ... methods (its own or a repository base's), else the "
+            "methods given, its methods attribute or GET. The Blueprint's "
+            "composed prefixes are joined.",
+        )
+    ),
+    "flask-restful": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-restful-resource",
+            "pattern_matched",
+            "An Api.add_resource call the scip-python index resolves to "
+            "Flask-RESTful's registers a Resource class of the repository at "
+            "these URLs; each HTTP method goes to the class's method of that "
+            "name (its own or a repository base's). The Api's prefix and the "
+            "app or Blueprint it is made with are joined.",
+        )
+    ),
+    "flask-restx": register_rule(
+        EvidenceRule(
+            "service-contracts.flask-restx-resource",
+            "pattern_matched",
+            "An add_resource call or a route decorator on a class, which the "
+            "scip-python index resolves to Flask-RESTX's (or Flask-RESTPlus's) "
+            "Api or Namespace, registers a Resource class of the repository at "
+            "these URLs; each HTTP method goes to the class's method of that "
+            "name. The Namespace's path (its own or the one add_namespace "
+            "gives), the Api's prefix and its app or Blueprint are joined.",
+        )
+    ),
     "fastapi": register_rule(
         EvidenceRule(
             "service-contracts.fastapi-route",
@@ -571,7 +607,12 @@ ROUTE_RULES = {
             "A URLconf entry the scip-python index resolves to Django's path, "
             "re_path or url names a view the index resolves to a function or "
             "class of the repository; the patterns of the includes that reach "
-            "its URLconf are joined, and every method is dispatched to the view.",
+            "its URLconf are joined. A function view takes every method; a "
+            "class-based view (as_view) has one route per HTTP method handler: "
+            "methods named get, post, ... of the class or its repository "
+            "bases, and the handlers of Django's and DRF's generic views "
+            "among its bases (a DRF generic handler goes to the action the "
+            "class overrides, such as retrieve).",
         )
     ),
     "express-indexed": register_rule(
@@ -1034,6 +1075,23 @@ MESSAGE_RULES = {
         "scip-python), or to the push half of a move (LMOVE, BLMOVE, "
         "RPOPLPUSH, BRPOPLPUSH), and its key argument folds to this text: "
         "this list, used as a queue." + _SAME_NAME,
+    ),
+    ("redis-stream", "publish"): _message_rule(
+        "service-contracts.redis-stream-add",
+        "The language's type facts resolve the call to a Redis client's "
+        "stream append (XADD; go-redis by go/types with the key in "
+        "XAddArgs.Stream, ioredis and node-redis by scip-typescript, "
+        "redis-py by scip-python), and its key folds to this text: this "
+        "stream, used as a queue." + _SAME_NAME,
+    ),
+    ("redis-stream", "consume"): _message_rule(
+        "service-contracts.redis-stream-read",
+        "The language's type facts resolve the call to a Redis client's "
+        "stream read or consumer-group command (XREAD, XREADGROUP, XGROUP "
+        "CREATE, XACK, XCLAIM, XAUTOCLAIM), and the stream key it names (the "
+        "first half of the STREAMS keys and ids, a streams mapping's keys, "
+        "or the key argument) folds to this text: this stream, used as a "
+        "queue." + _SAME_NAME,
     ),
     ("redis-list", "consume"): _message_rule(
         "service-contracts.redis-list-pop",
@@ -4957,8 +5015,11 @@ class ServiceContractTool(AnalysisTool):
                 and (
                     b"publish" in content
                     or b"subscribe" in content
-                    or b"push" in content.lower()
-                    or b"pop" in content.lower()
+                    or any(
+                        word in content.lower()
+                        for word in (b"push", b"pop", b"xadd", b"xread", b"xack")
+                        + (b"xgroup", b"xclaim", b"xautoclaim")
+                    )
                 )
             ):
                 package = _node_package(root, coverage.file)
@@ -5049,6 +5110,16 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_django)
         unread.extend(unread_django)
+        # Flask views registered in code, Flask-RESTful/RESTX resources.
+        found_flask, unread_flask = flask_view_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+            python_router_of,
+        )
+        routes.extend(found_flask)
+        unread.extend(unread_flask)
         unread.extend(
             Unread(file, line, "route", reason)
             for file, line, reason in sorted(set(fastify.unread))
@@ -5115,12 +5186,15 @@ class ServiceContractTool(AnalysisTool):
                 datastores.script_addresses(datastore_constructions, indexed)
             )
             datastore_constructions = []
-        # Redis lists used as queues by Python code (scip-python).
+        # Redis lists and streams used as queues by Python code (scip-python).
         for c, content, tree in sources:
             if (
                 c.language == "python"
                 and c.file not in tests
-                and (b"push" in content.lower() or b"pop" in content.lower())
+                and any(
+                    word in content.lower()
+                    for word in (b"push", b"pop", b"xadd", b"xread", b"xack", b"xgroup")
+                )
             ):
                 found = redis_lists.python_endpoints(
                     c.file, tree, content, indexed.symbols, repo_url, result.definitions
@@ -5170,6 +5244,11 @@ class ServiceContractTool(AnalysisTool):
                     if c.language in ("javascript", "typescript")
                 },
                 {(u.file, u.line, u.column): u.client for u in datastore_declared},
+                calls_of=(
+                    (lambda file: functools.partial(calls.calls, file))
+                    if calls is not None
+                    else None
+                ),
             )
             endpoints.extend(found[0])
             messaging_unread.extend(found[1])
