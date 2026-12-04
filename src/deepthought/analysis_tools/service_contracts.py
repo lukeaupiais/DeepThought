@@ -107,6 +107,7 @@ from ..service_contracts.csharp_http import (
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
 from ..service_contracts import nitro
+from ..service_contracts import litestar as litestar_routes
 from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
@@ -765,6 +766,17 @@ ROUTE_RULES = {
             "its directory, api files under a literal apiBaseURL or /api; a "
             ".get/.post/... suffix restricts the method. Its default export "
             "handles the route, so the route belongs to the file.",
+        )
+    ),
+    "litestar": register_rule(
+        EvidenceRule(
+            "service-contracts.litestar-route",
+            "pattern_matched",
+            "A function decorated with Litestar's get, post, put, patch, delete, "
+            "head or route (imported from litestar) declares this path (each "
+            "of a list), under the path of the Controller class it is a "
+            "method of and of the Routers listing it in route_handlers, "
+            "resolved through the file's imports.",
         )
     ),
     "hapi": register_rule(
@@ -4877,6 +4889,15 @@ class ServiceContractTool(AnalysisTool):
             Unread(file, line, "route", reason)
             for file, line, reason in go_route_unread
         )
+        # Litestar: the Routers and apps listing handlers, across files.
+        litestar_found = {
+            coverage.file: litestar_routes.registrations(tree, content)
+            for coverage, content, tree in sources
+            if coverage.language == "python" and b"litestar" in content
+        }
+        litestar_prefixes = (
+            litestar_routes.compose(litestar_found) if litestar_found else {}
+        )
         next_apps = next_projects(
             root,
             [
@@ -5087,6 +5108,17 @@ class ServiceContractTool(AnalysisTool):
                     dataclasses.replace(r, test_source=True) for r in found[1]
                 )
                 continue
+            if coverage.language == "python" and litestar_found:
+                read, not_read = litestar_routes.extract_litestar(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    litestar_prefixes,
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             if coverage.language in ("javascript", "typescript") and next_apps:
                 next_route = route_of(coverage.file, next_apps)
                 if next_route is not None:
