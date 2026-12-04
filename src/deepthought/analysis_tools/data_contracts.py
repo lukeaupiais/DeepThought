@@ -25,6 +25,7 @@ from .. import go_facts as gofacts
 from .. import document_stores
 from .. import ts_modules
 from .. import grammar_gaps
+from ..gorm_naming import NOT_SELECTED as GORM_NOT_SELECTED
 from ..gorm_naming import lookup as gorm_lookup
 from ..gorm_naming import table_names as gorm_table_names
 from ..django_naming import column_names as django_column_names
@@ -87,6 +88,10 @@ from ..data_contracts import (
     extract_java_sql,
     extract_mybatis_xml,
     extract_sql_queries,
+    extract_query_loaders,
+    extract_query_library_calls,
+    loaded_queries,
+    python_module,
     extract_prisma_client,
     extract_python_sql,
     extract_script_sql,
@@ -806,6 +811,14 @@ SQL_RULES = {
             "named queries (aiosql, sqlc, HugSQL, PugSQL, yesql: a -- name: "
             "comment before each), the statement carries the name a query "
             "library gives code for it. It belongs to the SQL file.",
+        ),
+        (
+            "query-library-call",
+            "The code calls a method of an aiosql or PugSQL query object "
+            "(aiosql.from_path, pugsql.module, assigned at module level and "
+            "used in that module or imported from it) named after a query of "
+            "the SQL files its path holds (hyphens as underscores, "
+            "subdirectories as namespaces); the query names this table.",
         ),
         (
             "mybatis-mapper-xml",
@@ -3078,6 +3091,44 @@ class DataContractTool(AnalysisTool):
             (file, extract_php_eloquent(tree, content, file, result.definitions))
             for file, content, tree in php_trees
         ]
+        # aiosql / PugSQL query objects and the named queries they load.
+        python_files = {file for file, _, _ in python_trees}
+        query_loaders = {}
+        if any(q.name for q in sql_queries):
+            from deepthought.service_contracts.web import _python_module_file
+
+            python_modules = {}
+
+            def module_of(file):
+                if file not in python_modules:
+                    content, tree = python_sources[file]
+                    python_modules[file] = python_module(file, content, tree)
+                return python_modules[file]
+
+            def imported_constant(module, name):
+                origin = module.imports.get(name)
+                if origin is None or "." not in origin:
+                    return None
+                path, _, imported = origin.rpartition(".")
+                defining = _python_module_file(module.file, path, python_files)
+                if defining is None:
+                    return None
+                where = module_of(defining)
+                value = where.constants.get(imported)
+                return (where, value) if value is not None else None
+
+            python_sources = {
+                file: (content, tree) for file, content, tree in python_trees
+            }
+            for file, content, tree in python_trees:
+                if b"aiosql" not in content and b"pugsql" not in content:
+                    continue
+                for loader in extract_query_loaders(
+                    tree, content, module_of(file), imported_constant
+                ):
+                    methods = loaded_queries(loader, sql_queries)
+                    if methods:
+                        query_loaders.setdefault(file, []).append((loader, methods))
         uses = (
             go_uses
             + [item for _, found in php_found for item in found[3]]
@@ -3092,6 +3143,18 @@ class DataContractTool(AnalysisTool):
                 item
                 for file, content, tree in python_trees
                 for item in extract_python_sql(tree, content, file, result.definitions)
+            ]
+            + [
+                item
+                for file, content, tree in python_trees
+                for item in extract_query_library_calls(
+                    tree,
+                    content,
+                    file,
+                    result.definitions,
+                    query_loaders,
+                    python_files,
+                )
             ]
             + [
                 item
@@ -3333,6 +3396,11 @@ class DataContractTool(AnalysisTool):
             names, reason = gorm_table_names(
                 root, module, [type_name for _, _, type_name in models]
             )
+            if reason is not None and reason.startswith(GORM_NOT_SELECTED):
+                gorm_counts["module_without_gorm"] = gorm_counts.get(
+                    "module_without_gorm", 0
+                ) + len(models)
+                continue
             if reason is not None:
                 gorm_naming_unread[module or "."] = reason
                 continue
@@ -3449,6 +3517,11 @@ class DataContractTool(AnalysisTool):
                 )
             )
             found, reason = gorm_lookup(root, module, fields=requests)
+            if reason is not None and reason.startswith(GORM_NOT_SELECTED):
+                # A type with a TableName method in a module without GORM
+                # (another library's model): GORM names none of its columns.
+                gorm_columns_counts["module_without_gorm"] += len(models)
+                continue
             if reason is not None:
                 gorm_naming_unread[module or "."] = reason
                 gorm_columns_counts["naming_unread"] += len(models)
