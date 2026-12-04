@@ -52,11 +52,13 @@ from ..service_contracts import environment_reads
 from .components import config_key_name, environment_name
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
+    aws_messaging,
     datastores,
     error_codes,
     python_jobs,
     redis_lists,
     redis_pubsub,
+    script_jobs,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
 from ..service_contracts import python_payloads
@@ -104,6 +106,7 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import hapi
 from ..service_contracts.php import (
     extract_php,
     php_wrapper_facts,
@@ -751,6 +754,19 @@ ROUTE_RULES = {
             "handles the route.",
         )
     ),
+    "hapi": register_rule(
+        EvidenceRule(
+            "service-contracts.hapi-route",
+            "pattern_matched",
+            "In a package depending on @hapi/hapi or hapi, a route call with an "
+            "object literal holding path and method (or a list of them) "
+            "declares this route; a named function of the file given as its "
+            "handler (or options/config handler) handles it, else the file. "
+            "The routes prefix a plugin of this file is registered with "
+            "(server.register or a glue manifest, the plugin a relative "
+            "module path) is joined.",
+        )
+    ),
     "nextjs": register_rule(
         EvidenceRule(
             "service-contracts.nextjs-route",
@@ -838,9 +854,100 @@ MESSAGE_RULES = {
         "send on a name bound once to kafka.KafkaProducer names this topic."
         + _SAME_NAME,
     ),
+    ("boto3", "publish"): _message_rule(
+        "service-contracts.aws-boto3-send",
+        "A boto3 SQS send_message/send_message_batch with QueueUrl, SNS "
+        "publish/publish_batch with TopicArn or TargetArn, or send on a Queue "
+        "or Topic of a boto3 sqs/sns resource, names this queue or topic: the "
+        "last segment of the queue URL or ARN, the QueueName/Name it is looked "
+        "up by, or the template value of the environment variable it reads "
+        "(see aws-lambda-consume)." + _SAME_NAME,
+    ),
+    ("boto3", "consume"): _message_rule(
+        "service-contracts.aws-boto3-receive",
+        "A boto3 SQS receive_message with QueueUrl, or receive_messages on a "
+        "Queue of a boto3 sqs resource, names this queue." + _SAME_NAME,
+    ),
+    ("aws-sdk-js", "publish"): _message_rule(
+        "service-contracts.aws-sdk-js-send",
+        "An AWS SDK for JavaScript SendMessageCommand, SendMessageBatchCommand "
+        "or PublishCommand (@aws-sdk/client-sqs, @aws-sdk/client-sns), or a "
+        "sendMessage/sendMessageBatch/publish/publishBatch call, with a "
+        "QueueUrl or TopicArn property that names this queue or topic." + _SAME_NAME,
+    ),
+    ("aws-sdk-js", "consume"): _message_rule(
+        "service-contracts.aws-sdk-js-receive",
+        "An AWS SDK for JavaScript ReceiveMessageCommand or receiveMessage "
+        "call with a QueueUrl property that names this queue." + _SAME_NAME,
+    ),
+    ("sqs-consumer", "consume"): _message_rule(
+        "service-contracts.sqs-consumer",
+        "sqs-consumer's Consumer.create with a queueUrl that names this queue."
+        + _SAME_NAME,
+    ),
+    ("aws-sdk-go", "publish"): _message_rule(
+        "service-contracts.aws-sdk-go-send",
+        "An aws-sdk-go (v1 or v2) sqs.SendMessageInput or SendMessageBatchInput "
+        "literal with a QueueUrl, or sns.PublishInput/PublishBatchInput with a "
+        "TopicArn or TargetArn, that names this queue or topic, as the Go type "
+        "checker reads it." + _SAME_NAME,
+    ),
+    ("aws-sdk-go", "consume"): _message_rule(
+        "service-contracts.aws-sdk-go-receive",
+        "An aws-sdk-go (v1 or v2) sqs.ReceiveMessageInput literal with a "
+        "QueueUrl that names this queue." + _SAME_NAME,
+    ),
+    ("aws-lambda", "consume"): _message_rule(
+        "service-contracts.aws-lambda-consume",
+        "A CloudFormation, SAM or Serverless Framework template subscribes "
+        "this Lambda handler to the queue or topic: an SQS or SNS event "
+        "source, an AWS::Lambda::EventSourceMapping or an AWS::SNS::"
+        "Subscription with protocol lambda. The handler is the function the "
+        "Handler names in the function's code directory (Go: the function "
+        "passed to lambda.Start). A queue or topic declared in the template is "
+        "named by its QueueName/TopicName, else its logical id." + _SAME_NAME,
+    ),
+    ("sns-subscription", "consume"): _message_rule(
+        "service-contracts.aws-sns-to-sqs",
+        "A template subscribes the queue this site consumes to the topic "
+        "(protocol sqs), so the site receives what the topic publishes." + _SAME_NAME,
+    ),
     ("kafka-python", "consume"): _message_rule(
         "service-contracts.kafka-python-consumer",
         "kafka.KafkaConsumer is constructed with this topic." + _SAME_NAME,
+    ),
+    ("confluent-kafka", "publish"): _message_rule(
+        "service-contracts.confluent-kafka-produce",
+        "produce on a name bound once to confluent_kafka.Producer (or "
+        "SerializingProducer) names this topic." + _SAME_NAME,
+    ),
+    ("confluent-kafka", "consume"): _message_rule(
+        "service-contracts.confluent-kafka-subscribe",
+        "subscribe on a name bound once to confluent_kafka.Consumer (or "
+        "DeserializingConsumer) lists this topic." + _SAME_NAME,
+    ),
+    ("aiokafka", "publish"): _message_rule(
+        "service-contracts.aiokafka-send",
+        "send, send_and_wait or send_batch on a name bound once to "
+        "aiokafka.AIOKafkaProducer names this topic." + _SAME_NAME,
+    ),
+    ("aiokafka", "consume"): _message_rule(
+        "service-contracts.aiokafka-consumer",
+        "aiokafka.AIOKafkaConsumer is constructed with this topic, or "
+        "subscribe on a name bound once to one lists it." + _SAME_NAME,
+    ),
+    ("aio-pika", "publish"): _message_rule(
+        "service-contracts.aio-pika-publish",
+        "publish on an aio-pika exchange (a channel's default_exchange, or a "
+        "name bound once to declare_exchange/get_exchange), in a file "
+        "importing aio_pika, names this exchange and routing key." + _SAME_NAME,
+    ),
+    ("aio-pika", "consume"): _message_rule(
+        "service-contracts.aio-pika-consume",
+        "consume or iterator on a name bound once to declare_queue/get_queue, "
+        "in a file importing aio_pika, consumes a queue that receives this "
+        "destination: the default exchange keyed with the queue name, or a "
+        "bind of that queue in the same file." + _SAME_NAME,
     ),
     ("pika", "publish"): _message_rule(
         "service-contracts.pika-publish",
@@ -1125,6 +1232,28 @@ MESSAGE_RULES = {
         "function), and the name folds to this text: the function the worker "
         "runs for this task." + _SAME_NAME,
     ),
+    **{
+        (broker, role): _message_rule(
+            f"service-contracts.{broker}-{verb}",
+            f"The file imports {broker}'s API (or NestJS's module for it), and "
+            f"{how}, whose queue name folds to this text: this job queue." + _SAME_NAME,
+        )
+        for broker in ("bull", "bullmq")
+        for role, verb, how in (
+            (
+                "publish",
+                "add",
+                "add or addBulk is called on a Queue constructed in the file "
+                "or a field injected with @InjectQueue(name)",
+            ),
+            (
+                "consume",
+                "process",
+                "a Worker is constructed, a class is decorated "
+                "@Processor(name), or a Bull Queue's process is called",
+            ),
+        )
+    },
     **{
         (library, "publish"): _message_rule(
             f"service-contracts.{library}-enqueue",
@@ -4754,6 +4883,24 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        script_files = [
+            c.file for c, _, _ in sources if c.language in ("javascript", "typescript")
+        ]
+        hapi_apps = hapi.hapi_projects(root, script_files)
+        hapi_prefixes = (
+            hapi.plugin_prefixes(
+                [
+                    (c.file, content, tree)
+                    for c, content, tree in sources
+                    if c.language in ("javascript", "typescript")
+                    and hapi.project_of(c.file, hapi_apps) is not None
+                ],
+                hapi_apps,
+                set(script_files),
+            )
+            if hapi_apps
+            else {}
+        )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         scripts = _script_constants(root, sources)
         if scripts is not None:
@@ -4943,6 +5090,22 @@ class ServiceContractTool(AnalysisTool):
                             next_route,
                         )
                     )
+            if (
+                coverage.language in ("javascript", "typescript")
+                and hapi_apps
+                and b".route(" in content
+                and hapi.project_of(coverage.file, hapi_apps) is not None
+            ):
+                read, not_read = hapi.extract_hapi(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    hapi_prefixes.get(coverage.file, [""]),
+                )
+                found[0].extend(read)
+                found[2].extend(not_read)
             routes.extend(found[0])
             requests.extend(found[1])
             unread.extend(found[2])
@@ -4977,6 +5140,22 @@ class ServiceContractTool(AnalysisTool):
                         else None
                     ),
                     go_facts=go_messaging.get(coverage.file),
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            if coverage.language in ("javascript", "typescript") and (
+                b"bull" in content
+            ):
+                found = script_jobs.endpoints(
+                    tree,
+                    content,
+                    repo_url,
+                    coverage.file,
+                    result.definitions,
+                    coverage.language,
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -5201,6 +5380,48 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # Amazon SQS queues and SNS topics: SDK requests in code, and the
+        # Lambda functions deployment templates subscribe to them.
+        aws_sites = []
+        for c, content, tree in sources:
+            if c.file in tests or not any(
+                m in content for m in aws_messaging.CODE_MARKERS
+            ):
+                continue
+            if c.language == "python":
+                aws_sites.extend(aws_messaging.python_sites(c.file, tree, content))
+            elif c.language in ("javascript", "typescript"):
+                aws_sites.extend(
+                    aws_messaging.script_sites(c.file, tree, content, c.language)
+                )
+        for file, facts in sorted(go_messaging.items()):
+            if file not in tests:
+                aws_sites.extend(aws_messaging.go_sites(file, facts[1]))
+        aws_templates = [
+            t
+            for t in (
+                aws_messaging.read_template(root, f)
+                for f in aws_messaging.template_files(root)
+                if f not in tests
+            )
+            if t is not None
+        ]
+        if aws_sites or aws_templates:
+            found = aws_messaging.endpoints(
+                root,
+                aws_sites,
+                aws_templates,
+                [c.file for c, _, _ in sources],
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in sources
+                    if c.language == "go" and b"aws-lambda-go" in content
+                },
+                result.definitions,
+                repo_url,
+            )
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
         # Background jobs of Python task queues (scip-python): every file's
         # job declarations first, then each file's enqueue calls.
         job_sources = [

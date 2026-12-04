@@ -5108,6 +5108,16 @@ which only client requests are read:
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
   parameters, which are kept as written.
+  hapi routes (`service_contracts/hapi.py`, rule `hapi-route`): in a
+  package depending on `@hapi/hapi` or `hapi`, `x.route(config)` with an
+  object literal holding `path` and `method` (a verb, `*` or a list), or a
+  list of them. A named function of the file as `handler` (or
+  `options`/`config` `handler`) handles it, else the file. `{id}`/`{id?}`
+  are variables, `{rest*}` the rest of the path. A plugin registered with
+  `routes: {prefix}` (in `server.register` or a glue manifest, the plugin
+  a relative module path or a name bound to `require` of one) prefixes
+  its file's routes. Before, hapi was not read: jedireza/frame 0 -> 57
+  routes, rjmreis/hapi-api 0 -> 3 under its `/api` plugin prefix.
   Next.js API routes (rule `nextjs-route`) are files of a
   package whose `package.json` depends on `next`: `pages/api/**` (or
   `src/pages/api/**`) is one route for any method, handled by the default
@@ -6987,6 +6997,9 @@ a traced value, and consumer groups, brokers and clusters are not checked.
 | Spring AMQP | `convertAndSend`/`send(exchange, key, ...)`, or `(key, ...)` with the template's exchange | `@RabbitListener(queues = ...)` |
 | kafka-python | `send(topic, ...)` on a name bound once to `KafkaProducer(...)` | `KafkaConsumer(topic, ...)` |
 | pika | `basic_publish(exchange, routing_key)` | `basic_consume(queue)` |
+| confluent-kafka (Python) | `produce(topic, ...)` on a name bound once to `Producer(...)` or `SerializingProducer(...)` | `subscribe([topics])` on a `Consumer`/`DeserializingConsumer` |
+| aiokafka | `send`/`send_and_wait`/`send_batch(topic, ...)` on an `AIOKafkaProducer` | `AIOKafkaConsumer(topic, ...)`, or `subscribe(topics=[...])` on one |
+| aio-pika | `publish(message, routing_key)` on `<channel>.default_exchange` or a name bound once to `declare_exchange(name)`/`get_exchange(name)` | `consume(...)` or `iterator()` on a name bound once to `declare_queue(name)`/`get_queue(name)`, with its `bind(exchange, routing_key)` calls (the key defaults to the queue's name) |
 | Go `amqp` (streadway, amqp091-go) | `Publish(exchange, key, ...)` | `Consume(queue, ...)` |
 | kafkajs | `send({topic})` or `sendBatch({topicMessages: [{topic}]})` on a name every assignment binds to `producer()` of a kafkajs `Kafka` | `subscribe({topic})` or `subscribe({topics: [...]})` on a `consumer()` of one |
 | amqplib (promise and callback APIs) | `publish(exchange, key, ...)` or `sendToQueue(queue, ...)` on a channel | `consume(queue, ...)` on a channel |
@@ -7092,6 +7105,22 @@ read here. In JavaScript and TypeScript a Redis key built from parameters of
 the module-level function around the call takes each value the function's
 calls pass (as for requests). The rules are
 `service-contracts.redis-stream-add` and `service-contracts.redis-stream-read`.
+
+A job queue of Bull or BullMQ is a destination of broker `bull` or `bullmq`
+(the two store jobs differently, so never share one), named by the queue
+(`service_contracts/script_jobs.py`). These are the libraries' documented
+APIs, read where the file imports them: BullMQ `new Queue(name)` and its
+`add`/`addBulk` publish, `new Worker(name, processor)` consumes; Bull's
+default export `new Queue(name)` and its `add`/`addBulk` publish, its
+`process` consumes; through `@nestjs/bullmq` or `@nestjs/bull`, a class
+decorated `@Processor(name)` (or `{name}`) consumes, and a constructor
+parameter or field decorated `@InjectQueue(name)` is that queue, whose
+`this.<field>.add` publishes. A queue is one constructed in the file or
+injected there; the name folds with the TypeScript compiler's values of
+imported constants. Rules `service-contracts.bull-add`,
+`service-contracts.bull-process` and the `bullmq-` pair. Untuned: ghostfolio
+(`@nestjs/bull`, queue names imported from a shared library) links its 3
+queues, 4 `add` sites to their 3 processors.
 
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
@@ -7295,6 +7324,61 @@ not checked.
 | nestjs/nest `sample/03-microservices` | 1 pattern, 1 send | The send (a `const pattern = { cmd: 'sum' }`) meets its handler |
 
 No edge is wrong. On the corpora, nothing changes.
+
+#### Amazon SQS and SNS
+
+`deepthought.service_contracts.aws_messaging` reads SQS queues (protocol
+`sqs`) and SNS topics (protocol `sns`). Code sites are the AWS SDK's own
+request shapes, which every SDK names the same way:
+
+| Client | Publish | Consume |
+|---|---|---|
+| boto3, aioboto3 | `send_message`/`send_message_batch` with `QueueUrl=`; `publish`/`publish_batch` with `TopicArn=` or `TargetArn=`; `send_message`/`send_messages`/`publish` on a `Queue(url)`, `get_queue_by_name(QueueName=)`, `create_queue(QueueName=)`, `Topic(arn)` or `create_topic(Name=)` of a `resource("sqs")`/`resource("sns")` | `receive_message` with `QueueUrl=`; `receive_messages` on such a queue |
+| AWS SDK for JavaScript v3 and v2 | `new SendMessageCommand({QueueUrl})`, `SendMessageBatchCommand`, `PublishCommand({TopicArn})`, `PublishBatchCommand` imported from `@aws-sdk/client-sqs`/`client-sns`; `sendMessage`, `sendMessageBatch`, `publish`, `publishBatch` called with an object holding `QueueUrl`/`TopicArn` | `ReceiveMessageCommand`, `receiveMessage`; sqs-consumer's `Consumer.create({queueUrl})` |
+| aws-sdk-go v1 and v2 | `sqs.SendMessageInput`/`SendMessageBatchInput` literals with `QueueUrl`, `sns.PublishInput`/`PublishBatchInput` with `TopicArn`/`TargetArn` (gofacts; `aws.String(s)` and any other `func(string) *string` is read as `s`) | `sqs.ReceiveMessageInput` with `QueueUrl` |
+
+The destination is the queue's name, the last segment of its URL or the last
+field of its ARN, or the topic's name, the last field of its ARN. A request
+object passed by name (`const params = {QueueUrl}; new
+SendMessageCommand(params)`) is followed to its literal. A
+`get_queue_url(QueueName=n)["QueueUrl"]` names `n`.
+
+A value read from an environment variable (`os.environ`, `os.getenv`,
+`process.env`, `os.Getenv`) takes what the deployment template sets for the
+Lambda functions that run the file: the functions whose handler is in the
+file, else every function whose code directory holds it. Templates are
+CloudFormation and SAM (YAML with the short-form tags, or JSON) and the
+Serverless Framework's `serverless.yml`. A queue or topic the template
+declares (`AWS::SQS::Queue`, `AWS::SNS::Topic`) is named by its `QueueName`
+or `TopicName`, else its logical id; `Ref`, `Fn::GetAtt` and a `Fn::Sub` of
+only `${X}` refer to it. A variable the reader does not resolve keeps its
+text (`${sls:stage}`, `${AWS::StackName}`): within one deployment it has one
+value, so names written with the same variables are the same name.
+Serverless `${self:...}` references are resolved in the file, and
+serverless-lift `queue` constructs declare a queue, its worker function and
+`${construct:name.queueUrl}`.
+
+Each SQS or SNS event source of a function (SAM `Events` of type `SQS` or
+`SNS`, Serverless `sqs`/`sns` events, `AWS::Lambda::EventSourceMapping`,
+`AWS::SNS::Subscription` with protocol `lambda`) makes the handler a
+consumer (rule `service-contracts.aws-lambda-consume`). The handler is the
+function the `Handler` names in the code directory (`module.function`; a
+TypeScript re-export `export { default as h } from "./x"` is followed), and
+for Go the function passed to `lambda.Start`. A subscription with protocol
+`sqs` delivers its topic to the queue: every consumer of the queue consumes
+the topic too (`service-contracts.aws-sns-to-sqs`). A value with no
+template setting is counted as `destination_from_environment`. AWS CDK
+stacks are not read.
+
+| Repository | Sites | Outcome |
+|---|---|---|
+| aws-samples/aws-serverless-shopping-cart | 1 boto3 resource send, 1 SQS event | `migrate_cart` sends to `CartDeleteSQSQueue` through `DELETE_FROM_CART_SQS_QUEUE`, which `delete_from_cart.lambda_handler` consumes |
+| serverless/examples (4 SQS/SNS services) | 4 sends, 4 event sources | All 8 read and paired: `QUEUE_URL: !Ref JobsQueue`, a lift construct, a topic ARN and `topicName` written with `${sls:stage}`, and a handler re-exported from `./sqs/receiver` |
+| aws-samples/serverless-patterns (`lambda-sqs`, `sqs-lambda`) | 2 sends, 1 event source | All read |
+| aws-samples/serverless-test-samples `apigw-sqs-lambda-sqs` | 1 send, 2 event sources | All read; the API Gateway's direct SQS integration is not code and is not read |
+| aws-samples/aws-serverless-ecommerce-platform | dead-letter queues only | Nothing read, as expected: its services talk through EventBridge |
+
+No edge is wrong.
 
 ### STOMP destinations
 
