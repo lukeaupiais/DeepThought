@@ -115,6 +115,7 @@ from ..service_contracts.csharp_http import (
 )
 from ..service_contracts.laravel import extract_laravel, route_loaders
 from ..service_contracts.nextjs import extract_nextjs, next_projects, route_of
+from ..service_contracts import nitro
 from ..service_contracts.sveltekit import (
     endpoint_paths,
     extract_sveltekit,
@@ -771,6 +772,19 @@ ROUTE_RULES = {
             "HTTP handler for it), maps this method and path template to the "
             "rpc; additional_bindings give more routes. The gRPC method "
             "handles the route.",
+        )
+    ),
+    "nitro": register_rule(
+        EvidenceRule(
+            "service-contracts.nitro-route",
+            "pattern_matched",
+            "A file under the api or routes directory of a Nuxt server "
+            "directory (server, or a literal serverDir in nuxt.config) or a "
+            "Nitro source directory (nitro.config) serves the path its file "
+            "path names: [x] is a variable, [...x] the rest of the path, index "
+            "its directory, api files under a literal apiBaseURL or /api; a "
+            ".get/.post/... suffix restricts the method. Its default export "
+            "handles the route, so the route belongs to the file.",
         )
     ),
     "trpc": register_rule(
@@ -5158,6 +5172,15 @@ class ServiceContractTool(AnalysisTool):
                 if c.language in ("javascript", "typescript")
             ],
         )
+        nitro_apps = nitro.nitro_projects(
+            root,
+            [
+                c.file
+                for c, _, _ in sources
+                if c.language in ("javascript", "typescript")
+                and ("/api/" in c.file or "/routes/" in c.file)
+            ],
+        )
         svelte_apps = sveltekit_projects(
             root,
             [
@@ -5486,6 +5509,12 @@ class ServiceContractTool(AnalysisTool):
                             result.definitions,
                             next_route,
                         )
+                    )
+            if coverage.language in ("javascript", "typescript") and nitro_apps:
+                nitro_found = nitro.route_of(coverage.file, nitro_apps)
+                if nitro_found is not None:
+                    found[0].append(
+                        nitro.nitro_route(repo_url, coverage.file, nitro_found)
                     )
             if coverage.language in ("javascript", "typescript") and svelte_apps:
                 svelte_paths = endpoint_paths(coverage.file, svelte_apps)

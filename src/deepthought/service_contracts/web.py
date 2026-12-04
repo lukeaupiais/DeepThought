@@ -1030,6 +1030,22 @@ _HEY_API_HEADER = re.compile(
 )
 
 
+# ofetch's function as Nuxt and Nitro make it global (auto-imported), and
+# the composables Nuxt builds on it; ofetch's own exports.
+_OFETCH_GLOBALS = frozenset({"$fetch", "$fetch.raw", "useFetch", "useLazyFetch"})
+_OFETCH_IMPORTS = frozenset({"ofetch.ofetch", "ofetch.$fetch"})
+
+
+def _ofetch_url(folder, base, url):
+    """``url`` under a literal ``baseURL`` option, as ofetch joins them."""
+    if base is None or re.match(r"(?i)^[a-z][a-z0-9+.-]*://", url):
+        return url
+    prefix = folder.evaluate(base)
+    if PLACEHOLDER in prefix:
+        return PLACEHOLDER + "/" + url.lstrip("/")
+    return prefix.rstrip("/") + "/" + url.lstrip("/") if url else prefix
+
+
 def _browser_url(url):
     """A relative URL in browser code, read against the site root ("api/x"
     is "/api/x"): the page is assumed to be served at the root."""
@@ -2353,6 +2369,23 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     f.evaluate(u),
                 ),
                 "fetch",
+            )
+        elif positional and (
+            (written in _OFETCH_GLOBALS and written.split(".")[0] not in modules)
+            or modules.get(written) in _OFETCH_IMPORTS
+        ):
+            # ofetch ($fetch, Nuxt's useFetch): options may set method and
+            # baseURL.
+            init = positional[1] if len(positional) > 1 else None
+            options = _js_object(init, content)
+            default = "GET" if init is None or init.type == "object" else None
+            context.request_folded(
+                node,
+                lambda f, o=options, u=positional[0], d=default: (
+                    _method(f, o.get("method"), d),
+                    _ofetch_url(f, o.get("baseURL"), f.evaluate(u)),
+                ),
+                "ofetch",
             )
         elif modules.get(written) in ("request", "axios") and positional:
             options = _js_object(positional[0], content)
