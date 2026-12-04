@@ -8,9 +8,11 @@ is a name another analyzed module binds exactly once at its top level by an
 assignment, the name folds to the value of that assignment, as ``folding``
 folds it in that module: literals, joins, its own constants and, under an
 environment reader (``environment_reads.EnvironmentValues``), its
-environment reads, resolved where the importing file runs. Anything else
-(a class attribute, a function, a name bound twice, a file no index covers)
-is left to the importing file's own folding.
+environment reads, resolved where the importing file runs. A member of a
+string enum (a class deriving from ``enum.StrEnum``, or from ``str`` and an
+``enum`` class) folds to its string. Anything else (another class
+attribute, a function, a name bound twice, a file no index covers) is left
+to the importing file's own folding.
 """
 
 import re
@@ -80,6 +82,15 @@ class ModuleConstants:
                 "python", root, content, folder.environment.resolve
             )
         if assignment.parent.parent != root:
+            cls = self._class_of(defined, assignment)
+            if cls is not None and self._string_enum(defined, cls):
+                # A member of a string enum is its string: Enum members
+                # cannot be rebound, and a str mixin makes the member that
+                # text wherever it is passed.
+                value = module.evaluate(
+                    assignment.child_by_field_name("right"), depth + 1
+                )
+                return value if isinstance(value, str) else None
             return self._setting(defined, name, assignment, module, folder, depth)
         bound = module.binding(name)
         if bound is None or bound[1] is None:
@@ -143,6 +154,32 @@ class ModuleConstants:
                 if inherited is not None:
                     return {**inherited, **config}
         return None
+
+    def _string_enum(self, file, cls):
+        """Whether ``cls`` derives from the standard library's ``StrEnum``,
+        or from ``str`` and an ``enum`` class, as the index names its
+        bases."""
+        bases = cls.child_by_field_name("superclasses")
+        symbols = []
+        for base in bases.named_children if bases is not None else ():
+            if base.type not in ("identifier", "attribute"):
+                continue
+            at = (
+                base.child_by_field_name("attribute")
+                if base.type == "attribute"
+                else base
+            )
+            symbols.extend(
+                self.indexed.symbols(
+                    file, at.start_point.row + 1, at.start_point.column
+                )
+                or ()
+            )
+        if any(_STR_ENUM.search(s) for s in symbols):
+            return True
+        return any(_STR.search(s) for s in symbols) and any(
+            _ENUM.search(s) for s in symbols
+        )
 
     def _setting(self, file, name, assignment, module, folder, depth):
         """A field of a pydantic settings class: the environment variable
@@ -253,6 +290,9 @@ def _field(config, name, assignment, module, depth, content):
 # names them.
 _BASE_SETTINGS = re.compile(r"`pydantic(?:_settings)?(?:\.[\w.]+)?`/BaseSettings#")
 _DEFAULT_CONFIG = {"env_prefix": "", "case_sensitive": False}
+_STR_ENUM = re.compile(r" python-stdlib \S+ enum/StrEnum#$")
+_ENUM = re.compile(r" python-stdlib \S+ enum/(?:Enum|ReprEnum)#$")
+_STR = re.compile(r" python-stdlib \S+ builtins/str#$")
 
 
 def _settings_config(cls, content):

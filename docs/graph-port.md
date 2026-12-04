@@ -7213,7 +7213,14 @@ the class's `env_prefix` and the field name, or by its `Field` alias
 unless the class sets `case_sensitive`; where the deployments leave it
 unset, the field's default. The prefix and case come from
 `model_config = SettingsConfigDict(...)` (or a dict) or v1's `class Config`
-when written as literals, inherited from base settings classes.
+when written as literals, inherited from base settings classes. A member
+of a string enum (a class whose bases, as the index names them, are the
+standard library's `enum.StrEnum`, or `str` and an `enum` class) folds to
+its string: enum members cannot be rebound, and the `str` mix-in makes the
+member that text wherever it is passed. A plain `Enum` member is not its
+value and is not folded. On 1nsidell/RMQ-notifications, whose FastStream
+queues are named `RabbitQueue(name=RabbitQueues.ADD_RECIPIENT)` from a
+`StrEnum` in another module, all six subscribers now name their queue.
 
 A destination read from an environment variable takes the value the
 deployments running the file set (Compose services and Kubernetes
