@@ -5270,7 +5270,13 @@ which only client requests are read:
   (any method); Fiber `Get`/.../`Patch`, `All` (any method) and `Add` (one
   method in v2, a `[]string` in v3), and the verbs of the `Register` a v3
   `Route(path)` returns, which take no path. The handler is the last
-  argument in Gin and chi, and the first after the path in Echo. Fiber
+  argument in Gin and chi, and the first after the path in Echo.
+  julienschmidt/httprouter routes (rule `httprouter-route`) are the verbs
+  `GET`/.../`OPTIONS(path, handle)` and `Handle`/`Handler`/`HandlerFunc
+  (method, path, handler)` on its `Router`, which has no groups; on four
+  untuned repositories (audiodeck, open-local, go-auth, watchdog) they read
+  27 routes (none before; watchdog's helper registering a path parameter
+  is unread, the path not literal). Fiber
   (v2 and v3) runs a route's handlers in the order written and stops at
   one that does not call `c.Next()`, so the endpoint is the first handler
   argument that never calls `Next` on its context: the type checker gives
