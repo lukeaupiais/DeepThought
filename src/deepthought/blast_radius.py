@@ -500,7 +500,7 @@ async def blast_radius(
                     exclude_tests,
                     failure,
                 )
-            return await _walk(
+            answer = await _walk(
                 tx,
                 subject,
                 repo_url,
@@ -516,6 +516,11 @@ async def blast_radius(
                 failure,
                 stops,
             )
+            if guard is None and group is None and isinstance(answer, dict):
+                hint = await _check_hint(tx, subject, repo_url, snapshot_id)
+                if hint:
+                    answer["if_a_check"] = hint
+            return answer
         finally:
             await tx.rollback()
 
@@ -1387,6 +1392,157 @@ async def _guard_stops(
         stops.setdefault(id, name)
     stops.wrappers = wrappers
     return stops
+
+
+# A subject is check-shaped when this share of its call sites (at least
+# _CHECK_CALLS of them, tests apart) branch on its value, and this share
+# of its callers serve an entry point within _CHECK_HOPS calls.
+_CHECK_SHARE = 0.6
+_CHECK_CALLS = 3
+_CHECK_HOPS = 2
+# What a caller reads a store by.
+_STORE_READS = ("READS", "READS_COLUMN", "USES_DATASTORE")
+
+
+def _declared_result(signature):
+    """The result type a declaration's signature declares (Python
+    ``-> T``, TypeScript ``): T``, Go's results), or None when it declares
+    none or the signature is cut short."""
+    text = signature or ""
+    start = 0
+    for keyword in ("def ", "function "):
+        # Past decorators, whose arguments are not the parameters.
+        if keyword in text:
+            start = text.index(keyword)
+            break
+    if text.startswith("func ("):
+        # A Go method's receiver comes before its name.
+        start = _closing(text, text.index("(")) + 1
+    open_ = text.find("(", start)
+    if open_ < 0:
+        return None
+    close = _closing(text, open_)
+    if close is None:
+        return None
+    rest = text[close + 1 :].strip()
+    for tail in ("{", "=>", ":"):
+        if rest.endswith(tail):
+            rest = rest[: -len(tail)].strip()
+    if rest.startswith("->"):
+        return rest[2:].strip() or None
+    if rest.startswith(":"):
+        return rest[1:].strip() or None
+    if text.startswith("func") and rest:
+        return rest
+    return None
+
+
+def _closing(text, open_):
+    depth = 0
+    for at in range(open_, len(text)):
+        if text[at] in "([{":
+            depth += 1
+        elif text[at] in ")]}":
+            depth -= 1
+            if depth == 0:
+                return at
+    return None
+
+
+def _is_truth(result):
+    """Whether a declared result type is a truth value: ``bool``,
+    ``boolean``, a TypeScript type predicate (``x is T``), a Go result list
+    led by one (``(bool, error)``), or one of these awaited
+    (``Promise<boolean>``)."""
+    text = result.replace(" ", "")
+    for wrapper in ("Promise<", "Awaitable[", "Coroutine[", "Observable<"):
+        if text.startswith(wrapper):
+            text = text[len(wrapper) : -1]
+    if text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].split(",")[0]
+    return text in ("bool", "boolean") or " is " in result
+
+
+async def _check_hint(tx, subject, repo_url, snapshot_id):
+    """One line for a check-shaped subject (its callers branch on its
+    value and serve entry points: an access, tenancy or feature check, by
+    how it is used, not by its name): the stores its callers read, and the
+    guarded walk that lists what reaches them without the check. None for
+    other subjects."""
+    root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
+    if root.get("contract") or root.get("file_node"):
+        return None
+    if root.get("kind") not in ("Function", "Method"):
+        return None
+    ids = [id for id, node in seeds.items() if node is root]
+    scope = dict(repo_url=repo_url, snapshot_id=snapshot_id)
+    declared = await _rows(
+        tx, "MATCH (g) WHERE elementId(g) = $id RETURN g.signature AS s", id=ids[0]
+    )
+    result = _declared_result(declared[0]["s"] if declared else None)
+    if result is not None and not _is_truth(result):
+        # A declared result that is not a truth value: a value to use, not
+        # a check, whatever its callers test it for.
+        return None
+    calls = await _rows(
+        tx,
+        "MATCH (g) WHERE elementId(g) = $id "
+        "OPTIONAL MATCH (i)-[:DISPATCHES_TO]->(g) "
+        "WITH g, [g] + collect(i) AS targets UNWIND targets AS t "
+        "MATCH (d)-[r:CALLS]->(t) "
+        "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+        "RETURN elementId(d) AS id, d.file_path AS file, "
+        "coalesce(r.lines, [r.line]) AS lines, coalesce(r.branches, false) AS branches",
+        id=ids[0],
+        **scope,
+    )
+    calls = [c for c in calls if not _is_test(c["file"] or "")]
+    sites = {(c["id"], line): c["branches"] for c in calls for line in c["lines"]}
+    if len(sites) < _CHECK_CALLS:
+        return None
+    if sum(1 for b in sites.values() if b) < _CHECK_SHARE * len(sites):
+        return None
+    callers = sorted({c["id"] for c in calls})
+    near = await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+        "AND EXISTS { MATCH (e)-[:CALLS*0.." + str(_CHECK_HOPS) + "]->(d) "
+        "WHERE EXISTS { (e)-[:HANDLES|CONSUMES]->() } } "
+        "RETURN count(d) AS n",
+        ids=callers,
+    )
+    if near[0]["n"] < _CHECK_SHARE * len(callers):
+        return None
+    stores = await _rows(
+        tx,
+        "UNWIND $ids AS id MATCH (d) WHERE elementId(d) = id "
+        "MATCH (d)-[:CALLS*0.." + str(_CHECK_HOPS) + "]->(x)"
+        "-[:" + "|".join(_STORE_READS) + "]->(c) "
+        "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+        "AND (c:DbTable OR c:DbColumn OR c:Datastore) AND elementId(x) <> $check "
+        "OPTIONAL MATCH (t:DbTable)-[:HAS_COLUMN]->(c) "
+        "WITH coalesce(t, c) AS store, count(DISTINCT d) AS readers "
+        "CALL (store) { MATCH (o {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE o:Contract AND o.name = store.name RETURN count(o) AS same } "
+        "RETURN CASE WHEN same = 1 THEN store.name ELSE store.qualified_name END "
+        "AS store, readers ORDER BY readers DESC, store LIMIT 3",
+        ids=callers,
+        check=ids[0],
+        **scope,
+    )
+    if not stores:
+        return None
+    name = root.get("qualified_name")
+    listed = ", ".join(
+        f"{r['store']} ({r['readers']} caller{'s' if r['readers'] != 1 else ''})"
+        for r in stores
+    )
+    return (
+        f"{len(callers)} callers branch on {root.get('name')} and serve entry "
+        f"points, so it reads as a check. They read {listed}. What reaches a "
+        f'store without the check: getBlastRadius(subject="{stores[0]["store"]}", '
+        f'guard=["{name}"]).'
+    )
 
 
 def _guard_answer(stops, stopped, subject):

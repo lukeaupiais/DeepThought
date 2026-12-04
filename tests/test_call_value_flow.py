@@ -443,3 +443,87 @@ func f() (int, error) {
                 28: "logs and continues (silent)",
             },
         )
+
+
+def branches(language, suffix, source):
+    content = source.encode()
+    tree = make_parser(language, suffix).parse(content)
+    definitions = extract(tree, content, "r", "x" + suffix)
+    return {
+        s.callee: s.branches
+        for s in extract_call_sites(tree, content, "r", "x" + suffix, definitions)
+    }
+
+
+class BranchTests(unittest.TestCase):
+    """Whether a caller branches on a call's value (``CallSite.branches``)."""
+
+    def test_go(self):
+        found = branches(
+            "go",
+            ".go",
+            """package p
+func f() error {
+	if !can(a) { return nil }
+	ok, err := may(a)
+	if err != nil { return err }
+	if !ok { return nil }
+	v, err := load(a)
+	if err != nil { return err }
+	if ok2, _ := allowed(a); ok2 && x { y() }
+	n := count(a) + 1
+	use(v, n)
+	return nil
+}
+""",
+        )
+        self.assertTrue(found["can"])
+        self.assertTrue(found["may"])
+        # Only the error of a value-and-error result is tested.
+        self.assertIsNone(found["load"])
+        self.assertTrue(found["allowed"])
+        self.assertIsNone(found["count"])
+        self.assertIsNone(found["use"])
+
+    def test_python(self):
+        found = branches(
+            "python",
+            ".py",
+            """def f(u):
+    if not allowed(u) or u.admin:
+        return None
+    ok = may(u)
+    log(ok)
+    if ok:
+        pass
+    rows = load(u)
+    total = sum(rows)
+    assert check(u)
+    return a if test(u) else b
+""",
+        )
+        self.assertTrue(found["allowed"])
+        self.assertTrue(found["may"])
+        self.assertIsNone(found["load"])
+        self.assertIsNone(found["log"])
+        self.assertTrue(found["check"])
+        self.assertTrue(found["test"])
+
+    def test_script(self):
+        for language, suffix in (("typescript", ".ts"), ("javascript", ".js")):
+            found = branches(
+                language,
+                suffix,
+                """async function f(u) {
+  if (!(await this.can(u))) { throw new Error("no"); }
+  const ok = await may(u);
+  if (!ok) return;
+  const rows = await load(u);
+  return test(u) ? rows : [];
+}
+""",
+            )
+            self.assertTrue(found["this.can"], language)
+            self.assertTrue(found["may"], language)
+            self.assertIsNone(found["load"], language)
+            self.assertTrue(found["test"], language)

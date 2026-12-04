@@ -2721,6 +2721,132 @@ _LOCAL_DECLARATIONS = {
 }
 
 
+# Where a value decides a branch: the condition of an if, a loop, a
+# conditional expression or an assert, through negation, comparison and
+# boolean operators (``CallSite.branches``).
+_BRANCHES = {
+    "if_statement",
+    "elif_clause",
+    "while_statement",
+    "for_statement",
+    "do_statement",
+    "ternary_expression",
+    "conditional_expression",
+    "assert_statement",
+}
+_TEST_OPERATORS = {"!", "&&", "||", "==", "!=", "===", "!==", "and", "or", "not"}
+
+
+def _tests(node):
+    """Whether ``node`` only negates, compares or combines truth values."""
+    if node.type in {"not_operator", "boolean_operator", "comparison_operator"}:
+        return True
+    if node.type not in {"unary_expression", "binary_expression"}:
+        return False
+    operator = node.child_by_field_name("operator")
+    return operator is not None and operator.type in _TEST_OPERATORS
+
+
+def _is_condition(parent, child):
+    """Whether ``child`` is the condition of the branch ``parent``."""
+    if parent.type not in _BRANCHES:
+        return False
+    if parent.type == "assert_statement":
+        return True
+    condition = parent.child_by_field_name("condition")
+    if condition is not None:
+        return condition.id == child.id
+    if parent.type == "conditional_expression":
+        # Python: ``a if condition else b``.
+        kids = parent.named_children
+        return len(kids) > 1 and kids[1].id == child.id
+    return False
+
+
+def _names_in(node, names):
+    """Whether an identifier in ``node`` is one of ``names``."""
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        if item.type == "identifier" and item.text.decode("utf-8", "replace") in names:
+            return True
+        stack.extend(item.named_children)
+    return False
+
+
+def _branches(node):
+    """``CallSite.branches`` of the call ``node``: True when the caller
+    branches on the call's value, in a condition (``if !can(x)``,
+    ``if not allowed(u):``) or on a local it is assigned to just before
+    (``ok, err := can(x); if !ok``; ``const ok = await can(x); if (!ok)``).
+    Of several Go locals, the last (the error, by Go's convention) is not
+    read. None elsewhere."""
+    child, parent, tested = node, node.parent, False
+    while parent is not None and (parent.type in _FLOW_WRAPPERS or _tests(parent)):
+        tested = tested or _tests(parent)
+        child, parent = parent, parent.parent
+    if parent is None:
+        return None
+    if _is_condition(parent, child):
+        return True
+    if tested:
+        return None
+    names, statement = set(), None
+    if parent.type == "expression_list" and parent.parent is not None:
+        assign = parent.parent
+        right = assign.child_by_field_name("right")
+        left = assign.child_by_field_name("left")
+        if (
+            assign.type in {"short_var_declaration", "assignment_statement"}
+            and right is not None
+            and right.id == parent.id
+            and len(right.named_children) == 1
+            and left is not None
+        ):
+            targets = list(left.named_children)
+            if len(targets) > 1:
+                targets = targets[:-1]
+            names = {
+                t.text.decode("utf-8", "replace")
+                for t in targets
+                if t.type == "identifier" and t.text != b"_"
+            }
+            statement = assign
+    elif parent.type in {"assignment", "assignment_expression", "variable_declarator"}:
+        value = parent.child_by_field_name("right") or parent.child_by_field_name(
+            "value"
+        )
+        target = parent.child_by_field_name("left") or parent.child_by_field_name(
+            "name"
+        )
+        if value is not None and value.id == child.id and target is not None:
+            if target.type == "identifier":
+                names = {target.text.decode("utf-8", "replace")}
+            statement = parent
+            while statement.parent is not None and statement.parent.type in {
+                "expression_statement",
+                "lexical_declaration",
+                "variable_declaration",
+            }:
+                statement = statement.parent
+    if not names or statement is None:
+        return None
+    holder = statement.parent
+    if holder is not None and holder.type == "if_statement":
+        # Go: ``if ok, err := can(x); !ok {``.
+        condition = holder.child_by_field_name("condition")
+        return True if condition is not None and _names_in(condition, names) else None
+    following, sibling = 0, statement.next_named_sibling
+    while sibling is not None and following < 3:
+        if sibling.type in _BRANCHES:
+            condition = sibling.child_by_field_name("condition")
+            if condition is not None and _names_in(condition, names):
+                return True
+        following += 1
+        sibling = sibling.next_named_sibling
+    return None
+
+
 def _result_use(node):
     """``CallSite.result_use`` of the call ``node``."""
     child, parent = node, node.parent
@@ -6584,6 +6710,7 @@ def extract_call_sites(
                         result_use=_result_use(node)
                         if script or python or go
                         else None,
+                        branches=_branches(node) if script or python or go else None,
                         forwards=_forwards(node, content, lines.get(caller))
                         if script or python or go
                         else None,

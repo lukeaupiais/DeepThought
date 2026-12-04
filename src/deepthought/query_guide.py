@@ -173,13 +173,15 @@ What the graph holds:
 - (:Symbol {{name, file_path, start_line, end_line, kind}}) is a declaration; \
 members are "Owner.member", fields too (kind "Field"). Pick one by file and a \
 line inside it, as the queries do: names repeat.
-- (caller)-[:CALLS {{line, result_use, forwards}}]->(callee). The caller is \
+- (caller)-[:CALLS {{line, result_use, forwards, branches}}]->(callee). The caller is \
 the declaration whose body holds the call, or the (:File {{path}}) for code \
 outside any. result_use is what the caller does with the call's value: \
 "returned", "stored" (in a field or element), "assigned" (to a local), \
 "passed" (to another call), "dropped" or "used"; forwards lists the caller's \
 own parameters passed on as arguments ("0:opts", "key=opts"). Replies say \
-them in words: "(returns its result, passes on its parameter opts)".
+them in words: "(returns its result, passes on its parameter opts)". \
+branches is true when the caller branches on the call's value (an if or \
+loop condition, directly or through a local assigned just before).
 - (interface method)-[:DISPATCHES_TO]->(implementation).
 - (test)-[:USES_FIXTURE]->(fixture): a pytest fixture request.
 - (user)-[:REFERENCES_FUNCTION {{line, sites}}]->(function): named as a value \

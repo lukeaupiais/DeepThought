@@ -1143,6 +1143,8 @@ def _flow(site):
     found = {}
     if site.result_use is not None:
         found["result_use"] = site.result_use
+    if site.branches:
+        found["branches"] = True
     if site.forwards:
         found["forwards"] = list(site.forwards)
     if site.runs_in:

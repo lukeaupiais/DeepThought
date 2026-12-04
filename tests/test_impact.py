@@ -1696,6 +1696,85 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def test_a_check_its_routes_branch_on_hints_a_guarded_walk(self):
+        from deepthought.analysis_tools.data_contracts import DataContractTool
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        files = {
+            "pyproject.toml": '[project]\nname = "shop"\n',
+            "db/schema.sql": "CREATE TABLE items (id int, owner int);\n"
+            "CREATE TABLE members (id int, team int);\n",
+            "shop/api.py": "import sqlite3\n"
+            "from fastapi import FastAPI\n"
+            "\n"
+            "app = FastAPI()\n"
+            "conn = sqlite3.connect('x')\n"
+            "\n"
+            "def allowed(user, team):\n"
+            '    rows = conn.execute("SELECT id FROM members WHERE team = ?", (team,))\n'
+            "    return user in rows\n"
+            "\n"
+            "def label(item):\n"
+            '    return "item " + str(item)\n'
+            "\n"
+            "def items():\n"
+            '    return conn.execute("SELECT id FROM items")\n'
+            "\n"
+            '@app.get("/items")\n'
+            "def list_items(user):\n"
+            "    if not allowed(user, 1):\n"
+            "        return []\n"
+            "    return [label(i) for i in items()]\n"
+            "\n"
+            '@app.get("/items/{key}")\n'
+            "def get_item(user, key):\n"
+            "    ok = allowed(user, 2)\n"
+            "    if not ok:\n"
+            "        return None\n"
+            "    return label(items())\n"
+            "\n"
+            '@app.delete("/items/{key}")\n'
+            "def remove(user, key):\n"
+            "    if allowed(user, 3) and key:\n"
+            "        return label(items())\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={"python"})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+            tables = await DataContractTool(Path(directory)).analyze(
+                repo, languages=["python"]
+            )
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts, tables], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        names = {
+            n.properties.get("name"): n.properties["qualified_name"]
+            for n in trees.nodes
+            if n.properties.get("qualified_name")
+        }
+        check = await self.service.get_blast_radius(
+            names["allowed"], repo, snapshot_id=snapshot
+        )
+        # Every route branches on allowed: it reads as a check, and the
+        # hint names the table its callers read, not the one it reads.
+        self.assertIn("3 callers branch on allowed", check["if_a_check"])
+        self.assertIn(
+            f'getBlastRadius(subject="items", guard=["{names["allowed"]}"])',
+            check["if_a_check"],
+        )
+        # A helper whose value the routes use but do not branch on is not.
+        helper = await self.service.get_blast_radius(
+            names["label"], repo, snapshot_id=snapshot
+        )
+        self.assertNotIn("if_a_check", helper)
+
     async def test_a_changed_value_comes_back_to_the_clients_of_a_route(self):
         from deepthought.analysis_tools.service_contracts import ServiceContractTool
 
