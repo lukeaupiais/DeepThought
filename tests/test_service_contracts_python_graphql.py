@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 from deepthought.service_contracts.python_graphql import to_camel_case
 
 READY = all(
@@ -152,6 +153,7 @@ class CamelCaseTests(unittest.TestCase):
 
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
 class PythonGraphqlTests(unittest.TestCase):
     def test_fields(self):
         with tempfile.TemporaryDirectory() as directory:
