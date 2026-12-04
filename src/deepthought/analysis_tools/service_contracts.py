@@ -800,6 +800,27 @@ ROUTE_RULES = {
             "declaration around the procedure handles it.",
         )
     ),
+    "ninja": register_rule(
+        EvidenceRule(
+            "service-contracts.django-ninja-route",
+            "pattern_matched",
+            "A function decorated with get, post, put, patch or delete of a "
+            "Django Ninja NinjaAPI or Router (imported from ninja) declares "
+            "this path, joined with the prefixes add_router mounts the Router "
+            "at (the Router given, or named by its dotted path); the Django "
+            "URL the API is included under is not read, so the base is "
+            "unknown.",
+        )
+    ),
+    "ninja-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.django-ninja-route-imported-router",
+            "pattern_matched",
+            "A route decorator whose receiver the scip-python index resolves "
+            "to a Django Ninja Router another module binds; the prefixes "
+            "add_router mounts it at are joined.",
+        )
+    ),
     "litestar": register_rule(
         EvidenceRule(
             "service-contracts.litestar-route",
