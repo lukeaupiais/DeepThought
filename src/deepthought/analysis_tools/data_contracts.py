@@ -1151,6 +1151,21 @@ TYPEORM_SCIP_RULE = register_rule(
     )
 )
 
+TYPEORM_GENERIC_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.typeorm-generic-binding",
+        "resolved",
+        "A generic class calls a read (READS) or write (WRITES) method of "
+        "TypeORM's Repository on a receiver typed by one of its own type "
+        "parameters (Repository<T> in Store<T>), and this class binds that "
+        "parameter to a TypeORM entity by extending the generic class, "
+        "directly or through generic bases (Users extends Store<User>); the "
+        "methods, the parameter and the binding resolved by the TypeScript "
+        "checker. The edge is the binding class's: the generic class's "
+        "lookups read or write its entity's table through it.",
+    )
+)
+
 SEQUELIZE_MIGRATION_RULE = register_rule(
     EvidenceRule(
         "data-contracts.sequelize-migration-table",
@@ -4645,6 +4660,7 @@ class DataContractTool(AnalysisTool):
             "not_an_entity": 0,
             "builders": 0,
             "relation_builders": 0,
+            "generic_bindings": 0,
         }
 
         def typeorm_keys(call, content, node, method, owner, chain, manager=False):
@@ -4807,6 +4823,29 @@ class DataContractTool(AnalysisTool):
                     TYPEORM_SCIP_RULE,
                     properties,
                 )
+            # A generic class's lookups typed by its type parameter read or
+            # write the table of the entity each class binding it names.
+            bindings = getattr(receiver_entities, "bindings", {})
+            for (bound, entity), lookups in sorted(
+                bindings.items(), key=lambda item: (item[0][0].id, item[0][1].id)
+            ):
+                target = typeorm_by_model.get(entity.id)
+                if target is None:
+                    continue
+                typeorm_scip_counts["generic_bindings"] += 1
+                for kind in sorted({kind for _, kind, _ in lookups}):
+                    link(
+                        kind,
+                        code(bound.file, bound.id),
+                        target,
+                        TYPEORM_GENERIC_RULE,
+                        {
+                            "line": bound.line,
+                            "column": bound.column,
+                            "generic": sorted({o.symbol for o, _, _ in lookups}),
+                            "methods": sorted({m for _, k, m in lookups if k == kind}),
+                        },
+                    )
         for use in typeorm_waiting:
             typeorm_name_rule(use, waited=True)
         # Sequelize: migrations, models and their static calls.
@@ -6087,7 +6126,7 @@ def _checked_receivers(root, result, references, calls):
     from ..ts_receivers import checked_calls
 
     lines = _Lines(Path(root))
-    wanted = {}
+    wanted, methods = {}, {}
     for call in calls:
         called = references.symbols(call.file, call.line, call.column)
         if not called or not any(
@@ -6105,35 +6144,123 @@ def _checked_receivers(root, result, references, calls):
             call.line,
             call.column,
         )
+        methods[(call.file, call.line, call.column)] = call.method
     classes = defaultdict(list)
     for d in result.definitions:
         if d.kind == "Class":
             classes[d.file].append(d)
-    facts, packages = _receiver_facts(root, wanted, checked_calls)
-    found = defaultdict(set)
+    found, generic, bound = defaultdict(set), defaultdict(set), {}
+
+    def declared_at(site):
+        around = [
+            d for d in classes.get(site.file, ()) if d.line <= site.line <= d.end_line
+        ]
+        return max(around, key=lambda d: (d.line, d.column)) if around else None
+
+    def bind(prepared, facts):
+        # The generic classes whose lookups a type parameter types, with
+        # what each looks up, and the classes binding those parameters.
+        lookups = defaultdict(set)
+        for fact in facts:
+            key = wanted.get((fact.file, fact.line, fact.character))
+            method = methods.get(key)
+            if method is None or method == "createQueryBuilder":
+                continue  # A builder's reads and writes are its chain's.
+            kind = "WRITES" if method in _TYPEORM_WRITES else "READS"
+            for site, index in fact.receiver_parameters:
+                if (owner := declared_at(site)) is not None and index >= 0:
+                    lookups[owner].add((index, kind, method))
+        bound.update(_generic_bindings(prepared, result, lookups))
+
+    facts, packages = _receiver_facts(root, wanted, checked_calls, bind)
     for fact in facts:
         key = wanted.get((fact.file, fact.line, fact.character))
         if key is None:
             continue
         for site in fact.receiver:
-            around = [
-                d
-                for d in classes.get(site.file, ())
-                if d.line <= site.line <= d.end_line
-            ]
-            if around:
-                found[key].add(max(around, key=lambda d: (d.line, d.column)))
+            if (entity := declared_at(site)) is not None:
+                found[key].add(entity)
+        for site, index in fact.receiver_parameters:
+            if (owner := declared_at(site)) is not None and index >= 0:
+                generic[key].add((owner, index))
 
     def receiver_entities(call):
         return tuple(found.get((call.file, call.line, call.column), ()))
 
+    def receiver_parameters(call):
+        """(generic class, position) of each of its type parameters the
+        call's receiver is typed by (``Repository<T>`` in ``Store<T>``)."""
+        return tuple(sorted(generic.get((call.file, call.line, call.column), ())))
+
     receiver_entities.packages = packages
+    receiver_entities.parameters = receiver_parameters
+    receiver_entities.bindings = bound
     return receiver_entities
 
 
-def _receiver_facts(root, wanted, checked_calls):
+def _generic_bindings(root, result, lookups):
+    """{(class, entity class): {(generic class, kind, method)}} for the
+    generic classes of ``lookups`` ({generic class: {(position, kind,
+    method)}}: TypeORM calls on a repository typed by one of its type
+    parameters): each workspace class that binds such a parameter to a
+    class, by extending the generic class directly or through generic
+    bases (``class Users extends Store<User>``), as the TypeScript checker
+    resolves it. ``root`` is the workspace or its prepared copy, whose
+    paths are the workspace's."""
+    from ..scip_calls import _Lines, _to_index
+    from ..ts_receivers import class_bindings
+
+    if not lookups:
+        return {}
+    lines = _Lines(Path(root))
+
+    def name_at(d):
+        text = lines.get(d.file, d.line)
+        name = d.symbol.rsplit(".", 1)[-1].encode()
+        at = text.find(name, d.column)
+        if at < 0:
+            return None
+        return (d.file, d.line, _to_index(text, at, "utf-16"))
+
+    classes = defaultdict(list)
+    by_name = {}
+    for d in result.definitions:
+        if d.kind == "Class":
+            classes[d.file].append(d)
+            at = name_at(d)
+            if at is not None:
+                by_name[at] = d
+    extending = {s.owner_id for s in result.supertypes if s.kind == "extends"}
+    asked = [at for at, d in by_name.items() if d.id in extending]
+    owners = [at for at, d in by_name.items() if d in lookups]
+    with_owner = {(at[0], at[1]): by_name[at] for at in owners}
+
+    def declared_at(site):
+        around = [
+            d for d in classes.get(site.file, ()) if d.line <= site.line <= d.end_line
+        ]
+        return max(around, key=lambda d: (d.line, d.column)) if around else None
+
+    found = defaultdict(set)
+    for binding in class_bindings(root, asked, owners):
+        bound = by_name.get((binding.file, binding.line, binding.character))
+        owner = with_owner.get((binding.owner.file, binding.owner.line))
+        if bound is None or owner is None:
+            continue
+        for index, kind, method in lookups[owner]:
+            if index >= len(binding.arguments):
+                continue
+            for site in binding.arguments[index]:
+                entity = declared_at(site)
+                if entity is not None:
+                    found[(bound, entity)].add((owner, kind, method))
+    return found
+
+
+def _receiver_facts(root, wanted, checked_calls, after=None):
     """The checker's facts for ``wanted`` calls, and how the packages it
-    types them with were found. The checker types ``Repository<E>`` only
+    types them with were found; ``after(prepared root, facts)`` then runs
+    in the same prepared workspace. The checker types ``Repository<E>`` only
     with TypeORM's declarations in ``node_modules``: a workspace that
     declares packages and has none (a fresh checkout; the indexers install
     into a copy they remove) is copied and installed as for scip-typescript
@@ -6149,7 +6276,10 @@ def _receiver_facts(root, wanted, checked_calls):
         prepared = prepare(
             root, scratch, timeout=install_timeout(INSTALL_TIMEOUT_FLOOR_SECONDS)
         )
-        return checked_calls(prepared["root"], wanted), prepared["status"]
+        facts = checked_calls(prepared["root"], wanted)
+        if after is not None:
+            after(prepared["root"], facts)
+        return facts, prepared["status"]
 
 
 def _from_tables(clause):

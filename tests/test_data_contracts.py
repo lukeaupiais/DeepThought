@@ -1735,6 +1735,17 @@ TYPEORM_SCIP = {
     "  raw() { return this.repo.query('DELETE FROM sessions'); }\n"
     "  rel(u: User) { return this.repo.createQueryBuilder().relation('tags').of(u).add(1); }\n"
     "}\n",
+    # A generic store's lookups are typed by its parameter; the class
+    # binding it, through a generic base, names the entity.
+    "src/store.ts": "import { Repository } from 'typeorm';\n"
+    "import { User } from './user.entity';\n"
+    "export class Store<T> {\n"
+    "  constructor(protected repo: Repository<T>) {}\n"
+    "  all() { return this.repo.find(); }\n"
+    "  put(e: T) { return this.repo.save(e); }\n"
+    "}\n"
+    "export class Scoped<T> extends Store<T> {}\n"
+    "export class UserStore extends Scoped<User> {}\n",
 }
 
 
@@ -2230,6 +2241,10 @@ class TypeormScipTests(unittest.TestCase):
                 (9, "relation", qb("relation"), False, 0),
             ],
             "src/user.entity.ts": [(2, "User", user, True, 0)],
+            "src/store.ts": [
+                (4, "find", repository + "find().", False, 0),
+                (5, "save", repository + "save().", False, 0),
+            ],
             "src/user.service.ts": [
                 (2, "User", user, False, 0),
                 (4, "InjectRepository", nest, False, 0),
@@ -2304,11 +2319,13 @@ class TypeormScipTests(unittest.TestCase):
                 ("READS", "UserService.count", "users", "typeorm-scip"),
                 ("READS", "UserService.list", "users", "typeorm-scip"),
                 ("READS", "UserService.managed", "users", "typeorm-scip"),
+                ("READS", "UserStore", "users", "typeorm-generic-binding"),
                 ("WRITES", "Builders.links", "user_links", "typeorm-scip"),
                 ("WRITES", "Builders.purge", "users", "typeorm-scip"),
                 ("WRITES", "Builders.raw", "sessions", "typeorm-sql"),
                 ("WRITES", "UserService.add", "users", "typeorm-scip"),
                 ("WRITES", "UserService.held", "users", "typeorm-scip"),
+                ("WRITES", "UserStore", "users", "typeorm-generic-binding"),
             ],
         )
         self.assertEqual(
@@ -2317,10 +2334,12 @@ class TypeormScipTests(unittest.TestCase):
                 "linked": 9,
                 "no_scip_index": 0,
                 "not_typeorm": 3,
-                "entity_unknown": 1,
+                # Store's two lookups: its parameter types them.
+                "entity_unknown": 3,
                 "not_an_entity": 0,
                 "builders": 3,
                 "relation_builders": 1,
+                "generic_bindings": 1,
                 "receiver_packages": "present",
             },
         )
@@ -2371,7 +2390,7 @@ class TypeormScipTests(unittest.TestCase):
                 ("WRITES", "UserService.held", "users", "typeorm-repository"),
             ],
         )
-        self.assertEqual(counts["no_scip_index"], 14)
+        self.assertEqual(counts["no_scip_index"], 16)
         self.assertEqual(orm["typeorm_linked"], 3)
         self.assertEqual(orm["typeorm_name_rule_replaced"], 0)
 
