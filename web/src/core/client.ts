@@ -1,9 +1,18 @@
-import type { InsideEvidence, InsideView, LineEvidence, Opening, Repository, ServiceMap } from './view';
+import type {
+  InsideEvidence,
+  InsideView,
+  LineEvidence,
+  Opening,
+  PlanFile,
+  PlanView,
+  Repository,
+  ServiceMap,
+} from './view';
 
 /** How the core asks for views. Every shell hands the core one of these. */
 export interface GraphClient {
   repositories(): Promise<Repository[]>;
-  serviceMap(repo: string, snapshot: string): Promise<ServiceMap>;
+  serviceMap(repo: string, snapshot: string, plan?: string): Promise<ServiceMap>;
   lineEvidence(
     repo: string,
     snapshot: string,
@@ -11,7 +20,9 @@ export interface GraphClient {
     from: string,
     to: string,
   ): Promise<LineEvidence>;
-  inside(repo: string, snapshot: string, at: Opening): Promise<InsideView>;
+  inside(repo: string, snapshot: string, at: Opening, plan?: string): Promise<InsideView>;
+  plans(): Promise<PlanFile[]>;
+  plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string): Promise<InsideEvidence>;
 }
 
@@ -52,16 +63,29 @@ export class HttpGraphClient implements GraphClient {
     return (await this.get<{ repositories: Repository[] }>('/api/repositories')).repositories;
   }
 
-  serviceMap(repo: string, snapshot: string) {
-    return this.get<ServiceMap>('/api/view/services', { repo, snapshot });
+  serviceMap(repo: string, snapshot: string, plan?: string) {
+    return this.get<ServiceMap>('/api/view/services', { repo, snapshot, ...(plan ? { plan } : {}) });
+  }
+
+  async plans() {
+    return (await this.get<{ plans: PlanFile[] }>('/api/plans')).plans;
+  }
+
+  plan(repo: string, snapshot: string, name: string) {
+    return this.get<PlanView>('/api/plan', { repo, snapshot, plan: name });
   }
 
   lineEvidence(repo: string, snapshot: string, kind: string, from: string, to: string) {
     return this.get<LineEvidence>('/api/evidence', { repo, snapshot, kind, from, to });
   }
 
-  inside(repo: string, snapshot: string, at: Opening) {
-    return this.get<InsideView>('/api/view/inside', { repo, snapshot, ...opening(at) });
+  inside(repo: string, snapshot: string, at: Opening, plan?: string) {
+    return this.get<InsideView>('/api/view/inside', {
+      repo,
+      snapshot,
+      ...opening(at),
+      ...(plan ? { plan } : {}),
+    });
   }
 
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string) {

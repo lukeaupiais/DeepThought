@@ -127,6 +127,7 @@ def assemble_inside(
     contract_links=(),
     memberships=None,
     keep_links_of=None,
+    marks=(),
 ):
     """Build the inside view of ``component`` from rows already read.
 
@@ -143,6 +144,9 @@ def assemble_inside(
     ``memberships``: file path -> components it is part of, for files outside
     the component.
     ``keep_links_of``: a line id whose links are kept in full (evidence).
+    ``marks``: places a plan names (see ``plan_view``), as dicts with
+    ``role`` and an ``endpoint`` like a link's; each is counted on the box it
+    is drawn in, by role, under ``marks`` in the view.
     """
     files = sorted(set(files))
     in_component = set(files)
@@ -464,6 +468,15 @@ def assemble_inside(
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
 
+    marked = {}
+    for mark in marks:
+        endpoint = mark["endpoint"]
+        if not endpoint.get("file"):
+            continue
+        box_id, _ = place(endpoint)
+        counts = marked.setdefault(box_id, {})
+        counts[mark["role"]] = counts.get(mark["role"], 0) + 1
+
     for box in boxes.values():
         members = box.pop("members", None)
         if members is not None:
@@ -523,6 +536,8 @@ def assemble_inside(
             "evidence. Links inside one box are counted on the box."
         ),
     }
+    if marks:
+        view["marks"] = {key: marked[key] for key in sorted(marked)}
     if keep_links_of is not None:
         line = next((x for x in ordered if x["id"] == keep_links_of), None)
         if line is None:

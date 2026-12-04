@@ -20,6 +20,7 @@ function settings() {
     serverUrl: config.get<string>('serverUrl', 'http://127.0.0.1:8765').replace(/\/+$/, ''),
     command: config.get<string>('command', 'deepthought-graph'),
     repository: config.get<string>('repository', ''),
+    plans: config.get<string>('plans', '.deepthought/plans'),
   };
 }
 
@@ -53,7 +54,10 @@ async function ensureService(): Promise<string> {
   if (!service || service.exitCode !== null) {
     output ??= vscode.window.createOutputChannel('DeepThought');
     const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    service = spawn(command, ['view', '--port', address.port || '8765'], { cwd, env: process.env });
+    const args = ['view', '--port', address.port || '8765'];
+    const plans = cwd ? path.resolve(cwd, settings().plans) : undefined;
+    if (plans && fs.existsSync(plans)) args.push('--plans', plans);
+    service = spawn(command, args, { cwd, env: process.env });
     service.stdout?.on('data', (chunk) => output?.append(String(chunk)));
     service.stderr?.on('data', (chunk) => output?.append(String(chunk)));
     service.on('error', (error) => output?.appendLine(`Could not start ${command}: ${error.message}`));
