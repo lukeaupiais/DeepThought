@@ -71,6 +71,7 @@ from ..service_contracts import (
     script_jobs,
     script_queues,
     python_signals,
+    python_sockets,
     temporal_queues,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
@@ -1497,14 +1498,19 @@ MESSAGE_RULES = {
     ("socket.io", "publish"): _message_rule(
         "service-contracts.socket-io-emit",
         "scip-typescript resolves the call to a Socket.IO server's or "
-        "client's emit, emitWithAck or serverSideEmit, and the event name "
+        "client's emit, emitWithAck or serverSideEmit, or scip-python to "
+        "python-socketio's or Flask-SocketIO's emit, call or send, and the "
+        "event name "
         "folds to this text: the other side's listeners of this event run."
         + _SAME_NAME,
     ),
     ("socket.io", "consume"): _message_rule(
         "service-contracts.socket-io-listener",
         "scip-typescript resolves the call to a Socket.IO server's or "
-        "client's on or once, and the event name folds to this text: the "
+        "client's on or once, or scip-python a function's decorator to "
+        "python-socketio's or Flask-SocketIO's on or event (an on_<event> "
+        "method of a Namespace class), and the event name folds to this "
+        "text: the "
         "listener runs when the other side emits this event." + _SAME_NAME,
     ),
     ("django-signal", "publish"): _message_rule(
@@ -6501,6 +6507,23 @@ class ServiceContractTool(AnalysisTool):
                 found = python_signals.endpoints(
                     c.file, tree, content, indexed, repo_url, result.definitions
                 )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # Socket.IO servers and clients (python-socketio, Flask-SocketIO):
+        # every file once any names the library, since the server object is
+        # often imported from the module that builds it.
+        if any(
+            b"socketio" in content
+            for c, content, _ in sources
+            if c.language == "python"
+        ):
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                with environment_scope(c.file, c.language, tree, content):
+                    found = python_sockets.endpoints(
+                        c.file, tree, content, indexed, repo_url, result.definitions
+                    )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
         # Temporal task queues (scip-python names the task_queue keyword as

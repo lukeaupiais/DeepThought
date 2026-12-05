@@ -7712,6 +7712,24 @@ several events, unread); uptime-kuma links 20 server-to-browser events,
 while its browser's emits (an untyped `let socket` in JavaScript) and the
 server handlers given an untyped socket stay unread.
 
+Python servers and clients join the same events
+(`service_contracts/python_sockets.py`, broker `socket.io`), so a browser's
+`emit` links to a Python handler: a call scip-python resolves to `emit` or
+`call` (the event of the first argument) or `send` (the `message` event) of
+python-socketio's servers, clients, namespaces and client managers or of
+Flask-SocketIO's `SocketIO` and `Namespace`, or to Flask-SocketIO's `emit`
+and `send` functions, publishes; a function decorated with their `on(event)`
+or `event` (the function's name is the event), a handler given to
+`on(event, handler)`, and an `on_<event>` method of a class deriving from
+one of their `Namespace` classes consume. Untuned: open-webui links 9 of
+its 23 events across Python and TypeScript (the browser's `heartbeat`,
+`user-join` and `ydoc:*` to the Python handlers, the server's `events` to
+four TypeScript listeners); the rest are emitted from Svelte components,
+which this reader does not open, or through a server object held in an
+untyped attribute or parameter. chainlit links all 14 events its TypeScript
+client emits to the Python handlers; its server's own emits go through a
+function stored on the session at connect time, unread.
+
 Django and blinker signals (`service_contracts/python_signals.py`, brokers
 `django-signal` and `blinker`): the signal object is the destination, named
 by the dotted path of the name it is bound to (`shop.signals.order_paid`).
