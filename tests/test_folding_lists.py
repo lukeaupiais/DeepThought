@@ -80,3 +80,34 @@ class FoldedListTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ListInTextTests(unittest.TestCase):
+    """A list built into a text is one text, never a list of texts."""
+
+    def test_script_arrays_convert_with_commas(self):
+        source = 'const T = ["a", "b"];\nconst x = `p.${T}`;\nconst y = "p." + T;\n'
+        self.assertEqual(_value("typescript", ".ts", source, "`p.${T}`"), "p.a,b")
+        self.assertEqual(_value("typescript", ".ts", source, '"p." + T'), "p.a,b")
+
+    def test_python_lists_in_text_are_unknown(self):
+        source = 'T = ["a", "b"]\nx = f"p.{T}"\ny = "p.{}".format(T)\n'
+        self.assertEqual(
+            _value("python", ".py", source, 'f"p.{T}"'), "p." + PLACEHOLDER
+        )
+        self.assertEqual(
+            _value("python", ".py", source, '"p.{}".format(T)'), "p." + PLACEHOLDER
+        )
+
+    def test_go_slices_in_text_are_unknown(self):
+        source = (
+            'package p\n\nimport "fmt"\n\n'
+            'var t = []string{"a", "b"}\n\n'
+            "func f() {\n"
+            '\tx := fmt.Sprintf("p.%v", t)\n'
+            "}\n"
+        )
+        self.assertEqual(
+            _value("go", ".go", source, 'fmt.Sprintf("p.%v", t)'), "p." + PLACEHOLDER
+        )
