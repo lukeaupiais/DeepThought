@@ -7265,12 +7265,12 @@ class ServiceContractTool(AnalysisTool):
             toolkit = store_actions.Toolkit(
                 lambda f, m: resolve_script_module(f, m, script_files)
             )
-            toolkit_sources = [
-                (c, content, tree)
-                for c, content, tree in redux_sources
-                if b"@reduxjs/toolkit" in content
-            ]
-            for c, content, tree in toolkit_sources:
+            # Every file of the package: one importing createSlice through
+            # a module of its own still calls Redux Toolkit's, as SCIP
+            # resolves it.
+            for c, content, tree in redux_sources:
+                toolkit.read_aliases(c.file, tree, content, indexed)
+            for c, content, tree in redux_sources:
                 toolkit.read(c.file, tree, content, indexed, c.language)
             for c, content, tree in redux_sources if toolkit.finish() else ():
                 found = toolkit.endpoints(
@@ -7286,6 +7286,7 @@ class ServiceContractTool(AnalysisTool):
                 messaging_unread.extend(found[1])
             # Store slices: the reducer writing each, the selectors reading it.
             facts = store_slices.Facts()
+            facts.toolkit_aliases = toolkit.aliases
             for c, content, tree in redux_sources:
                 facts.read(
                     c.file,

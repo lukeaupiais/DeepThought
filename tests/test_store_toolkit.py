@@ -130,3 +130,60 @@ class ToolkitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WRAPPER = b"""import { buildCreateSlice, asyncThunkCreator } from '@reduxjs/toolkit';
+export const createAppSlice = buildCreateSlice({ creators: { asyncThunk: asyncThunkCreator } });
+"""
+APP_SLICE = b"""import { createAppSlice } from './wrapper';
+const counter = createAppSlice({
+  name: 'counter',
+  initialState: 0,
+  reducers: { increment: (state) => state + 1 },
+});
+export const { increment } = counter.actions;
+export function bump(dispatch) { dispatch(increment()); }
+"""
+W, C = "src/wrapper.ts", "src/counter.ts"
+
+
+@unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+class WrappedToolkitTests(unittest.TestCase):
+    def test_slices_made_by_an_apps_own_create_slice(self):
+        from deepthought.syntax import make_parser
+
+        sources = {W: WRAPPER, C: APP_SLICE}
+        own = "scip-typescript npm app 1.0.0 src/`wrapper.ts`/createAppSlice."
+        counter = "scip-typescript npm app 1.0.0 src/`counter.ts`/counter."
+        index = _Index(
+            sources,
+            {
+                (W, "buildCreateSlice(", 0, 0): TOOLKIT + "buildCreateSlice().",
+                (C, "createAppSlice(", 0, 0): own,
+                (C, "counter.actions", 0, 0): counter,
+                (C, "increment()", 0, 0): "local 1",
+            },
+            {
+                (W, "createAppSlice =", 0, 0): own,
+                (C, "counter =", 0, 0): counter,
+                (C, "increment }", 0, 0): "local 2",
+            },
+        )
+        trees = {
+            f: make_parser("typescript", ".ts").parse(c) for f, c in sources.items()
+        }
+        toolkit = store_actions.Toolkit(lambda f, m: None)
+        for file, content in sources.items():
+            toolkit.read_aliases(file, trees[file], content, index)
+        for file, content in sources.items():
+            toolkit.read(file, trees[file], content, index, "typescript")
+        toolkit.finish()
+        found = []
+        for file, content in sources.items():
+            found += toolkit.endpoints(
+                file, trees[file], content, index, "r", (), "typescript"
+            )[0]
+        self.assertEqual(
+            sorted((e.role, e.destination, e.line) for e in found),
+            [("consume", "counter/increment", 5), ("publish", "counter/increment", 8)],
+        )
