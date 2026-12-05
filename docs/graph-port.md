@@ -1943,7 +1943,7 @@ PART_OF every service built from it.
 |------|------|----------|
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
-| service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package; a file under a subdirectory no package holds, such as a shared .proto, names no package, and an image of only such files deploys none) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.

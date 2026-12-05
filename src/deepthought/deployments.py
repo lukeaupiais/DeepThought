@@ -144,8 +144,9 @@ def resolve_deployments(components, root=None):
     holding those parts: the nearest package root above each, within the
     context. A context shared by several packages (the repository root,
     with the Dockerfile under one package) then names the one the image
-    runs. Otherwise, or with nothing read, its build context is the
-    component's root."""
+    runs; a file under a subdirectory no package holds names none, and an
+    image of only such files deploys none. Otherwise, or with nothing read,
+    its build context is the component's root."""
     from .components import PACKAGE_KINDS
 
     by_root = {}
@@ -172,11 +173,23 @@ def resolve_deployments(components, root=None):
                 )
                 if not inside:
                     break
+                if directory == context and source != context:
+                    # A file under a directory of the context that no
+                    # package holds (a shared .proto, a package in a
+                    # language no component reads) is not the context's
+                    # package; one directly in the context (its
+                    # package.json) is.
+                    own = source[len(context) + 1 :] if context else source
+                    if "/" in own:
+                        break
                 if directory in by_root:
                     roots.add(directory)
                     break
         if roots and roots != {context}:
             rule = DOCKERFILE_COPIES
+        elif sources and not roots:
+            # The image holds only files of no package component.
+            continue
         else:
             roots = {context}
         for directory in sorted(roots):
