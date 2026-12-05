@@ -448,6 +448,21 @@ def endpoints(
     return sites.endpoints, sites.unread
 
 
+def _returned_lines(function, content):
+    """The lines whose values reach what ``function`` returns (its return
+    statements' own lines and the assignments they read, element by
+    element); () for anything but a function."""
+    from ..syntax import _return_sources, _value_sources
+
+    if function.type not in _FUNCTIONS:
+        return ()
+    found = set()
+    for entry in _return_sources(function, content, _value_sources(function, content)):
+        _, _, tokens = entry.partition(":")
+        found.update(int(t) for t in tokens.split(",") if t.isdigit())
+    return tuple(sorted(found))
+
+
 def _lines(node):
     """(first line, last line) of ``node``, () without one."""
     if node is None:
@@ -805,15 +820,31 @@ class Toolkit:
                 value = folder.evaluate(first)
                 creator = arguments.named_children[1:2]
                 if isinstance(value, str) and value and PLACEHOLDER not in value:
-                    for state in ("fulfilled", "rejected"):
-                        sites.add(
-                            node,
-                            "publish",
-                            BROKER,
-                            f"{value}/{state}",
-                            CLIENT,
-                            scope=_lines(creator[0]) if creator else (),
-                        )
+                    # A failure anywhere in it rejects; only what reaches
+                    # its returns is the fulfilled payload.
+                    sites.add(
+                        node,
+                        "publish",
+                        BROKER,
+                        f"{value}/fulfilled",
+                        CLIENT,
+                        value_lines=_returned_lines(creator[0], content)
+                        if creator
+                        else (),
+                        scope=()
+                        if creator and creator[0].type in _FUNCTIONS
+                        else _lines(creator[0])
+                        if creator
+                        else (),
+                    )
+                    sites.add(
+                        node,
+                        "publish",
+                        BROKER,
+                        f"{value}/rejected",
+                        CLIENT,
+                        scope=_lines(creator[0]) if creator else (),
+                    )
             if first is None or call not in ("createSlice", "createReducer"):
                 continue
             if call == "createSlice" and first.type == "object":

@@ -143,8 +143,9 @@ class StoreFieldTests(unittest.TestCase):
             [
                 ("consume", ".:ui", 30),
                 ("consume", ".:ui.open", 20),
-                ("consume", ".:ui.open", 30),
                 ("publish", ".:ui", 1),
+                # A field write is a write of its slice too.
+                ("publish", ".:ui", 4),
                 # RESET's case writes nothing the reader saw: the slice.
                 ("publish", ".:ui", 8),
                 ("publish", ".:ui.open", 1),
@@ -152,6 +153,23 @@ class StoreFieldTests(unittest.TestCase):
                 ("publish", ".:ui.open", 8),
             ],
         )
+
+    def test_a_thunk_result_comes_from_the_lines_it_returns(self):
+        content = b"""createAsyncThunk('load', async () => {
+  const [me, team] = await Promise.all([
+    getMe(),
+    getTeam(),
+  ]);
+  if (!me) throw new Error('out');
+  return {team};
+});
+"""
+        tree = _parse(content)
+        creator = next(
+            n for n in store_slices._walk(tree.root_node) if n.type == "arrow_function"
+        )
+        # getMe (line 3) only decides whether it fails: the payload is team.
+        self.assertEqual(store_actions._returned_lines(creator, content), (4, 7))
 
 
 if __name__ == "__main__":

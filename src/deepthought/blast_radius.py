@@ -345,7 +345,7 @@ _STEP = (
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "r.catch_handling AS handling, r.result_use AS result_use, "
     "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
-    "r.scope AS scope, "
+    "r.scope AS scope, r.value_lines AS value_lines, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -448,6 +448,9 @@ async def _publish_sources(tx, batch, parent, nodes, depth):
             continue
         scope = row.get("scope")
         if row["line"] in lines or row["line"] in carried:
+            continue
+        if lines.intersection(row.get("value_lines") or ()):
+            # A line whose value the message carries (a thunk's result).
             continue
         if (
             scope
