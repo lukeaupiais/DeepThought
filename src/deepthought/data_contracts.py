@@ -6287,19 +6287,15 @@ def go_sql_from_facts(calls, definitions):
 GO_QUERY_BUILDERS = ("github.com/Masterminds/squirrel", "github.com/doug-martin/goqu")
 
 
-def _query_builder_package(path):
+def _query_builder_package(path, shaped=()):
     """The GO_QUERY_BUILDERS entry an import path is (a major version
-    suffix aside), or is a fork of: a module of another owner keeping the
-    builder's name (github.com/<owner>/squirrel); else None."""
-    path = re.sub(r"/v\d+$", "", path or "")
-    for builder in GO_QUERY_BUILDERS:
-        if path == builder:
-            return builder
-        base = builder.rsplit("/", 1)[-1]
-        parts = path.split("/")
-        if len(parts) == 3 and parts[0] == "github.com" and parts[2] == base:
-            return builder
-    return None
+    suffix aside), or the path itself when gofacts found the package has a
+    query builder's API (``shaped``: a fork, a copy); else None."""
+    path = path or ""
+    if path in shaped:
+        return path
+    base = re.sub(r"/v\d+$", "", path)
+    return base if base in GO_QUERY_BUILDERS else None
 
 
 # Methods (or package functions) whose first argument names a table, with
@@ -6332,9 +6328,10 @@ def _builder_table(text):
     return name or None
 
 
-def go_query_builder_from_facts(calls, definitions):
+def go_query_builder_from_facts(calls, definitions, shaped=()):
     """Tables of Go SQL query builder calls the type checker resolved
     (``go_facts``) to a method or package function of GO_QUERY_BUILDERS
+    or of a package gofacts found has a builder's API (``shaped``),
     whose first argument names a table (``_BUILDER_READS`` and
     ``_BUILDER_WRITES``), with that argument's text computed by gofacts
     (constants, locals and ``+`` joins; every path's text)."""
@@ -6343,7 +6340,7 @@ def go_query_builder_from_facts(calls, definitions):
         # The builder's own package (a major version suffix aside), not one
         # of its expression packages (goqu/exp's IdentifierExpression.Table
         # names a column's qualifier).
-        if _query_builder_package(call.declared) is None:
+        if _query_builder_package(call.declared, shaped) is None:
             continue
         receiver = call.receiver[1] if call.receiver else ""
         if call.method in _BUILDER_READS:
@@ -6359,7 +6356,7 @@ def go_query_builder_from_facts(calls, definitions):
         if not texts or (
             kind
             and (
-                _query_builder_package(kind[0]) is not None
+                _query_builder_package(kind[0], shaped) is not None
                 or (kind[0] + "/").startswith(tuple(p + "/" for p in GO_QUERY_BUILDERS))
             )
         ):

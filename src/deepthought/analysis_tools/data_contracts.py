@@ -3301,7 +3301,9 @@ class DataContractTool(AnalysisTool):
             )
         go_uses = go_sql_from_facts(
             facts.calls, result.definitions
-        ) + go_query_builder_from_facts(facts.calls, result.definitions)
+        ) + go_query_builder_from_facts(
+            facts.calls, result.definitions, facts.query_builders
+        )
         for file, content, tree in go_trees:
             found = extract_go_sql(tree, content, file, result.definitions)
             go_names.extend(n for n in found[0] if (n.file, n.line) not in named)

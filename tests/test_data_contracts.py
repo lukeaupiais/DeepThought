@@ -4767,21 +4767,34 @@ func Own() { Q{}.From("ignored") }
         )
 
     def test_a_fork_of_a_query_builder_names_its_tables(self):
-        # A fork under another owner's path, keeping the builder's name; a
-        # constant holding U+0085 (a line break to str.splitlines) on the
-        # way.
+        # A package with a query builder's API, under another path and
+        # name, is one; a package named like a builder without its API is
+        # not. A constant holding U+0085 (a line break to str.splitlines) on
+        # the way.
         files = {
             **go_stub_files(),
-            "app/go.mod": go_mod("example.com/app", "github.com/acme/squirrel"),
+            "app/go.mod": go_mod(
+                "example.com/app",
+                "github.com/acme/sqlbuild",
+                "github.com/other/squirrel",
+            ),
             "app/store/store.go": """package store
 
-import sq "github.com/acme/squirrel"
+import (
+\tsq "github.com/acme/sqlbuild"
+\t"github.com/other/squirrel"
+)
 
-const marker = "id\u0085"
+const marker = "id\\u0085"
 
 func Posts() {
 \tsq.Select(marker).From("posts p")
 \tsq.Insert("audit").Columns("id")
+\tsq.StatementBuilder.Select("id").From("tags")
+}
+
+func Birds() {
+\tsquirrel.Select("oak").From("nests")
 }
 """,
         }
@@ -4790,6 +4803,7 @@ func Posts() {
             go_edges(output),
             [
                 ("READS", "Posts", "posts", "go-query-builder"),
+                ("READS", "Posts", "tags", "go-query-builder"),
                 ("WRITES", "Posts", "audit", "go-query-builder"),
             ],
         )

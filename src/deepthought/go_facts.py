@@ -444,6 +444,9 @@ class GoFacts:
     servers: list[GoServer] = field(default_factory=list)
     wire_calls: list[GoWireCall] = field(default_factory=list)
     implementations: set = field(default_factory=set)  # of GoImplements
+    # Import paths of packages with a SQL query builder's API (gofacts
+    # queryBuilderShape: a fork or copy of one, whatever it is called).
+    query_builders: set = field(default_factory=set)
     instances: list[GoInstance] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
@@ -1684,6 +1687,8 @@ def _read(text, directory, members, facts):
                     ),
                 )
             )
+        elif kind == "query_builder":
+            facts.query_builders.add(item["path"])
         elif kind == "table_name":
             file = relative(item["file"])
             key = (file, item["line"], "TableName")

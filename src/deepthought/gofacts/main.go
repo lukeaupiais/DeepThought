@@ -3,6 +3,8 @@
 // data-contracts tool reads from Go:
 //
 //   - "file": every file the type checker read, with its package name.
+//   - "query_builder": a package a call uses that has a SQL query builder's
+//     API (queryBuilderShape), by path: a fork of one, whatever its name.
 //   - "call": every method call, with its receiver's type, the package
 //     declaring the method (also when promoted from an embedded field), the
 //     packages of its named result types, and for each of its first three
@@ -3240,14 +3242,15 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// Job queue constructors whose first argument names the job's
 		// type (asynq.NewTask(typename, payload)).
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
-			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name()) > 0 {
+			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg)) > 0 {
+				noteQueryBuilder(pkg, emit)
 				f, line, column := where(call.Pos())
 				out := fact{
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: pkg.Path(),
 				}
 				for i, arg := range call.Args {
-					if i >= describedFunction(pkg.Path(), function.Name()) {
+					if i >= describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg)) {
 						break
 					}
 					out.Arguments = append(out.Arguments, describe(arg))
@@ -3310,6 +3313,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out := fact{Kind: "call", File: f, Line: line, Column: column, Method: selector.Sel.Name, Receiver: named(selection.Recv())}
 		if pkg := selection.Obj().Pkg(); pkg != nil {
 			out.Declared = pkg.Path()
+			noteQueryBuilder(pkg, emit)
 		}
 		results := selection.Obj().Type().(*types.Signature).Results()
 		for i := 0; i < results.Len(); i++ {
@@ -3382,23 +3386,90 @@ var returnedJobs = map[string]int{
 	"github.com/riverqueue/river.NewPeriodicJob": 1,
 }
 
-// forkedBuilder is the query builder a module of another owner keeping its
-// name is a fork of (github.com/<owner>/squirrel, a major version aside):
-// "squirrel", "goqu", else "".
-func forkedBuilder(path string) string {
-	parts := strings.Split(path, "/")
-	if len(parts) == 4 && strings.HasPrefix(parts[3], "v") {
-		if _, err := strconv.Atoi(parts[3][1:]); err == nil {
-			parts = parts[:3]
+// notedBuilders holds the paths noteQueryBuilder emitted.
+var notedBuilders = map[string]bool{}
+
+// noteQueryBuilder emits a "query_builder" fact for a package with a query
+// builder's API (queryBuilderShape), once per path.
+func noteQueryBuilder(pkg *types.Package, emit func(fact)) {
+	if notedBuilders[pkg.Path()] || !queryBuilderShape(pkg) {
+		return
+	}
+	notedBuilders[pkg.Path()] = true
+	emit(fact{Kind: "query_builder", Path: pkg.Path()})
+}
+
+// builderShapes caches queryBuilderShape by package.
+var builderShapes = map[*types.Package]bool{}
+
+// queryBuilderShape reports whether a package has a SQL query builder's
+// API, whatever its path or name (a fork, a vendored copy): package
+// functions Insert, Update and Delete each taking a string (or ...string)
+// and returning a named type of the package, and Select taking ...string
+// and returning a named type whose From method takes a string and returns
+// that type.
+func queryBuilderShape(pkg *types.Package) bool {
+	if pkg == nil {
+		return false
+	}
+	if known, ok := builderShapes[pkg]; ok {
+		return known
+	}
+	own := func(t types.Type) *types.Named {
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		n, ok := types.Unalias(t).(*types.Named)
+		if !ok || n.Obj().Pkg() != pkg {
+			return nil
+		}
+		return n
+	}
+	isString := func(t types.Type) bool {
+		b, ok := t.Underlying().(*types.Basic)
+		return ok && b.Kind() == types.String
+	}
+	// One table, or several (Update(tables ...string)).
+	tableParameter := func(sig *types.Signature) bool {
+		t := sig.Params().At(0).Type()
+		if slice, ok := t.(*types.Slice); ok && sig.Variadic() {
+			t = slice.Elem()
+		}
+		return isString(t)
+	}
+	signature := func(name string) *types.Signature {
+		fn, ok := pkg.Scope().Lookup(name).(*types.Func)
+		if !ok {
+			return nil
+		}
+		return fn.Type().(*types.Signature)
+	}
+	shaped := true
+	for _, name := range []string{"Insert", "Update", "Delete"} {
+		sig := signature(name)
+		if sig == nil || sig.Params().Len() != 1 || !tableParameter(sig) || sig.Results().Len() != 1 || own(sig.Results().At(0).Type()) == nil {
+			shaped = false
+			break
 		}
 	}
-	if len(parts) != 3 || parts[0] != "github.com" {
-		return ""
+	if shaped {
+		sig := signature("Select")
+		shaped = false
+		if sig != nil && sig.Variadic() && sig.Params().Len() == 1 && sig.Results().Len() == 1 {
+			if slice, ok := sig.Params().At(0).Type().(*types.Slice); ok && isString(slice.Elem()) {
+				if result := own(sig.Results().At(0).Type()); result != nil {
+					if from, _, _ := types.LookupFieldOrMethod(result, true, pkg, "From"); from != nil {
+						if fn, ok := from.(*types.Func); ok {
+							fs := fn.Type().(*types.Signature)
+							shaped = fs.Params().Len() == 1 && isString(fs.Params().At(0).Type()) && fs.Results().Len() == 1 && own(fs.Results().At(0).Type()) == result
+						}
+					}
+				}
+			}
+		}
 	}
-	if parts[2] == "squirrel" || parts[2] == "goqu" {
-		return parts[2]
-	}
-	return ""
+	builderShapes[pkg] = shaped
+	return shaped
 }
 
 // describedFunction is how many arguments of a package function call to
@@ -3406,16 +3477,16 @@ func forkedBuilder(path string) string {
 // query builder's package function that names the table a statement reads
 // or writes (squirrel's Insert, Replace, Update and Delete; goqu's From,
 // Insert, Update and Delete); 0 for other functions.
-func describedFunction(path, name string) int {
+func describedFunction(path, name string, shaped bool) int {
 	if n := queueFunctions[path+"."+name]; n > 0 {
 		return n
 	}
-	switch builder := forkedBuilder(path); {
-	case path == "github.com/Masterminds/squirrel" || builder == "squirrel":
+	switch {
+	case path == "github.com/Masterminds/squirrel" || shaped:
 		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" {
 			return 1
 		}
-	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/") || builder == "goqu":
+	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/"):
 		if name == "From" || name == "Insert" || name == "Update" || name == "Delete" {
 			return 1
 		}
