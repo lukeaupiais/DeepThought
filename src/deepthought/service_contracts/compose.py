@@ -25,6 +25,9 @@ class ComposeUnit:
     environment: tuple  # (name, value or None when not literal)
     volumes: tuple  # (repository directory or None, container path)
     dockerfile: str | None = None  # the repository-relative Dockerfile
+    # What the container runs, as Compose gives it.
+    entrypoint: tuple = ()
+    command: tuple = ()
 
     @property
     def label(self):
@@ -87,6 +90,8 @@ def compose_units(root):
                         for source, target in service.volumes
                     ),
                     dockerfile,
+                    tuple(service.entrypoint),
+                    tuple(service.command),
                 )
             )
     return units

@@ -15,7 +15,7 @@ kustomization file, and the YAML files they are made from are not read on
 their own.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 import re
 
@@ -46,6 +46,8 @@ class Deployed:
     # set but not a list of strings.
     command: tuple | None = None
     args: tuple | None = None
+    # Its container runs a test runner (``runs_tests``).
+    tests: bool = False
 
     def env(self, name):
         """The literal value, "" when unset, None when not literal."""
@@ -405,7 +407,8 @@ def dotnet_project(root, context, dockerfile):
 def deployed_units(root):
     """Compose services, Kubernetes containers and Aspire projects that
     build a directory of the repository. A Compose service whose Dockerfile
-    publishes one .NET project runs that project's directory."""
+    publishes one .NET project runs that project's directory. A unit whose
+    container runs a test runner is marked ``tests``."""
     units = [
         Deployed(
             unit.label,
@@ -413,10 +416,54 @@ def deployed_units(root):
             dotnet_project(root, unit.context, unit.dockerfile) or unit.context,
             (unit.name,),
             unit.environment,
+            tests=runs_tests(_compose_command(root, unit)),
         )
         for unit in compose_units(root)
     ]
-    return units + kubernetes_units(root) + aspire_units(root)
+    others = [
+        replace(unit, tests=runs_tests(command_line(root, unit)))
+        for unit in kubernetes_units(root)
+    ]
+    return units + others + aspire_units(root)
+
+
+# The command of a language toolchain's test runner: a container running
+# one runs the repository's tests against the services, not its code.
+_TEST_RUNNER = re.compile(
+    r"(?:^|[\s/;&|])(?:go\s+test|pytest|py\.test|jest|vitest|mocha"
+    r"|python[\d.]*\s+-m\s+(?:pytest|unittest)"
+    r"|(?:npm|yarn|pnpm|bun)\s+(?:run\s+)?test(?::\S*)?)(?=\s|$|[;&|])"
+)
+
+
+def _test_file(path):
+    """A test file by its language's naming convention, or one of a Maven
+    or Gradle test source set."""
+    name = path.rpartition("/")[2]
+    return (
+        path.startswith("src/test/")
+        or "/src/test/" in path
+        or name.endswith(("_test.go", "_test.py"))
+        or (name.startswith("test_") and name.endswith(".py"))
+        or re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", name) is not None
+    )
+
+
+def runs_tests(command):
+    """Whether a container command line runs a test runner."""
+    return command is not None and _TEST_RUNNER.search(command) is not None
+
+
+def _compose_command(root, unit):
+    """The command line a Compose service's container runs: its own
+    ``entrypoint``/``command``, else its Dockerfile's ENTRYPOINT/CMD."""
+    image = _dockerfile(root, unit.context, unit.dockerfile) or {}
+    entrypoint = (
+        " ".join(unit.entrypoint) if unit.entrypoint else image.get("ENTRYPOINT")
+    )
+    cmd = " ".join(unit.command) if unit.command else image.get("CMD")
+    parts = [p for p in (entrypoint, cmd) if p]
+    return " ".join(parts) if parts else None
 
 
 class Deployments:
@@ -430,12 +477,16 @@ class Deployments:
 
     def running(self, file):
         """The units built from the nearest directory above ``file`` that
-        any unit builds."""
+        any unit builds. Where some of those run a test runner and others
+        do not (an integration-test container built from the service's
+        directory), a test file runs in the former and other code in the
+        latter."""
         parts = PurePosixPath(file).parent.parts
+        tests = _test_file(file)
         for end in range(len(parts), -1, -1):
             found = self._by_context.get("/".join(parts[:end]))
             if found:
-                return found
+                return [u for u in found if u.tests == tests] or found
         return []
 
     def service(self, file):
@@ -507,11 +558,14 @@ def locust_host(command, unit):
     return None if unknown or not host else host
 
 
-def _dockerfile(root, context):
+def _dockerfile(root, context, dockerfile=None):
     """{"ENTRYPOINT": text, "CMD": text} of the last of each instruction in
-    ``context/Dockerfile`` (None for one not readable); None without a
-    Dockerfile."""
-    path = root / context / "Dockerfile" if context else root / "Dockerfile"
+    ``dockerfile`` (repository-relative), by default ``context/Dockerfile``
+    (None for one not readable); None without a Dockerfile."""
+    if dockerfile is not None:
+        path = root / dockerfile
+    else:
+        path = root / context / "Dockerfile" if context else root / "Dockerfile"
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):

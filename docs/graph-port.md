@@ -2463,6 +2463,40 @@ takes, like a call argument, each value the function's callers pass
 the value the type checker gives it (`constant_value` facts), and one that
 reads a configuration chain the document value above.
 
+A Go value read from an environment variable through a struct folds to
+what the deployments running the file set it to (else the code's own
+fallback), like a direct `os.Getenv`: a field an env library sets from the
+variable its tag names (cleanenv `env`/`env-default`/`env-prefix`,
+caarlos0/env `env`/`envDefault`/`envPrefix`, kelseyhightower/envconfig
+`envconfig`/`default` under its prefix, sethvargo/go-envconfig
+`env:"NAME, default=x, prefix=P_"`), read through a type such a call is
+given the address of; a call of the module's own helper that passes a
+parameter to a lookup and returns the value, with the parameter it returns
+unchanged as the fallback (`getEnv("TOPIC", "orders")`); and a struct field
+the module's non-test code writes in exactly one place (a keyed literal
+element or an assignment) from such a read or a string constant, which no
+code takes the address of, sets positionally, or decodes configuration
+into. gofacts gives these as `env_value` (and `constant_value`) facts, so a
+caller's argument and each element of a topic list (`GroupTopics:
+[]string{cfg.Paid, cfg.Failed}`) fold too.
+
+A field the module writes only from a parameter of the one function or
+method that sets it (a constructor, `New(conn, subject) *Server` storing
+`subject`) folds, where a method reads it (`s.conn.Subscribe(s.subject,
+...)`), to each value the callers of that constructor pass, as a wrapper's
+own parameter does (`field_param` facts; needs the SCIP index of the
+callers). Every Go broker's destination argument folds through wrapper
+callers this way, NATS subjects included.
+
+A file runs where the units building its nearest directory run it. Where
+some of those containers run a language's test runner (`go test`,
+`pytest`, `python -m unittest`, `jest`, `vitest`, `mocha`, `npm|yarn|pnpm|bun
+[run] test`, read from the Compose `entrypoint`/`command`, the service's
+own Dockerfile or a Kubernetes container's command) and others do not, a
+test file runs in the former and other code in the latter: an
+integration-test container built from the service's directory does not
+hide the service's environment or name.
+
 The key the code reads and the key the deployment sets are one node, so a
 key joins its readers to the workloads that set it. `getBlastRadius` walks
 READS_CONFIG back from a ConfigKey, and takes a ConfigKey or
@@ -5738,6 +5772,16 @@ a constant another module exports (`deepthought.service_contracts.web`,
   URLs this way (`this.teamPath() + '/boards'` is
   `/api/v2/teams/{?}/boards`); umami, documenso, owncast, outline and
   immich read the same requests as before.
+- **`self.name(args)` (Python).** A method the enclosing class defines
+  once, undecorated, whose body's last statement is its only `return`:
+  that expression, with the call's arguments (positional after `self`, or
+  by keyword) for its parameters and their defaults for the rest. It is
+  unknown text when another class of the file defines a method of that
+  name (an override) or code assigns `<x>.name`. A topic helper
+  (`def topic(self, suffix): return f"fleet/v2/{self.serial}/{suffix}"`)
+  gives the family `fleet/v2/+/order` at `publish(self.topic("order"))`:
+  an MQTT topic whose unknown parts are whole levels is that family, unless
+  its first level is unknown (a variable root may span several levels).
 - **Constants across modules.** The TypeScript compiler resolves them
   (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses

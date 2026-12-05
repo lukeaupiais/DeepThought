@@ -411,6 +411,15 @@ class GoFacts:
     # Names of string constants given to calls and composite literals:
     # (file, line, 0-based column, value).
     constant_values: list[tuple] = field(default_factory=list)
+    # Expressions that read an environment variable (a field an env
+    # library sets, a field written once from a read, a helper call):
+    # (file, line, 0-based column, name, fallback text or None, whether
+    # the expression is a call).
+    env_values: list[tuple] = field(default_factory=list)
+    # Reads of struct fields a constructor sets from one of its parameters:
+    # (file, line, 0-based column, constructor (kind, file, line, 0-based
+    # column of its name), parameter index).
+    field_params: list[tuple] = field(default_factory=list)
     metadata: list[GoMetadataUse] = field(default_factory=list)
     # (file, line, column 0-based, method) of each JSON-RPC method a Go
     # server dispatches on (gofacts jsonrpcHandles).
@@ -1554,6 +1563,37 @@ def _read(text, directory, members, facts):
             seen.add(key)
             facts.constant_values.append(
                 (file, item["line"], item["column"] - 1, item.get("value", ""))
+            )
+        elif kind == "env_value":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "env_value")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.env_values.append(
+                (
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item.get("key", ""),
+                    item.get("default"),
+                    item.get("path") == "call",
+                )
+            )
+        elif kind == "field_param":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "field_param")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.field_params.append(
+                (
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    ref(item.get("callee")),
+                    int(item.get("value") or 0),
+                )
             )
         elif kind == "jsonrpc_handle":
             file = relative(item["file"])

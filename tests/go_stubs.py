@@ -1317,3 +1317,10 @@ func (c *Client) Publish(ctx context.Context, p *Publish) (interface{}, error) {
 func (c *Client) Subscribe(ctx context.Context, s *Subscribe) (interface{}, error) { return nil, nil }
 """,
 }
+
+STUBS["github.com/caarlos0/env/v11"] = {
+    "env.go": """package env
+
+func Parse(v interface{}) error { return nil }
+""",
+}
