@@ -173,7 +173,7 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 	}
 	// An "env_value" fact for each expression that reads an environment
 	// variable through a field an env library sets (envName), a field the
-	// module writes once from one (fieldValues), or a call of an
+	// module writes once from one (writtenFields), or a call of an
 	// environment helper returning its value (helperValue): its name, and
 	// the text used when it is unset.
 	ref := func(obj types.Object) string {
@@ -1476,7 +1476,7 @@ func main() {
 	for k := range held {
 		decodedConfig[k] = true
 	}
-	written := fieldValues(sources, key, helpers, defaults, where)
+	written := writtenFields(sources, key, helpers, defaults, where)
 	for _, c := range units {
 		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
 	}
@@ -1871,7 +1871,7 @@ type fieldValue struct {
 	text     *string
 }
 
-// fieldValues are the struct fields the module's non-test code writes in
+// writtenFields are the struct fields the module's non-test code writes in
 // exactly one place, with a value known there, by "o:file:line:column" of
 // the field: a key of a composite literal or an assignment's target, given
 // a constant string, a standard library lookup with a constant name, a
@@ -1879,7 +1879,7 @@ type fieldValue struct {
 // of a function without parameters returning one (environmentDefaults). A
 // field written elsewhere, given positionally, whose address is taken, or
 // of a struct type the repository decodes configuration into, is not one.
-func fieldValues(sources []environmentSource, key func(*types.Func) string, helpers map[string]environmentHelper, defaults map[string]environmentDefault, where func(token.Pos) (string, int, int)) map[string]fieldValue {
+func writtenFields(sources []environmentSource, key func(*types.Func) string, helpers map[string]environmentHelper, defaults map[string]environmentDefault, where func(token.Pos) (string, int, int)) map[string]fieldValue {
 	ref := func(v *types.Var) string {
 		f, line, column := where(v.Pos())
 		if f == "" {
@@ -2895,7 +2895,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 		}
 		if a.Env == "" && a.Texts == nil && a.Config == "" {
-			// A struct field the module writes once (fieldValues).
+			// A struct field the module writes once (writtenFields).
 			if sel, ok := ast.Unparen(arg).(*ast.SelectorExpr); ok {
 				if s := info.Selections[sel]; s != nil && s.Kind() == types.FieldVal {
 					if v, ok := written[objectRef(s.Obj())]; ok {
