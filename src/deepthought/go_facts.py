@@ -399,6 +399,10 @@ class GoFacts:
     # no parameters that return one constant string (gofacts
     # constant_method).
     constant_methods: dict = field(default_factory=dict)
+    # {(file, line, column 0-based): ((import path, type name) | None, ...)}
+    # of the module's calls passing a value of a type with a constant
+    # method: each argument's type when it is one (gofacts argument_types).
+    argument_types: dict = field(default_factory=dict)
     config_reads: list[GoConfigRead] = field(default_factory=list)
     # Chains of struct fields through a type the repository decodes its
     # configuration into, with the value's key path from the document's
@@ -1298,6 +1302,11 @@ def _read(text, directory, members, facts):
                     (item["type"]["package"], item["type"]["name"], item["method"]),
                     item["table"],
                 )
+        elif kind == "argument_types":
+            facts.argument_types.setdefault(
+                (relative(item["file"]), item["line"], item["column"] - 1),
+                tuple(_type(t) for t in item.get("types") or ()),
+            )
         elif kind == "grpc_wire_call":
             file = relative(item["file"])
             key = (file, item["line"], item["column"], "grpc_wire_call")

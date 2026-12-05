@@ -28,6 +28,9 @@
 //     is one return of a constant string, with the method's name and the
 //     string: what a library calls on a value of the type to name it (a
 //     job's kind, a table).
+//   - "argument_types": every call (any package the module checked) passing
+//     a value of a module type that has a constant_method, with the named
+//     type of each argument that is one.
 //   - "model": every named struct type the file declares, with each field's
 //     name, tag, whether it is embedded, and how GORM's schema parser would
 //     take its type (see gormKind).
@@ -1485,6 +1488,7 @@ func main() {
 	written := writtenFields(sources, key, helpers, defaults, where)
 	for _, c := range units {
 		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
+		returningMethods(c.files, c.info)
 	}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
@@ -1528,16 +1532,72 @@ func main() {
 		}
 	}
 	seenMethods := map[string]bool{}
+	withMethods := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
-			constantMethods(c.files, c.info, emit, where, named, seenMethods)
+			constantMethods(c.files, c.info, emit, where, named, seenMethods, withMethods)
 		}
+	}
+	seenArguments := map[string]bool{}
+	for _, k := range keys {
+		if c := checked[k]; c != nil && c.pkg != nil {
+			argumentTypes(c.files, c.info, emit, where, named, withMethods, seenArguments)
+		}
+	}
+}
+
+// argumentTypes emits an "argument_types" fact for each call in the files
+// passing an argument whose static type is a module type with a
+// constant_method: the named type of each argument (none where it has no
+// such method, or is an interface). A callee taking an interface calls
+// those methods on what each call passes.
+func argumentTypes(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, withMethods map[string]bool, seen map[string]bool) {
+	if len(withMethods) == 0 {
+		return
+	}
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var found []*namedType
+			typed := false
+			for _, arg := range call.Args {
+				var t *namedType
+				if typ := info.TypeOf(arg); typ != nil && !types.IsInterface(typ) {
+					if _, pointer := typ.(*types.Pointer); pointer {
+						typ = typ.(*types.Pointer).Elem()
+					}
+					if _, ok := types.Unalias(typ).(*types.Named); ok {
+						t = named(typ)
+					}
+				}
+				if t != nil && withMethods[t.Package+"."+t.Name] {
+					typed = true
+				} else {
+					t = nil
+				}
+				found = append(found, t)
+			}
+			if !typed {
+				return true
+			}
+			f, line, column := where(call.Pos())
+			key := fmt.Sprintf("%s:%d:%d", f, line, column)
+			if f == "" || seen[key] {
+				return true
+			}
+			seen[key] = true
+			emit(fact{Kind: "argument_types", File: f, Line: line, Column: column, Types: found})
+			return true
+		})
 	}
 }
 
 // constantMethods emits a "constant_method" fact for each method of the
 // files with no parameters whose body is one return of a constant string.
-func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, seen map[string]bool) {
+func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, seen map[string]bool, withMethods map[string]bool) {
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -1561,6 +1621,7 @@ func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where
 			if t == nil || f == "" {
 				continue
 			}
+			withMethods[t.Package+"."+t.Name] = true
 			key := fmt.Sprintf("%s:%d:%d", f, line, column)
 			if seen[key] {
 				continue
@@ -3681,6 +3742,35 @@ func fieldValues(files []*ast.File, info *types.Info, pkg *types.Package, fixed 
 	}
 }
 
+// returned maps each method of a concrete type whose body is one return of
+// one expression, with no parameters, to that expression and its package's
+// type information: an accessor (func (c *Consumer) Queue() string {
+// return c.queue }) gives what the expression gives.
+type returnedExpr struct {
+	expr ast.Expr
+	info *types.Info
+}
+
+var returned = map[*types.Func]returnedExpr{}
+
+func returningMethods(files []*ast.File, info *types.Info) {
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Body == nil || fn.Type.Params.NumFields() != 0 || len(fn.Body.List) != 1 {
+				continue
+			}
+			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				continue
+			}
+			if obj, ok := info.Defs[fn.Name].(*types.Func); ok {
+				returned[obj] = returnedExpr{ret.Results[0], info}
+			}
+		}
+	}
+}
+
 // onceAssigned maps each local variable of a file that is written exactly
 // once, by its declaration or one plain assignment of one value, to that
 // value. A variable whose address is taken is left out.
@@ -4274,7 +4364,20 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 		return concat(left, right)
 	case *ast.CallExpr:
 		selector, ok := e.Fun.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "Rebind" || len(e.Args) != 1 {
+		if !ok {
+			return unknown
+		}
+		// An accessor of a concrete type (returningMethods): what its one
+		// return gives, with no variable of the caller's known there.
+		if selection := info.Selections[selector]; selection != nil && selection.Kind() == types.MethodVal && len(e.Args) == 0 {
+			if fn, ok := selection.Obj().(*types.Func); ok && !types.IsInterface(selection.Recv()) {
+				if r, ok := returned[fn]; ok {
+					return valueOf(r.expr, r.info, func(*ast.Ident) (value, bool) { return unknown, false }, depth+1)
+				}
+			}
+			return unknown
+		}
+		if selector.Sel.Name != "Rebind" || len(e.Args) != 1 {
 			return unknown
 		}
 		selection := info.Selections[selector]

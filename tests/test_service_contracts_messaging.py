@@ -240,6 +240,72 @@ func newWorker(ch *amqp.Channel, fast bool) *worker {
 func (w *worker) run() {
 	w.ch.Consume(w.queue, "", true, false, false, false, nil)
 }
+
+// Read through an accessor of the field.
+type mailer struct {
+	ch    *amqp.Channel
+	queue string
+}
+
+func newMailer(ch *amqp.Channel) *mailer {
+	return &mailer{ch: ch, queue: "mail"}
+}
+
+func (m *mailer) Queue() string { return m.queue }
+
+func (m *mailer) run() {
+	m.ch.Consume(m.Queue(), "", true, false, false, false, nil)
+}
+
+// A routing key from a method of what each call through an interface
+// passes: each sender publishes only the events its callers give it.
+type Event interface{ Key() string }
+
+type created struct{}
+
+func (created) Key() string { return "order.created" }
+
+type cancelled struct{}
+
+func (*cancelled) Key() string { return "order.cancelled" }
+
+type Sender interface{ Send(e Event) }
+
+type orders struct {
+	ch       *amqp.Channel
+	exchange string
+}
+
+func newOrders(ch *amqp.Channel) Sender { return &orders{ch: ch, exchange: "orders"} }
+
+func (o *orders) Send(e Event) {
+	o.ch.Publish(o.exchange, e.Key(), false, false, amqp.Publishing{})
+}
+
+type refunds struct {
+	ch       *amqp.Channel
+	exchange string
+}
+
+func newRefunds(ch *amqp.Channel) Sender { return &refunds{ch: ch, exchange: "refunds"} }
+
+func (r *refunds) Send(e Event) {
+	r.ch.Publish(r.exchange, e.Key(), false, false, amqp.Publishing{})
+}
+
+type service struct {
+	orders  Sender
+	refunds Sender
+}
+
+func (s *service) place()  { s.orders.Send(created{}) }
+func (s *service) cancel() { s.refunds.Send(&cancelled{}) }
+
+func main() {
+	s := &service{newOrders(nil), newRefunds(nil)}
+	s.place()
+	s.cancel()
+}
 """
 
 
@@ -329,6 +395,7 @@ class MessagingContractTests(unittest.TestCase):
                     "spring-amqp",
                 ),
                 ("main.go", "consume", "amqp", "/audit", "go-amqp"),
+                ("main.go", "consume", "amqp", "/mail", "go-amqp"),
                 ("main.go", "consume", "amqp", "/orders", "go-amqp"),
                 # A package variable nothing reassigns.
                 ("main.go", "consume", "amqp", "/replies", "go-amqp"),
@@ -339,6 +406,8 @@ class MessagingContractTests(unittest.TestCase):
                 ("main.go", "publish", "amqp", "audit/audit.done", "go-amqp"),
                 ("main.go", "publish", "amqp", "audit/dispatch.done", "go-amqp"),
                 ("main.go", "publish", "amqp", "billing/invoice.sent", "go-amqp"),
+                ("main.go", "publish", "amqp", "orders/order.created", "go-amqp"),
+                ("main.go", "publish", "amqp", "refunds/order.cancelled", "go-amqp"),
                 ("publisher.py", "consume", "kafka", "order-shipped", "kafka-python"),
                 ("publisher.py", "publish", "amqp", "robot-shop/orders", "pika"),
                 ("publisher.py", "publish", "kafka", "audit-log", "kafka-python"),
@@ -386,7 +455,7 @@ class MessagingContractTests(unittest.TestCase):
                 rule = get_rule(relationship.properties["rule_id"])
                 self.assertEqual(rule.evidence_type, "pattern_matched")
         metrics = self.output.metadata.custom_metrics
-        self.assertEqual(metrics["message_endpoints"], 19)
+        self.assertEqual(metrics["message_endpoints"], 22)
         self.assertEqual(metrics["unread"]["consume:key_pattern"], 1)
 
     def test_graph_joins_tree_sitter_declarations(self):

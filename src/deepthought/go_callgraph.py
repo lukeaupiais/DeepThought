@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 import shutil
 import signal
@@ -1154,6 +1155,53 @@ def early_result(root, packages):
         )
     except (OSError, ValueError, TypeError, KeyError):
         return None
+
+
+def analyzed_packages(result):
+    """{module directory: [package directory relative to it]} of the Go
+    modules of an analysis ``result`` (``engine.analyze_repository``): the
+    directories of its Go files, named one by one, since ``./...`` skips
+    directories starting with "_" or ".", which the go tool still builds
+    when named (chi's _examples)."""
+    modules = sorted(
+        posixpath.dirname(p.file)
+        for p in result.packages
+        if p.kind == "module" and p.file.endswith("go.mod")
+    )
+    packages = {module: set() for module in modules}
+    for coverage in result.coverage:
+        if coverage.language != "go" or not coverage.file.endswith(".go"):
+            continue
+        directory = posixpath.dirname(coverage.file)
+        module = max(
+            (m for m in modules if m == "" or (directory + "/").startswith(m + "/")),
+            key=len,
+            default=None,
+        )
+        if module is not None and "testdata" not in directory.split("/"):
+            packages[module].add(posixpath.relpath(directory or ".", module or "."))
+    return {m: sorted(p) for m, p in packages.items() if p}
+
+
+def analyzed_calls(result, root, packages=None):
+    """(calls, failures, without_tests) of the Go packages of an analysis
+    ``result`` (``analyzed_packages``): the early start's when it ran for
+    them, else a run (its programs' edges come from the cache when an
+    earlier run analyzed the same inputs). Nothing without Go modules; the
+    tool is required where there are any."""
+    if packages is None:
+        packages = analyzed_packages(result)
+    if not packages:
+        return [], {}, {}
+    # The run started these programs before anything else, when it could.
+    early = early_result(root, packages)
+    if early is not None:
+        return early
+    without_tests = {}
+    calls, failures = dynamic_calls(
+        root, packages, locate_go_callgraph(), without_tests=without_tests
+    )
+    return calls, failures, without_tests
 
 
 def _running(pid):
