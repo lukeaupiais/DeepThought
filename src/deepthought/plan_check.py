@@ -90,6 +90,23 @@ _DIRECT = (
     "RETURN d, 'HOLDS_COPY' AS type, d.start_line AS line, "
     "r.evidence_type AS evidence, r.rule_id AS rule, null AS via "
     "UNION WITH t "
+    # Replacing the target with what its other users obtain by constructor
+    # injection ($injected, see ``injected_replacement``): a class whose
+    # code uses the target must inject the replacement in its constructor
+    # (its own, else the nearest one it inherits) unless that constructor
+    # already does. A class whose constructor takes nothing (a static
+    # helper) is not injected into.
+    "MATCH (m)-[r:" + _USES + "]->(t) WHERE $injected <> [] "
+    "MATCH (k:Class)-[:CONTAINS]->(m) "
+    "CALL { WITH k MATCH p = (k)-[:INHERITS_FROM*0..3]->(:Class)"
+    "-[:CONTAINS]->(c:Method) WHERE last(split(c.name, '.')) IN $constructors "
+    "RETURN c ORDER BY length(p) LIMIT 1 } "
+    "WITH c AS d, r WHERE EXISTS { MATCH (d)-[:SIGNATURE_USES]->() } "
+    "AND NOT EXISTS { MATCH (d)-[:SIGNATURE_USES]->(u) "
+    "WHERE elementId(u) IN $injected } "
+    "RETURN d, 'INJECTS' AS type, d.start_line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, $replacement AS via "
+    "UNION WITH t "
     # A wrapper of the same interface method (a cache, decorator or
     # authorization layer) implements it and calls through it to the next
     # implementation: it changes with what it wraps, unless that goes.
@@ -113,6 +130,47 @@ _DIRECT = (
     + _DEPENDENT
     + " AS node ORDER BY dependent, type, line"
 )
+
+
+# Constructors by their name in each language: TypeScript and JavaScript
+# classes', Python's __init__.
+CONSTRUCTORS = ["constructor", "__init__"]
+_INJECTORS = (
+    "UNWIND $ids AS id MATCH (u) WHERE elementId(u) = id "
+    "MATCH (c:Method)-[:SIGNATURE_USES]->(u) "
+    "WHERE last(split(c.name, '.')) IN $constructors "
+    "AND c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "RETURN count(DISTINCT c) AS injectors"
+)
+
+
+async def injected_replacement(tx, edit, repo_url, snapshot_id):
+    """The ``_DIRECT`` parameters of an edit's replacement: for a replace
+    whose replacement is in the snapshot and some constructor takes
+    (injects) it, its nodes (its declaration and members) and its name;
+    otherwise none."""
+    none = {"injected": [], "replacement": None, "constructors": CONSTRUCTORS}
+    if edit["op"] != "replace" or not edit.get("replacement"):
+        return none
+    try:
+        root, seeds = await _seeds(tx, edit["replacement"], repo_url, snapshot_id)
+    except ValueError:
+        return none
+    rows = await _rows(
+        tx,
+        _INJECTORS,
+        ids=sorted(seeds),
+        constructors=CONSTRUCTORS,
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    if not rows or not rows[0]["injectors"]:
+        return none
+    return {
+        "injected": sorted(seeds),
+        "replacement": root.get("name") or edit["replacement"],
+        "constructors": CONSTRUCTORS,
+    }
 
 
 # A data store's entity: the class that maps to a table holds its schema, so moving the store moves the class, and
@@ -515,6 +573,7 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
                     tx,
                     _DIRECT,
                     ids=sorted(seeds),
+                    **await injected_replacement(tx, edit, repo_url, snapshot_id),
                     removes=edit["op"] == "remove",
                     moves=edit["op"] in ("remove", "move", "replace"),
                     retypes=edit["op"] == "change_signature",
