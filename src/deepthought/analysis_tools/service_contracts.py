@@ -4368,7 +4368,7 @@ def _go_messaging_facts(root, sources):
             ([], []),
             [],
             [],
-            ([], []),
+            ([], [], []),
         )
     facts = go_facts.collect(
         root,
@@ -4456,7 +4456,7 @@ def _go_messaging_facts(root, sources):
         ),
         [m for m in facts.metadata if m.file in set(kubernetes_files)],
         [item for item in facts.listens if item[0] in set(listening)],
-        (facts.config_values, facts.constant_values),
+        (facts.config_values, facts.constant_values, facts.env_values),
     )
 
 
@@ -5675,7 +5675,7 @@ class ServiceContractTool(AnalysisTool):
             (go_jsonrpc_requests, go_jsonrpc_handles),
             go_metadata,
             go_listens,
-            (go_config_values, go_constant_values),
+            (go_config_values, go_constant_values, go_env_values),
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -5817,31 +5817,6 @@ class ServiceContractTool(AnalysisTool):
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         deployments = Deployments(deployed_units(root))
-        config_documents = ConfigDocuments(root)
-        # (key path, document) of the configuration values the messaging
-        # site being read uses (FileConfig, ConfigReads).
-        config_used = []
-        config_reads_of, constants_of = {}, {}
-        for read in go_config_values:
-            # The longest chain starting at a place: the expression there.
-            known = config_reads_of.setdefault(read.file, {})
-            place = (read.line, read.column)
-            if place not in known or len(read.path) > len(known[place]):
-                known[place] = read.path
-        for file, line, column, text in go_constant_values:
-            constants_of.setdefault(file, {})[(line, column)] = text
-        go_config_readers = {
-            content: GoValueReads(
-                config_documents,
-                c.file,
-                config_reads_of.get(c.file, {}),
-                constants_of.get(c.file, {}),
-                config_used,
-            )
-            for c, content, _ in [*sources, *test_sources]
-            if c.language == "go"
-            and (c.file in config_reads_of or c.file in constants_of)
-        }
 
         def environment_of(file):
             """The text an environment variable read holds where ``file``
@@ -5852,6 +5827,44 @@ class ServiceContractTool(AnalysisTool):
                     name, fallback, units, case_sensitive
                 )
             )
+
+        config_documents = ConfigDocuments(root)
+        # (key path, document, text) of the configuration values the
+        # messaging site being read uses (FileConfig, GoValueReads).
+        config_used = []
+        config_reads_of, constants_of = {}, {}
+        for read in go_config_values:
+            # The longest chain starting at a place: the expression there.
+            known = config_reads_of.setdefault(read.file, {})
+            place = (read.line, read.column)
+            if place not in known or len(read.path) > len(known[place]):
+                known[place] = read.path
+        for file, line, column, text in go_constant_values:
+            constants_of.setdefault(file, {})[(line, column)] = text
+        environment_reads_of = {}
+        for file, line, column, name, fallback, call in go_env_values:
+            environment_reads_of.setdefault(file, {})[(line, column, call)] = (
+                name,
+                fallback,
+            )
+        go_config_readers = {
+            content: GoValueReads(
+                config_documents,
+                c.file,
+                config_reads_of.get(c.file, {}),
+                constants_of.get(c.file, {}),
+                config_used,
+                environment_reads_of.get(c.file, {}),
+                environment_of(c.file),
+            )
+            for c, content, _ in [*sources, *test_sources]
+            if c.language == "go"
+            and (
+                c.file in config_reads_of
+                or c.file in constants_of
+                or c.file in environment_reads_of
+            )
+        }
 
         python_modules = ModuleConstants(
             indexed,

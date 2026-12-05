@@ -209,23 +209,37 @@ class GoValueReads:
     folding: ``configs`` ({(line, 0-based column): key path}) are where its
     expressions read a configuration key (gofacts ``config_value``), and
     ``constants`` ({(line, 0-based column): text}) where a name stands for
-    a string constant (``constant_value``). A configuration read folds to
-    the one text the documents nearest the file set at the key, and adds
-    the values used to ``used`` as (key path, document, text)."""
+    a string constant (``constant_value``), and ``environment``
+    ({(line, 0-based column, whether a call): (variable, fallback)}) where one reads an
+    environment variable (``env_value``: a field an env library or a single
+    write sets, a helper call). A configuration read folds to the one text
+    the documents nearest the file set at the key, and adds the values used
+    to ``used`` as (key path, document, text); an environment read to what
+    ``resolve(variable, fallback)`` gives where the file runs
+    (``environment_reads.environment_value``)."""
 
-    def __init__(self, documents, file, configs, constants, used):
+    def __init__(
+        self, documents, file, configs, constants, used, environment=None, resolve=None
+    ):
         self.documents = documents
         self.file = file
         self.configs = configs
         self.constants = constants
         self.used = used
+        self.environment = environment or {}
+        self.resolve = resolve
 
     def value(self, node):
-        if node.type not in ("identifier", "selector_expression"):
+        if node.type not in ("identifier", "selector_expression", "call_expression"):
             return None
         place = (node.start_point.row + 1, node.start_point.column)
-        if place in self.constants:
+        if place in self.constants and node.type != "call_expression":
             return self.constants[place]
+        read = self.environment.get((*place, node.type == "call_expression"))
+        if read is not None and self.resolve is not None:
+            return self.resolve(*read)
+        if node.type == "call_expression":
+            return None
         key = self.configs.get(place)
         if key is None or node.type != "selector_expression":
             return None

@@ -2463,6 +2463,23 @@ takes, like a call argument, each value the function's callers pass
 the value the type checker gives it (`constant_value` facts), and one that
 reads a configuration chain the document value above.
 
+A Go value read from an environment variable through a struct folds to
+what the deployments running the file set it to (else the code's own
+fallback), like a direct `os.Getenv`: a field an env library sets from the
+variable its tag names (cleanenv `env`/`env-default`/`env-prefix`,
+caarlos0/env `env`/`envDefault`/`envPrefix`, kelseyhightower/envconfig
+`envconfig`/`default` under its prefix, sethvargo/go-envconfig
+`env:"NAME, default=x, prefix=P_"`), read through a type such a call is
+given the address of; a call of the module's own helper that passes a
+parameter to a lookup and returns the value, with the parameter it returns
+unchanged as the fallback (`getEnv("TOPIC", "orders")`); and a struct field
+the module's non-test code writes in exactly one place (a keyed literal
+element or an assignment) from such a read or a string constant, which no
+code takes the address of, sets positionally, or decodes configuration
+into. gofacts gives these as `env_value` (and `constant_value`) facts, so a
+caller's argument and each element of a topic list (`GroupTopics:
+[]string{cfg.Paid, cfg.Failed}`) fold too.
+
 The key the code reads and the key the deployment sets are one node, so a
 key joins its readers to the workloads that set it. `getBlastRadius` walks
 READS_CONFIG back from a ConfigKey, and takes a ConfigKey or

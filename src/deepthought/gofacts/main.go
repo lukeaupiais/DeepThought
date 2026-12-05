@@ -152,7 +152,7 @@ type argument struct {
 // fields (cfg.Redis.Address) that fieldPath keys, when a json or yaml tag
 // names at least one of its fields and the chain reads through a type the
 // repository decodes from a file's contents (decodedTypes).
-func configReads(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int)) {
+func configReads(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), helpers map[string]environmentHelper, written map[string]fieldValue) {
 	// A "config_value" fact for each chain of struct fields through a
 	// configType, with the value's key path from the document's root; a
 	// "constant_value" fact for each name (x, pkg.X) of a string constant
@@ -171,6 +171,24 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 		out.File, out.Line, out.Column = where(expr.Pos())
 		emit(out)
 	}
+	// An "env_value" fact for each expression that reads an environment
+	// variable through a field an env library sets (envName), a field the
+	// module writes once from one (fieldValues), or a call of an
+	// environment helper returning its value (helperValue): its name, and
+	// the text used when it is unset.
+	ref := func(obj types.Object) string {
+		f, line, column := where(obj.Pos())
+		return fmt.Sprintf("o:%s:%d:%d", f, line, column)
+	}
+	environment := func(expr ast.Expr, name string, fallback *string) {
+		out := fact{Kind: "env_value", Key: name, Default: fallback}
+		if _, ok := expr.(*ast.CallExpr); ok {
+			// A call and the selector naming it start at one place.
+			out.Path = "call"
+		}
+		out.File, out.Line, out.Column = where(expr.Pos())
+		emit(out)
+	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.SelectorExpr:
@@ -178,8 +196,26 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 				out := fact{Kind: "config_value", Path: path}
 				out.File, out.Line, out.Column = where(n.Pos())
 				emit(out)
+			} else if name, fallback := envName(n, info); name != "" {
+				environment(n, name, fallback)
+			} else if s := info.Selections[n]; s != nil && s.Kind() == types.FieldVal {
+				if v, ok := written[ref(s.Obj())]; ok {
+					if v.env != "" {
+						environment(n, v.env, v.fallback)
+					} else if v.text != nil {
+						out := fact{Kind: "constant_value", Value: *v.text}
+						out.File, out.Line, out.Column = where(n.Pos())
+						emit(out)
+					}
+				}
 			}
 		case *ast.CallExpr:
+			if fn := calleeFunc(n, info); fn != nil && fn.Pkg() != nil {
+				f, line, column := where(fn.Pos())
+				if v, ok := helperValue(info, n, helpers, fmt.Sprintf("f:%s:%d:%d", f, line, column)); ok {
+					environment(n, v.env, v.fallback)
+				}
+			}
 			for _, arg := range n.Args {
 				constantName(arg)
 			}
@@ -376,6 +412,26 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 				if fn == nil || fn.Pkg() == nil {
 					return true
 				}
+				if loader, ok := envLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
+					// The library sets fields from environment variables
+					// their tags name (cleanenv also reads a file: below).
+					prefix, known := "", true
+					if loader.prefix >= 0 {
+						prefix, known = "", false
+						if loader.prefix < len(call.Args) {
+							if tv, ok := info.Types[call.Args[loader.prefix]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+								prefix, known = constant.StringVal(tv.Value), true
+							}
+						}
+					}
+					for _, arg := range call.Args {
+						if tv, ok := info.Types[arg]; ok && known {
+							if p, ok := tv.Type.(*types.Pointer); ok {
+								envRoot(p.Elem(), loader.flavor, prefix)
+							}
+						}
+					}
+				}
 				if loader, ok := configLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
 					// The library reads the configuration files itself.
 					prefix, known := "", true
@@ -447,6 +503,202 @@ var configLoaders = map[string]configLoader{
 	"github.com/ilyakaznacheev/cleanenv.ReadConfig":   {"", -1},
 	"github.com/zeromicro/go-zero/core/conf.MustLoad": {"json", -1},
 	"github.com/zeromicro/go-zero/core/conf.Load":     {"json", -1},
+}
+
+// envLoader is a library call that sets the fields of the value whose
+// address it is given from environment variables their struct tags name:
+// how it names them (flavor), and the argument holding a prefix of every
+// name (-1 for none).
+type envLoader struct {
+	flavor string
+	prefix int
+}
+
+var envLoaders = map[string]envLoader{
+	"github.com/ilyakaznacheev/cleanenv.ReadConfig":    {"cleanenv", -1},
+	"github.com/ilyakaznacheev/cleanenv.ReadEnv":       {"cleanenv", -1},
+	"github.com/caarlos0/env.Parse":                    {"caarlos0", -1},
+	"github.com/caarlos0/env/v6.Parse":                 {"caarlos0", -1},
+	"github.com/caarlos0/env/v7.Parse":                 {"caarlos0", -1},
+	"github.com/caarlos0/env/v8.Parse":                 {"caarlos0", -1},
+	"github.com/caarlos0/env/v9.Parse":                 {"caarlos0", -1},
+	"github.com/caarlos0/env/v10.Parse":                {"caarlos0", -1},
+	"github.com/caarlos0/env/v11.Parse":                {"caarlos0", -1},
+	"github.com/kelseyhightower/envconfig.Process":     {"envconfig", 0},
+	"github.com/kelseyhightower/envconfig.MustProcess": {"envconfig", 0},
+	"github.com/sethvargo/go-envconfig.Process":        {"go-envconfig", -1},
+	"github.com/sethvargo/go-envconfig.MustProcess":    {"go-envconfig", -1},
+}
+
+// envType is a struct type a library sets from environment variables: how
+// the library names them, and the prefix of every name in each place the
+// type sits.
+type envType struct {
+	flavor   string
+	prefixes map[string]bool
+}
+
+// envTypes holds each envType by typeKey.
+var envTypes = map[string]*envType{}
+
+// envField is how an env library reads one struct field: the variable's
+// name (without the prefixes around it), the text it takes when the
+// variable is unset (nil for none), and, for a field holding a struct,
+// the prefix its own fields' names take. ok is false for a field the
+// library does not read.
+func envField(st *types.Struct, i int, flavor, prefix string) (name string, fallback *string, nested string, ok bool) {
+	tags := reflect.StructTag(st.Tag(i))
+	field := st.Field(i)
+	text := func(key string) *string {
+		if v, found := tags.Lookup(key); found {
+			return &v
+		}
+		return nil
+	}
+	switch flavor {
+	case "cleanenv":
+		nested = prefix + tags.Get("env-prefix")
+		if v := tags.Get("env"); v != "" {
+			name = strings.TrimSpace(strings.Split(v, ",")[0])
+		}
+		return name, text("env-default"), nested, true
+	case "caarlos0":
+		nested = prefix + tags.Get("envPrefix")
+		if v := tags.Get("env"); v != "" {
+			name = strings.TrimSpace(strings.Split(v, ",")[0])
+		}
+		return name, text("envDefault"), nested, true
+	case "go-envconfig":
+		parts := strings.Split(tags.Get("env"), ",")
+		name = strings.TrimSpace(parts[0])
+		nested = prefix
+		for _, option := range parts[1:] {
+			option = strings.TrimSpace(option)
+			if v, found := strings.CutPrefix(option, "default="); found {
+				fallback = &v
+			}
+			if v, found := strings.CutPrefix(option, "prefix="); found {
+				nested = prefix + v
+			}
+		}
+		return name, fallback, nested, true
+	case "envconfig":
+		if tags.Get("ignored") == "true" {
+			return "", nil, "", false
+		}
+		key := tags.Get("envconfig")
+		if key == "" {
+			key = field.Name()
+		}
+		key = strings.ToUpper(key)
+		if prefix != "" {
+			key = prefix + "_" + key
+		}
+		nested = key
+		if field.Embedded() {
+			nested = prefix
+		}
+		return key, text("default"), nested, true
+	}
+	return "", nil, "", false
+}
+
+// envRoot records t, and every struct type its fields hold, as an envType
+// named by flavor with prefix.
+func envRoot(t types.Type, flavor, prefix string) {
+	if flavor == "envconfig" {
+		prefix = strings.ToUpper(prefix)
+	}
+	var walk func(t types.Type, prefix string, depth int)
+	walk = func(t types.Type, prefix string, depth int) {
+		if depth > 8 {
+			return
+		}
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if k := typeKey(t); k != "" {
+			e := envTypes[k]
+			if e == nil {
+				e = &envType{flavor, map[string]bool{}}
+				envTypes[k] = e
+			}
+			if e.prefixes[prefix] {
+				return
+			}
+			e.prefixes[prefix] = true
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return
+		}
+		for i := 0; i < st.NumFields(); i++ {
+			if _, _, nested, ok := envField(st, i, flavor, prefix); ok {
+				walk(st.Field(i).Type(), nested, depth+1)
+			}
+		}
+	}
+	walk(t, prefix, 0)
+}
+
+// envName is the environment variable a chain of struct fields reads
+// (cfg.RabbitMQ.URL with `env:"RABBITMQ_URL"`), and the text it takes when
+// the variable is unset, when the chain reads through an envType placed
+// with one prefix; "" otherwise.
+func envName(expr ast.Expr, info *types.Info) (string, *string) {
+	type step struct {
+		st *types.Struct
+		i  int
+		t  types.Type
+	}
+	var steps []step // outermost field first
+	e := ast.Unparen(expr)
+	for {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		s := info.Selections[sel]
+		if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 {
+			break
+		}
+		t := s.Recv()
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			break
+		}
+		steps = append(steps, step{st, s.Index()[0], t})
+		e = ast.Unparen(sel.X)
+	}
+	for from := len(steps) - 1; from >= 0; from-- {
+		env := envTypes[typeKey(steps[from].t)]
+		if env == nil || len(env.prefixes) != 1 {
+			continue
+		}
+		var prefix string
+		for p := range env.prefixes {
+			prefix = p
+		}
+		for i := from; i > 0; i-- {
+			_, _, nested, ok := envField(steps[i].st, steps[i].i, env.flavor, prefix)
+			if !ok {
+				return "", nil
+			}
+			prefix = nested
+		}
+		name, fallback, _, ok := envField(steps[0].st, steps[0].i, env.flavor, prefix)
+		if !ok || name == "" {
+			return "", nil
+		}
+		if env.flavor != "envconfig" {
+			name = prefix + name
+		}
+		return name, fallback
+	}
+	return "", nil
 }
 
 // configType is a struct type the repository decodes configuration into:
@@ -858,6 +1110,9 @@ type fact struct {
 	// constant_value: the string constant a name stands for (see
 	// configReads).
 	Value string `json:"value,omitempty"`
+	// env_value: the text the code uses when the variable Key names is
+	// unset (see configReads).
+	Default *string `json:"default,omitempty"`
 	// implements: the type, the interface, and each interface method with
 	// the method of the type a call through it runs (see implementations).
 	Implementer *declaredAt `json:"implementer,omitempty"`
@@ -1187,6 +1442,7 @@ func main() {
 		sources = append(sources, environmentSource{c.files, c.info})
 	}
 	helpers := environmentHelpers(sources, key)
+	helperResults(sources, key, helpers)
 	factories := literalFactories(sources, key, where)
 	defaults := environmentDefaults(sources, key, where)
 	ev := newObjectEval(func(pos token.Pos) string {
@@ -1220,13 +1476,14 @@ func main() {
 	for k := range held {
 		decodedConfig[k] = true
 	}
+	written := fieldValues(sources, key, helpers, defaults, where)
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
 		for _, file := range c.files {
 			f, _, _ := where(file.Pos())
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
-			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories, defaults)
-			configReads(file, c.info, emit, where)
+			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories, defaults, written)
+			configReads(file, c.info, emit, where, helpers, written)
 			metadataUses(file, c.info, emit, where, fixed)
 			jsonrpcHandles(file, c.info, emit, where, fixed)
 			listenAddresses(file, c.info, emit, where, fixed)
@@ -1383,6 +1640,11 @@ type environmentHelper struct {
 	index    int    // the parameter
 	declared string // the lookup's package ("os")
 	method   string // and name ("Getenv")
+	// Whether the helper's first result is the string it reads, and the
+	// parameter it returns as it is (the text used when the variable is
+	// unset: getEnv(name, fallback)), -1 for none (see helperResults).
+	returns  bool
+	fallback int
 }
 
 type environmentSource struct {
@@ -1472,14 +1734,14 @@ func environmentHelpers(sources []environmentSource, key func(*types.Func) strin
 							}
 							h, ok := helpers[key(target)]
 							if pkg := target.Pkg(); !ok && pkg != nil && environmentLookups[pkg.Path()+"."+target.Name()] {
-								h, ok = environmentHelper{0, pkg.Path(), target.Name()}, true
+								h, ok = environmentHelper{index: 0, declared: pkg.Path(), method: target.Name(), fallback: -1}, true
 							}
 							if !ok || h.index >= len(n.Args) {
 								return true
 							}
 							if v := use(n.Args[h.index]); v != nil {
 								if i, ok := params[v]; ok {
-									found[v] = environmentHelper{i, h.declared, h.method}
+									found[v] = environmentHelper{index: i, declared: h.declared, method: h.method, fallback: -1}
 								}
 							}
 						}
@@ -1497,6 +1759,259 @@ func environmentHelpers(sources []environmentSource, key func(*types.Func) strin
 		}
 	}
 	return helpers
+}
+
+// helperResults sets, for each environment helper whose first result is a
+// string, returns, and the parameter it returns unchanged (written
+// nowhere in its body) as fallback, when there is exactly one.
+func helperResults(sources []environmentSource, key func(*types.Func) string, helpers map[string]environmentHelper) {
+	for _, source := range sources {
+		info := source.info
+		for _, file := range source.files {
+			for _, decl := range file.Decls {
+				declaration, ok := decl.(*ast.FuncDecl)
+				if !ok || declaration.Body == nil {
+					continue
+				}
+				fn, _ := info.Defs[declaration.Name].(*types.Func)
+				k := key(fn)
+				h, ok := helpers[k]
+				if !ok || k == "" {
+					continue
+				}
+				h.fallback = -1
+				signature := fn.Type().(*types.Signature)
+				if signature.Results().Len() >= 1 {
+					if b, ok := signature.Results().At(0).Type().Underlying().(*types.Basic); ok && b.Kind() == types.String {
+						h.returns = true
+					}
+				}
+				params := map[*types.Var]int{}
+				for i := 0; i < signature.Params().Len(); i++ {
+					params[signature.Params().At(i)] = i
+				}
+				written := map[*types.Var]bool{}
+				returned := map[int]bool{}
+				ast.Inspect(declaration.Body, func(node ast.Node) bool {
+					switch n := node.(type) {
+					case *ast.FuncLit:
+						return false
+					case *ast.AssignStmt:
+						for _, left := range n.Lhs {
+							if id, ok := ast.Unparen(left).(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok {
+									written[v] = true
+								}
+							}
+						}
+					case *ast.ReturnStmt:
+						if len(n.Results) >= 1 {
+							if id, ok := ast.Unparen(n.Results[0]).(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok {
+									if i, ok := params[v]; ok && i != h.index {
+										returned[i] = true
+									}
+								}
+							}
+						}
+					}
+					return true
+				})
+				for i := range returned {
+					if written[signature.Params().At(i)] {
+						delete(returned, i)
+					}
+				}
+				if len(returned) == 1 {
+					for i := range returned {
+						h.fallback = i
+					}
+				}
+				helpers[k] = h
+			}
+		}
+	}
+}
+
+// helperValue is the variable a call of an environment helper that
+// returns its value reads, with a constant name, and the constant text it
+// gives as the helper's fallback (getEnv("TOPIC", "orders")).
+func helperValue(info *types.Info, call *ast.CallExpr, helpers map[string]environmentHelper, ref string) (fieldValue, bool) {
+	h, ok := helpers[ref]
+	if !ok || ref == "" || !h.returns || h.index >= len(call.Args) {
+		return fieldValue{}, false
+	}
+	text := func(e ast.Expr) *string {
+		if c := info.Types[e].Value; c != nil && c.Kind() == constant.String {
+			s := constant.StringVal(c)
+			return &s
+		}
+		return nil
+	}
+	name := text(call.Args[h.index])
+	if name == nil || *name == "" {
+		return fieldValue{}, false
+	}
+	v := fieldValue{env: *name}
+	if h.fallback >= 0 && h.fallback < len(call.Args) {
+		v.fallback = text(call.Args[h.fallback])
+	}
+	return v, true
+}
+
+// fieldValue is what a struct field holds: an environment variable's
+// value (env, with the text used when it is unset, nil for none), or a
+// constant text.
+type fieldValue struct {
+	env      string
+	fallback *string
+	text     *string
+}
+
+// fieldValues are the struct fields the module's non-test code writes in
+// exactly one place, with a value known there, by "o:file:line:column" of
+// the field: a key of a composite literal or an assignment's target, given
+// a constant string, a standard library lookup with a constant name, a
+// call of an environment helper that returns the value (helperValue), or
+// of a function without parameters returning one (environmentDefaults). A
+// field written elsewhere, given positionally, whose address is taken, or
+// of a struct type the repository decodes configuration into, is not one.
+func fieldValues(sources []environmentSource, key func(*types.Func) string, helpers map[string]environmentHelper, defaults map[string]environmentDefault, where func(token.Pos) (string, int, int)) map[string]fieldValue {
+	ref := func(v *types.Var) string {
+		f, line, column := where(v.Pos())
+		if f == "" {
+			return ""
+		}
+		return fmt.Sprintf("o:%s:%d:%d", f, line, column)
+	}
+	writes := map[string]int{}
+	known := map[string]fieldValue{}
+	for _, source := range sources {
+		info := source.info
+		value := func(e ast.Expr) (fieldValue, bool) {
+			if c := info.Types[e].Value; c != nil && c.Kind() == constant.String {
+				s := constant.StringVal(c)
+				return fieldValue{text: &s}, true
+			}
+			call, ok := ast.Unparen(e).(*ast.CallExpr)
+			if !ok {
+				return fieldValue{}, false
+			}
+			fn := calleeFunc(call, info)
+			if fn == nil {
+				return fieldValue{}, false
+			}
+			if fn.Pkg() != nil && environmentLookups[fn.Pkg().Path()+"."+fn.Name()] && len(call.Args) == 1 {
+				if c := info.Types[call.Args[0]].Value; c != nil && c.Kind() == constant.String {
+					return fieldValue{env: constant.StringVal(c)}, true
+				}
+				return fieldValue{}, false
+			}
+			if v, ok := helperValue(info, call, helpers, key(fn)); ok {
+				return v, true
+			}
+			if d, ok := defaults[key(fn)]; ok && len(call.Args) == 0 {
+				if d.name == "" {
+					return fieldValue{text: d.fallback}, d.fallback != nil
+				}
+				return fieldValue{env: d.name, fallback: d.fallback}, true
+			}
+			return fieldValue{}, false
+		}
+		write := func(v *types.Var, e ast.Expr) {
+			r := ref(v)
+			if r == "" {
+				return
+			}
+			writes[r]++
+			if e == nil {
+				writes[r]++ // not known: never one
+				return
+			}
+			if found, ok := value(e); ok {
+				known[r] = found
+			} else {
+				writes[r]++
+			}
+		}
+		field := func(e ast.Expr) *types.Var {
+			sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+			if !ok {
+				return nil
+			}
+			s := info.Selections[sel]
+			if s == nil || s.Kind() != types.FieldVal {
+				return nil
+			}
+			v, _ := s.Obj().(*types.Var)
+			return v
+		}
+		for _, file := range source.files {
+			name, _, _ := where(file.Pos())
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.CompositeLit:
+					t := info.TypeOf(n)
+					if t == nil {
+						return true
+					}
+					st, ok := t.Underlying().(*types.Struct)
+					if !ok {
+						return true
+					}
+					decoded := decodedConfig[typeKey(t)] || configTypes[typeKey(t)] != nil || envTypes[typeKey(t)] != nil
+					for i, element := range n.Elts {
+						if kv, ok := element.(*ast.KeyValueExpr); ok {
+							if id, ok := kv.Key.(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok && v.IsField() {
+									if decoded {
+										write(v, nil)
+									} else {
+										write(v, kv.Value)
+									}
+								}
+							}
+						} else if i < st.NumFields() {
+							write(st.Field(i), nil)
+						}
+					}
+				case *ast.AssignStmt:
+					for i, left := range n.Lhs {
+						v := field(left)
+						if v == nil {
+							continue
+						}
+						if n.Tok == token.ASSIGN && len(n.Lhs) == len(n.Rhs) {
+							write(v, n.Rhs[i])
+						} else {
+							write(v, nil)
+						}
+					}
+				case *ast.IncDecStmt:
+					if v := field(n.X); v != nil {
+						write(v, nil)
+					}
+				case *ast.UnaryExpr:
+					if n.Op == token.AND {
+						if v := field(n.X); v != nil {
+							write(v, nil)
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	found := map[string]fieldValue{}
+	for r, n := range writes {
+		if v, ok := known[r]; ok && n == 1 {
+			found[r] = v
+		}
+	}
+	return found
 }
 
 // environmentDefault is what a value read from the environment is: the
@@ -1819,7 +2334,7 @@ func messagesIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 }
 
 // facts prints the call, signature and TableName facts of one file.
-func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string, defaults map[string]environmentDefault) {
+func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string, defaults map[string]environmentDefault, written map[string]fieldValue) {
 	structs(file, info, emit, where)
 	protoFiles(file, info, emit, where, named)
 	instances(file, info, emit, where, named)
@@ -2361,6 +2876,35 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 		}
 		a.Config = configPath(arg, info)
+		if a.Env == "" && a.Texts == nil {
+			// A field an env library sets from the variable its tag names.
+			if name, fallback := envName(arg, info); name != "" {
+				a.Env, a.Default = name, fallback
+			}
+		}
+		if a.Env == "" && a.Texts == nil {
+			// A call of the module's helper returning a variable's value
+			// (getEnv("TOPIC", "orders")).
+			if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok {
+				if v, ok := helperValue(info, call, helpers, functionRef(called(call.Fun))); ok {
+					a.Env, a.Default = v.env, v.fallback
+				}
+			}
+		}
+		if a.Env == "" && a.Texts == nil && a.Config == "" {
+			// A struct field the module writes once (fieldValues).
+			if sel, ok := ast.Unparen(arg).(*ast.SelectorExpr); ok {
+				if s := info.Selections[sel]; s != nil && s.Kind() == types.FieldVal {
+					if v, ok := written[objectRef(s.Obj())]; ok {
+						if v.env != "" {
+							a.Env, a.Default = v.env, v.fallback
+						} else if v.text != nil {
+							a.Texts = []string{*v.text}
+						}
+					}
+				}
+			}
+		}
 		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok && len(call.Args) == 1 {
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil &&
