@@ -143,6 +143,10 @@ _HERITAGE = re.compile(r"\b(?:extends|implements)\b")
 # an interface method called there reaches each implementation it
 # dispatches to, the jobs that run inside the lock.
 RUNS = "RUNS"
+# The other code using what a reached wrapper keeps of the method it wraps
+# (a cache it stores the result in): its readers change with what is kept
+# there (the code clearing the cache). They are where the walk ends.
+KEEPS = "KEEPS"
 # A reached declaration that writes a table or column through a function
 # it calls (a data-access helper: InsertUsage(ctx, conn, records...)):
 # what it writes changes with it, so the table's readers depend on it.
@@ -894,6 +898,141 @@ def _value_changes(value, parent, depth):
             return False
         value = hop[0]
     return False
+
+
+_WRAPPER_STATE = (
+    "UNWIND $frontier AS id "
+    "MATCH (t) WHERE elementId(t) = id "
+    # A wrapper: it implements the interface method it calls, or one of
+    # the same interface method's implementations.
+    "MATCH (i)-[:DISPATCHES_TO]->(t) "
+    "MATCH (t)-[w:CALLS]->(m) "
+    "WHERE w.line IS NOT NULL AND (m = i OR (i)-[:DISPATCHES_TO]->(m)) "
+    "WITH t, collect(DISTINCT w.line) AS wrapped "
+    # Its type: the type that contains it, or (a Go method) its receiver's
+    # type, which its signature uses and it is named after.
+    "CALL { WITH t MATCH (owner)-[:CONTAINS]->(t) "
+    "WHERE owner:Class OR owner:Struct RETURN owner "
+    "UNION WITH t MATCH (t)-[:SIGNATURE_USES]->(owner:Struct) "
+    "WHERE t.name = owner.name + '.' + split(t.name, '.')[-1] "
+    "RETURN owner } "
+    "MATCH (t)-[k:CALLS]->() WHERE k.value_from IS NOT NULL AND NOT k.line IN wrapped "
+    "WITH t, owner, wrapped, collect(DISTINCT [k.line, k.value_from]) AS calls "
+    # What it holds: its type's fields, and the fields of what one of them
+    # holds (a root store's caches).
+    "MATCH (t)-[f:READS_FIELD]->(field:Field) "
+    "WHERE ((owner)-[:CONTAINS]->(field) "
+    "OR EXISTS { (owner)-[:CONTAINS]->(:Field)-[:USES_TYPE]->()-[:CONTAINS]->(field) }) "
+    # Not a field holding the wrapper's own container (a root store whose
+    # field holds the wrapper): reading it reaches everything it holds.
+    "AND NOT EXISTS { (field)-[:USES_TYPE]->()-[:CONTAINS]->(:Field)"
+    "-[:USES_TYPE]->(owner) } "
+    "RETURN elementId(t) AS target, wrapped, calls, t.return_sources AS returns, "
+    "collect([elementId(field), coalesce(f.lines, [f.line])]) AS fields"
+)
+_FIELD_USERS = (
+    "UNWIND $pairs AS pair "
+    "MATCH (field) WHERE elementId(field) = pair.field "
+    "MATCH (d)-[r:READS_FIELD]->(field) "
+    "WHERE elementId(d) <> pair.target "
+    "AND d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
+    # Not another wrapper beside it (each method of an authorization
+    # layer using the layer's authorizer): it keeps what it wraps.
+    "AND NOT EXISTS { MATCH (d)-[:CALLS]->(m) WHERE EXISTS { "
+    "MATCH (i)-[:DISPATCHES_TO]->(d) WHERE i = m OR (i)-[:DISPATCHES_TO]->(m) } } "
+    "RETURN pair.target AS target, elementId(d) AS dependent, "
+    "'" + KEEPS + "' AS type, r.line AS line, r.evidence_type AS evidence, "
+    "null AS caught, null AS handling, null AS result_use, null AS returned, "
+    "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
+    ".start_line, file_node: d:File, contract: false, contract_kind: null} AS node"
+)
+
+
+def _from_lines(value_from, lines):
+    """Whether a call's ``value_from`` has an argument whose value comes
+    from one of ``lines``."""
+    for entry in value_from or ():
+        _, _, sources = entry.partition(":")
+        if any(part.isdigit() and int(part) in lines for part in sources.split(",")):
+            return True
+    return False
+
+
+def _chained_lines(return_sources, wrapped):
+    """The lines of the return statements that start on a line of
+    ``wrapped``, after it."""
+    lines = set()
+    for entry in return_sources or ():
+        line, _, sources = entry.partition(":")
+        if line.isdigit() and int(line) in wrapped:
+            lines.update(
+                int(part)
+                for part in sources.split(",")
+                if part.isdigit() and int(part) > int(line)
+            )
+    return lines
+
+
+def _returns_early(return_sources, before, read):
+    """Whether a return statement before line ``before`` returns a value
+    (not only constants or an error) or reads one of the fields (on lines
+    ``read``): what a cache found, without calling through.
+    ``return_sources``: ``"line:tokens"`` per return statement."""
+    for entry in return_sources or ():
+        line, _, sources = entry.partition(":")
+        if not line.isdigit() or int(line) >= before:
+            continue
+        if int(line) in read or any(
+            part.isdigit() and part != line for part in sources.split(",")
+        ):
+            return True
+    return False
+
+
+async def _kept_rows(tx, frontier, params):
+    """Rows (KEEPS) from each wrapper in ``frontier`` to the other readers
+    of the fields it keeps the wrapped method's result in: the fields it
+    reads on a line of a call taking an argument whose value comes from the
+    wrapped call (``cache.Set(key, result)``), not on the wrapped call's
+    own line (the field holding what it wraps)."""
+    pairs = []
+    for start in range(0, len(frontier), 2000):
+        for row in await _rows(
+            tx, _WRAPPER_STATE, frontier=frontier[start : start + 2000], **params
+        ):
+            wrapped = set(row["wrapped"])
+            read = {line for _, lines in row["fields"] for line in lines}
+            if not _returns_early(row["returns"], min(wrapped), read):
+                continue
+            # A call taking the wrapped call's result, or (a promise's
+            # callback) in the statement returning what the wrapped call
+            # leads to: ``return inner.get(id).then(r => cache.set(r))``.
+            chained = _chained_lines(row["returns"], wrapped)
+            keeping = {
+                line
+                for line, value_from in row["calls"]
+                if line > min(wrapped)
+                and (line in chained or _from_lines(value_from, wrapped))
+            }
+            # A cache: it looks the field up before the wrapped call, and
+            # keeps the result in it after.
+            pairs += [
+                {"target": row["target"], "field": field}
+                for field, lines in row["fields"]
+                if keeping.intersection(lines)
+                and not wrapped.intersection(lines)
+                and min(lines) < min(wrapped)
+            ]
+    rows = []
+    for start in range(0, len(pairs), 2000):
+        rows += await _rows(
+            tx,
+            _FIELD_USERS,
+            pairs=pairs[start : start + 2000],
+            repo_url=params["repo_url"],
+            snapshot_id=params["snapshot_id"],
+        )
+    return rows
 
 
 async def _value_rows(
@@ -1750,6 +1889,12 @@ async def _walk(
             ),
             whole,
         )
+        if stops is None:
+            rows += await _kept_rows(
+                tx,
+                frontier,
+                dict(repo_url=repo_url, snapshot_id=snapshot_id),
+            )
         # By name, not by database id: a dependent reached from two nodes at
         # once (a table and its column) is reached the same way every time.
         rows.sort(
@@ -1935,6 +2080,11 @@ async def _walk(
                     # It is no entry point: it says where the value is passed. Code
                     # returning a value built from it (``return bind(f)``) hands
                     # the function to its callers, which the walk follows.
+                    called.add(dependent)
+                    continue
+                if row["type"] == KEEPS:
+                    # It uses what the wrapper keeps: it changes with it, its
+                    # callers do not.
                     called.add(dependent)
                     continue
                 found.append(dependent)
@@ -2452,6 +2602,7 @@ _HOP_WORDS = {
     "ON_DATASTORE": ("uses a channel on {t}", 13),
     DELIVERS: ("gets what {t} receives", 43),
     RUNS: ("runs inside {t}", 41),
+    KEEPS: ("uses what {t} keeps of the method it wraps", 42),
 }
 # What a failure does at an entry point that does not handle it.
 _ENTRY_FAILS = {

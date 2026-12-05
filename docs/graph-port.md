@@ -1398,6 +1398,25 @@ the chat model. The port answers from stored edges only:
   cache layer, which reached it only through the interface method (two
   hops) and then counted as plumbing. Wrappers found by the rule: 53 on
   gitpod, 10 on immich, 3 on vikunja, 1 on wild-workouts.
+  A wrapper that caches the method it wraps changes what it keeps, so the
+  code clearing that cache changes too (KEEPS): getBlastRadius lists the
+  other readers of a field the wrapper keeps the result in ("uses what X
+  keeps of the method it wraps") and stops there, not at their callers.
+  The kept field is one of the wrapper's type's fields, or a field of what
+  one of them holds (a root store's caches), that the wrapper reads both
+  before the wrapped call and on a call after it taking the wrapped
+  call's result (`cache.Set(id, result)`), or in the promise callback the
+  statement returning the wrapped call runs; and the wrapper returns
+  before the wrapped call with a value (what the cache found), not only
+  constants or an error. Left out: a field holding the wrapper's own
+  container (a root store whose field holds the wrapper), the field the
+  wrapped call goes through, and readers that are themselves wrappers
+  (each method of the same layer). Why: in traced runs a Go store change
+  listed its cache layer's method but never the code invalidating the
+  cache it fills. On an untuned TypeScript caching repository the
+  repository's `find` and `findOne` list its `invalidateCache`; an
+  authorization layer of 1,977 wrappers (its authorizer read before and
+  after each call) and nine other repositories gain no place.
   A change_signature or rename edit on a method lists every method a call
   to it dispatches to (DISPATCHES_TO: an interface method's
   implementations, a method's overrides) as places: "implements

@@ -465,6 +465,95 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             "wraps SqlChannelStore.Get: implements the same method", wrapper[0]
         )
 
+    async def test_the_code_clearing_what_a_cache_wrapper_keeps_changes_with_it(self):
+        # The caching layer looks the result up in a cache its root holds,
+        # calls through on a miss and keeps the result there: the code that
+        # clears that cache changes with the wrapped method (where it ends,
+        # not its callers). A field it only passes the result to (an
+        # authorizer checking it) is no cache, and another wrapper beside
+        # it keeps its own result.
+        files = {
+            "go.mod": "module example.com/shop\n\ngo 1.22\n",
+            "store/store.go": (
+                "package store\n\n"
+                "type OrderStore interface {\n"
+                "\tGet(id string) (string, error)\n"
+                "\tList(owner string) ([]string, error)\n"
+                "}\n"
+            ),
+            "db/orders.go": (
+                "package db\n\n"
+                "type Orders struct{}\n\n"
+                "func (Orders) Get(id string) (string, error) { return id, nil }\n\n"
+                "func (Orders) List(owner string) ([]string, error) "
+                "{ return nil, nil }\n"
+            ),
+            "caching/layer.go": (
+                "package caching\n\n"
+                "type Cache struct{ items map[string]any }\n\n"
+                "func (c *Cache) Get(key string) (any, bool) "
+                "{ v, ok := c.items[key]; return v, ok }\n"
+                "func (c *Cache) Set(key string, v any) { c.items[key] = v }\n"
+                "func (c *Cache) Remove(key string)     { delete(c.items, key) }\n\n"
+                "type Checker struct{}\n\n"
+                "func (Checker) Allow(v any) bool { return v != nil }\n\n"
+                "type Layer struct {\n"
+                "\torders    OrderCache\n"
+                "\torderByID *Cache\n"
+                "\tchecker   Checker\n"
+                "}\n\n"
+                "func (l *Layer) Forget(id string) { l.orderByID.Remove(id) }\n"
+            ),
+            "caching/orders.go": (
+                "package caching\n\n"
+                'import "example.com/shop/store"\n\n'
+                "type OrderCache struct {\n"
+                "\tstore.OrderStore\n"
+                "\troot *Layer\n"
+                "}\n\n"
+                "func (s OrderCache) Get(id string) (string, error) {\n"
+                "\tif v, ok := s.root.orderByID.Get(id); ok {\n"
+                "\t\treturn v.(string), nil\n"
+                "\t}\n"
+                "\to, err := s.OrderStore.Get(id)\n"
+                "\tif err == nil {\n"
+                "\t\ts.root.orderByID.Set(id, o)\n"
+                "\t}\n"
+                "\treturn o, err\n"
+                "}\n\n"
+                "func (s OrderCache) List(owner string) ([]string, error) {\n"
+                "\tif !s.root.checker.Allow(owner) {\n"
+                "\t\treturn nil, nil\n"
+                "\t}\n"
+                "\tl, err := s.OrderStore.List(owner)\n"
+                "\ts.root.checker.Allow(l)\n"
+                "\treturn l, err\n"
+                "}\n\n"
+                "func (s OrderCache) Audit(v any) bool { return s.root.checker.Allow(v) }\n"
+            ),
+            "app/app.go": (
+                "package app\n\n"
+                'import (\n\t"example.com/shop/caching"\n\t"example.com/shop/store"\n)\n\n'
+                "func Show(s store.OrderStore, id string) string "
+                "{ o, _ := s.Get(id); return o }\n\n"
+                "func Cancel(l *caching.Layer, id string) { l.Forget(id) }\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        radius = await self.service.get_blast_radius(
+            names["Orders.Get"], repo, snapshot_id=snapshot, view="places"
+        )
+        paste = radius["paste"]
+        self.assertIn("Layer.Forget", paste)
+        self.assertIn("uses what OrderCache.Get keeps", paste)
+        self.assertNotIn("Cancel", paste)
+        listed = await self.service.get_blast_radius(
+            names["Orders.List"], repo, snapshot_id=snapshot, view="places"
+        )
+        self.assertIn("OrderCache.List", listed["paste"])
+        self.assertNotIn("Audit", listed["paste"])
+        self.assertNotIn("keeps", listed["paste"])
+
     async def test_a_registration_passing_a_called_handler_is_where_it_stops(self):
         # The dispatcher calls the handler it holds; the startup code that
         # registers it only stores it, so its callers are not reached.
