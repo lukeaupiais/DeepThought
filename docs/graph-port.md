@@ -7896,6 +7896,29 @@ static method without parameters whose body only returns a constant
 did; an instance method may be overridden, so it does not fold. Untuned:
 ghostfolio links its 2 listeners to 13 emits.
 
+A browser app's Redux store is an in-process bus too (broker `redux`,
+`service_contracts/store_actions.py`), read in files of a package whose
+nearest `package.json` depends on `redux` or `@reduxjs/toolkit`. The store's
+reducers are the functions given to a call scip-typescript resolves to
+Redux's `combineReducers`, `createStore` or `legacy_createStore`, or Redux
+Toolkit's `configureStore` (its `reducer` option); an anonymous default
+export imported by default (SCIP gives it no symbol) is found through its
+module. An object literal's `type` property publishes an action of that
+type, and a `case` under `switch (<x>.type)`, or `<x>.type === K`, inside a
+reducer consumes it. The type is the folded text (a string, a string
+constant or enum member), else the declaration scip-typescript resolves the
+name to (`keyMirror({RECEIVED: null})` gives no string), so the creator
+that builds the action and the reducers handling it meet whichever module
+each imports the name through. Only types both a publisher and a consumer
+name are kept, since most objects with a `type` are not actions. Not read:
+Redux Toolkit's `createSlice`/`createReducer` (their types come from the
+slice name), and reducers a custom registry combines. Rules
+`service-contracts.redux-action` and `-reducer-case`. Untuned: the
+RealWorld React/Redux example links 33 action types from its components
+and middleware to the reducers handling them, goalert's web app its
+`AUTH_LOGOUT`; `type` tests outside reducers (form fields, a service
+worker's messages) add nothing.
+
 Socket.IO (broker `socket.io`, the same module) carries events between a
 browser and a server, or between servers: a call scip-typescript resolves
 to `emit`, `emitWithAck` or `serverSideEmit` of `socket.io`'s `Socket`,
