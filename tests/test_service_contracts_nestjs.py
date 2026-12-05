@@ -113,7 +113,7 @@ export class ItemsController {
 
 ORDERS_MAIN = """
 async function bootstrap(app) {
-  app.setGlobalPrefix('v1', { exclude: ['health'] });
+  app.setGlobalPrefix('v1', { exclude: ['orders/status', { path: 'x', method: 0 }] });
 }
 """
 
@@ -124,6 +124,8 @@ import { Controller, Get } from '@nestjs/common';
 export class OrdersController {
   @Get()
   list() {}
+  @Get('status')
+  status() {}
 }
 """
 
@@ -194,6 +196,9 @@ class NestRouteTests(unittest.TestCase):
                 ("cats.controller.ts", 22, ("*",), "/api/cats/files/{*rest}", True),
                 ("cats.controller.ts", 36, ("GET",), "/api/dogs", True),
                 ("cats.controller.ts", 48, ("GET",), "/api/health", True),
+                # The global prefix's exclusions are served without it.
+                ("orders.controller.ts", 6, ("GET",), "/v1/orders", True),
+                ("orders.controller.ts", 8, ("GET",), "/orders/status", True),
             ],
         )
         self.assertEqual(
@@ -206,7 +211,6 @@ class NestRouteTests(unittest.TestCase):
                 ("cats.controller.ts", 25, "version"),
                 ("cats.controller.ts", 40, "version"),
                 ("items.controller.ts", 6, "versioning"),
-                ("orders.controller.ts", 6, "global_prefix_options"),
             ],
         )
 
@@ -218,7 +222,7 @@ class NestRouteTests(unittest.TestCase):
             and get_rule(r.properties["rule_id"]).rule_id
             == "service-contracts.nestjs-route"
         ]
-        self.assertEqual(len(handles), 7)
+        self.assertEqual(len(handles), 9)
         self.assertIn(
             "CatsController.findOne",
             {h.source_match["qualified_name"].split("::")[2] for h in handles},
