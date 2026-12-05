@@ -1,5 +1,7 @@
 import type {
+  ArchitectureView,
   DataView,
+  OpenAt,
   FieldView,
   LensImpactView,
   LensView,
@@ -34,6 +36,8 @@ export interface GraphClient {
   plans(): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string): Promise<InsideEvidence>;
+  architecture(repo: string, snapshot: string, area?: string): Promise<ArchitectureView>;
+  openAt(repo: string, snapshot: string, path: string, line: number): Promise<OpenAt>;
 }
 
 function opening(at: Opening): Record<string, string> {
@@ -124,5 +128,13 @@ export class HttpGraphClient implements GraphClient {
 
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string) {
     return this.get<InsideEvidence>('/api/view/inside', { repo, snapshot, ...opening(at), line });
+  }
+
+  architecture(repo: string, snapshot: string, area?: string) {
+    return this.get<ArchitectureView>('/api/view/architecture', { repo, snapshot, ...(area ? { area } : {}) });
+  }
+
+  openAt(repo: string, snapshot: string, path: string, line: number) {
+    return this.get<OpenAt>('/api/open', { repo, snapshot, path, line: String(line) });
   }
 }
