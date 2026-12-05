@@ -6189,6 +6189,24 @@ def extract_go_sql(tree, content, file, definitions):
 
 
 GORM_MODULES = ("gorm.io/gorm", "github.com/jinzhu/gorm")
+# xorm: the modules, and its Session and Engine methods (declared in
+# xorm.io/xorm, or on its Interface) that read or write the table of the
+# model (bean) passed to them.
+XORM_MODULES = ("xorm.io/xorm", "github.com/go-xorm/xorm")
+XORM_READS = {
+    "Get",
+    "Find",
+    "FindAndCount",
+    "Count",
+    "Exist",
+    "Iterate",
+    "Rows",
+    "Sum",
+    "Sums",
+    "SumInt",
+    "SumsInt",
+}
+XORM_WRITES = {"Insert", "InsertOne", "InsertMulti", "Update", "Delete"}
 
 
 def _sql_package(path):

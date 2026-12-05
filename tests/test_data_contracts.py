@@ -5543,6 +5543,61 @@ func Save(db DB, value interface{}, rows []models.Legacy) {
 }
 
 
+XORM = {
+    "go.mod": "module example.com/notes\n\ngo 1.22\n\nrequire xorm.io/xorm v1.4.1\n",
+    "models/models.go": """\
+package models
+
+type Note struct {
+	ID    int64
+	Title string
+}
+
+func (Note) TableName() string { return "notes" }
+
+type Label struct {
+	ID int64
+}
+
+func (*Label) TableName() string { return "labels" }
+""",
+    "store/store.go": """\
+package store
+
+import (
+	"example.com/notes/models"
+	"xorm.io/xorm"
+)
+
+func Load(s *xorm.Session, id int64) (*models.Note, error) {
+	n := &models.Note{}
+	_, err := s.Where("id = ?", id).Get(n)
+	return n, err
+}
+
+func All(e *xorm.Engine) ([]*models.Label, error) {
+	var labels []*models.Label
+	return labels, e.Find(&labels)
+}
+
+func Save(s *xorm.Session, n *models.Note) error {
+	_, err := s.Insert(n)
+	if err != nil {
+		return err
+	}
+	_, err = s.Where("id = ?", 1).Delete(&models.Label{})
+	return err
+}
+
+func Other(s *xorm.Session, names []string) error {
+	// A value xorm maps to no table of the repository.
+	_, err := s.Insert(&names)
+	return err
+}
+""",
+}
+
+
 GORM_COLUMNS = {
     "go.mod": "module example.com/shop\n\ngo 1.22\n\nrequire gorm.io/gorm v1.25.12\n",
     "models/models.go": """\
@@ -5781,6 +5836,41 @@ class GormGenericTests(unittest.TestCase):
         metrics = output.metadata.custom_metrics["gorm_access_resolution"]
         self.assertEqual(metrics["generic"], 4)
         self.assertEqual(metrics["generic_bindings"], 6)
+
+
+class XormTests(unittest.TestCase):
+    @needs_go
+    @unittest.skipUnless(GORM_RELEASES, "needs the Go module proxy")
+    def test_models_and_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, XORM)
+            output = asyncio.run(
+                DataContractTool(directory).analyze("r", languages=["go"])
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type != "CONTAINS" and "column" not in r.properties["rule_id"]
+        )
+        # xorm reads a TableName method on the value or its pointer; the
+        # first argument of Get/Find/Insert/Delete names the model, through
+        # a pointer or a slice of pointers.
+        self.assertEqual(
+            edges,
+            [
+                ("MAPS_TO", "Label", "labels", "xorm-table-name"),
+                ("MAPS_TO", "Note", "notes", "xorm-table-name"),
+                ("READS", "All", "labels", "xorm-call"),
+                ("READS", "Load", "notes", "xorm-call"),
+                ("WRITES", "Save", "labels", "xorm-call"),
+                ("WRITES", "Save", "notes", "xorm-call"),
+            ],
+        )
 
 
 class GormTests(unittest.TestCase):
