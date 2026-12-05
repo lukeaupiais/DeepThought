@@ -4,7 +4,7 @@ import { NO_PINS, applyPins, loadPins, savePins, type Pins } from './pins';
 import { drawnMeta } from './drawn';
 import { markOf, type Mark } from './marks';
 import { textWidth, wrap } from './text';
-import type { Line } from './view';
+import { DECISIONS, type Line, type Marks } from './view';
 
 type Shown = FocusBox & { role?: string; role_known?: boolean; area_name?: string; files?: number };
 
@@ -34,6 +34,8 @@ export interface FocusedProps {
   /** The picture's width: a wide screen spreads it out at the same text size. */
   width?: number;
   label: string;
+  /** A plan's places counted on each box by decision: drawn as counts on its edge. */
+  marks?: Marks;
 }
 
 // Sizes in picture units: a phone shows the picture at about 0.85 of them.
@@ -179,7 +181,40 @@ function BoxText({ words, width, height, store }: { words: BoxWords; width: numb
  * middle; tap the middle box to open it. Names are shown in full, on more
  * lines when they need them.
  */
-export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width }: FocusedProps) {
+const CHIP = 11;
+
+/** A plan's decisions on one box as counts, most urgent first. */
+export function planChips(counts: Partial<Record<string, number>> | undefined): { text: string; tone: string; role: string }[] {
+  if (!counts) return [];
+  return DECISIONS.filter((d) => counts[d.role]).map((d) => ({ text: String(counts[d.role]), tone: d.tone, role: d.role }));
+}
+
+/** Counts sitting on a box's top edge, right-aligned: they never move the picture. */
+function PlanChips({ counts, width }: { counts: Partial<Record<string, number>> | undefined; width: number }) {
+  const chips = planChips(counts);
+  if (!chips.length) return null;
+  const sized = chips.map((c) => ({ ...c, w: Math.max(18, textWidth(c.text, CHIP, 700) + 10) }));
+  const total = sized.reduce((a, c) => a + c.w + 3, -3);
+  let x = Math.max(4, width - total - 8);
+  return (
+    <g className="dt-f-plan" aria-label={chips.map((c) => `${c.text} ${c.role.replace('_', ' ')}`).join(', ')}>
+      {sized.map((c) => {
+        const at = x;
+        x += c.w + 3;
+        return (
+          <g key={c.role} className={`dt-chip is-${c.tone}`} transform={`translate(${at} -9)`}>
+            <rect width={c.w} height={18} rx={9} />
+            <text x={c.w / 2} y={13} textAnchor="middle" style={{ fontSize: CHIP }}>
+              {c.text}
+            </text>
+          </g>
+        );
+      })}
+    </g>
+  );
+}
+
+export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -281,6 +316,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
+              {marks && <PlanChips counts={marks[b.id]} width={at.width} />}
             </g>
           );
         })}

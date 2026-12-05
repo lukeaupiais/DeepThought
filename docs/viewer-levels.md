@@ -189,6 +189,29 @@ map and the contract roles of the code inside each component:
 The layout holds each box to its layer (ELK's partitioning), so the picture
 always reads from the clients at the top to the data at the bottom.
 
+## Plans drawn on the levels
+
+Plans the planner keeps in the graph (`plan_loop`: refined in rounds, every
+change a commit on a `draft` branch, `main` once a person accepts it) are
+listed beside plan files when the panel opens (`/api/plans?repo=`), named
+`graph:PLAN_ID`. Picking one draws it on every level; nothing is written.
+The viewer reads the plan's commits, replays its steps in memory once per
+head commit and draws each place the plan reaches with the decision in
+force for it: **open** (reached, nothing decided yet), **change**,
+**covered** or **not affected**.
+
+- System and area levels count the places on the drawn box each falls in
+  (by the file's component), shown as counts on the box's top edge, open
+  first. The bar above the picture names the plan, its branch, its steps
+  and the totals, and doubles as the key to the colours.
+- Service and folder levels count them on the folder or file box.
+- The code level shows the decision on the declaration in the middle (with
+  its reason and the steps that reach it) and marks the callers and callees
+  the plan decides on.
+
+A plan made on an older snapshot is still drawn; the bar says so, since
+places that moved may land in other boxes.
+
 ## Why the rules are general
 
 Every rule reads only kinds the analysis tools write for every language:

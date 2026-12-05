@@ -10,6 +10,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from deepthought.plan_view import (  # noqa: E402
+    graph_plan_entry,
+    graph_plan_id,
+    graph_plan_places,
+    graph_plan_summary,
     plan_files,
     plan_places,
     plan_summary,
@@ -77,6 +81,82 @@ REPORT = {
         ],
     },
 }
+
+
+class GraphPlanTests(unittest.TestCase):
+    EXPORT = {
+        "plan": "plan-1",
+        "intent": "Split the store",
+        "snapshot": "s1",
+        "branch": "main",
+        "steps": [{"step_id": "s-1"}, {"step_id": "s-2"}],
+        "places": [
+            {
+                "file": "a.go",
+                "line": 3,
+                "name": "A",
+                "kind": "step",
+                "verdict": "change",
+                "reason": "",
+                "steps": ["s-1"],
+            },
+            {
+                "file": "b.go",
+                "line": 9,
+                "name": "B",
+                "kind": "retest",
+                "verdict": "not_affected",
+                "reason": "reads only",
+                "steps": ["s-1"],
+            },
+            {
+                "file": "c.go",
+                "line": None,
+                "name": None,
+                "kind": "forced",
+                "verdict": "open",
+                "reason": "",
+                "steps": ["s-2"],
+            },
+        ],
+    }
+
+    def test_graph_names_stand_for_plan_ids(self):
+        self.assertEqual(graph_plan_id("graph:plan-1"), "plan-1")
+        self.assertIsNone(graph_plan_id("route"))
+        self.assertIsNone(graph_plan_id("graph:"))
+
+    def test_the_accepted_branch_is_shown_when_there_is_one(self):
+        row = {
+            "plan_id": "plan-1",
+            "title": "T",
+            "snapshot": "s1",
+            "branches": [
+                {"branch": "draft", "head": "c-2", "seq": 2},
+                {"branch": "main", "head": "c-1", "seq": 1},
+            ],
+        }
+        entry = graph_plan_entry(row)
+        self.assertEqual(
+            (entry["name"], entry["branch"], entry["head"]),
+            ("graph:plan-1", "main", "c-1"),
+        )
+        empty = graph_plan_entry({"plan_id": "p", "branches": [{"branch": None}]})
+        self.assertIsNotNone(empty["error"])
+
+    def test_each_place_is_drawn_with_its_decision(self):
+        places = graph_plan_places(self.EXPORT)
+        self.assertEqual(
+            [p["role"] for p in places], ["change", "not_affected", "open"]
+        )
+        self.assertEqual(places[1]["reason"], "reads only")
+        self.assertTrue(places[2]["endpoint"]["is_file"])
+        summary = graph_plan_summary("graph:plan-1", self.EXPORT, places, "s2")
+        self.assertEqual(
+            summary["places"], {"change": 1, "covered": 0, "not_affected": 1, "open": 1}
+        )
+        self.assertEqual(summary["steps"], 2)
+        self.assertTrue(summary["other_snapshot"])
 
 
 class PlanFileTests(unittest.TestCase):

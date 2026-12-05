@@ -105,3 +105,26 @@ describe('client', () => {
     expect(asked).toBe(3);
   });
 });
+
+describe('plans kept in the graph', () => {
+  it('counts decisions on a box, most urgent first', async () => {
+    const { planChips } = await import('./Focused');
+    expect(planChips({ change: 3, open: 2, not_affected: 1 }).map((c) => [c.role, c.text])).toEqual([
+      ['open', '2'],
+      ['change', '3'],
+      ['not_affected', '1'],
+    ]);
+    expect(planChips(undefined)).toEqual([]);
+  });
+  it('finds the decision on a declaration by line, else by name', async () => {
+    const { decisionAt } = await import('./CodeLevel');
+    const base = { kind: null, edits: [], evidence_type: null };
+    const places = [
+      { ...base, role: 'change' as const, name: 'a', file: 'x.go', line: 3 },
+      { ...base, role: 'open' as const, name: 'b', file: 'x.go', line: null },
+    ];
+    expect(decisionAt(places, { file: 'x.go', line: 3 })?.role).toBe('change');
+    expect(decisionAt(places, { file: 'x.go', line: 9, name: 'b' })?.role).toBe('open');
+    expect(decisionAt(places, { file: 'y.go', line: 3 })).toBeNull();
+  });
+});

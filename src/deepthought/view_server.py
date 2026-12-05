@@ -25,9 +25,10 @@ endpoints over ``SystemViews``:
   field or column (where its value is copied and stored, and which
   components write and read each place), or with ``line`` the stored links
   behind one of its lines;
-- ``GET /api/plans`` and ``GET /api/plan?repo=&snapshot=&plan=``: the plans
-  in the directory given with ``--plans``, and one checked against a
-  snapshot. ``plan=`` on either view draws that plan's places on it.
+- ``GET /api/plans[?repo=]`` and ``GET /api/plan?repo=&snapshot=&plan=``:
+  the plans in the directory given with ``--plans`` (with ``repo``, also the
+  plans kept in the graph for it, named ``graph:PLAN_ID``), and one checked
+  against a snapshot. ``plan=`` on a view draws that plan's places on it.
 
 It listens on the loopback interface only, answers GET and HEAD, and uses no
 web framework, so it adds no dependency to the package. The database password
@@ -136,7 +137,10 @@ class ViewServer:
                     ),
                 )
             if path == "/api/plans":
-                return _json(200, {"plans": self.views.plans()})
+                plans = self.views.plans()
+                if query.get("repo"):
+                    plans = plans + await self.views.graph_plans(query["repo"])
+                return _json(200, {"plans": plans})
             if path == "/api/plan":
                 return _json(
                     200,
@@ -195,6 +199,7 @@ class ViewServer:
                         _required(query, "repo"),
                         _required(query, "snapshot"),
                         area=query.get("area") or None,
+                        **_plan(query),
                     ),
                 )
             if path == "/api/open":
