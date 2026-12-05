@@ -1540,10 +1540,151 @@ func main() {
 			constantMethods(c.files, c.info, emit, where, named, seenMethods, withMethods)
 		}
 	}
+	builderTables(units, emit, where, named, key)
 	seenArguments := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
 			argumentTypes(c.files, c.info, emit, where, named, withMethods, seenArguments)
+		}
+	}
+}
+
+// builderTableMethods are the query builder methods and package functions
+// whose first argument names a table.
+var builderTableMethods = map[string]bool{
+	"From": true, "Join": true, "LeftJoin": true, "RightJoin": true, "InnerJoin": true,
+	"CrossJoin": true, "FullJoin": true, "FullOuterJoin": true, "JoinClause": true,
+	"Insert": true, "Replace": true, "Into": true, "Update": true, "Table": true, "Delete": true,
+}
+
+// isQueryBuilder reports whether a package is a SQL query builder: squirrel,
+// goqu, or one with squirrel's API (queryBuilderShape).
+func isQueryBuilder(pkg *types.Package) bool {
+	if pkg == nil {
+		return false
+	}
+	path := pkg.Path()
+	return path == "github.com/Masterminds/squirrel" || path == "github.com/doug-martin/goqu" ||
+		strings.HasPrefix(path, "github.com/doug-martin/goqu/") || queryBuilderShape(pkg)
+}
+
+// tableUse is a query builder call in a module function whose table is one
+// of the function's string parameters.
+type tableUse struct {
+	index    int
+	method   string
+	declared string
+	receiver *namedType
+}
+
+// builderTables emits a "builder_table" fact for each call of a module
+// function that passes a query builder call's table on (a wrapper:
+// func Insert(into string) sq.InsertBuilder { return sq.Insert(into) }):
+// where the call is, the text its argument for that parameter has (a
+// constant), the builder method, its package and its receiver's type, and
+// the wrapper (Callee). One level: a wrapper of a wrapper gives none.
+func builderTables(units []*checkedPackage, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, key func(*types.Func) string) {
+	// By declaration (key): each package checks its imports on its own.
+	wrappers := map[string][]tableUse{}
+	for _, c := range units {
+		for _, file := range c.files {
+			for _, decl := range file.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				fn, _ := c.info.Defs[fd.Name].(*types.Func)
+				if fn == nil {
+					continue
+				}
+				params := map[*types.Var]int{}
+				sig := fn.Type().(*types.Signature)
+				for i := 0; i < sig.Params().Len(); i++ {
+					if b, ok := sig.Params().At(i).Type().Underlying().(*types.Basic); ok && b.Kind() == types.String {
+						params[sig.Params().At(i)] = i
+					}
+				}
+				if len(params) == 0 {
+					continue
+				}
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) == 0 {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || !builderTableMethods[sel.Sel.Name] {
+						return true
+					}
+					callee, ok := c.info.Uses[sel.Sel].(*types.Func)
+					if !ok || !isQueryBuilder(callee.Pkg()) {
+						return true
+					}
+					id, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+					if !ok {
+						return true
+					}
+					v, ok := c.info.Uses[id].(*types.Var)
+					if !ok {
+						return true
+					}
+					index, ok := params[v]
+					if !ok {
+						return true
+					}
+					use := tableUse{index: index, method: sel.Sel.Name, declared: callee.Pkg().Path()}
+					if recv := callee.Type().(*types.Signature).Recv(); recv != nil {
+						use.receiver = named(recv.Type())
+					}
+					if k := key(fn); k != "" {
+						wrappers[k] = append(wrappers[k], use)
+					}
+					return true
+				})
+			}
+		}
+	}
+	if len(wrappers) == 0 {
+		return
+	}
+	for _, c := range units {
+		for _, file := range c.files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var ident *ast.Ident
+				switch f := ast.Unparen(call.Fun).(type) {
+				case *ast.Ident:
+					ident = f
+				case *ast.SelectorExpr:
+					ident = f.Sel
+				default:
+					return true
+				}
+				fn, ok := c.info.Uses[ident].(*types.Func)
+				if !ok {
+					return true
+				}
+				uses := wrappers[key(fn.Origin())]
+				for _, use := range uses {
+					if use.index >= len(call.Args) {
+						continue
+					}
+					tv, ok := c.info.Types[call.Args[use.index]]
+					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+						continue
+					}
+					f, line, column := where(call.Pos())
+					emit(fact{
+						Kind: "builder_table", File: f, Line: line, Column: column,
+						Method: use.method, Declared: use.declared, Receiver: use.receiver,
+						Value: constant.StringVal(tv.Value), Callee: key(fn.Origin()),
+					})
+				}
+				return true
+			})
 		}
 	}
 }

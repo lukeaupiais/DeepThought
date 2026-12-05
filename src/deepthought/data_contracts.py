@@ -6328,7 +6328,7 @@ def _builder_table(text):
     return name or None
 
 
-def go_query_builder_from_facts(calls, definitions, shaped=()):
+def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
     """Tables of Go SQL query builder calls the type checker resolved
     (``go_facts``) to a method or package function of GO_QUERY_BUILDERS
     or of a package gofacts found has a builder's API (``shaped``),
@@ -6375,6 +6375,33 @@ def go_query_builder_from_facts(calls, definitions, shaped=()):
                 ),
                 call.line,
                 call.column,
+            )
+        )
+    # Calls of the module's own wrappers of a builder method that pass the
+    # table on (gofacts builder_table): the call names the table.
+    for use in wrapped:
+        if _query_builder_package(use.declared, shaped) is None:
+            continue
+        if use.method in _BUILDER_READS:
+            writes = use.method == "From" and "Delete" in use.receiver
+        elif use.method in _BUILDER_WRITES:
+            writes = True
+        else:
+            continue
+        table = _builder_table(use.text)
+        if not table:
+            continue
+        uses.append(
+            SqlUse(
+                use.file,
+                _owner_at(definitions, use.file, use.line, use.column),
+                "go-query-builder",
+                False,
+                Statement(
+                    () if writes else (table,), (table,) if writes else (), "builder"
+                ),
+                use.line,
+                use.column,
             )
         )
     return uses

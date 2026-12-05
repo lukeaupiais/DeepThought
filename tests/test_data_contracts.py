@@ -4808,6 +4808,47 @@ func Birds() {
             ],
         )
 
+    def test_a_wrapper_passing_a_builder_its_table_names_it_at_each_call(
+        self,
+    ):
+        # The module's wrapper of a builder method takes the table; each
+        # call giving a constant names it there. A wrapper's own builder
+        # call names nothing, nor does a call passing a value not fixed.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/Masterminds/squirrel"),
+            "app/sqlb/sqlb.go": """package sqlb
+
+import sq "github.com/Masterminds/squirrel"
+
+func Insert(into string) sq.InsertBuilder {
+\treturn sq.StatementBuilder.Insert(into)
+}
+
+func Delete(from string) sq.DeleteBuilder { return sq.Delete(from) }
+""",
+            "app/store/store.go": """package store
+
+import "example.com/app/sqlb"
+
+const notes = "notes"
+
+func Save(other string) {
+\tsqlb.Insert("audit").Columns("id")
+\tsqlb.Delete(notes)
+\tsqlb.Insert(other)
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("WRITES", "Save", "audit", "go-query-builder"),
+                ("WRITES", "Save", "notes", "go-query-builder"),
+            ],
+        )
+
     def test_same_calls_unchecked(self):
         # In files go/types did not check none of these is read: the files
         # that run SQL do not import a SQL package, and the TableName is a
