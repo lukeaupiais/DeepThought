@@ -7782,8 +7782,10 @@ Python servers and clients join the same events
 (`service_contracts/python_sockets.py`, broker `socket.io`), so a browser's
 `emit` links to a Python handler: a call scip-python resolves to `emit` or
 `call` (the event of the first argument) or `send` (the `message` event) of
-python-socketio's servers, clients, namespaces and client managers or of
-Flask-SocketIO's `SocketIO` and `Namespace`, or to Flask-SocketIO's `emit`
+python-socketio's servers, clients, namespaces and client managers (the
+classes the library documents, listed by name, with the bases that declare
+their members; the admin instrumentation and test client are not among
+them) or of Flask-SocketIO's `SocketIO` and `Namespace`, or to Flask-SocketIO's `emit`
 and `send` functions, publishes; a function decorated with their `on(event)`
 or `event` (the function's name is the event), a handler given to
 `on(event, handler)`, and an `on_<event>` method of a class deriving from
