@@ -44,13 +44,51 @@ _NAMESPACE = re.compile(
 )
 
 
+# The classes of python-socketio and Flask-SocketIO that send or receive
+# events, as the libraries document them: servers, clients, namespaces and
+# the client managers that emit from outside a server (external
+# processes). The admin instrumentation's subclasses are left out.
+_CARRIERS = frozenset(
+    {
+        "SocketIO",
+        "Server",
+        "AsyncServer",
+        "Client",
+        "AsyncClient",
+        "SimpleClient",
+        "AsyncSimpleClient",
+        "Namespace",
+        "AsyncNamespace",
+        "ClientNamespace",
+        "AsyncClientNamespace",
+        "Manager",
+        "AsyncManager",
+        "PubSubManager",
+        "AsyncPubSubManager",
+        "RedisManager",
+        "AsyncRedisManager",
+        "KombuManager",
+        "KafkaManager",
+        "ZmqManager",
+        "AsyncAioPikaManager",
+    }
+)
+# Their bases, which declare the on/event/emit members the classes inherit.
+_BASES = frozenset(
+    {
+        "BaseServer",
+        "BaseClient",
+        "BaseNamespace",
+        "BaseServerNamespace",
+        "BaseClientNamespace",
+        "BaseManager",
+    }
+)
+
+
 def _owner(name):
     """Whether a class of the libraries carries Socket.IO events."""
-    return (
-        name in ("SocketIO", "Server", "Client", "SimpleClient")
-        or name.endswith(("Server", "Client", "Namespace", "Manager"))
-        and not name.startswith(("Base", "Instrumented"))
-    )
+    return name in _CARRIERS
 
 
 def _member(file, node, indexed):
@@ -63,7 +101,7 @@ def _member(file, node, indexed):
         match = _SYMBOL.match(symbol)
         if match is not None:
             owner = match.group(1)
-            if owner is None or _owner(owner) or owner.startswith("Base"):
+            if owner is None or _owner(owner) or owner in _BASES:
                 return owner, match.group(2)
     return None
 
