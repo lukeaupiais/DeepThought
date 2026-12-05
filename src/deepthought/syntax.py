@@ -3028,7 +3028,8 @@ def _value_names(node, content):
     found, stack = set(), [node]
     while stack:
         current = stack.pop()
-        if current.type == "identifier":
+        # ``{team}`` reads the name ``team`` too.
+        if current.type in ("identifier", "shorthand_property_identifier"):
             found.add(_text(current, content))
         elif current.type == "attribute":
             stack.extend(

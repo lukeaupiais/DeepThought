@@ -153,6 +153,23 @@ class StoreFieldTests(unittest.TestCase):
             ],
         )
 
+    def test_a_thunk_result_comes_from_the_lines_it_returns(self):
+        content = b"""createAsyncThunk('load', async () => {
+  const [me, team] = await Promise.all([
+    getMe(),
+    getTeam(),
+  ]);
+  if (!me) throw new Error('out');
+  return {team};
+});
+"""
+        tree = _parse(content)
+        creator = next(
+            n for n in store_slices._walk(tree.root_node) if n.type == "arrow_function"
+        )
+        # getMe (line 3) only decides whether it fails: the payload is team.
+        self.assertEqual(store_actions._returned_lines(creator, content), (4, 7))
+
 
 if __name__ == "__main__":
     unittest.main()

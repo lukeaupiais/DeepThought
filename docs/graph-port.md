@@ -8008,12 +8008,15 @@ falling into it, the branch an `x.type === T` test guards, a case
 reducer): the blast radius walk entering a reducer through an action
 follows only what that code publishes, so `users/setMe` reaches the readers
 of `users.me` and `users.loggedIn`, not every reader of `users`. A
-`createAsyncThunk(P, creator)` publishes `P/fulfilled` and `P/rejected` with
-the lines of `creator` as its `scope`, since its result and failures are
-what those actions carry. Untuned: RealWorld's classic reducers
+`createAsyncThunk(P, creator)` publishes `P/rejected` with the lines of
+`creator` as its `scope` (a failure anywhere in it rejects), and
+`P/fulfilled` with `value_lines`: the lines whose values reach its returns
+(`return {team}` after `const [me, team] = await Promise.all([...])` carries
+`getTeam()`'s line, not `getMe()`'s). Untuned: RealWorld's classic reducers
 (`return {...state, redirectTo: '/'}`) write the fields each case lists;
-on focalboard the blast radius of `OctoClient.getMe` falls from 111 to 90
-places, its component noise gone (see the walk's publish rule).
+on focalboard the blast radius of `OctoClient.getMe` falls from 111 to 58
+places, its component noise gone (see the walk's publish rule) and its
+start-up thunk reaching only the error slice it fails into.
 
 Redux Toolkit generates action types (`store_actions.Toolkit`, read in files
 importing `@reduxjs/toolkit`): `createSlice({name: N, reducers: {K: f}})`
