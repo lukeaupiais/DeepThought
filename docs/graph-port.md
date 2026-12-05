@@ -1398,6 +1398,25 @@ the chat model. The port answers from stored edges only:
   cache layer, which reached it only through the interface method (two
   hops) and then counted as plumbing. Wrappers found by the rule: 53 on
   gitpod, 10 on immich, 3 on vikunja, 1 on wild-workouts.
+  A wrapper that caches the method it wraps changes what it keeps, so the
+  code clearing that cache changes too (KEEPS): getBlastRadius lists the
+  other readers of a field the wrapper keeps the result in ("uses what X
+  keeps of the method it wraps") and stops there, not at their callers.
+  The kept field is one of the wrapper's type's fields, or a field of what
+  one of them holds (a root store's caches), that the wrapper reads both
+  before the wrapped call and on a call after it taking the wrapped
+  call's result (`cache.Set(id, result)`), or in the promise callback the
+  statement returning the wrapped call runs; and the wrapper returns
+  before the wrapped call with a value (what the cache found), not only
+  constants or an error. Left out: a field holding the wrapper's own
+  container (a root store whose field holds the wrapper), the field the
+  wrapped call goes through, and readers that are themselves wrappers
+  (each method of the same layer). Why: in traced runs a Go store change
+  listed its cache layer's method but never the code invalidating the
+  cache it fills. On an untuned TypeScript caching repository the
+  repository's `find` and `findOne` list its `invalidateCache`; an
+  authorization layer of 1,977 wrappers (its authorizer read before and
+  after each call) and nine other repositories gain no place.
   A change_signature or rename edit on a method lists every method a call
   to it dispatches to (DISPATCHES_TO: an interface method's
   implementations, a method's overrides) as places: "implements
@@ -2417,6 +2436,32 @@ the read:
 JavaScript and TypeScript reads of configuration are not linked: no rule
 finds where a script's configuration object comes from without matching on
 what it is called.
+
+A Go message destination (a topic, subject, queue or task queue a client
+call or literal names) read from such a chain takes its text from the
+repository's own configuration documents: YAML, JSON and TOML files that
+are not package, build, deployment, OpenAPI or JSON Schema files, outside
+dependency, build and hidden directories. Here a configuration type is any
+struct type the repository decodes configuration into, by the file
+decoders above or by a library that reads configuration files itself
+(viper `Unmarshal`/`UnmarshalKey`, koanf `Unmarshal`, cleanenv
+`ReadConfig`, go-zero `conf.Load`/`MustLoad`), keyed by the struct tag
+that decoder reads (`mapstructure`, `koanf`, `json`, `yaml`, `toml`, else
+the field name) from the document's root, through a nested type placed at
+one key path. The key path is looked up without case in the documents
+nearest the reading file (the deepest directory that holds both); one text
+they agree on is the destination, and the PUBLISHES or CONSUMES edge
+carries `config_keys` and `config_files` with
+`service-contracts.config-document-value` (name_matched; `site_rule` names
+the call's own rule). Documents that disagree, or none, leave the site
+unread.
+
+A client literal whose destination element is a parameter of the function
+around it (a wrapper building a writer or reader from what it is given)
+takes, like a call argument, each value the function's callers pass
+(`argument_from`); a caller's argument that names a string constant takes
+the value the type checker gives it (`constant_value` facts), and one that
+reads a configuration chain the document value above.
 
 The key the code reads and the key the deployment sets are one node, so a
 key joins its readers to the workloads that set it. `getBlastRadius` walks
@@ -8198,7 +8243,13 @@ instead, each value a call of that function passes:
   class method (not static, not an accessor) takes the calls
   `this.method(...)` in its own class body, where `this` is the instance:
   directly in a method or in an arrow function, not in a plain `function`
-  or a nested class (`private getProducts(url)` of an Angular service). A
+  or a nested class (`private getProducts(url)` of an Angular service). An
+  instance field holding an arrow function or function expression
+  (`doFetch = async (url, options) => ...`, not `static`) is a method the
+  same way. An awaited call with type arguments (`await this.doFetch<T>(url,
+  options)`) is read as the call it is. A `fetch` whose options are a
+  helper's parameter takes the `method` each caller's options literal
+  gives, and `GET` when that literal has no `method`. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -8231,6 +8282,7 @@ instead, each value a call of that function passes:
 | Rabin18Glan/gantabya `f90b2bc` | 2 `produceEvent('trip-events', ...)` in a controller | The send takes `trip-events` and meets the consumer |
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
 | Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
+| outline, documenso, umami, immich, gin-vue-admin (untuned) | no request sent through an instance field helper | Unchanged (62, 67, 15, 9 and 208 request facts, the same as before) |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
 Python and Go HTTP request sites (requests, httpx, aiohttp and the other

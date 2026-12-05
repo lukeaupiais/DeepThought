@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import { impactRows } from './CodeLevel';
+import { HttpGraphClient } from './client';
+import { layoutFocus, type FocusBox } from './focus';
+import { contractMark, markOf } from './marks';
+import { centreDetails } from './Panel';
+import { pathParts } from './RequestPath';
+import { wrap } from './text';
+import type { LensImpact, Line, PathLeg } from './view';
+
+const box = (id: string, extra: Partial<FocusBox> = {}): FocusBox => ({ id, name: id, kind: 'go_module', group: 'drawn', root: null, manifest: null, files: 1, shared_name: false, ...extra });
+const line = (from: string, to: string, label = ''): Line & { label: string } => ({ id: `${from}>${to}`, from, to, kind: 'DRAWN', reads_as: '', label, links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] });
+
+describe('names in full', () => {
+  it('wraps between words, never dropping a letter', () => {
+    const lines = wrap('checkout, email, payment', 70, 13, 600);
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.join(' ')).toBe('checkout, email, payment');
+  });
+
+  it('breaks a long path after a slash before breaking letters', () => {
+    const lines = wrap('services/billing/handlers', 90, 13, 600);
+    expect(lines.join('')).toBe('services/billing/handlers');
+    expect(lines[0].endsWith('/')).toBe(true);
+  });
+
+  it('makes a row as tall as the box whose name needs most lines', () => {
+    const boxes = [box('f'), box('a'), box('b')];
+    const placed = layoutFocus(boxes, [line('f', 'a'), line('f', 'b')], 'f', { heightOf: (b) => (b.id === 'a' ? 80 : 46) });
+    expect(placed.boxes.get('a')!.height).toBe(80);
+    expect(placed.boxes.get('b')!.height).toBe(80);
+    expect(placed.lines.every((l) => l.points[l.points.length - 1].y === placed.boxes.get('a')!.y)).toBe(true);
+  });
+});
+
+describe('marks', () => {
+  it('reads what a box is from its manifest, contract kind or layer, not its name', () => {
+    expect(markOf(box('api'))).toMatchObject({ icon: '●', tag: 'Go' });
+    expect(markOf(box('db', { layer: 'data', files: 0 }))?.icon).toBe('⛁');
+    expect(markOf(box('orders', { group: 'contract', kind: 'MessageTopic' }))?.icon).toBe('≡');
+    expect(markOf(box('x.go', { group: 'inside', kind: 'file' }))?.icon).toBe('▯');
+    expect(markOf(box('Handle', { group: 'inside', kind: 'Method' }))?.icon).toBe('ƒ');
+    expect(contractMark('HttpRoute')?.icon).toBe('⇄');
+    expect(markOf(box('area', { members: ['a'] } as never))).toBeNull();
+  });
+});
+
+describe('details beside a wide picture', () => {
+  it('splits the lines of the middle box into what it serves, calls and uses', () => {
+    const boxes = [box('web'), { ...box('api'), layer: 'services' as const }, box('pay'), { ...box('db'), layer: 'data' as const }];
+    const d = centreDetails(boxes[1], boxes, [line('web', 'api', 'Order · gRPC'), line('api', 'pay', 'Charge · gRPC'), line('api', 'db', 'HTTP :5432')]);
+    expect(d.serves).toEqual([{ words: 'Order · gRPC', other: 'web' }]);
+    expect(d.calls).toEqual([{ words: 'Charge · gRPC', other: 'pay' }]);
+    expect(d.data).toEqual([{ words: 'HTTP :5432', other: 'db' }]);
+  });
+});
+
+describe('impact rows', () => {
+  it('lists each entry point reached with where it is, and counts tests', () => {
+    const impact = {
+      dependents: 4,
+      files: 2,
+      entry_points: { api: 1, main: 1, test: 2 },
+      by_component: [],
+      groups: [
+        { id: 'a', role: 'api', count: 1, file: 'web/handlers.go', examples: [{ entry: 'Server.home (web/handlers.go:59)', serves: 'GET /' }] },
+        { id: 'm', role: 'main', count: 1, examples: [{ entry: 'main (web/main.go:9)' }] },
+        { id: 't', role: 'test', count: 2, examples: [] },
+      ],
+      groups_left_out: 0,
+      crosses_contracts: [],
+      walk: null,
+      unlinked_calls: 0,
+    } as LensImpact;
+    const { total, rows, tests } = impactRows(impact);
+    expect(total).toBe(2);
+    expect(tests).toBe(2);
+    expect(rows.map((r) => [r.icon, r.title, r.file, r.line])).toEqual([
+      ['⇄', 'GET /', 'web/handlers.go', 59],
+      ['▶', 'main', 'web/main.go', 9],
+    ]);
+  });
+});
+
+describe('request sequence', () => {
+  it('puts each part in one column, in the order the request first reaches it', () => {
+    const p = (id: string) => ({ id, name: id, kind: null });
+    const leg = (n: number, from: string, to: string) => ({ number: n, from: p(from), to: p(to) }) as unknown as PathLeg;
+    expect(pathParts({ start: p('web'), legs: [leg(1, 'web', 'cart'), leg(2, 'cart', 'db'), leg(3, 'web', 'ads')] }).map((x) => x.id)).toEqual(['web', 'cart', 'db', 'ads']);
+  });
+});
+
+describe('client', () => {
+  it('asks once for a view, so a picture fetched ahead opens at once', async () => {
+    let asked = 0;
+    const client = new HttpGraphClient('', async () => {
+      asked += 1;
+      return { ok: true, status: 200, body: { level: 'system' } };
+    });
+    await client.architecture('r', 's');
+    await client.architecture('r', 's');
+    expect(asked).toBe(1);
+    await client.repositories().catch(() => undefined);
+    await client.repositories().catch(() => undefined);
+    expect(asked).toBe(3);
+  });
+});

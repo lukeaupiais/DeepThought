@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { GraphClient } from './client';
-import { Focused } from './Focused';
+import { Focused, Skeleton } from './Focused';
+import { contractMark } from './marks';
 import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
@@ -29,13 +30,57 @@ const ROLE: Record<string, [string, string]> = {
   receives_value: ['place receiving its values', 'places receiving its values'],
 };
 
-function entryWords(impact: LensImpact): string {
-  const roles = Object.entries(impact.entry_points).filter(([r]) => r !== 'test');
-  if (!roles.length) return impact.dependents ? `${impact.dependents} places depend on it; no entry point reached` : 'Nothing depends on it';
-  const total = roles.reduce((n, [, c]) => n + c, 0);
-  const serves = impact.groups.flatMap((g) => g.examples.map((e) => e.serves).filter(Boolean)).slice(0, 2);
-  const kinds = roles.map(([r, n]) => `${n} ${n === 1 ? ROLE[r]?.[0] ?? r : ROLE[r]?.[1] ?? r}`).join(', ');
-  return `${total} entry point${total === 1 ? '' : 's'}${serves.length ? `: ${serves.join(', ')}` : ''} (${kinds})`;
+/** Each kind of entry point: its mark and how it reads. */
+const ENTRY: Record<string, [string, string]> = {
+  api: ['⇄', 'route or RPC handler'],
+  consumer: ['≡', 'message consumer'],
+  main: ['▶', 'program start'],
+  run: ['▶', 'job'],
+  ui: ['▯', 'screen'],
+  module: ['▯', 'runs when its module loads'],
+  uncalled: ['○', 'nothing in the code calls it directly'],
+  managed: ['◇', 'run by its framework'],
+  interface: ['◇', 'called through an interface'],
+  receives_value: ['→', 'receives its values'],
+};
+
+/** "name (path/file.go:12)" as its parts. */
+function entryAt(entry: string | undefined): { name: string; file: string | null; line: number | null } {
+  const m = /^(.*) \((.+):(\d+)\)$/.exec(entry ?? '');
+  return m ? { name: m[1], file: m[2], line: Number(m[3]) } : { name: entry ?? '?', file: null, line: null };
+}
+
+export interface ImpactRow {
+  icon: string;
+  title: string;
+  words: string;
+  file: string | null;
+  line: number | null;
+}
+
+/** What stops working, one row per entry point reached; tests are counted, not listed. */
+export function impactRows(impact: LensImpact): { total: number; rows: ImpactRow[]; tests: number } {
+  const rows: ImpactRow[] = [];
+  let tests = 0;
+  for (const g of impact.groups) {
+    if (g.role === 'test') {
+      tests += g.count;
+      continue;
+    }
+    const [icon, words] = ENTRY[g.role] ?? ['•', ROLE[g.role]?.[0] ?? g.role];
+    const ex = g.examples[0] ?? {};
+    const at = entryAt(ex.entry);
+    const where = at.file ? place(at.file) : g.file ? place(g.file) : '';
+    rows.push({
+      icon,
+      title: ex.serves ?? at.name,
+      words: [words, where, g.count > 1 ? `+${g.count - 1} more like it` : ''].filter(Boolean).join(' · '),
+      file: at.file ?? g.file ?? null,
+      line: at.line ?? ex.line ?? null,
+    });
+  }
+  const total = Object.entries(impact.entry_points).filter(([r]) => r !== 'test').reduce((n, [, c]) => n + c, 0);
+  return { total, rows, tests };
 }
 
 export interface CodeLevelProps {
@@ -45,7 +90,14 @@ export interface CodeLevelProps {
   path: string;
   line: number;
   /** Move to another declaration (a caller or a callee). */
-  goTo(path: string, line: number): void;
+  goTo(path: string, line: number, name?: string): void;
+  /** Show who else uses a contract this code shares. */
+  onContract?(id: string, name: string): void;
+  /** Told the declaration's name, for the path trail. */
+  onName?(name: string): void;
+  /** The name of what is being opened, drawn in the middle while it loads. */
+  opening?: string;
+  width?: number;
 }
 
 /**
@@ -54,7 +106,7 @@ export interface CodeLevelProps {
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
-export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLevelProps) {
+export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
@@ -80,19 +132,32 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
       live = false;
     };
   }, [client, repo, snapshot, path, line]);
+  const name = lens?.here.name ?? null;
+  useEffect(() => {
+    if (name) onName?.(name);
+  }, [name]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="dt-error dt-small">{error}</p>;
-  if (!lens) return <p className="dt-muted dt-small">Loading…</p>;
+  if (!lens)
+    return (
+      <>
+        <h2 className="dt-panel-title">{opening ?? path.split('/').pop()}</h2>
+        <p className="dt-muted dt-small">reading…</p>
+        <Skeleton name={opening ?? `${path.split('/').pop()}:${line}`} width={width} />
+      </>
+    );
   const { here, flow, coupling } = lens;
   if (following && trail) {
+    const parts = new Set(trail.legs.flatMap((l) => [l.from.id, l.to.id]));
     return (
       <>
         <h2 className="dt-panel-title">Follow this request</h2>
         <p className="dt-muted dt-small">
-          from {here.name} · {place(here.file, here.line)}
+          from {here.name} · {place(here.file, here.line)} · {trail.legs.length} call{trail.legs.length === 1 ? '' : 's'} to {Math.max(0, parts.size - 1)} part
+          {parts.size === 2 ? '' : 's'}
         </p>
         <RequestPath view={trail} goTo={goTo} />
-        <button type="button" className="dt-panel-up dt-path-backbtn" onClick={() => setFollowing(false)}>
-          ← Back to the code view
+        <button type="button" className="dt-openbar" onClick={() => setFollowing(false)}>
+          Back to the code ↑
         </button>
       </>
     );
@@ -100,7 +165,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
   const hereId = here.qualified_name;
   // A member of the same type as the declaration is named by its member name.
   const owner = here.name?.includes('.') ? here.name.slice(0, here.name.lastIndexOf('.') + 1) : null;
-  const named = (name: string | null) => (name && owner && name.startsWith(owner) ? name.slice(owner.length) : name ?? '?');
+  const named = (n: string | null) => (n && owner && n.startsWith(owner) ? n.slice(owner.length) : n ?? '?');
   const box = (p: LensPlace, i: string): FocusBox & { role?: string; file?: string | null; line?: number | null } => ({
     id: i,
     name: named(p.name),
@@ -125,71 +190,67 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
   const leaves = (p: LensPlace) => sends.has(`${p.file}:${p.line}`);
   const ordered = [...flow.callees.items.filter(leaves), ...flow.callees.items.filter((p) => !leaves(p))];
   const callees = ordered.slice(0, SHOWN).map((p, i) => box(p, `callee:${i}`));
-  const hot = ordered.slice(0, SHOWN).findIndex(leaves);
+  const moreCallers = flow.callers.count - callers.length - tests;
+  const moreCallees = flow.callees.count - callees.length;
   const boxes = [
     { id: hereId, name: here.name ?? '?', kind: here.kind ?? 'code', group: 'inside', root: null, manifest: null, files: 1, shared_name: false },
     ...callers,
     ...callees,
   ];
+  const plain = { kind: 'CALLS', reads_as: '', links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] };
+  // What is not drawn is said on the last line of its row.
   const lines = [
-    ...callers.map((c) => ({ id: `l:${c.id}`, from: c.id, to: hereId, kind: 'CALLS', reads_as: '', label: '', links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] })),
-    ...callees.map((c, i) => ({
-      id: `l:${c.id}`,
-      from: hereId,
-      to: c.id,
-      kind: 'CALLS',
-      reads_as: '',
-      label: i === 0 ? `calls · ${flow.callees.count}` : '',
-      links: 1,
-      evidence_type: 'resolved',
-      evidence_counts: {},
-      rules: [],
-      contracts: [],
-    })),
+    ...callers.map((c, i) => ({ ...plain, id: `l:${c.id}`, from: c.id, to: hereId, label: i === callers.length - 1 && moreCallers > 0 ? `+${moreCallers} more` : '' })),
+    ...callees.map((c, i) => ({ ...plain, id: `l:${c.id}`, from: hereId, to: c.id, label: i === callees.length - 1 && moreCallees > 0 ? `+${moreCallees} more` : '' })),
   ];
   const shared = coupling.filter((c) => c.other_count > 0);
-  const moreCallers = flow.callers.count - callers.length - tests;
-  const moreCallees = flow.callees.count - callees.length;
+  const entry = impact && impact !== 'loading' ? impactRows(impact) : null;
   return (
     <>
       <h2 className="dt-panel-title">{here.name}</h2>
       <p className="dt-muted dt-small">
         {kindWords(here.kind ?? '').toLowerCase()} · {place(here.file, here.line)}
-        {here.component ? ` · in ${shortName(here.component.name)}` : ''}
       </p>
-      {trail && trail.legs.length > 0 && (
-        <button type="button" className="dt-path-follow" onClick={() => setFollowing(true)}>
-          Follow this request · {trail.legs.length}
-          {trail.left_out ? '+' : ''} step{trail.legs.length === 1 ? '' : 's'} →
-        </button>
-      )}
-      {flow.callers.count > 0 && <p className="dt-code-cap">Called by · {flow.callers.count}</p>}
       <Focused
         boxes={boxes as never}
         lines={lines as never}
         here={hereId}
-        toward={hot >= 0 ? `callee:${hot}` : null}
+        width={width}
         label={`${here.name}, who calls it and what it calls`}
         tapOpens
+        note={tests > 0 ? `${tests} test${tests === 1 ? '' : 's'} call it` : undefined}
         onOpen={(b) => {
-          const p = b as unknown as { file?: string | null; line?: number | null };
-          if (p.file && p.line) goTo(p.file, p.line);
+          const p = b as unknown as { file?: string | null; line?: number | null; name: string };
+          if (p.file && p.line) goTo(p.file, p.line, p.name);
         }}
       />
-      {(moreCallers > 0 || moreCallees > 0 || tests > 0) && (
-        <p className="dt-muted dt-small dt-code-more">
-          {[
-            moreCallers > 0 && `+${moreCallers} more callers`,
-            tests > 0 && `${tests} test${tests === 1 ? '' : 's'} call it`,
-            moreCallees > 0 && `+${moreCallees} more calls`,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
-      )}
       {!flow.callers.count && !flow.callees.count && (
         <p className="dt-muted dt-small">Nothing in the graph calls it, and it calls nothing stored.</p>
       )}
+      <section className="dt-code-section">
+        <h3>
+          {impact === 'loading'
+            ? 'If this stops working: following what depends on it…'
+            : !impact
+              ? 'If this stops working: could not follow what depends on it'
+              : entry && entry.total
+                ? `If this stops working, ${entry.total} entry point${entry.total === 1 ? '' : 's'} break${entry.total === 1 ? 's' : ''}`
+                : impact.dependents
+                  ? `If this stops working, ${impact.dependents} places depend on it; no entry point reached`
+                  : 'Nothing depends on it'}
+        </h3>
+        {entry?.rows.map((r, i) => (
+          <button key={i} type="button" className="dt-rowbtn" disabled={!r.file || !r.line} onClick={() => r.file && r.line && goTo(r.file, r.line, r.title)}>
+            <span className="dt-rowbtn-i" aria-hidden="true">{r.icon}</span>
+            <span className="dt-rowbtn-t">
+              <b>{r.title}</b>
+              <span>{r.words}</span>
+            </span>
+            <span className="dt-rowbtn-c" aria-hidden="true">›</span>
+          </button>
+        ))}
+        {entry && entry.tests > 0 && <p className="dt-muted dt-small">{entry.tests} test{entry.tests === 1 ? '' : 's'} reach it too</p>}
+      </section>
       {shared.length > 0 && (
         <section className="dt-code-section">
           <h3>Shares data with code it never imports</h3>
@@ -198,7 +259,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
             // carries the contract's types says nothing a reader needs.
             const acting = c.others.filter((o) => !/^carries/.test(o.role));
             const away = acting.filter((o) => o.elsewhere && o.component);
-            const parts = [...new Map(away.map((o) => [`${o.role} ${o.component!.id}`, `${o.role} in ${shortName(o.component!.name)} ↗`])).values()];
+            const parts = [...new Map(away.map((o) => [`${o.role} ${o.component!.id}`, `${o.role} by ${shortName(o.component!.name)} ↗`])).values()];
             const rest = acting.length - away.length;
             const words = parts.length
               ? `${parts.slice(0, 2).join(', ')}${parts.length > 2 ? `, +${parts.length - 2} more` : ''}${rest ? ` · also ${rest} here` : ''}`
@@ -206,17 +267,26 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
                 ? `also ${acting[0].role === 'writes' ? 'written' : 'used'} in ${acting.length} place${acting.length === 1 ? '' : 's'}`
                 : `its types carried in ${c.other_count} place${c.other_count === 1 ? '' : 's'}`;
             return (
-              <div key={c.contract.id} className="dt-chip">
-                {contractKindWords(c.contract.kind ?? '')} <strong>{c.contract.name}</strong> · {words}
-              </div>
+              <button key={c.contract.id} type="button" className="dt-rowbtn" onClick={() => onContract?.(c.contract.id, c.contract.name)}>
+                <span className="dt-rowbtn-i" aria-hidden="true">{contractMark(c.contract.kind)?.icon ?? '⇄'}</span>
+                <span className="dt-rowbtn-t">
+                  <b>{c.contract.name}</b>
+                  <span>
+                    {contractKindWords(c.contract.kind ?? '')} · {words}
+                  </span>
+                </span>
+                <span className="dt-rowbtn-c" aria-hidden="true">›</span>
+              </button>
             );
           })}
         </section>
       )}
-      <section className="dt-code-section">
-        <h3>If this stops working</h3>
-        <p className="dt-small">{impact === 'loading' ? 'Following what depends on it…' : impact ? entryWords(impact) : 'Could not follow what depends on it.'}</p>
-      </section>
+      {trail && trail.legs.length > 0 && (
+        <button type="button" className="dt-openbar" onClick={() => setFollowing(true)}>
+          Follow this request · {trail.legs.length}
+          {trail.left_out ? '+' : ''} call{trail.legs.length === 1 ? '' : 's'} →
+        </button>
+      )}
     </>
   );
 }

@@ -136,6 +136,11 @@ type argument struct {
 	// configuration file the struct is read from ("redis.address"), by
 	// json (else yaml) tag or name, lowercased.
 	Field string `json:"field,omitempty"`
+	// A chain of struct fields through a type the repository decodes its
+	// configuration into (configTypes): the key path of the value in the
+	// configuration document, from its root, as the decoder keys fields
+	// ("kafkatopics.productcreate.topicname"), lowercased.
+	Config string `json:"config,omitempty"`
 	// An environment lookup (os.Getenv("REDIS_ADDR")): the variable's name.
 	Env string `json:"env,omitempty"`
 	// With Env: the text the code uses when the variable is unset or
@@ -151,6 +156,47 @@ type argument struct {
 // names at least one of its fields and the chain reads through a type the
 // repository decodes from a file's contents (decodedTypes).
 func configReads(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int)) {
+	// A "config_value" fact for each chain of struct fields through a
+	// configType, with the value's key path from the document's root; a
+	// "constant_value" fact for each name (x, pkg.X) of a string constant
+	// that a call or composite literal is given, with its value.
+	constantName := func(expr ast.Expr) {
+		switch ast.Unparen(expr).(type) {
+		case *ast.Ident, *ast.SelectorExpr:
+		default:
+			return
+		}
+		tv, ok := info.Types[expr]
+		if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+			return
+		}
+		out := fact{Kind: "constant_value", Value: constant.StringVal(tv.Value)}
+		out.File, out.Line, out.Column = where(expr.Pos())
+		emit(out)
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.SelectorExpr:
+			if path := configPath(n, info); path != "" {
+				out := fact{Kind: "config_value", Path: path}
+				out.File, out.Line, out.Column = where(n.Pos())
+				emit(out)
+			}
+		case *ast.CallExpr:
+			for _, arg := range n.Args {
+				constantName(arg)
+			}
+		case *ast.CompositeLit:
+			for _, e := range n.Elts {
+				if kv, ok := e.(*ast.KeyValueExpr); ok {
+					constantName(kv.Value)
+				} else {
+					constantName(e)
+				}
+			}
+		}
+		return true
+	})
 	inner := map[ast.Expr]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		sel, ok := node.(*ast.SelectorExpr)
@@ -223,13 +269,14 @@ var fileReaders = map[string]bool{
 }
 
 // decoderPackages decode structured text (JSON, YAML, TOML, XML) into a
-// value whose address they are given.
-var decoderPackages = map[string]bool{
-	"encoding/json": true, "encoding/xml": true,
-	"gopkg.in/yaml.v2": true, "gopkg.in/yaml.v3": true,
-	"sigs.k8s.io/yaml": true, "github.com/ghodss/yaml": true,
-	"github.com/BurntSushi/toml": true, "github.com/pelletier/go-toml": true,
-	"github.com/pelletier/go-toml/v2": true,
+// value whose address they are given, and the struct tag each keys fields
+// by.
+var decoderPackages = map[string]string{
+	"encoding/json": "json", "encoding/xml": "xml",
+	"gopkg.in/yaml.v2": "yaml", "gopkg.in/yaml.v3": "yaml",
+	"sigs.k8s.io/yaml": "json", "github.com/ghodss/yaml": "json",
+	"github.com/BurntSushi/toml": "toml", "github.com/pelletier/go-toml": "toml",
+	"github.com/pelletier/go-toml/v2": "toml",
 }
 
 func calleeFunc(call *ast.CallExpr, info *types.Info) *types.Func {
@@ -329,7 +376,34 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 					return true
 				}
 				fn := calleeFunc(call, info)
-				if fn == nil || fn.Pkg() == nil || !decoderPackages[fn.Pkg().Path()] {
+				if fn == nil || fn.Pkg() == nil {
+					return true
+				}
+				if loader, ok := configLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
+					// The library reads the configuration files itself.
+					prefix, known := "", true
+					if loader.prefix >= 0 {
+						prefix, known = "", false
+						if loader.prefix < len(call.Args) {
+							if tv, ok := info.Types[call.Args[loader.prefix]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+								prefix, known = strings.ToLower(constant.StringVal(tv.Value)), true
+							}
+						}
+					}
+					for _, arg := range call.Args {
+						if tv, ok := info.Types[arg]; ok {
+							if p, ok := tv.Type.(*types.Pointer); ok {
+								holdTypes(p.Elem(), into)
+								if known {
+									configRoot(p.Elem(), loader.tag, prefix)
+								}
+							}
+						}
+					}
+					return true
+				}
+				tag, ok := decoderPackages[fn.Pkg().Path()]
+				if !ok {
 					return true
 				}
 				from := false
@@ -346,6 +420,7 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 					if tv, ok := info.Types[arg]; ok {
 						if p, ok := tv.Type.(*types.Pointer); ok {
 							holdTypes(p.Elem(), into)
+							configRoot(p.Elem(), tag, "")
 						}
 					}
 				}
@@ -354,6 +429,175 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 			return true
 		})
 	}
+}
+
+// configLoader is a library call that reads configuration files itself and
+// decodes them into the value whose address it is given: the struct tag
+// it keys fields by ("" when it follows the file's format: json, yaml or
+// toml), and the argument holding the key the value is read from (-1 when
+// it reads the whole document).
+type configLoader struct {
+	tag    string
+	prefix int
+}
+
+var configLoaders = map[string]configLoader{
+	"github.com/spf13/viper.Unmarshal":                {"mapstructure", -1},
+	"github.com/spf13/viper.UnmarshalExact":           {"mapstructure", -1},
+	"github.com/spf13/viper.UnmarshalKey":             {"mapstructure", 0},
+	"github.com/knadh/koanf.Unmarshal":                {"koanf", 0},
+	"github.com/knadh/koanf/v2.Unmarshal":             {"koanf", 0},
+	"github.com/ilyakaznacheev/cleanenv.ReadConfig":   {"", -1},
+	"github.com/zeromicro/go-zero/core/conf.MustLoad": {"json", -1},
+	"github.com/zeromicro/go-zero/core/conf.Load":     {"json", -1},
+}
+
+// configType is a struct type the repository decodes configuration into:
+// the struct tag its decoder keys fields by, and the key path of each
+// place it sits in the decoded documents.
+type configType struct {
+	tag      string
+	prefixes map[string]bool
+}
+
+// configTypes holds each configType by typeKey.
+var configTypes = map[string]*configType{}
+
+// configKey is the key a decoder reading tag gives a struct field: the
+// tag's name, else the field's name, lowercased; "-" when the decoder
+// skips the field, "" when the field's own fields sit at its level
+// (an embedded struct, or a mapstructure ",squash" / yaml ",inline" one).
+func configKey(st *types.Struct, i int, tag string) string {
+	tags := reflect.StructTag(st.Tag(i))
+	names := []string{tag}
+	if tag == "" {
+		names = []string{"json", "yaml", "toml"}
+	}
+	name := ""
+	for _, n := range names {
+		if v, ok := tags.Lookup(n); ok {
+			parts := strings.Split(v, ",")
+			for _, option := range parts[1:] {
+				if option == "squash" || option == "inline" {
+					return ""
+				}
+			}
+			name = parts[0]
+			break
+		}
+	}
+	if name == "-" {
+		return "-"
+	}
+	if name == "" {
+		if st.Field(i).Embedded() {
+			return ""
+		}
+		name = st.Field(i).Name()
+	}
+	return strings.ToLower(name)
+}
+
+// configRoot records t, and every struct type its fields hold, as a
+// configType decoded with tag at key path prefix.
+func configRoot(t types.Type, tag, prefix string) {
+	var walk func(t types.Type, prefix string, depth int)
+	walk = func(t types.Type, prefix string, depth int) {
+		if depth > 8 {
+			return
+		}
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if k := typeKey(t); k != "" {
+			c := configTypes[k]
+			if c == nil {
+				c = &configType{tag, map[string]bool{}}
+				configTypes[k] = c
+			}
+			if c.prefixes[prefix] {
+				return
+			}
+			c.prefixes[prefix] = true
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			return
+		}
+		for i := 0; i < st.NumFields(); i++ {
+			key := configKey(st, i, tag)
+			if key == "-" {
+				continue
+			}
+			next := prefix
+			if key != "" {
+				next = joinKey(prefix, key)
+			}
+			walk(st.Field(i).Type(), next, depth+1)
+		}
+	}
+	walk(t, prefix, 0)
+}
+
+func joinKey(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
+}
+
+// configPath is the key path, from the document's root, of the value a
+// chain of struct fields reads (cfg.KafkaTopics.Orders.Name:
+// "kafkatopics.orders.name") when the chain reads through a configType
+// placed at one key path; "" otherwise. Keys come from the deepest such
+// type of the chain (nearest the variable it starts from).
+func configPath(expr ast.Expr, info *types.Info) string {
+	type step struct {
+		st *types.Struct
+		i  int
+		t  types.Type
+	}
+	var steps []step // outermost field first
+	e := ast.Unparen(expr)
+	for {
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			break
+		}
+		s := info.Selections[sel]
+		if s == nil || s.Kind() != types.FieldVal || len(s.Index()) != 1 {
+			break
+		}
+		t := s.Recv()
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok {
+			break
+		}
+		steps = append(steps, step{st, s.Index()[0], t})
+		e = ast.Unparen(sel.X)
+	}
+	for from := len(steps) - 1; from >= 0; from-- {
+		c := configTypes[typeKey(steps[from].t)]
+		if c == nil || len(c.prefixes) != 1 {
+			continue
+		}
+		var path string
+		for prefix := range c.prefixes {
+			path = prefix
+		}
+		for i := from; i >= 0; i-- {
+			key := configKey(steps[i].st, steps[i].i, c.tag)
+			if key == "-" || key == "" {
+				return ""
+			}
+			path = joinKey(path, key)
+		}
+		return path
+	}
+	return ""
 }
 
 // holdTypes adds t's named type and those its fields, elements and map
@@ -614,6 +858,9 @@ type fact struct {
 	// config_read: the configuration key path a chain of struct fields
 	// reads (see configReads).
 	Path string `json:"path,omitempty"`
+	// constant_value: the string constant a name stands for (see
+	// configReads).
+	Value string `json:"value,omitempty"`
 	// implements: the type, the interface, and each interface method with
 	// the method of the type a call through it runs (see implementations).
 	Implementer *declaredAt `json:"implementer,omitempty"`
@@ -2177,6 +2424,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				a.Field = keys[0]
 			}
 		}
+		a.Config = configPath(arg, info)
 		if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok && len(call.Args) == 1 {
 			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
 				if fn, ok := info.Uses[sel.Sel].(*types.Func); ok && fn.Pkg() != nil &&

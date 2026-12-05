@@ -9,7 +9,12 @@ import zipfile
 from pathlib import Path
 
 from deepthought import indexers
-from deepthought.python_dependencies import declared, lockfiles, project_directories
+from deepthought.python_dependencies import (
+    _drop_standard_modules,
+    declared,
+    lockfiles,
+    project_directories,
+)
 
 
 def wheel(directory, name, version, files, requires=()):
@@ -70,6 +75,24 @@ class DeclaredTest(unittest.TestCase):
             "sqlalchemy[asyncio]>=2",
         ]
         self.assertEqual(found, sorted(expected))
+
+
+class StandardModulesTest(unittest.TestCase):
+    def test_backports_of_standard_modules_are_not_left_on_the_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            (site / "typing.py").write_text("raise ImportError\n")
+            (site / "enum").mkdir()
+            (site / "enum" / "__init__.py").write_text("")
+            (site / "typing-3.7.4.3.dist-info").mkdir()
+            (site / "flask").mkdir()
+            (site / "flask" / "__init__.py").write_text("")
+            (site / "six.py").write_text("")
+            self.assertEqual(_drop_standard_modules(site), ["enum", "typing"])
+            self.assertEqual(
+                sorted(p.name for p in site.iterdir()),
+                ["flask", "six.py", "typing-3.7.4.3.dist-info"],
+            )
 
 
 class NestedProjectsTest(unittest.TestCase):

@@ -54,6 +54,29 @@ FILES = {
         "export const load = (slug) => api.get(`articles/${slug}`);\n"
         "export const remove = () => api.del('session');\n"
     ),
+    # A class's request helpers held in fields as arrow functions, one
+    # awaited with type arguments (``await this.send<T>(url)``, which
+    # tree-sitter reads as a call of ``await this.send``).
+    "client/src/client.ts": (
+        "export default class Client {\n"
+        "  url = 'http://api:5000';\n"
+        "  getChannelRoute(id: string) { return `${this.url}/api/channels/${id}`; }\n"
+        "  patchChannel = (id: string) => {\n"
+        "    return this.doFetch<object>(`${this.getChannelRoute(id)}/patch`, "
+        "{method: 'put'});\n"
+        "  };\n"
+        "  protected doFetch = async <T>(url: string, options: RequestInit): "
+        "Promise<T> => {\n"
+        "    const {data} = await this.doFetchWithResponse<T>(url, options);\n"
+        "    return data;\n"
+        "  };\n"
+        "  private doFetchWithResponse = async <T>(url: string, "
+        "options: RequestInit): Promise<{data: T}> => {\n"
+        "    const response = await fetch(url, options);\n"
+        "    return {data: await response.json()};\n"
+        "  };\n"
+        "}\n"
+    ),
     "web/src/tags.js": (
         "import { requests as r } from './agent';\n"
         "export const tags = () => r.get('/tags');\n"
@@ -104,13 +127,31 @@ class ObjectMemberHelperTests(unittest.TestCase):
         found = sorted(
             (q.method, q.url.replace(PLACEHOLDER, "{?}"), q.argument_from)
             for q in requests
-            if q.client == "fetch"
+            if q.client == "fetch" and q.file.startswith("site/")
         )
         self.assertEqual(
             found,
             [
                 ("DELETE", "http://api:4000/session", ("site/page.js:3",)),
                 ("GET", "http://api:4000/articles/{?}", ("site/page.js:2",)),
+            ],
+        )
+
+    def test_requests_through_class_field_helpers(self):
+        _, _, requests, _, _ = self.tool.last_facts
+        found = sorted(
+            (q.method, q.url.replace(PLACEHOLDER, "{?}"), q.argument_from)
+            for q in requests
+            if q.client == "fetch" and q.file == "client/src/client.ts"
+        )
+        self.assertEqual(
+            found,
+            [
+                (
+                    "PUT",
+                    "http://api:5000/api/channels/{?}/patch",
+                    ("client/src/client.ts:5",),
+                )
             ],
         )
 

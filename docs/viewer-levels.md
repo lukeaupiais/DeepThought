@@ -24,8 +24,10 @@ points:
 
 ## Levels
 
-The side panel shows one picture at a time, at one of five levels, with a
-switch to move between them:
+The side panel shows one picture at a time, at one of five levels. A path
+trail at the top names where you are (`System › checkout area › checkout ›
+src/`); every step above the current one is one tap away, and a back button
+returns to the last picture:
 
 | Level   | Shows                                                          | Read from |
 |---------|----------------------------------------------------------------|-----------|
@@ -36,19 +38,27 @@ switch to move between them:
 | Code    | the declaration at the cursor: callers, calls, shared data, impact | `/api/lens` |
 
 Going up keeps the box that holds the cursor highlighted. Clicking a box
-goes down into it. Under every picture two moves are always offered: up one
-level, and open the box in the middle of the picture (the one that holds
-the cursor, else the busiest one that has code), named on the button, from
-the system down to a folder, a file and one declaration. A part with no
-code of its own (an image, a store declared only in deploy files) opens
-into the busiest part linked to it that has. A back button returns to the
-last picture, and the panel either follows the cursor or holds still.
+goes down into it. A slim bar at the foot of the panel opens the box in the
+middle of the picture (the one that holds the cursor, else the busiest one
+that has code), named on the bar with its size (`Open src/ ↓ · 46 files`),
+from the system down to a folder, a file and one declaration. A part with
+no code of its own (an image, a store declared only in deploy files) opens
+into the busiest part linked to it that has. The panel either follows the
+cursor or holds still.
+
+While the next picture loads, the box being opened is drawn in the middle
+at once with grey places for its neighbours, and the picture Open would
+show next is asked for ahead, so most moves show at once. Answers are kept
+per snapshot (a snapshot never changes), so going back is instant too.
 
 Every level draws the same kind of picture: the box in focus in the middle,
 what leads into it in one row above, what it leads to in a row below and
-one more step down from those, at most three boxes to a row. Boxes with no
-line to the focus, or past a full row, are listed under the picture ("N
-more not drawn"); picking one makes it the focus. A line runs straight down
+one more step down from those, at most three boxes to a row. Names are
+shown in full: a long name wraps between words, then after a slash, dash,
+dot or before a capital inside a word, and a row grows as tall as its
+tallest box. One row under the picture says what is left out of it (`15
+more`, which lists them; picking one makes it the focus; `1 test box
+hidden`) and holds Edit. A line runs straight down
 wherever its two boxes share some width, and bends only where they share
 none; with more than one box above or below, the focus spans the picture so
 every line drops straight into it. Boxes outside the part in
@@ -73,25 +83,35 @@ request is followed into the code that handles it and on from there, depth
 first, up to four hops and twelve legs, each leg numbered with its real
 route, method or topic name. A leg the walk did not follow on (a store
 written, a handler that sends nothing further) is listed beside its sender
-with where it goes.
+with where it goes. It is drawn as a sequence diagram: one column per part
+in the order the request first reaches it, the code at the cursor first,
+each leg a numbered arrow to the part that answers it with a bar while it
+works and a dashed line back. Tapping a leg opens the code that handles
+it.
+
+A small mark before each name says what kind of thing the box is, read from
+what it is and never from its name: ● a running part, with the language of
+its build manifest (Go, JS, Py); ⛁ a store (a data-layer part with no code
+here, or a table or column contract); ≡ a queue or topic; ⇄ a route or
+method; ▯ a file; ƒ a function or method. Stores and topics are drawn as
+drums, and a dashed box marked ↗ sits outside the part in view. A one-line
+key shows under the first picture and folds into the "?" on the trail after
+the first move.
+
+At the code level, **If this stops working** lists each entry point the
+impact walk reaches as a row (⇄ a route or RPC handler with what it serves,
+▶ a program start, ○ code nothing calls directly) with where it is; tapping
+one opens that code. Data the declaration shares with code it never imports
+is listed the same way; tapping one shows who else uses it.
 
 People can rename, hide and pin a box as the picture's centre; the change
 is kept per picture in the browser and the picture looks the same the next
 time it opens.
 
-On a wide screen the first page shows the **main map** beside the panel:
-the whole system in its layer bands, clients at the top and data at the
-bottom. When every area's services fit one picture (fifteen boxes) they are
-drawn with each area as a named frame; otherwise the areas are the boxes.
-Lines into a box more than five others use (a collector, a shared store)
-are left out and the box says how many use it. Only the lines of one box
-are drawn at a time, the one picked or else the one with most lines that
-is not shared by everything, and boxes with no line to it fade; positions
-come from all the lines, so nothing moves when another box is picked and
-lines never cross into a web. Each of its lines is drawn as plainly as
-fits: straight where its boxes share some width, else with one bend, else
-two, and only along a route that passes through no other box and touches
-no other line; the layout's own route is the last resort. Picking a box draws its lines and opens it in the panel.
+On a wide screen the same picture is drawn larger, spread over the width
+it has at the same text size. Beside it sit where it is in the system (the
+areas, the one in view filled; tapping one opens it), what its middle box
+serves, calls, reads and writes (from the lines of the picture), and Open.
 
 ## What a line of code opens
 
@@ -157,7 +177,11 @@ map and the contract roles of the code inside each component:
    and one route as the route, `POST /orders`). Requests
    point from the caller to the server; messages and shared data point the
    way the data goes. A configured connection between boxes that already
-   call or share through a contract is not repeated in the words. Boxes show
+   call or share through a contract is not repeated in the words. Any
+   other configured connection says only what its own address says: its
+   URL scheme and port (`HTTP :8080`), or its port (`port 4317`), and
+   nothing at all when the address names neither; user names, passwords,
+   hosts and paths are never shown. Boxes show
    the last part of path-like names (a module path, `Deployment/ns/name`).
 
 The layout holds each box to its layer (ELK's partitioning), so the picture
