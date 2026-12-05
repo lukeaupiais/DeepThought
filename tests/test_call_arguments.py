@@ -157,6 +157,43 @@ class PythonFoldingTests(unittest.TestCase):
         assignment = tree.root_node.named_children[-1].named_children[0]
         return folder.evaluate(assignment.child_by_field_name("right"))
 
+    def method_value(self, source, expression):
+        """The value of ``expression`` (a call in the source) where it is."""
+        content = source.encode()
+        tree = make_parser("python", ".py").parse(content)
+        folder = Folder("python", tree.root_node, content)
+        start = content.index(expression.encode())
+        node = tree.root_node.descendant_for_byte_range(start, start + len(expression))
+        while node.type != "call":
+            node = node.parent
+        return folder.evaluate(node)
+
+    def test_self_method_call_returns_its_expression(self):
+        source = (
+            "class Bus:\n"
+            "    PREFIX = 'bus'\n"
+            "    def topic(self, kind, version='v1'):\n"
+            "        return f'{self.PREFIX}/{version}/{kind}'\n"
+            "    def send(self):\n"
+            "        return self.topic('state')\n"
+        )
+        self.assertEqual(
+            self.method_value(source, "self.topic('state')"), "bus/v1/state"
+        )
+
+    def test_self_method_call_another_class_overrides_is_not_fixed(self):
+        source = (
+            "class Bus:\n"
+            "    def topic(self, kind):\n"
+            "        return 'bus/' + kind\n"
+            "    def send(self):\n"
+            "        return self.topic('state')\n"
+            "class Other(Bus):\n"
+            "    def topic(self, kind):\n"
+            "        return 'other/' + kind\n"
+        )
+        self.assertEqual(self.method_value(source, "self.topic('state')"), PLACEHOLDER)
+
     def test_format_fills_its_fields(self):
         source = 'HOST = "h"\nPORT = "80"'
         self.assertEqual(self.value(source, '"{}:{}".format(HOST, PORT)'), "h:80")

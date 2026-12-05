@@ -5738,6 +5738,16 @@ a constant another module exports (`deepthought.service_contracts.web`,
   URLs this way (`this.teamPath() + '/boards'` is
   `/api/v2/teams/{?}/boards`); umami, documenso, owncast, outline and
   immich read the same requests as before.
+- **`self.name(args)` (Python).** A method the enclosing class defines
+  once, undecorated, whose body's last statement is its only `return`:
+  that expression, with the call's arguments (positional after `self`, or
+  by keyword) for its parameters and their defaults for the rest. It is
+  unknown text when another class of the file defines a method of that
+  name (an override) or code assigns `<x>.name`. A topic helper
+  (`def topic(self, suffix): return f"fleet/v2/{self.serial}/{suffix}"`)
+  gives the family `fleet/v2/+/order` at `publish(self.topic("order"))`:
+  an MQTT topic whose unknown parts are whole levels is that family, unless
+  its first level is unknown (a variable root may span several levels).
 - **Constants across modules.** The TypeScript compiler resolves them
   (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses

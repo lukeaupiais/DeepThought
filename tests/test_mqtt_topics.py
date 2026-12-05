@@ -77,6 +77,16 @@ class Bridge:
         self.client.publish(TOPIC, "21.5")
         self.client.publish(f"devices/{device}/state", "on")
 
+    def topic(self, kind):
+        return f"site/{self.site}/{kind}"
+
+    def rooted(self, kind):
+        return f"{self.root}/{kind}"
+
+    def report(self):
+        self.client.publish(self.topic(kind="status"), "ok")
+        self.client.publish(self.rooted("status"), "ok")
+
 
 def unrelated(queue):
     queue.publish("not/mqtt")
@@ -102,6 +112,8 @@ class ClientTests(unittest.TestCase):
             "`m`/Bridge#on_connect().",
             ("m.py", "publish(TOPIC", 0, 0): PAHO + "publish().",
             ("m.py", 'publish(f"', 0, 0): PAHO + "publish().",
+            ("m.py", "publish(self.topic", 0, 0): PAHO + "publish().",
+            ("m.py", "publish(self.rooted", 0, 0): PAHO + "publish().",
         }
         definitions = {
             ("m.py", "on_connect(self", 0, 0): "scip-python python workspace 0 "
@@ -119,9 +131,15 @@ class ClientTests(unittest.TestCase):
                 ("consume", "commands/#", "paho-mqtt", 12),
                 ("publish", "devices/+/state", "paho-mqtt", 16),
                 ("publish", "sensors/temperature", "paho-mqtt", 15),
+                # A method of the class returning one expression, with the
+                # call's argument for its parameter.
+                ("publish", "site/+/status", "paho-mqtt", 25),
             ],
         )
-        self.assertEqual(unread, [])
+        # A variable first level may span several levels: no family.
+        self.assertEqual(
+            [(u.line, u.reason) for u in unread], [(26, "destination_not_literal")]
+        )
 
     def test_script(self):
         from deepthought.syntax import make_parser
