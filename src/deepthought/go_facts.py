@@ -150,6 +150,9 @@ class GoCall:
     # A generic package function's type arguments, (import path, type name)
     # or None.
     type_arguments: tuple = ()
+    # The one module function or method a call argument is given as a value
+    # (auth(handler, false)), by its reference.
+    wrapped: tuple = ()
 
 
 # A reference gofacts gives: ("o", file, line, column) of a variable or field
@@ -1262,6 +1265,7 @@ def _read(text, directory, members, facts):
                     tuple(
                         _type(a.get("type")) for a in item.get("type_arguments") or ()
                     ),
+                    tuple(ref(a.get("wrapped")) for a in arguments),
                 )
             )
         elif kind == "constant_method":

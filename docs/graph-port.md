@@ -5401,7 +5401,17 @@ which only client requests are read:
   (method, path, handler)` on its `Router`, which has no groups; on four
   untuned repositories (audiodeck, open-local, go-auth, watchdog) they read
   27 routes (none before; watchdog's helper registering a path parameter
-  is unread, the path not literal). Fiber
+  is unread, the path not literal). gorilla/mux routes (rule
+  `gorilla-mux-route`) are `Handle`/`HandleFunc(path, handler)` on its
+  `Router`, with the methods of a `Methods(...)` call on the `Route` they
+  return (any method without one); a `PathPrefix`/`Path(prefix)` route's
+  `Subrouter()` is a router under the prefix, followed through the
+  variables and struct fields it is held in. In every framework, a handler
+  argument that is a call given exactly one module function or method as a
+  value (`auth(handler, false)`, `api.SessionRequired(handler)`) has that
+  function as its handler. On statping's 70 gorilla routes all 70 get a
+  handler (its five `pprof` routes on a `ServeMux` name library functions
+  and keep none). Fiber
   (v2 and v3) runs a route's handlers in the order written and stops at
   one that does not call `c.Next()`, so the endpoint is the first handler
   argument that never calls `Next` on its context: the type checker gives

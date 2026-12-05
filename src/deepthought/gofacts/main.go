@@ -115,6 +115,10 @@ type argument struct {
 	// "f:file:line:column" of the module's function or method the argument
 	// names, or that a call argument calls (a handler factory).
 	Function string `json:"function,omitempty"`
+	// "f:file:line:column" of the one module function or method a call
+	// argument is given as a value (auth(handler, false)): what such a
+	// wrapper runs around.
+	Wrapped string `json:"wrapped,omitempty"`
 	// The reference of the first parameter of a func literal argument.
 	Literal string `json:"literal,omitempty"`
 	// The reference of the first parameter of the module's function or
@@ -1829,6 +1833,32 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		}
 		return functionRef(called(arg))
 	}
+	wrappedFunction := func(arg ast.Expr) string {
+		call, ok := ast.Unparen(arg).(*ast.CallExpr)
+		if !ok {
+			return ""
+		}
+		found := ""
+		for _, inner := range call.Args {
+			var fn *types.Func
+			switch x := ast.Unparen(inner).(type) {
+			case *ast.Ident, *ast.SelectorExpr:
+				fn = called(x)
+			}
+			if fn == nil {
+				fn = converted(inner)
+			}
+			ref := functionRef(fn)
+			if ref == "" {
+				continue
+			}
+			if found != "" && found != ref {
+				return ""
+			}
+			found = ref
+		}
+		return found
+	}
 	literalParameter := func(arg ast.Expr) string {
 		literal, ok := ast.Unparen(arg).(*ast.FuncLit)
 		if !ok || literal.Type.Params == nil || len(literal.Type.Params.List) == 0 || len(literal.Type.Params.List[0].Names) == 0 {
@@ -2386,6 +2416,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 			a.Ref = reference(arg)
 			a.Function = function(arg)
+			a.Wrapped = wrappedFunction(arg)
 			a.Literal = literalParameter(arg)
 			a.Callback = callbackParameter(arg)
 			out.Arguments = append(out.Arguments, a)

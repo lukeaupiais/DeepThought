@@ -730,6 +730,22 @@ ROUTE_RULES = {
             "variable before the path is assumed to add no segments.",
         )
     ),
+    "gorilla-mux": register_rule(
+        EvidenceRule(
+            "service-contracts.gorilla-mux-route",
+            "pattern_matched",
+            "A Handle or HandleFunc call (path, handler) on a gorilla/mux "
+            "Router declares this path, with the methods of a Methods(...) "
+            "call on the Route it returns (any method without one). "
+            "The Go type checker types the receiver as the library's Router, "
+            "so the router is known by its type, not its name. Its prefix "
+            "follows the router through the variable or struct field it is "
+            "assigned to and the PathPrefix/Path(...).Subrouter() calls it is "
+            "made by; a router a library constructor returns adds no prefix. "
+            "A handler argument that calls a module function wrapping another "
+            "(auth(handler)) is that inner function.",
+        )
+    ),
     "httprouter": register_rule(
         EvidenceRule(
             "service-contracts.httprouter-route",

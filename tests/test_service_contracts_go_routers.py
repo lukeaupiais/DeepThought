@@ -624,6 +624,54 @@ class FiberRouterTests(unittest.TestCase):
             [(10, "chi", ("GET",), "/items/{id}", True, "Show")],
         )
 
+    def test_gorilla_mux(self):
+        found = self.routes(
+            {
+                "svc/go.mod": go_mod("example.com/svc", "github.com/gorilla/mux"),
+                "svc/main.go": GORILLA,
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                # Subrouters held in struct fields keep their PathPrefix;
+                # Methods(...) on the returned Route names the methods; the
+                # handler is the function a wrapper call is given.
+                (
+                    43,
+                    "gorilla-mux",
+                    ("POST",),
+                    "/api/v4/channels",
+                    False,
+                    "createChannel",
+                ),
+                (
+                    44,
+                    "gorilla-mux",
+                    ("PUT",),
+                    "/api/v4/channels/{channel_id:[A-Za-z0-9]+}/patch",
+                    False,
+                    "patchChannel",
+                ),
+                (
+                    45,
+                    "gorilla-mux",
+                    ("GET", "HEAD"),
+                    "/api/v4/channels/{channel_id:[A-Za-z0-9]+}/ping",
+                    False,
+                    "ping",
+                ),
+                (
+                    46,
+                    "gorilla-mux",
+                    ("POST",),
+                    "/api/v4/channels/{channel_id:[A-Za-z0-9]+}/renew",
+                    False,
+                    "renew",
+                ),
+            ],
+        )
+
 
 CHI_BASE_URL = """package main
 
@@ -644,3 +692,65 @@ func Show(w http.ResponseWriter, r *http.Request) {}
 
 if __name__ == "__main__":
     unittest.main()
+
+
+GORILLA = """package api
+
+import (
+\t"net/http"
+
+\t"github.com/gorilla/mux"
+)
+
+type Routes struct {
+\tRoot     *mux.Router
+\tAPIRoot  *mux.Router
+\tChannels *mux.Router
+\tChannel  *mux.Router
+}
+
+type API struct {
+\tBaseRoutes *Routes
+}
+
+type Context struct{}
+
+type handler struct {
+\tf func(*Context, http.ResponseWriter, *http.Request)
+}
+
+func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.f(&Context{}, w, r) }
+
+func (api *API) SessionRequired(f func(*Context, http.ResponseWriter, *http.Request)) http.Handler {
+\treturn handler{f}
+}
+
+func Init(root *mux.Router) *API {
+\tapi := &API{BaseRoutes: &Routes{}}
+\tapi.BaseRoutes.Root = root
+\tapi.BaseRoutes.APIRoot = root.PathPrefix("/api/v4").Subrouter()
+\tapi.BaseRoutes.Channels = api.BaseRoutes.APIRoot.PathPrefix("/channels").Subrouter()
+\tapi.BaseRoutes.Channel = api.BaseRoutes.Channels.PathPrefix("/{channel_id:[A-Za-z0-9]+}").Subrouter()
+\tapi.InitChannel()
+\treturn api
+}
+
+func (api *API) InitChannel() {
+\tapi.BaseRoutes.Channels.Handle("", api.SessionRequired(createChannel)).Methods(http.MethodPost)
+\tapi.BaseRoutes.Channel.Handle("/patch", api.SessionRequired(patchChannel)).Methods("PUT")
+\tapi.BaseRoutes.Channel.HandleFunc("/ping", ping).Methods("GET", "HEAD")
+\tapi.BaseRoutes.Channel.Handle("/renew", authenticated(renew, false)).Methods("POST")
+}
+
+func authenticated(f http.HandlerFunc, admin bool) http.Handler { return f }
+
+func createChannel(c *Context, w http.ResponseWriter, r *http.Request) {}
+func patchChannel(c *Context, w http.ResponseWriter, r *http.Request)  {}
+func ping(w http.ResponseWriter, r *http.Request)                      {}
+func renew(w http.ResponseWriter, r *http.Request)                     {}
+func renew(w http.ResponseWriter, r *http.Request)                     {}
+
+func Main() {
+\tInit(mux.NewRouter())
+}
+"""
