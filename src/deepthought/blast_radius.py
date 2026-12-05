@@ -786,7 +786,7 @@ async def _outputs(tx, own, scope):
             **scope,
         )
         if written and stored is None:
-            stored = {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+            stored = await _stored_types(tx, scope["repo_url"], scope["snapshot_id"])
         outputs += [row for row in written if row["owner"] in stored]
     return sorted(outputs, key=lambda r: r["node"].get("qualified_name") or "")
 
@@ -809,6 +809,33 @@ _STORED_TYPES = (
     "OR startNode(r).start_line IS NULL OR r.line = startNode(r).start_line))) "
     "RETURN DISTINCT elementId(t) AS id"
 )
+# ``_STORED_TYPES`` of the snapshots read lately, by their complete
+# marker's node and content hash: a complete snapshot never changes, and a
+# snapshot deleted and written again gets a new marker node.
+_STORED_CACHE = {}
+_STORED_CACHED = 8
+
+
+async def _stored_types(tx, repo_url, snapshot_id):
+    """The ids of ``_STORED_TYPES`` in a snapshot, read once per snapshot:
+    the query scans every declaration of it."""
+    scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+    marker = await _rows(
+        tx,
+        "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id, status: 'complete'}) "
+        "RETURN elementId(s) AS id, s.content_hash AS hash",
+        **scope,
+    )
+    if len(marker) != 1:
+        return {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+    key = (repo_url, snapshot_id, marker[0]["id"], marker[0]["hash"])
+    if key not in _STORED_CACHE:
+        found = frozenset(row["id"] for row in await _rows(tx, _STORED_TYPES, **scope))
+        while len(_STORED_CACHE) >= _STORED_CACHED:
+            _STORED_CACHE.pop(next(iter(_STORED_CACHE)))
+        _STORED_CACHE[key] = found
+    return _STORED_CACHE[key]
 
 
 # How many calls down a stopped service's outputs are looked for, and how
@@ -1171,15 +1198,7 @@ async def _process_bounds(
         )
         if owners:
             if _STORED not in messages:
-                messages[_STORED] = {
-                    row["id"]
-                    for row in await _rows(
-                        tx,
-                        _STORED_TYPES,
-                        repo_url=repo_url,
-                        snapshot_id=snapshot_id,
-                    )
-                }
+                messages[_STORED] = await _stored_types(tx, repo_url, snapshot_id)
             found |= {row["id"] for row in owners if row["owner"] in messages[_STORED]}
         messages.update((field, field in found) for field in fields)
     files = set()
@@ -2027,6 +2046,12 @@ async def _walk(
                     f"subject={row['subject']!r}) lists them"
                     for row in shared
                 ]
+        if group is None and stops is None:
+            same = await _same_data(
+                tx, root.get("qualified_name") or subject, seeds, repo_url, snapshot_id
+            )
+            if same:
+                answer["same_data"] = same
         if stops is not None:
             answer["guard"] = _guard_answer(stops, stopped, subject)
         return answer
@@ -2073,6 +2098,12 @@ async def _walk(
                 }
                 for row in shared
             ]
+    if group is None and stops is None:
+        same = await _same_data(
+            tx, root.get("qualified_name") or subject, seeds, repo_url, snapshot_id
+        )
+        if same:
+            answer["same_data"] = same
     if stops is not None:
         answer["guard"] = _guard_answer(stops, stopped, subject)
     return answer
@@ -2212,29 +2243,35 @@ async def _completeness(
         }
     )
     qualified = sorted({nodes[n]["qualified_name"] for n in targets})
-    # One pass over the unresolved calls: those whose candidates name these
-    # declarations (ambiguous), and those named like one with no candidates.
-    counted = await _rows(
+    # The unresolved calls whose candidates name these declarations
+    # (ambiguous: only an ambiguous call has candidates), and those named
+    # like one with no candidates. Both are index seeks: a call's name is
+    # the last name of its callee (``c.req.param`` calls ``param``).
+    ambiguous = await _rows(
         tx,
-        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WITH u, u.candidates IS NOT NULL "
-        "AND any(c IN u.candidates WHERE c IN $qualified) AS ambiguous, "
-        # A call the resolver placed outside the repository is decided: it
-        # runs a library, not one of these.
-        "CASE WHEN u.candidates IS NULL AND u.name IS NOT NULL "
-        "AND NOT coalesce(u.reason, '') IN $external "
-        "THEN last(split(u.name, '.')) END AS last "
-        "WHERE ambiguous OR last IN $names "
-        "RETURN ambiguous, CASE WHEN ambiguous THEN null ELSE last END AS name, "
-        "count(u) AS n ORDER BY n DESC, name",
+        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "status: 'ambiguous'}) "
+        "WHERE any(c IN coalesce(u.candidates, []) WHERE c IN $qualified) "
+        "RETURN count(u) AS n",
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         qualified=qualified,
+    )
+    ambiguous = [row for row in ambiguous if row["n"]]
+    named = await _rows(
+        tx,
+        "UNWIND $names AS name "
+        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "name: name}) "
+        # A call the resolver placed outside the repository is decided: it
+        # runs a library, not one of these.
+        "WHERE u.candidates IS NULL AND NOT coalesce(u.reason, '') IN $external "
+        "RETURN name, count(u) AS n ORDER BY n DESC, name",
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
         names=names,
         external=sorted(EXTERNAL_REASONS),
     )
-    ambiguous = [row for row in counted if row["ambiguous"]]
-    named = [row for row in counted if not row["ambiguous"]]
     coverage = await _rows(
         tx,
         "MATCH (c:EdgeCoverage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
@@ -3028,6 +3065,62 @@ _CODE_LINES = (
     "WHERE i < size(lines) "
     "RETURN x.id AS id, lines[i] AS text"
 )
+
+
+# The tables the subject's callers read, directly or through what they call
+# (two hops, an interface's implementations included), with the callers
+# reaching each.
+_SAME_DATA = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (c)-[:CALLS]->(s) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND NOT elementId(c) IN $ids "
+    "WITH DISTINCT c "
+    "MATCH (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
+    "WHERE t:DbTable OR t:DbColumn "
+    "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
+    "WITH coalesce(table, t) AS table, c "
+    "RETURN table.qualified_name AS table, table.name AS name, "
+    "collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) AS callers"
+)
+_SAME_DATA_SHOWN = 3
+
+
+async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
+    """The data most of the subject's callers go on to read (``_SAME_DATA``),
+    most callers first, and how to list the code reaching the same data
+    without the subject: a guarded walk from each table. When the subject
+    is a check (a permission, a lookup scoped to a user), that is the code
+    reading the data without it; tests are left out."""
+    rows = await _rows(
+        tx,
+        _SAME_DATA,
+        ids=sorted(seeds),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    callers = {
+        ident for row in rows for ident, path in row["callers"] if not _is_test(path)
+    }
+    found = []
+    for row in rows:
+        reach = {ident for ident, path in row["callers"] if not _is_test(path)}
+        # Data most of the callers go on to read: the subject is on the way
+        # to it, as a check on it would be.
+        if len(reach) > 1 and 2 * len(reach) >= len(callers):
+            found.append((-len(reach), row["name"] or "", row["table"], len(reach)))
+    found.sort()
+    return [
+        f"{name}: read by {count} of the {len(callers)} callers; code reading it "
+        f"without {_short_subject(subject)}: getBlastRadius(subject={table!r}, "
+        f"guard={subject!r})"
+        for _, name, table, count in found[:_SAME_DATA_SHOWN]
+    ]
+
+
+def _short_subject(subject):
+    parts = str(subject).split("::")
+    return parts[-2] if len(parts) > 2 else str(subject)
 
 
 async def _wrappers(tx, nodes, parent):

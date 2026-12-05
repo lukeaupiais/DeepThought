@@ -19,6 +19,12 @@ default, and which calls enqueue it:
 - Dramatiq: ``@actor`` declares an actor named by its ``actor_name`` keyword,
   else by the function's name; ``f.send(...)`` and ``f.send_with_options``
   enqueue it.
+- taskiq: ``@broker.task`` declares a task named by its first argument or
+  ``task_name`` keyword, else ``<module>:<function>``, and so does
+  ``broker.register_task(f, task_name)``; ``task.kiq(...)``,
+  ``task.kicker()`` and ``task.schedule_by_time``/``schedule_by_cron``
+  enqueue it, and ``AsyncKicker(task_name, broker, labels)`` enqueues by
+  name.
 - arq: a worker runs the functions it is given: ``func(f, name=...)`` names
   one by its ``name`` keyword, else by the function's name, and so does a
   bare function in a worker's ``functions`` list (the ``functions`` keyword
@@ -49,7 +55,9 @@ from .folding import PLACEHOLDER, Folder
 
 # The decorators declaring a job: (library, symbol pattern, name keyword or
 # None, whether the default name is the function's dotted path; "module"
-# when the module prefixes the name keyword too).
+# when the module prefixes the name keyword too; ":" when a colon joins the
+# module and the function), and the position of a name given positionally
+# (or None).
 _DECORATORS = (
     (
         "celery",
@@ -58,18 +66,21 @@ _DECORATORS = (
         ),
         "name",
         True,
+        None,
     ),
     (
         "rq",
         re.compile(r"scip-python python rq \S+ `rq\.decorators`/job#"),
         None,
         True,
+        None,
     ),
     (
         "dramatiq",
         re.compile(r"scip-python python dramatiq \S+ .*/actor\(\)\.$"),
         "actor_name",
         False,
+        None,
     ),
     (
         "huey",
@@ -79,7 +90,24 @@ _DECORATORS = (
         ),
         "name",
         "module",
+        None,
     ),
+    (
+        "taskiq",
+        re.compile(r"scip-python python taskiq \S+ .*Broker#task\(\)\.$"),
+        "task_name",
+        ":",
+        0,
+    ),
+)
+# taskiq: broker.register_task(f, task_name) declares f a task; the
+# AsyncKicker class enqueues the task its first argument names.
+_TASKIQ_REGISTER = re.compile(
+    r"^scip-python python taskiq \S+ .*Broker#register_task\(\)\.$"
+)
+_TASKIQ_TASK = re.compile(r"^scip-python python taskiq \S+ .*DecoratedTask#\w+\(\)\.$")
+_TASKIQ_KICKER = re.compile(
+    r"^scip-python python taskiq \S+ `taskiq\.kicker`/AsyncKicker#$"
 )
 # Methods of a declared job that enqueue it, by library.
 JOB_METHODS = {
@@ -88,6 +116,7 @@ JOB_METHODS = {
     "dramatiq": frozenset({"send", "send_with_options"}),
     "arq": frozenset(),
     "huey": frozenset({"schedule", "s"}),
+    "taskiq": frozenset({"kiq", "kicker", "schedule_by_time", "schedule_by_cron"}),
 }
 # Libraries whose job, called, enqueues itself rather than running here.
 _CALL_ENQUEUES = frozenset({"huey"})
@@ -226,13 +255,17 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
             if named is None:
                 continue
             at = _at(indexed.symbols, file, named)
-            for library, pattern, keyword, dotted in _DECORATORS:
+            for library, pattern, keyword, dotted, position in _DECORATORS:
                 if not any(pattern.match(s) for s in at):
                     continue
                 job = None
                 written = None
                 if call is not None and keyword is not None:
-                    written = _arguments(call)[1].get(keyword)
+                    positional, keywords = _arguments(call)
+                    written = keywords.get(keyword)
+                    if written is None and position is not None:
+                        if position < len(positional):
+                            written = positional[position]
                 module, function = function_name(own[0]) or (
                     file_module(file, roots),
                     _text(name, content),
@@ -242,10 +275,12 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
                     if isinstance(value, str) and value and PLACEHOLDER not in value:
                         job = f"{module}.{value}" if dotted == "module" else value
                 else:
-                    job = f"{module}.{function}" if dotted else function
+                    separator = ":" if dotted == ":" else "."
+                    job = f"{module}{separator}{function}" if dotted else function
                 found[own[0]] = (library, job)
                 break
     _arq_jobs(file, tree, content, indexed, folder, found)
+    _taskiq_registered(file, tree, content, indexed, folder, found)
     # A function RQ is given to enqueue is a job, whatever declares it.
     for node in _walk(tree.root_node):
         if node.type != "call":
@@ -346,6 +381,41 @@ def _arq_jobs(file, tree, content, indexed, folder, found):
                 listed(assigned)
 
 
+def _taskiq_registered(file, tree, content, indexed, folder, found):
+    """Add to ``found`` each function ``broker.register_task(f, task_name)``
+    registers: named by ``task_name``, else ``<module>:<function>``."""
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        named = None if callee is None else _named(callee)
+        if named is None or not any(
+            _TASKIQ_REGISTER.match(s) for s in _at(indexed.symbols, file, named)
+        ):
+            continue
+        positional, keywords = _arguments(node)
+        given = keywords.get("func") or (positional[0] if positional else None)
+        written = keywords.get("task_name") or (
+            positional[1] if len(positional) > 1 else None
+        )
+        reference = None if given is None else _named(given)
+        if reference is None:
+            continue
+        for symbol in _at(indexed.symbols, file, reference):
+            parts = function_name(symbol)
+            if parts is None or symbol in found:
+                continue
+            name = f"{parts[0]}:{parts[1]}"
+            if written is not None:
+                value = folder.evaluate(written)
+                name = (
+                    value
+                    if isinstance(value, str) and value and PLACEHOLDER not in value
+                    else None
+                )
+            found[symbol] = ("taskiq", name)
+
+
 def _module_value(tree, content, name):
     """The value a module-level ``name = value`` binds, when the file binds
     ``name`` at module level exactly once."""
@@ -403,6 +473,31 @@ def endpoints(
             continue
         callee = node.child_by_field_name("function")
         called = None if callee is None else _named(callee)
+        if called is not None and any(
+            _TASKIQ_KICKER.match(s) for s in _at(indexed.symbols, file, called)
+        ):
+            # AsyncKicker(task_name, broker, labels): the task it names.
+            positional, keywords = _arguments(node)
+            given = keywords.get("task_name") or (positional[0] if positional else None)
+            if given is None:
+                sites.unread.append(
+                    MessageUnread(
+                        file,
+                        node.start_point[0] + 1,
+                        "publish",
+                        "destination_not_literal",
+                    )
+                )
+            else:
+                sites.add_folded(
+                    node,
+                    "publish",
+                    "taskiq",
+                    lambda f, g=given: f.evaluate(g),
+                    "taskiq",
+                    folder,
+                )
+            continue
         published = None
         # A job of a library whose jobs enqueue themselves when called.
         for symbol in () if called is None else _at(indexed.symbols, file, called):
@@ -424,6 +519,15 @@ def endpoints(
                 published = _enqueued(
                     file, node, method, method_node, indexed.symbols, jobs, folder
                 )
+            if published is None and method in JOB_METHODS["taskiq"]:
+                # A taskiq task's method on a task the index cannot name (a
+                # parameter, a task taken from a collection): an enqueue
+                # whose task is not known.
+                if any(
+                    _TASKIQ_TASK.match(s)
+                    for s in _at(indexed.symbols, file, method_node)
+                ):
+                    published = ("taskiq", None)
         if published is None:
             continue
         library, job = published[:2]
