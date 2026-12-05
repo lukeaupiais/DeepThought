@@ -409,7 +409,8 @@ def _dynamic_calls(
     def balance():
         """Stop the youngest of several running programs while free memory
         is under the reserve, and continue the oldest stopped one when no
-        other runs. Called with the gate held."""
+        other runs or memory holds it beside them. Called with the gate
+        held."""
         active = [pid for pid in running.values() if pid is not None]
         moving = [pid for pid in active if pid not in paused]
         if len(moving) > 1:
@@ -422,7 +423,24 @@ def _dynamic_calls(
                     return
                 paused.append(youngest)
                 return
-        if not moving and paused:
+        if paused and moving:
+            # The oldest stopped program continues beside the running ones
+            # once free memory holds what it has swapped out and the room
+            # each may still grow into, above the reserve: left stopped
+            # until no other runs, a box whose programs outgrew it once ran
+            # one program at a time from then on.
+            room = free()
+            if room is None:
+                return
+            oldest = paused[0]
+            held = resident_bytes(oldest)
+            growth = sum(
+                WORKER_MEMORY_BYTES if r is None else max(0, WORKER_MEMORY_BYTES - r)
+                for r in [*(resident_bytes(pid) for pid in moving), held]
+            )
+            if room < swapped_bytes(oldest) + growth + PAUSE_RESERVE_BYTES:
+                return
+        if paused:
             oldest = paused.pop(0)
             try:
                 os.kill(oldest, signal.SIGCONT)
