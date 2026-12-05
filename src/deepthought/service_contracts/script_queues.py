@@ -1,5 +1,5 @@
-"""Job queues of JavaScript and TypeScript read through scip-typescript:
-pg-boss, graphile-worker and Agenda.
+"""Job queues and events of JavaScript and TypeScript read through
+scip-typescript: pg-boss, graphile-worker, Agenda and Inngest.
 
 A job is put on a queue by its name and run by the worker registered for
 that name, often in another service. Each library's documented API names
@@ -23,6 +23,13 @@ injected parameter, a task's ``helpers``):
   ``@whisthub/agenda``, which keep its API): ``define`` consumes the job of its first argument; ``now`` and
   ``create`` publish the job of their first argument, ``every`` and
   ``schedule`` the job (or each job of an array) of their second.
+- Inngest (broker ``inngest``, the destination is the event name): a
+  function made with the client's ``createFunction(options, trigger,
+  handler)`` consumes the ``event`` of each trigger (one object, an array,
+  or the options' ``triggers``; cron triggers name none), and each
+  ``waitForEvent(id, {event})`` of the step tools its handler is given;
+  the client's ``send(payload)`` and the handler's ``sendEvent(id,
+  payload)`` publish each payload's ``name``.
 
 The broker is the library (``pg-boss``, ``graphile-worker``, ``agenda``):
 each stores its jobs its own way, so they never share a queue. The name is
@@ -69,6 +76,12 @@ _CALLS = {
     ("agenda", "every"): ("publish", 1),
     ("agenda", "schedule"): ("publish", 1),
 }
+# Inngest's client method a call resolves to (group 1), and the step tools a
+# function's handler is given, as scip-typescript names them.
+_INNGEST = re.compile(
+    r"^scip-typescript npm inngest \S+ \S*/Inngest#(createFunction|send)(?:\(\))?\.$"
+)
+_INNGEST_STEP = re.compile(r"^scip-typescript npm inngest \S+ \S*:step\.$")
 # Object properties whose value names jobs: (broker, type, property) -> role.
 # pg-boss's JobInsert#name is one job's name; graphile-worker's
 # RunnerOptions#taskList holds the tasks as its keys.
@@ -131,6 +144,7 @@ def endpoints(
 
     for node in _walk(tree.root_node):
         if node.type == "call_expression":
+            _inngest(file, node, content, indexed, add)
             function = node.child_by_field_name("function")
             if function is not None and function.type == "await_expression":
                 # tree-sitter reads ``await a.b<T>(x)`` as a call of the
@@ -278,3 +292,100 @@ def _declared_object(root, name, content):
     ):
         value = next(iter(value.named_children), None)
     return value
+
+
+def _inngest(file, call, content, indexed, add):
+    """Inngest event sites of one call resolved to its client: a function
+    created with ``createFunction(options, trigger, handler)`` consumes each
+    trigger's ``event`` (one trigger object or an array of them, or the
+    options' ``triggers``) and each ``step.waitForEvent(id, {event})`` of its
+    handler; ``send(payload)`` (one payload or an array) and the handler's
+    ``step.sendEvent(id, payload)`` publish each payload's ``name``."""
+    function = call.child_by_field_name("function")
+    if function is None or function.type != "member_expression":
+        return
+    method = function.child_by_field_name("property")
+    if method is None:
+        return
+    called = [
+        m.group(1)
+        for s in _at(indexed.symbols, file, method)
+        if (m := _INNGEST.match(s))
+    ]
+    if not called:
+        return
+    arguments = _arguments(call)
+    if called[0] == "send":
+        _named_records(call, arguments[:1], "name", "publish", content, add)
+        return
+    options = arguments[0] if arguments else None
+    triggers = arguments[1:2] if len(arguments) > 2 else []
+    if options is not None and options.type == "object":
+        triggers += [v for v in [_pair(options, "triggers", content)] if v is not None]
+    _named_records(call, triggers, "event", "consume", content, add, optional=True)
+    handler = arguments[-1] if len(arguments) > 1 else None
+    if handler is None or handler.type not in ("arrow_function", "function_expression"):
+        return
+    steps = set()
+    for node in _walk(handler.child_by_field_name("parameters") or handler):
+        if node.type in (
+            "shorthand_property_identifier_pattern",
+            "pair_pattern",
+        ):
+            key = (
+                node if node.type != "pair_pattern" else node.child_by_field_name("key")
+            )
+            local = (
+                node
+                if node.type != "pair_pattern"
+                else node.child_by_field_name("value")
+            )
+            if (
+                key is not None
+                and local is not None
+                and any(_INNGEST_STEP.match(s) for s in _at(indexed.symbols, file, key))
+            ):
+                steps.add(_text(local, content))
+    if not steps:
+        return
+    body = handler.child_by_field_name("body")
+    for node in _walk(body) if body is not None else ():
+        if node.type != "call_expression":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is not None and callee.type == "await_expression":
+            callee = next(iter(callee.named_children), None)
+        if callee is None or callee.type != "member_expression":
+            continue
+        owner = callee.child_by_field_name("object")
+        tool = callee.child_by_field_name("property")
+        if owner is None or tool is None or _text(owner, content) not in steps:
+            continue
+        given = _arguments(node)[1:2]
+        if _text(tool, content) == "sendEvent":
+            _named_records(node, given, "name", "publish", content, add)
+        elif _text(tool, content) == "waitForEvent":
+            _named_records(node, given, "event", "consume", content, add)
+
+
+def _named_records(site, values, key, role, content, add, optional=False):
+    """``add`` the ``key`` of each object literal ``values`` give, alone or
+    in an array; a value that is no object literal is unread. With
+    ``optional``, an object without ``key`` (an Inngest cron trigger) is
+    skipped."""
+    records = []
+    for value in values:
+        if value.type == "array":
+            records += [v for v in value.named_children if v.type != "comment"]
+        else:
+            records.append(value)
+    if not records:
+        add(site, role, "inngest", None)
+    for record in records:
+        if record.type != "object":
+            add(site, role, "inngest", None)
+            continue
+        name = _pair(record, key, content)
+        if name is None and optional:
+            continue
+        add(site, role, "inngest", name)

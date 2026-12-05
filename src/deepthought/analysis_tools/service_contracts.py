@@ -1445,6 +1445,20 @@ MESSAGE_RULES = {
         "scip-typescript resolves the call to Agenda's define, and the job "
         "name folds to this text: this code runs the jobs of this name." + _SAME_NAME,
     ),
+    ("inngest", "publish"): _message_rule(
+        "service-contracts.inngest-send",
+        "scip-typescript resolves the call to the Inngest client's send, or "
+        "it is a sendEvent of the step tools an Inngest function's handler "
+        "is given, and an event payload's name folds to this text: the "
+        "event is sent." + _SAME_NAME,
+    ),
+    ("inngest", "consume"): _message_rule(
+        "service-contracts.inngest-function",
+        "scip-typescript resolves the call to the Inngest client's "
+        "createFunction and a trigger's event folds to this text, or it is "
+        "a waitForEvent of the step tools that function's handler is given: "
+        "the function runs on, or waits for, this event." + _SAME_NAME,
+    ),
     ("asynq", "publish"): _message_rule(
         "service-contracts.asynq-new-task",
         "go/types resolves the call to asynq.NewTask (or NewTaskWithHeaders) "

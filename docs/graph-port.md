@@ -7549,6 +7549,19 @@ linked to its task; elmo (pg-boss 12) links 7 workers and 7 sends, its
 names imported from a workspace package stay unread; vincent-starter-app
 (`@whisthub/agenda`) links its job's `define` and `create`.
 
+Inngest events are read by the same module, broker `inngest`, the event name
+as destination. A call scip-typescript resolves to the Inngest client's
+`createFunction(options, trigger, handler)` consumes each trigger's `event`
+(one object, an array, or the options' `triggers`; a cron trigger names
+none), and each `waitForEvent(id, {event})` of the step tools its handler
+is given (the handler parameter the index resolves to Inngest's `step`);
+the client's `send(payload)` and the handler's `sendEvent(id, payload)`
+publish each payload's `name` (one object or an array). Rules
+`service-contracts.inngest-send` and `service-contracts.inngest-function`.
+Untuned: changes-page reads its 9 functions and 9 of its 10 sends, each
+linked to its function (the tenth sends a list built at run time, unread);
+OpenStock links its 2 functions and its one send.
+
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
 `NewTaskWithHeaders` publish a job of that type (gofacts reports these

@@ -81,5 +81,62 @@ class ScriptQueueTests(unittest.TestCase):
         )
 
 
+INNGEST = b"""import { inngest } from './client';
+export const welcome = inngest.createFunction(
+  { id: 'welcome' },
+  { event: 'user/created' },
+  async ({ event, step: tools }) => {
+    await tools.sendEvent('fan-out', [{ name: 'mail/send' }]);
+    await tools.waitForEvent('wait', { event: 'user/verified' });
+  }
+);
+export const other = inngest.createFunction(
+  { id: 'other', triggers: [{ event: 'mail/send' }, { cron: '0 * * * *' }] },
+  async () => {}
+);
+export async function signup(payload) {
+  await inngest.send({ name: 'user/created' });
+  await inngest.send(payload);
+}
+"""
+CLIENT = "scip-typescript npm inngest 3.27.0 components/`Inngest.d.ts`/Inngest#"
+
+
+class InngestTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_functions_consume_their_events_and_sends_publish_them(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(INNGEST)
+        references = {
+            ("f.ts", "createFunction", 0, 0): CLIENT + "createFunction.",
+            ("f.ts", "createFunction", 1, 0): CLIENT + "createFunction.",
+            ("f.ts", "step:", 0, 0): "scip-typescript npm inngest 3.27.0 "
+            "`types.d.ts`/BaseContext#typeLiteral5:step.",
+            ("f.ts", "send(", 0, 0): CLIENT + "send().",
+            ("f.ts", "send(", 1, 0): CLIENT + "send().",
+        }
+        index = _Index({"f.ts": INNGEST}, references, {})
+        found, unread = script_queues.endpoints(
+            "f.ts", tree, INNGEST, index, "r", (), "typescript", None
+        )
+        self.assertEqual(
+            sorted((e.role, e.destination, e.line) for e in found),
+            [
+                ("consume", "mail/send", 10),
+                ("consume", "user/created", 2),
+                ("consume", "user/verified", 7),
+                ("publish", "mail/send", 6),
+                ("publish", "user/created", 15),
+            ],
+        )
+        self.assertEqual({e.broker for e in found}, {"inngest"})
+        # A payload passed in by the caller is not read.
+        self.assertEqual(
+            [(u.line, u.role, u.reason) for u in unread],
+            [(16, "publish", "destination_not_literal")],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
