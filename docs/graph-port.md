@@ -7946,8 +7946,26 @@ reads in `mapStateToProps`; Rocket.Chat's app 27 slices to 353 reads, 253
 of them through its `useAppSelector` alias of `useSelector` (a variable
 initialised with the hook, or with its `withTypes()`, is the hook too);
 goalert's one selector is never used, and adds
-nothing. Not read: Redux Toolkit `createSlice` reducers and custom reducer
-registries.
+nothing. Not read: custom reducer registries.
+
+Redux Toolkit generates action types (`store_actions.Toolkit`, read in files
+importing `@reduxjs/toolkit`): `createSlice({name: N, reducers: {K: f}})`
+handles `N/K` in `f` and makes its creator (`slice.actions.K`, usually
+destructured and exported), `createAction(T)` makes one of type `T`, and
+`createAsyncThunk(P, ...)` a thunk dispatching `P/pending`, then
+`P/fulfilled` or `P/rejected`. A call of a creator or thunk publishes its
+types (broker `redux`, so a classic reducer's `case 'N/K':` meets it too);
+a slice's case reducer, and a `builder.addCase(creator, ...)` or
+`{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
+consume them. Calls are resolved through SCIP to Redux Toolkit; a slice's
+`reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
+the store gives the slice its store key. scip-typescript gives a
+destructured export, and an import renamed with `as`, only a local symbol,
+so both readers follow such names through the module's export of that name;
+local symbols are never compared across files (they repeat in every
+document, and matching them linked a zustand store's `current.server` to a
+Redux slice before). Untuned: focalboard's web app links 45 action types
+(92 dispatches to 50 case reducers) and its 16 slices to 59 reads.
 
 Socket.IO (broker `socket.io`, the same module) carries events between a
 browser and a server, or between servers: a call scip-typescript resolves

@@ -24,13 +24,16 @@ package (nearest ``package.json``) the code is in, since each package
 builds its own store.
 """
 
-from .python_jobs import _at, _walk
+from .python_jobs import _walk
 from .store_actions import (
     _FUNCTIONS,
+    _at,
     _default_imports,
+    _exported,
     _key,
     _library_call,
     _named,
+    _named_imports,
 )
 
 BROKER = "redux-state"
@@ -44,32 +47,10 @@ _SELECTOR_CALLS = {
     ("@reduxjs/toolkit", "createSelector"): "inputs",
 }
 _REDUX = frozenset({"redux", "@reduxjs/toolkit"})
+_REDUCER_OF = "reducer of"
 _WRAPPERS = frozenset(
     {"parenthesized_expression", "as_expression", "satisfies_expression"}
 )
-
-
-def _named_imports(root, content):
-    """{local name: (module, imported name)} of a file's named imports."""
-    found = {}
-    for node in root.named_children:
-        if node.type != "import_statement":
-            continue
-        source = node.child_by_field_name("source")
-        if source is None:
-            continue
-        module = content[source.start_byte : source.end_byte].decode()[1:-1]
-        for spec in _walk(node):
-            if spec.type != "import_specifier":
-                continue
-            name = spec.child_by_field_name("name")
-            alias = spec.child_by_field_name("alias") or name
-            if name is not None:
-                found[content[alias.start_byte : alias.end_byte].decode()] = (
-                    module,
-                    content[name.start_byte : name.end_byte].decode(),
-                )
-    return found
 
 
 class Facts:
@@ -89,6 +70,10 @@ class Facts:
         self.annotated = []
         self.plain = set()
         self.calls = []
+        # Redux Toolkit: identities of a createSlice call -> the call, and
+        # names bound to a slice's reducer -> (_REDUCER_OF, slice symbol).
+        self.slice_of = {}
+        self.reducer_alias = {}
         self.hooks = set()
         self.paths = {}
 
@@ -106,6 +91,7 @@ class Facts:
             name = parent.child_by_field_name("name")
             if name is not None:
                 found.update(_at(indexed.defined, file, name))
+                found.update(_exported(name, file))
         elif parent.type == "export_statement" and any(
             c.type == "default" for c in parent.children
         ):
@@ -122,6 +108,7 @@ class Facts:
             name = node.child_by_field_name("name")
             if name is not None:
                 found.update(_at(indexed.defined, file, name))
+                found.update(_exported(name, file))
         return found
 
     def read(self, file, tree, content, indexed, resolve):
@@ -149,12 +136,36 @@ class Facts:
                     for s in _at(indexed.symbols, file, named)
                     if not s.startswith("local ")
                 }
+                target = (
+                    node.child_by_field_name("object")
+                    if node.type == "member_expression"
+                    else None
+                )
+                if (
+                    target is not None
+                    and target.type == "identifier"
+                    and content[named.start_byte : named.end_byte] == b"reducer"
+                ):
+                    # slice.reducer of a Redux Toolkit slice.
+                    found = {
+                        (_REDUCER_OF, s)
+                        for s in _at(indexed.symbols, file, target)
+                        if not s.startswith("local ")
+                    }
                 if not found:
                     text = content[named.start_byte : named.end_byte].decode()
                     specifier = imports().get(text)
                     target = resolve(file, specifier) if specifier else None
                     if target is not None:
                         found.add((target, "default"))
+                    # SCIP gives an import renamed with `as` a local
+                    # symbol: the module's export of that name.
+                    if "named" not in cache:
+                        cache["named"] = _named_imports(tree.root_node, content)
+                    module, exported = cache["named"].get(text, (None, None))
+                    target = resolve(file, module) if module else None
+                    if target is not None:
+                        found.add((target, exported))
                 return found
             if node.type in ("object", "call_expression", *_FUNCTIONS):
                 return {(file, node.start_byte)}
@@ -217,6 +228,9 @@ class Facts:
                             self.calls.append((callees, identities(args[0])))
                     continue
                 package, name = call
+                if call == ("@reduxjs/toolkit", "createSlice"):
+                    for identity in self.bound(node, file, indexed):
+                        self.slice_of[identity] = (file, node.start_byte)
                 if package in _REDUX and name in _COMBINE and args:
                     if args[0].type == "object":
                         add_map(node, args[0])
@@ -246,6 +260,34 @@ class Facts:
                     )
                     for arg in given:
                         self.selectors |= identities(arg)
+            elif node.type == "variable_declarator" and (
+                (node.child_by_field_name("name") or node).type == "object_pattern"
+            ):
+                # const {reducer} = slice: the slice's reducer.
+                pattern = node.child_by_field_name("name")
+                value = node.child_by_field_name("value")
+                if value is not None and value.type == "identifier":
+                    held = {
+                        (_REDUCER_OF, s)
+                        for s in _at(indexed.symbols, file, value)
+                        if not s.startswith("local ")
+                    }
+                    for child in pattern.named_children if held else ():
+                        binding = None
+                        if child.type == "shorthand_property_identifier_pattern":
+                            if content[child.start_byte : child.end_byte] == b"reducer":
+                                binding = child
+                        elif (
+                            child.type == "pair_pattern"
+                            and _key(child, content) == b"reducer"
+                        ):
+                            binding = child.child_by_field_name("value")
+                        if binding is not None:
+                            for symbol in (
+                                *_at(indexed.defined, file, binding),
+                                *_exported(binding, file),
+                            ):
+                                self.reducer_alias[symbol] = held
             elif node.type == "variable_declarator":
                 # const useAppSelector: TypedUseSelectorHook<S> = useSelector,
                 # or = useSelector.withTypes<S>(): an alias of the hook.
@@ -329,10 +371,20 @@ class Facts:
             k: {a for a in v if a in self.maps} for k, v in self.aliases.items()
         }
 
+        def reducers(values):
+            """Values with a slice's reducer read as the createSlice call."""
+            for value in values:
+                for held in self.reducer_alias.get(value, (value,)):
+                    if isinstance(held, tuple) and held[0] == _REDUCER_OF:
+                        if held[1] in self.slice_of:
+                            yield self.slice_of[held[1]]
+                    else:
+                        yield held
+
         def visit(own, root, prefix, seen):
             for key, values in self.maps[own].items():
                 path = (*prefix, key)
-                for value in values:
+                for value in reducers(values):
                     nested = resolve(value)
                     if nested:
                         for inner in nested - seen:
