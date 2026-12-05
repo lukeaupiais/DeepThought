@@ -340,7 +340,7 @@ _STEP = (
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "r.catch_handling AS handling, r.result_use AS result_use, "
-    "r.returned AS returned, "
+    "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -382,6 +382,63 @@ _CONTRACT_KINDS = [
     "ExternalPackage",
     "MetadataKey",
 ]
+
+
+# Calls that run a function the call does not name: the call graph tools'
+# targets of a call through a field, parameter or variable holding it.
+_VALUE_DISPATCHES = ("vta", "points-to", "parameter")
+_CALL_HOPS = ("CALLS", "DISPATCHES_TO", "REFERENCES_FUNCTION")
+
+
+async def _naming(tx, running, through_value):
+    """The code of ``running`` that names the function it runs through a
+    value, or an interface method dispatching to it, as a value itself."""
+    if not running:
+        return []
+    rows = await _rows(
+        tx,
+        "UNWIND $pairs AS x MATCH (d) WHERE elementId(d) = x.d "
+        "MATCH (f) WHERE elementId(f) = x.f "
+        "AND (EXISTS { (d)-[:REFERENCES_FUNCTION]->(f) } "
+        "OR EXISTS { (d)-[:REFERENCES_FUNCTION]->(:Symbol)-[:DISPATCHES_TO]->(f) }) "
+        "RETURN DISTINCT x.d AS id",
+        pairs=[{"d": node, "f": through_value[node]} for node in running],
+    )
+    return sorted(row["id"] for row in rows)
+
+
+async def _calling_passers(tx, running, through_value, passers, stopped):
+    """The stopped passers of a function that call code ``running`` it
+    through a held value."""
+    pairs = [
+        {"d": node, "p": sorted(passers[through_value[node]] & stopped)}
+        for node in running
+        if passers[through_value[node]] & stopped
+    ]
+    if not pairs:
+        return []
+    rows = await _rows(
+        tx,
+        "UNWIND $pairs AS x MATCH (d) WHERE elementId(d) = x.d "
+        "MATCH (p)-[:CALLS]->(d) WHERE elementId(p) IN x.p "
+        "RETURN DISTINCT elementId(p) AS id",
+        pairs=pairs,
+    )
+    found = sorted({row["id"] for row in rows})
+    stopped.difference_update(found)
+    return found
+
+
+def _through_value(row, target):
+    """Whether a CALLS row runs ``target`` through a value the caller holds:
+    a call graph tool's target whose name the call does not write (``h.Fn()``
+    running ``patchChannel``). A method a call of its own name reaches (an
+    interface method's implementation) is called by name."""
+    if row["type"] != "CALLS" or row.get("dispatch") not in _VALUE_DISPATCHES:
+        return False
+    called = row.get("call_name")
+    name = (target.get("name") or "").rpartition(".")[2]
+    return bool(called) and bool(name) and called != name
 
 
 def _short(node):
@@ -1703,6 +1760,12 @@ async def _walk(
     whole = set()
     frontier = sorted(seeds)
     invoked = set()
+    # What passes each function on as a value, and the code that calls a
+    # function only through a value it holds (a field, a parameter, a
+    # variable: ``h.HandleFunc(c, w, r)``) with the function it runs.
+    passers = defaultdict(set)
+    through_value = {}
+    stopped_passers, running = set(), []
     level = 0
     cut = 0
     capped = False
@@ -1780,6 +1843,17 @@ async def _walk(
             invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
+                if row["type"] == "REFERENCES_FUNCTION":
+                    passers[target].add(dependent)
+                if target in through_value and not (
+                    row["type"] in _CALL_HOPS
+                    and dependent in passers[through_value[target]]
+                ):
+                    # Code running the changed function through a value it
+                    # holds runs whatever value it was given: its own
+                    # callers and effects do not change with this one, only
+                    # the callers that give it the function.
+                    continue
                 within = _in_process(
                     row,
                     _home(row, nodes, home, component_of, messages),
@@ -1932,11 +2006,16 @@ async def _walk(
                     # it, which the walk follows: the change does not run
                     # through it, so its own callers (the startup code that
                     # registers every handler) are not reached from here.
-                    # It is no entry point: it says where the value is passed. Code
-                    # returning a value built from it (``return bind(f)``) hands
-                    # the function to its callers, which the walk follows.
+                    # It is no entry point: it says where the value is
+                    # passed. Code returning a value built from it
+                    # (``return bind(f)``) hands the function to its
+                    # callers, which the walk follows.
                     called.add(dependent)
+                    stopped_passers.add(dependent)
                     continue
+                if _through_value(row, nodes[target]):
+                    through_value[dependent] = target
+                    running.append(dependent)
                 found.append(dependent)
             if capped or not seen:
                 break
@@ -1956,6 +2035,19 @@ async def _walk(
             seen = []
         if capped:
             break
+        # Code naming the function itself, or an interface method it
+        # implements, picks the value it runs (``ref = skip ? skipLocked :
+        # updateLocked``, ``write := storage.Write``): it calls it as by name.
+        for node in await _naming(tx, running, through_value):
+            del through_value[node]
+        running = [node for node in running if node in through_value]
+        # A passer the walk stopped at that also calls the code running the
+        # function it passes (``Each(ids, patch)``) hands it on for its own
+        # callers: the walk goes on from it.
+        found += await _calling_passers(
+            tx, running, through_value, passers, stopped_passers
+        )
+        running = []
         frontier = sorted(found)
     if reached_only:
         return set(depth), stopped

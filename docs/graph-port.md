@@ -2952,6 +2952,24 @@ immich 180 of 408 function references are returned (query helpers passed to
 `.select()` in returned queries), on vikunja 84 of 4,332, on wild-workouts
 none after excluding calls.
 
+Code that runs the changed function only through a value it holds (a field,
+a parameter or a variable the call graph tools resolve: `h.HandleFunc(c, w,
+r)` running every registered handler, `fn()` in a list of pending
+callbacks, a migration runner) is a place, but the walk does not go on to
+its callers or its own effects: it runs whatever value it was given, so they
+do not change with this one. A call through a value is a CALLS edge whose
+dispatch is `vta`, `points-to` or `parameter` and whose written name is not
+the target's. Two cases still walk on. Code that names the function, or an
+interface method dispatching to it, as a value itself picked the value it
+runs (`ref = skip ? skipLocked : updateLocked`, `write := storage.Write`).
+And a passer the walk stopped at that also calls the running code
+(`Each(ids, patch)`) hands the function on, so the walk goes on from it. On
+vikunja a file blob's removal drops from 203 places to 114 (every request
+handler that commits a transaction ran the pending-callback dispatcher), a
+storage backend's Remove from 229 to 140, and a data directory helper passed
+to a path resolver from 46 to 4 (the resolver's other callers pass another
+helper); on immich nothing changes.
+
 ### Python versions
 
 The pytest fixture and FastAPI dependency rules read sources with Python's
