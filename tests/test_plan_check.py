@@ -324,6 +324,52 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         gap = {i["name"] for i in report["scope_gap"]["items"]}
         self.assertNotIn("LocalCacheChannelStore.Get", gap)
 
+    async def test_a_changed_interface_method_changes_its_implementations(self):
+        # Every method a call through the interface dispatches to declares
+        # the same signature; a behaviour change leaves them alone.
+        files = {
+            "go.mod": "module example.com/store\n\ngo 1.22\n",
+            "store.go": (
+                "package store\n\n"
+                "type Store interface {\n\tGet(id int) string\n}\n\n"
+                "type sqlStore struct{}\n\n"
+                'func (s sqlStore) Get(id int) string { return "sql" }\n\n'
+                "type cachedStore struct{ next Store }\n\n"
+                "func (c cachedStore) Get(id int) string { return c.next.Get(id) }\n\n"
+                "func Name(s Store) string { return s.Get(1) }\n"
+            ),
+        }
+        repo, snapshot, _ = await self.write(files)
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            # The interface's method (Go's index also keeps it as a field).
+            method = await (
+                await session.run(
+                    "MATCH (m:Method {repo_url: $repo, name: 'Store.Get'}) "
+                    "RETURN m.qualified_name AS name",
+                    repo=repo,
+                )
+            ).single()
+
+        async def gap(op):
+            report = await self.service.check_plan(
+                {"edits": [{"op": op, "target": method["name"]}]},
+                repo,
+                snapshot_id=snapshot,
+            )
+            return {i["name"]: i for i in report["scope_gap"]["items"]}
+
+        changed = await gap("change_signature")
+        for name in ("sqlStore.Get", "cachedStore.Get", "Name"):
+            self.assertIn(name, changed)
+        self.assertEqual(changed["sqlStore.Get"]["relations"], ["IMPLEMENTS"])
+        renamed = await gap("rename")
+        self.assertIn("sqlStore.Get", renamed)
+        # Removing the method from the interface leaves the types' methods
+        # as they are.
+        self.assertNotIn("sqlStore.Get", await gap("remove"))
+
     async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
         # A class named like a table is not taken to be its store: without
         # a link from the code, no entity class moves with the table.
