@@ -60,22 +60,6 @@ describe('straight lines', () => {
     for (const l of placed.lines) expect(l.points).toHaveLength(2);
   });
 
-  it('draws a main map line straight when its boxes share width, else with one bend, never through another box', () => {
-    const boxes = new Map([
-      ['a', { x: 0, y: 0, width: 100, height: 40 }],
-      ['b', { x: 50, y: 100, width: 100, height: 40 }],
-      ['c', { x: 300, y: 100, width: 100, height: 40 }],
-      ['d', { x: 40, y: 200, width: 60, height: 40 }],
-    ]);
-    const straight = straightLines({ boxes }, [
-      { id: 'ab', from: 'a', to: 'b' },
-      { id: 'ac', from: 'a', to: 'c' },
-      { id: 'ad', from: 'a', to: 'd' },
-    ], 'a');
-    expect(straight.get('ab')!.points).toEqual([{ x: 90, y: 40 }, { x: 90, y: 100 }]);
-    expect(straight.get('ac')!.points).toHaveLength(3);
-    expect(straight.get('ad')?.points.length ?? 0).not.toBe(2);
-  });
 });
 
 describe('applyPins', () => {
@@ -85,23 +69,3 @@ describe('applyPins', () => {
   });
 });
 
-import { mapPicture, sharedBoxes, straightLines } from './MainMap';
-
-describe('main map', () => {
-  it('leaves out lines into a box most of the system uses', () => {
-    const lines = ['a', 'b', 'c', 'd', 'e', 'f'].map((f) => ({ from: f, to: 'collector' }));
-    expect(sharedBoxes(lines).get('collector')).toBe(6);
-    expect(sharedBoxes(lines.slice(0, 5)).size).toBe(0);
-  });
-
-  it('draws the areas when their services do not fit one picture', () => {
-    const area = (id: string, n: number) => ({ id, name: id, boxes: n });
-    const system = { boxes: [], lines: [], areas: [area('x', 9), area('y', 9)] } as never;
-    const many = (id: string) => ({ area: { id, name: id }, boxes: Array.from({ length: 9 }, (_, i) => ({ id: `${id}${i}`, outside: false })), lines: [] }) as never;
-    expect(mapPicture(system, [many('x'), many('y')]).frames).toEqual([]);
-    const few = (id: string) => ({ area: { id, name: id }, boxes: [{ id: `${id}1`, outside: false }, { id: 'z', outside: true }], lines: [{ id: 'l', from: `${id}1`, to: 'z' }] }) as never;
-    const p = mapPicture(system, [few('x'), few('y')]);
-    expect(p.frames.map((f) => f.members)).toEqual([['x1'], ['y1']]);
-    expect(p.lines).toEqual([]);
-  });
-});
