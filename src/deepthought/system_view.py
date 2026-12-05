@@ -697,6 +697,127 @@ class SystemViews:
             raise ValueError(f"no declaration at {path}:{line} in this snapshot")
         return found[0]
 
+    async def _architecture_inputs(self, repo_url, snapshot_id):
+        """The service map and each component's contract roles, read once
+        per snapshot (a stored snapshot never changes)."""
+        from .architecture_view import ROLE_TYPES
+        from .scope_view import home_component
+
+        key = (repo_url, snapshot_id)
+        kept = getattr(self, "_architecture", None)
+        if kept is None:
+            kept = self._architecture = OrderedDict()
+        if key not in kept:
+            service_map = await self._service_map(repo_url, snapshot_id)
+            rows = await self._rows(
+                "MATCH (a:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+                "-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "WHERE type(r) IN $roles AND NOT a:Contract AND a.file_path IS NOT NULL "
+                "RETURN DISTINCT a.file_path AS file, type(r) AS relation, "
+                "k.qualified_name AS contract, "
+                "[l IN labels(k) WHERE NOT l IN ['Contract', $internal]][0] AS kind",
+                repo_url,
+                snapshot_id,
+                roles=list(ROLE_TYPES),
+                internal=_internal_label(),
+            )
+            homes = await self._homes(repo_url, snapshot_id, {r["file"] for r in rows})
+            role_rows = []
+            for row in rows:
+                home = home_component(homes.get(row["file"], []))
+                if home is not None:
+                    role_rows.append({**row, "component": home["qualified_name"]})
+            kept[key] = (service_map, role_rows)
+            while len(kept) > 4:
+                kept.popitem(last=False)
+        kept.move_to_end(key)
+        return kept[key]
+
+    async def architecture(self, repo_url, snapshot_id, area=None):
+        """The drawn architecture (see ``architecture_view``): the system's
+        areas, or the boxes of one area."""
+        from .architecture_view import assemble_architecture
+
+        service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
+        return assemble_architecture(
+            repo_url, snapshot_id, service_map, role_rows, area=area
+        )
+
+    async def open_at(self, repo_url, snapshot_id, path, line):
+        """The view the code at ``path:line`` opens (see
+        ``architecture_view.choose_opening``)."""
+        from .architecture_view import area_of, choose_opening, library_ids, toward_box
+        from .scope_view import home_component
+
+        _text(path, "path")
+        if type(line) is not int or line < 1:
+            raise ValueError("line must be a positive integer")
+        rows = await self._rows(
+            "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "file_path:$path})-[:PART_OF]->(c:Component {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id}) RETURN properties(c) AS component",
+            repo_url,
+            snapshot_id,
+            path=path,
+        )
+        home = home_component([decode_properties(r["component"]) for r in rows])
+        home_id = home["qualified_name"] if home else None
+        try:
+            here = await self._lens_here(repo_url, snapshot_id, path, line)
+        except ValueError:
+            here = None
+        links = []
+        if here is not None and line != here.get("line"):
+            found = await self._rows(
+                "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+                "qualified_name:$id})-[r]->(t:GraphNode) WHERE r.line = $line "
+                "RETURN type(r) AS type, t.qualified_name AS target, "
+                "coalesce(t.display_name, t.name) AS target_name, t.file_path AS file, "
+                "CASE WHEN t:Contract THEN [l IN labels(t) WHERE NOT l IN "
+                "['Contract', $internal]][0] ELSE null END AS target_kind",
+                repo_url,
+                snapshot_id,
+                id=here["id"],
+                line=line,
+                internal=_internal_label(),
+            )
+            homes = await self._homes(
+                repo_url, snapshot_id, {r["file"] for r in found if r["file"]}
+            )
+            for row in found:
+                other = home_component(homes.get(row["file"], []))
+                links.append(
+                    {
+                        **row,
+                        "target_component": other["qualified_name"] if other else None,
+                    }
+                )
+        drawn = area = None
+        if home_id is not None:
+            service_map, role_rows = await self._architecture_inputs(
+                repo_url, snapshot_id
+            )
+            drawn, area = area_of(service_map, role_rows, home_id)
+        answer = choose_opening(here, line, links, home_id, drawn, area)
+        if home_id is not None and answer.get("level") == "area":
+            called = answer.get("toward")
+            answer["toward"] = toward_box(
+                service_map, role_rows, answer.get("contract"), called, drawn
+            )
+            if (
+                called
+                and not answer.get("contract")
+                and answer["toward"] in library_ids(service_map, role_rows)
+            ):
+                # A library is built into the code calling it: the call
+                # stays in that code.
+                answer.update(
+                    level="code",
+                    toward=None,
+                    reason="this line calls a library built into this component",
+                )
+        return {"format": VIEW_FORMAT, "level_for": f"{path}:{line}", **answer}
+
     async def lens(self, repo_url, snapshot_id, path, line):
         """The Lens for the code at ``path:line`` (see ``lens_view``):
         flow and coupling. Its impact is a separate, slower read

@@ -9,6 +9,9 @@ endpoints over ``SystemViews``:
 - ``GET /api/view/inside?repo=&snapshot=&component=[&path=][&symbol=][&line=]``:
   one component, folder, file or declaration from the inside, or with
   ``line`` the stored links behind one of its lines;
+- ``GET /api/view/architecture?repo=&snapshot=[&area=]``: the drawn
+  architecture, its areas or the boxes of one area;
+- ``GET /api/open?repo=&snapshot=&path=&line=``: the view that line opens;
 - ``GET /api/locate?repo=&snapshot=&path=[&line=]``: the component, file and
   top-level declaration that a file and line are drawn in;
 - ``GET /api/lens?repo=&snapshot=&path=&line=``: the Lens for the code at
@@ -180,6 +183,28 @@ class ViewServer:
                         _required(query, "snapshot"),
                         _required(query, "path"),
                         int(line) if line else None,
+                    ),
+                )
+            if path == "/api/view/architecture":
+                return _json(
+                    200,
+                    await self.views.architecture(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        area=query.get("area") or None,
+                    ),
+                )
+            if path == "/api/open":
+                line = _required(query, "line")
+                if not line.isdigit() or int(line) < 1:
+                    raise ValueError("line must be a positive number")
+                return _json(
+                    200,
+                    await self.views.open_at(
+                        _required(query, "repo"),
+                        _required(query, "snapshot"),
+                        _required(query, "path"),
+                        int(line),
                     ),
                 )
             if path == "/api/view/inside":

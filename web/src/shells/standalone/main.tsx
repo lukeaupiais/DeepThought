@@ -4,7 +4,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, HttpGraphClient, type HostBridge } from '../../core';
+import { App, HttpGraphClient, Panel, type HostBridge } from '../../core';
 
 /**
  * The standalone shell: a browser tab served by `deepthought-graph view`.
@@ -29,8 +29,24 @@ const bridge: HostBridge = {
 // Layout runs in a background worker, so a large map never freezes the page.
 const elk = new ELK({ workerUrl: elkWorkerUrl });
 
+// ?panel&repo=&snapshot=&path=&line= draws the side panel for that line of
+// code on its own, as an editor would beside the code.
+const panel = params.has('panel') && params.get('repo') && params.get('snapshot');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App client={new HttpGraphClient()} bridge={bridge} elk={elk} />
+    {panel ? (
+      <div className="dt-panel-page">
+        <Panel
+          client={new HttpGraphClient()}
+          bridge={bridge}
+          elk={elk}
+          repo={params.get('repo')!}
+          snapshot={params.get('snapshot')!}
+          cursor={params.get('path') ? { path: params.get('path')!, line: Number(params.get('line') ?? 1) } : null}
+        />
+      </div>
+    ) : (
+      <App client={new HttpGraphClient()} bridge={bridge} elk={elk} />
+    )}
   </StrictMode>,
 );
