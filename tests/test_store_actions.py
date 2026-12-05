@@ -94,6 +94,79 @@ class StoreActionTests(unittest.TestCase):
         self.assertIn("button", {e.destination for e in found})
         self.assertEqual(unread, [])
 
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_a_test_of_the_state_type_is_no_consume(self):
+        from deepthought.syntax import make_parser
+
+        source = b"""import { combineReducers } from 'redux';
+export const show = (name) => ({ type: 'tag', name });
+export function collection(state = { type: 'all' }, action) {
+  if (state.type === 'tag') {
+    return { type: 'tag', name: action.name };
+  }
+  if (action.type === 'RENAME') {
+    return state;
+  }
+  return state;
+}
+export const rename = () => ({ type: 'RENAME' });
+export default combineReducers({ collection });
+"""
+        tree = make_parser("typescript", ".ts").parse(source)
+        references = {
+            ("a.ts", "combineReducers(", 0, 0): REDUX,
+            ("a.ts", "collection }", 0, 0): APP + "collection().",
+        }
+        definitions = {("a.ts", "collection(", 0, 0): APP + "collection()."}
+        index = _Index({"a.ts": source}, references, definitions)
+        known = store_actions.reducers("a.ts", tree, source, index, lambda f, m: None)
+        found, _ = store_actions.endpoints(
+            "a.ts", tree, source, index, "r", (), "typescript", known
+        )
+        # state.type is the state's own tag, not the action's type.
+        self.assertEqual(
+            sorted(
+                (e.role, e.destination, e.line) for e in store_actions.matched(found)
+            ),
+            [("consume", "RENAME", 7), ("publish", "RENAME", 12)],
+        )
+
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_a_default_export_wrapping_the_reducer_is_followed(self):
+        from deepthought.syntax import make_parser
+
+        ui = b"""import { decorate } from './plugins';
+const reducer = (state = {}, action) => {
+  switch (action.type) {
+    case 'OPEN':
+      return state;
+  }
+  return state;
+};
+const helper = (state, action) => {
+  switch (action.type) {
+    case 'CLOSE':
+      return state;
+  }
+};
+export default decorate(reducer);
+export const open = () => ({ type: 'OPEN' });
+export const close = () => ({ type: 'CLOSE' });
+"""
+        tree = make_parser("typescript", ".ts").parse(ui)
+        index = _Index({"ui.ts": ui}, {}, {})
+        found, _ = store_actions.endpoints(
+            "ui.ts", tree, ui, index, "r", (), "typescript", {("ui.ts", "default")}
+        )
+        # decorate(reducer) is the store's reducer, so reducer handles OPEN;
+        # helper is given to nothing.
+        self.assertEqual(
+            sorted(
+                (e.role, e.destination, e.line) for e in store_actions.matched(found)
+            ),
+            [("consume", "OPEN", 4), ("publish", "OPEN", 16)],
+        )
+
     def test_only_packages_depending_on_redux_are_read(self):
         with tempfile.TemporaryDirectory() as root:
             for folder, deps in (

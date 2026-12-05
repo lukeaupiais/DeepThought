@@ -4,8 +4,9 @@ An action is an object with a ``type`` property (the Flux standard action
 Redux takes): an object literal ``{type: K, ...}`` in a file of a package
 that depends on Redux (``redux``, ``@reduxjs/toolkit``) publishes ``K``, and
 a reducer's ``case K:`` under ``switch (<x>.type)``, or an
-``if (<x>.type === K)``, consumes it. A reducer is a function the store is
-built from: scip-typescript resolves a call to Redux's ``combineReducers``,
+``if (<x>.type === K)``, consumes it, where ``x`` is the reducer's second
+parameter (Redux calls ``reducer(state, action)``). A reducer is a function
+the store is built from: scip-typescript resolves a call to Redux's ``combineReducers``,
 ``createStore`` or ``legacy_createStore``, or Redux Toolkit's
 ``configureStore`` (its ``reducer`` option), and the function is a value
 given to it (``reducers``); a ``.type`` test anywhere else (a form field's
@@ -97,13 +98,45 @@ def _symbol_name(symbol):
 
 
 def _is_type_access(node, content):
-    """``<x>.type`` (a member access of the property ``type``)."""
+    """``<x>.type`` (a member access of the property ``type``) where ``x``
+    is the action parameter of the function around it: Redux calls a
+    reducer as ``reducer(state, action)``, so only the second parameter is
+    the action; ``state.type`` (a state shaped as a tagged union) is not."""
     while node is not None and node.type == "parenthesized_expression":
         node = next(iter(node.named_children), None)
     if node is None or node.type != "member_expression":
         return False
     name = node.child_by_field_name("property")
-    return name is not None and content[name.start_byte : name.end_byte] == b"type"
+    if name is None or content[name.start_byte : name.end_byte] != b"type":
+        return False
+    target = node.child_by_field_name("object")
+    if target is None or target.type != "identifier":
+        return False
+    action = _action_parameter(node)
+    return action is not None and action == content[target.start_byte : target.end_byte]
+
+
+def _action_parameter(node):
+    """The name of the second parameter of the function around ``node``,
+    None when it has no plain named second parameter."""
+    while node is not None and node.type not in _FUNCTIONS:
+        node = node.parent
+    if node is None:
+        return None
+    parameters = node.child_by_field_name("parameters")
+    if parameters is None:
+        return None
+    listed = [c for c in parameters.named_children if c.type != "comment"]
+    if len(listed) < 2:
+        return None
+    second = listed[1]
+    if second.type in ("required_parameter", "optional_parameter"):
+        second = second.child_by_field_name("pattern")
+    if second is not None and second.type == "assignment_pattern":
+        second = second.child_by_field_name("left")
+    if second is None or second.type != "identifier":
+        return None
+    return second.text
 
 
 def _library_call(symbols):
@@ -261,9 +294,47 @@ def _reducer(node, file, indexed, known):
             name = node.parent.child_by_field_name("key")
     if name is None:
         return False
+    if (file, "default") in known and name.text in _default_names(node):
+        return True
     return bool(
         known.intersection((*_at(indexed.defined, file, name), *_exported(name, file)))
     )
+
+
+def _default_names(function):
+    """The names a module's default export gives as a reducer, read from
+    the file of ``function``: ``export default reducer``, or the arguments
+    of a higher-order reducer ``export default wrap(reducer)`` (nested
+    calls too) when ``function`` takes a reducer's (state, action)."""
+    root = function
+    while root.parent is not None:
+        root = root.parent
+    parameters = function.child_by_field_name("parameters")
+    takes_action = parameters is not None and (
+        len([c for c in parameters.named_children if c.type != "comment"]) >= 2
+    )
+    found = set()
+    for statement in root.named_children:
+        if statement.type != "export_statement" or not any(
+            c.type == "default" for c in statement.children
+        ):
+            continue
+        value = statement.child_by_field_name("value")
+        if value is None:
+            continue
+        if value.type == "identifier":
+            found.add(value.text)
+            continue
+        calls = [value] if value.type == "call_expression" and takes_action else []
+        while calls:
+            call = calls.pop()
+            arguments = call.child_by_field_name("arguments")
+            for argument in arguments.named_children if arguments else ():
+                if argument.type == "identifier":
+                    found.add(argument.text)
+                elif argument.type == "call_expression":
+                    calls.append(argument)
+    return found
 
 
 def endpoints(
