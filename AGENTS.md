@@ -56,6 +56,38 @@ Agents should use the graph well because its answers are good, not because of
 long instructions. When a tool needs a paragraph of guidance before agents use
 it correctly, change the answer shape instead.
 
+## Planning is refined in rounds
+
+Neither a person nor an agent can list every function and line a change needs
+in one pass, and the planner must never expect it to. Planning works the way a
+developer thinks:
+
+1. **Start from the intent, at any size.** The change can be one function,
+   moving a feature between services, splitting a service, replacing a
+   datastore or changing the language. The first version of a plan can be one
+   step at the level the change is thought about.
+2. **See the impact.** The graph shows what the plan reaches, coarse first
+   (services, contracts, modules), and each round shows only what is new.
+3. **Expand the plan.** Add the preparations the impact calls for (serve the
+   new contract before removing the old one, copy the data first), the work
+   for consumers in other services, and detail down to functions only where
+   it is needed. A touched area that needs no work gets an explicit "not
+   affected" decision with a reason.
+4. **Repeat until the wider impact is covered.** New steps reach further, so
+   each round shows the next ring. The planner decides when the plan is
+   sufficient, but whatever the plan reaches without a decision stays listed,
+   so stopping with open areas is a visible choice, never a silent drop.
+
+The plan and every decision in it are kept in the graph, linked to the real
+code nodes, so each round's impact is computed deterministically from the plan
+itself rather than from a document the agent rewrites. Changes to a plan are
+handled like code commits: one small recorded change at a time, append-only
+history with diff and revert, pinned to a code snapshot, drafted on a branch
+and merged by a person.
+
+Planner and plan-tool work must follow this shape. Do not add tools or
+instructions that require the whole plan to be settled in one answer.
+
 ## Evaluating DeepThought
 
 Evaluations and benchmarks of DeepThought must test the scenarios it is built

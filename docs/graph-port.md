@@ -1295,6 +1295,16 @@ the chat model. The port answers from stored edges only:
   files, or a compiler check that did not cover every file) or
   `invalid_plan`.
 
+- Direction for planning (agreed 5 December 2026, not built yet): plans are
+  refined in rounds, as described under "Planning is refined in rounds" in
+  `AGENTS.md`. The planner starts from the intent at any size, shows the
+  impact coarse first, and the plan widens with preparations and follow-on
+  steps until the planner judges the wider impact covered. Plans and
+  decisions move into the graph as an append-only plan layer handled like
+  commits (diff, revert, draft branch, merge by a person, pinned to a
+  snapshot). The plan sessions below are today's implementation; new
+  planner work moves toward that shape.
+
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
