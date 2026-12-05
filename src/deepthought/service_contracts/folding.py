@@ -193,6 +193,17 @@ class Fields(dict):
     {key: text}; only literals without spreads or computed keys."""
 
 
+class Methods(str):
+    """A Go argument's text, with ``methods`` {name: text} of the methods
+    of its type that take no arguments and return one string: a callee
+    taking an interface calls them on its parameter."""
+
+    def __new__(cls, value, methods):
+        folded = super().__new__(cls, value)
+        folded.methods = dict(methods)
+        return folded
+
+
 def text(node, content):
     return content[node.start_byte : node.end_byte].decode("utf-8")
 
@@ -550,6 +561,34 @@ class Folder:
         # An argument the call leaves out takes the default.
         default = self._default(function, index)
         return None if default is None else self.argument(default, depth + 1)
+
+    def _parameter_method(self, call, function):
+        """``p.M()`` with ``p`` a Go parameter: the text method ``M`` of
+        what the call passes returns (``Methods``); PLACEHOLDER when not
+        known, recording the parameter in ``parameters_seen`` when no call
+        passes it here. None for any other call."""
+        arguments = call.child_by_field_name("arguments")
+        if (
+            function is None
+            or function.type != "selector_expression"
+            or arguments is None
+            or any(c.type != "comment" for c in arguments.named_children)
+        ):
+            return None
+        operand = function.child_by_field_name("operand")
+        field = function.child_by_field_name("field")
+        if operand is None or field is None or operand.type != "identifier":
+            return None
+        parameter = self.parameter(operand)
+        if parameter is None:
+            return None
+        function_node, index, _ = parameter
+        if function_node.id not in self.substitutions:
+            self.parameters_seen[function_node.id] = function_node
+            return PLACEHOLDER
+        passed = self.substitutions[function_node.id].get(index)
+        methods = getattr(passed, "methods", None) or {}
+        return methods.get(text(field, self.content), PLACEHOLDER)
 
     def argument(self, node, depth=0):
         """An argument's value: ``Fields`` for a JavaScript/TypeScript
@@ -1362,6 +1401,9 @@ class Folder:
                         return method
             if kind == "call_expression":
                 function = node.child_by_field_name("function")
+                value = self._parameter_method(node, function)
+                if value is not None:
+                    return value
                 if text(function, content) == "fmt.Sprintf":
                     arguments = [
                         c

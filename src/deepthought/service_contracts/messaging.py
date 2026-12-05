@@ -1272,30 +1272,46 @@ def extract_go(sites, facts):
         """A site whose destination is the call's argument ``index``; one
         built from parameters of the function around the call (a wrapper)
         takes each value the function's callers pass (``sites.calls_of``)."""
-        item = argument(call, index)
-        text = value(item)
+        add_arguments(node, call, (index,), role, broker, client, lambda t: t)
+
+    def add_arguments(node, call, indexes, role, broker, client, join):
+        """A site whose destination ``join`` makes of the call's arguments
+        at ``indexes``; those built from parameters of the function around
+        the call (a wrapper) take each value its callers pass."""
+        items = [argument(call, index) for index in indexes]
+        texts = [value(item) for item in items]
         arguments = node.child_by_field_name("arguments")
         nodes = (
             [c for c in arguments.named_children if c.type != "comment"]
             if arguments is not None
             else []
         )
-        if (
-            text == PLACEHOLDER
-            and sites.calls_of is not None
+        folded = [
+            PLACEHOLDER in text
             and (item is None or (item.env is None and item.result is None))
             and index < len(nodes)
-        ):
+            for index, item, text in zip(indexes, items, texts)
+        ]
+        if sites.calls_of is not None and any(folded):
+
+            def compute(f):
+                return join(
+                    *(
+                        f.evaluate(nodes[index]) if fold else text
+                        for index, text, fold in zip(indexes, texts, folded)
+                    )
+                )
+
             sites.add_folded(
                 node,
                 role,
                 broker,
-                lambda f, n=nodes[index]: f.evaluate(n),
+                compute,
                 client,
                 Folder("go", sites.root, sites.content),
             )
             return
-        sites.add(node, role, broker, text, client)
+        sites.add(node, role, broker, join(*texts), client)
 
     def element(node, field):
         """The value node of the keyed element ``field`` of a composite
@@ -1471,9 +1487,15 @@ def extract_go(sites, facts):
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
                 offset = 1 if method.endswith("WithContext") else 0
-                exchange = value(argument(call, offset))
-                key = value(argument(call, offset + 1))
-                sites.add(node, "publish", "amqp", f"{exchange}/{key}", "go-amqp")
+                add_arguments(
+                    node,
+                    call,
+                    (offset, offset + 1),
+                    "publish",
+                    "amqp",
+                    "go-amqp",
+                    lambda exchange, key: f"{exchange}/{key}",
+                )
             elif method in ("Consume", "ConsumeWithContext"):
                 offset = 1 if method == "ConsumeWithContext" else 0
                 queue = argument(call, offset)

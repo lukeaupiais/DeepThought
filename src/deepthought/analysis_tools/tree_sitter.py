@@ -12,7 +12,6 @@ import dataclasses
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
-import posixpath
 import re
 import subprocess
 import time
@@ -1119,39 +1118,10 @@ def _go_dynamic_calls(result, root):
     directory: error}} from the pinned Go call graph tool, for the Go
     modules of the analyzed files; none without Go modules. The tool is
     required where there are any."""
-    modules = sorted(
-        posixpath.dirname(p.file)
-        for p in result.packages
-        if p.kind == "module" and p.file.endswith("go.mod")
-    )
-    if not modules:
+    packages = go_callgraph.analyzed_packages(result)
+    if not packages:
         return {"targets": {}, "failures": {}, "without_tests": {}, "packages": 0}
-    # Each module's packages are the directories of its analyzed Go files,
-    # named one by one: ``./...`` skips directories starting with "_" or
-    # ".", which the go tool still builds when named (chi's _examples).
-    packages = {module: set() for module in modules}
-    for coverage in result.coverage:
-        if coverage.language != "go" or not coverage.file.endswith(".go"):
-            continue
-        directory = posixpath.dirname(coverage.file)
-        module = max(
-            (m for m in modules if m == "" or (directory + "/").startswith(m + "/")),
-            key=len,
-            default=None,
-        )
-        if module is not None and "testdata" not in directory.split("/"):
-            packages[module].add(posixpath.relpath(directory or ".", module or "."))
-    packages = {m: sorted(p) for m, p in packages.items() if p}
-    # The run started these programs before anything else, when it could.
-    early = go_callgraph.early_result(root, packages)
-    if early is not None:
-        calls, failures, without_tests = early
-    else:
-        binary = go_callgraph.locate_go_callgraph()
-        without_tests = {}
-        calls, failures = go_callgraph.dynamic_calls(
-            root, packages, binary, without_tests=without_tests
-        )
+    calls, failures, without_tests = go_callgraph.analyzed_calls(result, root, packages)
     return {
         "targets": go_callgraph.bind_dynamic_calls(result, calls),
         "failures": failures,

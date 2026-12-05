@@ -15,7 +15,7 @@ function takes, in turn, what calls of that function pass, up to
 ``_CALL_DEPTH`` levels (``script_constants.fold_through_calls``).
 """
 
-from .folding import Folder, python_parameters, text
+from .folding import Folder, Methods, python_parameters, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 
@@ -127,11 +127,29 @@ class IndexedCalls:
     analyzed files of that language; a call in one of ``tests`` gives values
     only to sites in test files."""
 
-    def __init__(self, indexed, sources, tests=(), language="python"):
+    def __init__(
+        self,
+        indexed,
+        sources,
+        tests=(),
+        language="python",
+        dynamic=None,
+        argument_methods=None,
+    ):
         self.language = language
         self.indexed = indexed
         self.sources = sources
         self.tests = frozenset(tests)
+        # Go: ``dynamic()`` gives {(file, line, column) of a function's
+        # name: [(file, line, column of "(")]} of the calls through
+        # interfaces and function values that reach it (the call graph's
+        # analyses); ``argument_methods(file, line, column)`` {index:
+        # {method: text}} of the methods returning one string that each
+        # argument of the call starting there has.
+        self.dynamic = dynamic
+        self.argument_methods = argument_methods
+        self._dynamic = None
+        self._by_paren = None
         self._by_name = None
         self._folders = {}
         self._found = {}
@@ -178,7 +196,8 @@ class IndexedCalls:
         return self._found[key]
 
     def _calls(self, file, function, depth):
-        if self.indexed is None or file not in self.sources:
+        dynamic = self.language == "go" and self.dynamic is not None
+        if (self.indexed is None and not dynamic) or file not in self.sources:
             return []
         content = self.sources[file][1]
         if self.language == "go":
@@ -199,13 +218,10 @@ class IndexedCalls:
             return []
         site = (file, name.start_point.row + 1, name.start_point.column)
         found = []
-        for caller, call, callee in self._calls_named(text(name, content)):
+        for caller, call, resolved in self._callers(text(name, content), site):
             if caller in self.tests and file not in self.tests:
                 continue
-            resolved = self.indexed.definition_sites(
-                caller, callee.start_point.row + 1, callee.start_point.column
-            )
-            if not resolved or site not in resolved:
+            if not resolved:
                 continue
             through = (
                 self.language == "python"
@@ -217,6 +233,47 @@ class IndexedCalls:
                 continue
             found.extend(self._expanded(caller, call, arguments, depth))
         return found
+
+    def _callers(self, name, site):
+        """(file, call node, whether it reaches ``site``) of each call named
+        ``name`` the index resolves, then of each dynamic call the call
+        graph gives for ``site``."""
+        seen = set()
+        for caller, call, callee in (
+            self._calls_named(name) if self.indexed is not None else ()
+        ):
+            resolved = self.indexed.definition_sites(
+                caller, callee.start_point.row + 1, callee.start_point.column
+            )
+            if resolved and site in resolved:
+                seen.add((caller, call.id))
+                yield caller, call, True
+        if self.language != "go" or self.dynamic is None:
+            return
+        if self._dynamic is None:
+            self._dynamic = self.dynamic() or {}
+        for caller, line, paren in self._dynamic.get(site, ()):
+            call = self._call_at(caller, line, paren)
+            if call is not None and (caller, call.id) not in seen:
+                seen.add((caller, call.id))
+                yield caller, call, True
+
+    def _call_at(self, file, line, paren):
+        """The Go call of ``file`` whose argument list opens at ``line``
+        (1-based) and ``paren`` (0-based)."""
+        if file not in self.sources:
+            return None
+        if self._by_paren is None:
+            self._by_paren = {}
+        if file not in self._by_paren:
+            calls = {}
+            for node in _walk(self.sources[file][0].root_node):
+                if node.type == "call_expression":
+                    arguments = node.child_by_field_name("arguments")
+                    if arguments is not None:
+                        calls[arguments.start_point] = node
+            self._by_paren[file] = calls
+        return self._by_paren[file].get((line - 1, paren))
 
     def _arguments(self, call, caller, index_of, start):
         """{parameter index: argument node} of a call, or None when an
@@ -273,8 +330,24 @@ class IndexedCalls:
         indexes = sorted(arguments)
         where = f"{caller}:{call.start_point.row + 1}"
 
+        methods = {}
+        if self.language == "go" and self.argument_methods is not None:
+            methods = (
+                self.argument_methods(
+                    caller, call.start_point.row + 1, call.start_point.column
+                )
+                or {}
+            )
+
         def compute(f):
-            return tuple(f.evaluate(arguments[i]) for i in indexes)
+            # A value passed with methods that return one string keeps
+            # them: the callee may call them on its parameter.
+            return tuple(
+                Methods(f.evaluate(arguments[i]), methods[i])
+                if i in methods
+                else f.evaluate(arguments[i])
+                for i in indexes
+            )
 
         def unknown(values):
             return any(PLACEHOLDER in v for v in values)
