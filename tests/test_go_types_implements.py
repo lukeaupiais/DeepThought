@@ -150,5 +150,48 @@ class EmbeddedInterfaceTest(GoTypesImplementationTest):
         )
 
 
+class GenericTypesTest(GoTypesImplementationTest):
+    """A generic type is checked as instantiated with its own type
+    parameters: against interfaces, and against generic interfaces of as
+    many type parameters instantiated with the same ones."""
+
+    files = {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "handler/handler.go": (
+            "package handler\n\n"
+            "type Handler[C any] interface {\n\tHandle(cmd C) error\n}\n\n"
+            "type Namer interface {\n\tName() string\n}\n\n"
+            "// Wraps the next handler of the same command type.\n"
+            "type logging[C any] struct{ base Handler[C] }\n\n"
+            "func (d logging[C]) Handle(cmd C) error { return d.base.Handle(cmd) }\n\n"
+            'func (d logging[C]) Name() string { return "logging" }\n\n'
+            "// Handles only ints: no Handler[C] for every C.\n"
+            "type ints[C any] struct{}\n\n"
+            "func (ints[C]) Handle(cmd int) error { return nil }\n"
+        ),
+    }
+
+    def test_a_consumer_interface_is_implemented_from_another_module(self):
+        self.assertEqual(
+            self.edges,
+            [
+                (
+                    "DISPATCHES_TO",
+                    "Handler.Handle",
+                    "logging.Handle",
+                    GO_TYPES_IMPLEMENTATION,
+                ),
+                (
+                    "DISPATCHES_TO",
+                    "Namer.Name",
+                    "logging.Name",
+                    GO_TYPES_IMPLEMENTATION,
+                ),
+                ("IMPLEMENTS", "logging", "Handler", GO_TYPES_IMPLEMENTATION),
+                ("IMPLEMENTS", "logging", "Namer", GO_TYPES_IMPLEMENTATION),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
