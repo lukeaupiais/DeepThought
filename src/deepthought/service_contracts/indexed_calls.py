@@ -248,6 +248,11 @@ class IndexedCalls:
             if resolved and site in resolved:
                 seen.add((caller, call.id))
                 yield caller, call, True
+            elif resolved and self.language != "go" and self._only_implementation(
+                caller, callee, site
+            ):
+                seen.add((caller, call.id))
+                yield caller, call, True
         if self.language != "go" or self.dynamic is None:
             return
         if self._dynamic is None:
@@ -257,6 +262,23 @@ class IndexedCalls:
             if call is not None and (caller, call.id) not in seen:
                 seen.add((caller, call.id))
                 yield caller, call, True
+
+    def _only_implementation(self, caller, callee, site):
+        """Whether ``site`` is the one method of the code a call through an
+        interface or base class method can run: the index records it, and no
+        other method outside the tests, as implementing or overriding what
+        the call names. (Go's calls come from the call graph instead.)"""
+        found = getattr(self.indexed, "implementation_sites", None)
+        if found is None:
+            return False
+        implementations = found(
+            caller, callee.start_point.row + 1, callee.start_point.column
+        )
+        if not implementations or site not in implementations:
+            return False
+        if caller in self.tests:
+            return True
+        return [s for s in implementations if s[0] not in self.tests] == [site]
 
     def _call_at(self, file, line, paren):
         """The Go call of ``file`` whose argument list opens at ``line``
