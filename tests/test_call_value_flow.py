@@ -175,6 +175,47 @@ func (r *R) Report(ctx context.Context, other int) error {
         self.assertEqual(found[(5, "h")], ("0:5,p1",))
         self.assertIsNone(found[(6, "k")])
 
+    def test_unpacked_lists_give_each_name_its_element(self):
+        # Each name takes only its own element of a list written out on the
+        # right, through Promise.all and asyncio.gather too.
+        found = value_from(
+            "typescript",
+            ".ts",
+            """async function f() {
+  const [me, team] = await Promise.all([
+    getMe(),
+    getTeam(),
+  ]);
+  const [, other] = [a(), b()];
+  use(team, other);
+}
+""",
+        )
+        self.assertEqual(found[(7, "use")], ("0:4,7", "1:6,7"))
+        found = value_from(
+            "python",
+            ".py",
+            """async def f():
+    me, team = await asyncio.gather(
+        get_me(),
+        get_team())
+    use(team)
+""",
+        )
+        self.assertEqual(found[(5, "use")], ("0:4,5",))
+        found = value_from(
+            "go",
+            ".go",
+            """package p
+func f() {
+	me, team := getMe(),
+		getTeam()
+	use(team)
+}
+""",
+        )
+        self.assertEqual(found[(5, "use")], ("0:4,5",))
+
 
 if __name__ == "__main__":
     unittest.main()
