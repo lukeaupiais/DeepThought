@@ -7,6 +7,7 @@ import { Focused, Skeleton } from './Focused';
 import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
+import { PlanPage } from './PlanPage';
 import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, DECISIONS } from './view';
 
 /**
@@ -319,6 +320,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     }
   });
   const [planView, setPlanView] = useState<PlanView | null>(null);
+  // A picked plan is read first, as a page; the pictures then show where it sits.
+  const [planFirst, setPlanFirst] = useState(() => !!plan);
   const [planError, setPlanError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
@@ -539,7 +542,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       {plans.length > 0 && (
         <label className="dt-planpick">
           <span>Plan</span>
-          <select value={plan ?? ''} onChange={(e) => setPlan(e.target.value || undefined)}>
+          <select value={plan ?? ''} onChange={(e) => { setPlan(e.target.value || undefined); setPlanFirst(!!e.target.value); }}>
             <option value="">None drawn</option>
             {plans.map((p) => (
               <option key={p.name} value={p.name} disabled={p.error !== null}>
@@ -550,8 +553,32 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           </select>
         </label>
       )}
-      {plan && <PlanBar view={planView} error={planError} />}
-      {wide ? (
+      {plan && !planFirst && <PlanBar view={planView} error={planError} onShow={() => setPlanFirst(true)} />}
+      {plan && planFirst ? (
+        planError ? (
+          <p className="dt-error dt-small">{planError}</p>
+        ) : !planView ? (
+          <p className="dt-muted dt-small">Reading the plan…</p>
+        ) : (
+          <PlanPage
+            view={planView}
+            width={wide ? 760 : 360}
+            onMap={() => setPlanFirst(false)}
+            onPlace={(p) => {
+              if (!p.file || !p.line) return;
+              const at = { path: p.file, line: p.line };
+              setPlanFirst(false);
+              client
+                .openAt(repo, snapshot, at.path, at.line)
+                .then((o) => {
+                  const s = spotFor(o, at, spot);
+                  go(s ? { ...s, level: 'code', lens: at, reason: undefined } : { ...spot, level: 'code', lens: at, file: at.path, folder: dirname(at.path) }, p.name ?? undefined);
+                })
+                .catch(() => go({ ...spot, level: 'code', lens: at, file: at.path, folder: dirname(at.path) }, p.name ?? undefined));
+            }}
+          />
+        )
+      ) : wide ? (
         <div className="dt-wide">
           <div className="dt-wide-main" ref={mainRef}>
             {level}
@@ -580,32 +607,23 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   );
 }
 
-/** What the plan drawn on every picture is, and what its colours mean. */
-function PlanBar({ view, error }: { view: PlanView | null; error: string | null }) {
+/** The plan drawn on the picture, in one line, with the way back to it. */
+function PlanBar({ view, error, onShow }: { view: PlanView | null; error: string | null; onShow(): void }) {
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <div className="dt-planbar dt-muted">Reading the plan…</div>;
-  const summary = (view.report as unknown as { summary?: { places: Record<string, number>; steps?: number; branch?: string; other_snapshot?: boolean } }).summary;
   const counts: Record<string, number> = {};
   for (const p of view.places) counts[p.role] = (counts[p.role] ?? 0) + 1;
-  const title = view.report.title ?? view.name;
+  const words = DECISIONS.filter((d) => counts[d.role]).map((d) => `${counts[d.role]} ${d.words}`).join(' · ');
   return (
     <div className="dt-planbar">
-      <div>
-        <b>{title}</b>
-        <span className="dt-muted">
-          {summary?.branch ? ` · ${summary.branch === 'main' ? 'accepted' : 'draft'}` : ''}
-          {summary?.steps != null ? ` · ${summary.steps} step${summary.steps === 1 ? '' : 's'}` : ''}
-          {` · ${view.places.length} place${view.places.length === 1 ? '' : 's'} reached`}
-        </span>
-      </div>
-      <div className="dt-planbar-counts">
-        {DECISIONS.filter((d) => counts[d.role]).map((d) => (
-          <span key={d.role} className={`is-${d.tone}`}>
-            {counts[d.role]} {d.words}
-          </span>
-        ))}
-      </div>
-      {summary?.other_snapshot && <div className="dt-muted dt-small">Made on an older snapshot of the code.</div>}
+      <span className="dt-planbar-t">
+        <b>{view.report.title ?? view.name}</b>
+        <br />
+        <span className="dt-muted">{words}. Parts the plan touches are drawn dark and say what it decided there.</span>
+      </span>
+      <button type="button" onClick={onShow}>
+        Show the plan
+      </button>
     </div>
   );
 }

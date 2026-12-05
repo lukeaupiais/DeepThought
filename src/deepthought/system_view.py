@@ -287,6 +287,7 @@ class SystemViews:
             plan_loop._plans(service).pop(plan_id, None)
             export = await plan_loop.export_plan(service, plan_id, entry["branch"])
             places = graph_plan_places(export)
+            await self._name_parts(repo_url, snapshot_id, places)
             summary = graph_plan_summary(name, export, places, snapshot_id)
             report = {
                 "title": export.get("intent"),
@@ -299,6 +300,21 @@ class SystemViews:
             self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
             self._checked[key] = (report, None, places)
         return key
+
+    async def _name_parts(self, repo_url, snapshot_id, places):
+        """Each place's part of the system (its file's component), by name,
+        so a plan can be read part by part."""
+        from .scope_view import home_component
+
+        homes = await self._homes(
+            repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
+        )
+        for place in places:
+            home = home_component(homes.get(place["file"], []))
+            place["component"] = home["qualified_name"] if home else None
+            place["component_name"] = (
+                (home.get("display_name") or home.get("name")) if home else None
+            )
 
     async def plan(self, repo_url, snapshot_id, name):
         """Plan ``name`` checked against the snapshot: the check's answer

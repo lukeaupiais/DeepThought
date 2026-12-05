@@ -181,7 +181,7 @@ function BoxText({ words, width, height, store }: { words: BoxWords; width: numb
  * middle; tap the middle box to open it. Names are shown in full, on more
  * lines when they need them.
  */
-const CHIP = 11;
+const CHIP = 11.5;
 
 /** A plan's decisions on one box as counts, most urgent first. */
 export function planChips(counts: Partial<Record<string, number>> | undefined): { text: string; tone: string; role: string }[] {
@@ -189,27 +189,30 @@ export function planChips(counts: Partial<Record<string, number>> | undefined): 
   return DECISIONS.filter((d) => counts[d.role]).map((d) => ({ text: String(counts[d.role]), tone: d.tone, role: d.role }));
 }
 
-/** Counts sitting on a box's top edge, right-aligned: they never move the picture. */
-function PlanChips({ counts, width }: { counts: Partial<Record<string, number>> | undefined; width: number }) {
-  const chips = planChips(counts);
-  if (!chips.length) return null;
-  const sized = chips.map((c) => ({ ...c, w: Math.max(18, textWidth(c.text, CHIP, 700) + 10) }));
-  const total = sized.reduce((a, c) => a + c.w + 3, -3);
-  let x = Math.max(4, width - total - 8);
+/** A plan's decisions on one box in words that fit its width: "3 open · 1 change". */
+export function planWords(counts: Partial<Record<string, number>> | undefined, room: number): { text: string; tone: string } | null {
+  if (!counts) return null;
+  const parts = DECISIONS.filter((d) => counts[d.role]).map((d) => ({ text: `${counts[d.role]} ${d.words}`, tone: d.tone }));
+  if (!parts.length) return null;
+  for (let n = parts.length; n >= 1; n--) {
+    const rest = parts.length - n;
+    const text = parts.slice(0, n).map((p) => p.text).join(' · ') + (rest ? ` · +${rest}` : '');
+    if (n === 1 || textWidth(text, CHIP, 600) + 16 <= room) return { text, tone: parts[0].tone };
+  }
+  return null;
+}
+
+/** The plan's decisions on a box, in words, on its bottom edge: they never move the picture. */
+function PlanChips({ counts, width, height }: { counts: Partial<Record<string, number>> | undefined; width: number; height: number }) {
+  const words = planWords(counts, width - 12);
+  if (!words) return null;
+  const w = Math.min(width - 8, textWidth(words.text, CHIP, 600) + 16);
   return (
-    <g className="dt-f-plan" aria-label={chips.map((c) => `${c.text} ${c.role.replace('_', ' ')}`).join(', ')}>
-      {sized.map((c) => {
-        const at = x;
-        x += c.w + 3;
-        return (
-          <g key={c.role} className={`dt-chip is-${c.tone}`} transform={`translate(${at} -9)`}>
-            <rect width={c.w} height={18} rx={9} />
-            <text x={c.w / 2} y={13} textAnchor="middle" style={{ fontSize: CHIP }}>
-              {c.text}
-            </text>
-          </g>
-        );
-      })}
+    <g className={`dt-f-plan dt-chip is-${words.tone}`} transform={`translate(${(width - w) / 2} ${height - 10})`}>
+      <rect width={w} height={20} rx={10} />
+      <text x={w / 2} y={14} textAnchor="middle" style={{ fontSize: CHIP }}>
+        {words.text}
+      </text>
     </g>
   );
 }
@@ -286,7 +289,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
         {placed.lines.map((l) => {
           const hot = !!toward && (l.from === toward || l.to === toward);
           return (
-            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}`}>
+            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}${marks && !(marks[l.from] && marks[l.to]) ? ' is-faded' : ''}`}>
               <polyline points={l.points.map((p) => `${p.x},${p.y}`).join(' ')} markerEnd={`url(#${hot ? 'dt-f-arrow-hot' : 'dt-f-arrow'})`} />
               {l.words && (
                 <text x={l.at.x} y={l.at.y} className="dt-f-words">
@@ -306,7 +309,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${marks && !marks[b.id] ? ' is-faded' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}
@@ -316,7 +319,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
-              {marks && <PlanChips counts={marks[b.id]} width={at.width} />}
+              {marks && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>
           );
         })}

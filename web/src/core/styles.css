@@ -316,24 +316,54 @@ ul.dt-f-left { margin: 4px 0; padding-left: 18px; }
 .dt-panel-hold { border: 1px solid var(--dt-line); background: var(--dt-surface); color: inherit; border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
 ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; font-size: 13px; }
 
-/* A plan's decisions: counts on a box's top edge, and the bar that names the plan. */
+/* A plan: read first as a page, then drawn on every picture. */
+.dt-f-box.is-faded, .dt-f-line.is-faded { opacity: 0.3; }
 .dt-f-box .dt-chip rect { stroke-width: 1.5; stroke-dasharray: none; }
-.dt-f-box .dt-chip text { font-weight: 700; fill: #fff; }
-.dt-f-box .dt-chip.is-edit rect, .dt-planbar .is-edit::before { fill: #3949ab; stroke: #3949ab; background: #3949ab; }
-.dt-f-box .dt-chip.is-ok rect, .dt-planbar .is-ok::before { fill: #2e7d32; stroke: #2e7d32; background: #2e7d32; }
-.dt-f-box .dt-chip.is-quiet rect, .dt-planbar .is-quiet::before { fill: #80868f; stroke: #80868f; background: #80868f; }
+.dt-f-box .dt-chip text { font-weight: 600; fill: #fff; }
+.dt-f-box .dt-chip.is-edit rect { fill: #3949ab; stroke: #3949ab; }
+.dt-f-box .dt-chip.is-ok rect { fill: #2e7d32; stroke: #2e7d32; }
+.dt-f-box .dt-chip.is-quiet rect { fill: #80868f; stroke: #80868f; }
 .dt-f-box .dt-chip.is-bad rect { fill: #fff; stroke: #c62828; }
 .dt-f-box .dt-chip.is-bad text { fill: #c62828; }
-.dt-planbar .is-bad::before { background: #fff; border: 1.5px solid #c62828; box-sizing: border-box; }
 .dt-planpick { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; }
-.dt-planpick select { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--dt-border, #ccd); border-radius: 6px; background: var(--dt-surface, #fff); color: inherit; }
-.dt-planbar { margin: 8px 0 4px; padding: 8px 10px; border-radius: 8px; background: var(--dt-accent-soft); font-size: 13px; line-height: 1.4; }
-.dt-planbar b { font-weight: 600; }
-.dt-planbar-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
-.dt-planbar-counts span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.dt-planbar-counts span::before { content: ''; width: 11px; height: 11px; border-radius: 6px; display: inline-block; }
+.dt-planpick select { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-surface, #fff); color: inherit; }
+.dt-planbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 4px; padding: 8px 10px; border-radius: 8px; background: var(--dt-accent-soft); font-size: 13px; line-height: 1.4; }
+.dt-planbar-t { flex: 1 1 200px; min-width: 0; }
+.dt-planbar button { background: none; border: 0; padding: 0; color: var(--dt-accent); font: inherit; font-weight: 600; cursor: pointer; }
+.dt-plan-kicker { margin: 8px 0 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--dt-accent); }
+.dt-plan-lede { margin: 4px 0 8px; font-size: 14px; }
+.dt-plan-open { color: #c62828; font-weight: 600; }
+.dt-plan-steps { margin: 4px 0; padding-left: 0; list-style: none; font-size: 14px; }
+.dt-plan-steps li { padding: 6px 0; border-bottom: 1px solid var(--dt-line); }
+.dt-plan-dot { display: inline-block; width: 10px; height: 10px; border-radius: 5px; margin-right: 6px; vertical-align: 0; }
+.dt-plan-dot.is-edit { background: #3949ab; } .dt-plan-dot.is-ok { background: #2e7d32; } .dt-plan-dot.is-quiet { background: #80868f; }
+.dt-plan-dot.is-bad { border: 2px solid #c62828; box-sizing: border-box; }
+.dt-plan-row { border-left-width: 4px !important; }
+.dt-plan-row.is-bad { border-left-color: #c62828 !important; } .dt-plan-row.is-edit { border-left-color: #3949ab !important; }
+.dt-plan-row.is-ok { border-left-color: #2e7d32 !important; } .dt-plan-row.is-quiet { border-left-color: #80868f !important; }
+.dt-plan-row .dt-rowbtn-t small { display: block; color: var(--dt-muted); font-size: 12px; margin-top: 2px; }
+.dt-plan-row .dt-rowbtn-t small.dt-plan-reason { color: var(--dt-fg); }
+.dt-plan-reason { font-style: italic; }
 .dt-decision { border-left: 3px solid #80868f; padding: 6px 10px; margin: 6px 0; background: var(--dt-surface, #fff); }
 .dt-decision.is-edit { border-color: #3949ab; }
 .dt-decision.is-ok { border-color: #2e7d32; }
 .dt-decision.is-bad { border-color: #c62828; }
 .dt-decision-v { font-weight: 600; }
+.dt-plan { max-width: 760px; }
+.dt-plan-graph { width: 100%; height: auto; display: block; margin: 8px 0 4px; }
+.dt-plan-graph text { fill: var(--dt-fg); }
+.dt-pg-line { stroke: var(--dt-muted); stroke-width: 1.3; fill: none; }
+.dt-plan-graph marker path { fill: var(--dt-muted); }
+.dt-pg-plan rect { fill: var(--dt-accent-soft); stroke: var(--dt-accent); stroke-width: 1.5; }
+.dt-pg-step rect { fill: var(--dt-surface); stroke: var(--dt-accent); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.dt-pg-part rect { fill: var(--dt-surface); stroke: #80868f; stroke-width: 1.5; }
+.dt-pg-part { cursor: pointer; }
+.dt-pg-part.is-bad rect { stroke: #c62828; stroke-width: 2; }
+.dt-pg-part.is-edit rect { stroke: #3949ab; stroke-width: 2; }
+.dt-pg-part.is-ok rect { stroke: #2e7d32; stroke-width: 2; }
+.dt-pg-kind { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; fill: var(--dt-accent) !important; }
+.dt-pg-name { font-size: 14px; font-weight: 600; }
+.dt-pg-small { font-size: 12.5px; }
+.dt-pg-words { font-size: 12px; fill: var(--dt-muted) !important; font-weight: 600; }
+.dt-pg-part.is-bad .dt-pg-words { fill: #c62828 !important; }
+.dt-pg-also { fill: var(--dt-muted) !important; font-weight: 400 !important; }
