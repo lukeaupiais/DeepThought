@@ -1482,7 +1482,7 @@ def extract_go(sites, facts):
         subject = nats.go_argument(call.declared, method)
         if subject is not None:
             role, index = subject
-            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
+            add_argument(node, call, index, role, nats.BROKER, "nats.go")
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -1633,7 +1633,28 @@ def extract_go(sites, facts):
         role, field = rule
         elements = dict(literal.elements)
         if client == "kafka-go" and role == "consume" and "GroupTopics" in elements:
-            for item in strings(elements["GroupTopics"]):
+            listed = element(node, "GroupTopics")
+            body = (
+                listed.child_by_field_name("body")
+                if listed is not None and listed.type == "composite_literal"
+                else None
+            )
+            items = (
+                [
+                    c.named_children[0] if c.named_children else c
+                    for c in body.named_children
+                    if c.type == "literal_element"
+                ]
+                if body is not None
+                else []
+            )
+            for index, item in enumerate(strings(elements["GroupTopics"])):
+                if item is None and index < len(items):
+                    # What the type checker gives an element it does not
+                    # fold (a constant, configuration or environment read).
+                    item = Folder("go", sites.root, sites.content).evaluate(
+                        items[index]
+                    )
                 sites.add(node, role, "kafka", text_of(item), client)
         # A kafka-go Message without Topic goes to its Writer's topic.
         if field in elements:

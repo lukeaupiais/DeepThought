@@ -1227,7 +1227,7 @@ class Folder:
                 return value
         configuration = _CONFIG.get(id(self.content))
         if configuration is not None:
-            value = configuration.value(node)
+            value = configuration.value(node, self)
             if value is not None:
                 return value
         content, kind = self.content, node.type
