@@ -2985,8 +2985,13 @@ one method it needs (`type RuleReader interface{ GetRule(...) }`) is
 implemented by a type of another module of the repository that a replace
 directive points to, and by a type that gets that method from an embedded
 type. Neither scip-go (one module per run) nor the method-set rule (one
-module, no promotion) records those. Generic types, constraint interfaces
-and interfaces declared inside a function are left out. Its pairs and
+module, no promotion) records those. A generic type is checked as
+instantiated with its own type parameters, against every interface and
+against each generic interface of as many type parameters instantiated with
+the same ones (`commandLoggingDecorator[H]` implements `CommandHandler[H]`):
+on wild-workouts, river and navidrome that adds 8, 53 and 10 pairs, none
+lost. Constraint interfaces and interfaces declared inside a function are
+left out. Its pairs and
 scip-go's are both kept; where both record a pair, scip-go's stands.
 
 The method-set rule below now stands only for files the type checker could

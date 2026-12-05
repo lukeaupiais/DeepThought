@@ -4900,8 +4900,8 @@ func (o *objectEmitter) calls(file *ast.File, info *types.Info) {
 // checker decides it: types.Implements, with promoted methods, embedded
 // interfaces and identical signatures. Each interface method dispatches to
 // the method the type's method set selects for it. Declarations outside
-// the repository are dropped by the reader; generic types and constraint
-// interfaces are left out.
+// the repository are dropped by the reader; constraint interfaces are left
+// out. A generic type is checked instantiated with its own type parameters.
 func implementations(roots []*types.Package, root string, fset *token.FileSet, emit func(fact)) {
 	// The toolchain's and the module cache's files are no repository's.
 	var outside []string
@@ -4953,7 +4953,7 @@ func implementations(roots []*types.Package, root string, fset *token.FileSet, e
 		where declaredAt
 	}
 	byMethod := map[string][]*iface{}
-	var concrete []*types.Named
+	var concrete, generic, genericInterfaces []*types.Named
 	for _, p := range all {
 		scope := p.Scope()
 		for _, name := range scope.Names() {
@@ -4962,11 +4962,23 @@ func implementations(roots []*types.Package, root string, fset *token.FileSet, e
 				continue
 			}
 			n, ok := obj.Type().(*types.Named)
-			if !ok || n.TypeParams().Len() > 0 {
+			if !ok {
 				continue
 			}
 			where, ok := at(obj)
 			if !ok {
+				continue
+			}
+			if n.TypeParams().Len() > 0 {
+				// A generic type is checked as instantiated with its own
+				// type parameters (decorator[C] against Handler[C]).
+				if i, ok := n.Underlying().(*types.Interface); ok {
+					if i.NumMethods() > 0 && i.IsMethodSet() {
+						genericInterfaces = append(genericInterfaces, n)
+					}
+				} else if _, ok := n.Underlying().(*types.Pointer); !ok {
+					generic = append(generic, n)
+				}
 				continue
 			}
 			if i, ok := n.Underlying().(*types.Interface); ok {
@@ -4984,18 +4996,71 @@ func implementations(roots []*types.Package, root string, fset *token.FileSet, e
 			concrete = append(concrete, n)
 		}
 	}
+	// Each generic type, instantiated with its own type parameters, and the
+	// generic interfaces of as many type parameters instantiated with the
+	// same ones: the checker decides whether the one implements the other.
+	own := func(n *types.Named) []types.Type {
+		var args []types.Type
+		for k := 0; k < n.TypeParams().Len(); k++ {
+			args = append(args, n.TypeParams().At(k))
+		}
+		return args
+	}
+	type candidate struct {
+		named      *types.Named
+		interfaces map[string][]*iface
+	}
+	candidates := make([]candidate, 0, len(concrete)+len(generic))
 	for _, n := range concrete {
+		candidates = append(candidates, candidate{n, byMethod})
+	}
+	for _, n := range generic {
+		args := own(n)
+		instance, err := types.Instantiate(nil, n, args, false)
+		if err != nil {
+			continue
+		}
+		named, ok := instance.(*types.Named)
+		if !ok {
+			continue
+		}
+		interfaces := byMethod
+		for _, g := range genericInterfaces {
+			if g.TypeParams().Len() != len(args) {
+				continue
+			}
+			instantiated, err := types.Instantiate(nil, g, args, false)
+			if err != nil {
+				continue
+			}
+			under, ok := instantiated.Underlying().(*types.Interface)
+			if !ok || under.NumMethods() == 0 {
+				continue
+			}
+			where, _ := at(g.Obj())
+			copied := map[string][]*iface{}
+			for k, v := range interfaces {
+				copied[k] = v
+			}
+			name := under.Method(0).Name()
+			copied[name] = append(append([]*iface{}, copied[name]...), &iface{g, under, where})
+			interfaces = copied
+		}
+		candidates = append(candidates, candidate{named, interfaces})
+	}
+	for _, c := range candidates {
+		n := c.named
 		where, _ := at(n.Obj())
 		pointer := types.NewPointer(n)
 		set := types.NewMethodSet(pointer)
 		tried := map[*iface]bool{}
 		for k := 0; k < set.Len(); k++ {
-			for _, i := range byMethod[set.At(k).Obj().Name()] {
+			for _, i := range c.interfaces[set.At(k).Obj().Name()] {
 				if tried[i] {
 					continue
 				}
 				tried[i] = true
-				if types.Identical(n, i.named) {
+				if types.Identical(n, i.named) || n.Origin() == i.named.Origin() {
 					continue
 				}
 				var holder types.Type
@@ -5011,7 +5076,7 @@ func implementations(roots []*types.Package, root string, fset *token.FileSet, e
 				out := fact{Kind: "implements", Implementer: &implementer, Interface: &iface}
 				for m := 0; m < i.under.NumMethods(); m++ {
 					method := i.under.Method(m)
-					from, ok := at(method)
+					from, ok := at(method.Origin())
 					if !ok {
 						continue
 					}
@@ -5020,7 +5085,7 @@ func implementations(roots []*types.Package, root string, fset *token.FileSet, e
 					if !ok {
 						continue
 					}
-					to, ok := at(fn)
+					to, ok := at(fn.Origin())
 					if !ok {
 						continue
 					}
