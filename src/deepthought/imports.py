@@ -18,6 +18,7 @@ PYTHON_RELATIVE_MODULE = "tree-sitter.python-relative-module"
 PYTHON_ABSOLUTE_MODULE = "tree-sitter.python-absolute-module-path"
 PYTHON_FROM_IMPORT_SUBMODULE = "tree-sitter.python-from-import-submodule"
 GO_MODULE_PACKAGE = "tree-sitter.go-module-package"
+GO_REPOSITORY_MODULE_PACKAGE = "tree-sitter.go-repository-module-package"
 JAVA_PACKAGE_MEMBER = "tree-sitter.java-package-member"
 JAVA_SAME_SOURCE_ROOT = "tree-sitter.java-same-source-root"
 RUST_MODULE_FILE = "tree-sitter.rust-module-file"
@@ -176,14 +177,25 @@ def _go(item: Import, modules, packages):
     own = next(((d, p) for d, p in modules if _within(d, item.file)), None)
     if own is None:
         return ImportResolution(item.id, "unresolved", reason="go_module_path")
-    directory, path = own
     specifier = item.specifier
-    if specifier != path and not specifier.startswith(path + "/"):
-        other = any(specifier == p or specifier.startswith(p + "/") for _, p in modules)
+    # The module whose path is the longest prefix of the import path: the
+    # importing file's own, or another module of the repository (its copy
+    # here, which a replace directive or go.work points the import at; else
+    # the release the repository holds).
+    matching = [
+        (d, p) for d, p in modules if specifier == p or specifier.startswith(p + "/")
+    ]
+    if not matching:
+        return ImportResolution(item.id, "unresolved", reason="outside_module")
+    longest = max(len(p) for _, p in matching)
+    matching = [m for m in matching if len(m[1]) == longest]
+    if own in matching:
+        (directory, path), rule = own, GO_MODULE_PACKAGE
+    elif len(matching) == 1:
+        (directory, path), rule = matching[0], GO_REPOSITORY_MODULE_PACKAGE
+    else:
         return ImportResolution(
-            item.id,
-            "unresolved",
-            reason="other_repository_module" if other else "outside_module",
+            item.id, "ambiguous", reason="multiple_repository_modules"
         )
     target = posixpath.join(directory, specifier[len(path) :].lstrip("/"))
     target = posixpath.normpath(target) if target else ""
@@ -209,7 +221,7 @@ def _go(item: Import, modules, packages):
     return ImportResolution(
         item.id,
         "linked",
-        tuple(ImportLink(file, GO_MODULE_PACKAGE) for file in files),
+        tuple(ImportLink(file, rule) for file in files),
     )
 
 

@@ -105,8 +105,10 @@ class Definition:
     # field the body declares (static, private or not), enum constants and
     # record components. None elsewhere, or when there is none.
     properties: tuple[str, ...] | None = None
-    # Go named types declared as a slice or array (``type byName []*T``):
-    # that type, written as for ``result_type`` (``[]T``). None elsewhere.
+    # Go named types declared as a slice or array (``type byName []*T``) or
+    # as another named type (``type H pkg.Handler[Cmd]``): that type,
+    # written as for ``result_type`` (``[]T``, ``pkg.Handler``). None
+    # elsewhere.
     underlying_type: str | None = None
     # JavaScript and TypeScript top-level declarations: the other names a
     # local ``export { name as alias }`` (no ``from``) exports them under,
@@ -131,10 +133,9 @@ class Definition:
 
     def __post_init__(self):
         if self.underlying_type is not None and (
-            not isinstance(self.underlying_type, str)
-            or not self.underlying_type.startswith("[]")
+            not isinstance(self.underlying_type, str) or not self.underlying_type
         ):
-            raise ValueError("underlying_type must be a slice type or None")
+            raise ValueError("underlying_type must be a type or None")
         if self.result_type is not None and (
             not isinstance(self.result_type, str) or not self.result_type
         ):

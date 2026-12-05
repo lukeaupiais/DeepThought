@@ -428,7 +428,12 @@ def extract(
                         content,
                         _go_type_parameters(node, content),
                     )
-                    if underlying is not None and underlying.startswith("[]"):
+                    written = node.child_by_field_name("type")
+                    if underlying is not None and (
+                        underlying.startswith("[]")
+                        or getattr(written, "type", None)
+                        in {"type_identifier", "qualified_type", "generic_type"}
+                    ):
                         arity = {"underlying_type": underlying}
             definition = Definition(
                 id=identifier(repository_id, file, symbol, kind, ordinal),

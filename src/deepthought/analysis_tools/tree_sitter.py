@@ -327,6 +327,18 @@ IMPORT_RULES = {
         ),
         register_rule(
             EvidenceRule(
+                import_rules.GO_REPOSITORY_MODULE_PACKAGE,
+                "resolved",
+                "A Go import path inside another module of the repository "
+                "(the go.mod with the longest module path prefixing it) names "
+                "the directory at that path below that module's root: the copy "
+                "the repository holds, which a replace directive or go.work "
+                "points the import at. The link reaches every non-test file of "
+                "its package.",
+            )
+        ),
+        register_rule(
+            EvidenceRule(
                 import_rules.JAVA_PACKAGE_MEMBER,
                 "resolved",
                 "A Java import names a package or type that analyzed files "
