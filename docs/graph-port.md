@@ -7631,6 +7631,21 @@ passed in from a caller of a wrapper is not read: shellhub and convoy wrap
 both sides behind their own queue interface, so theirs stay unread
 (convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
 
+River (`github.com/riverqueue/river`) jobs are keyed by their kind, which
+River takes from the job arguments' `Kind()` method. gofacts emits a
+`constant_method` fact for every method with no parameters whose body is a
+single `return` of a constant string, so the kind of an arguments type is
+known wherever go/types sees the type. `river.AddWorker[T]` and
+`AddWorkerSafely[T]` consume the kind of their type argument
+(`service-contracts.river-worker`); `Client.Insert` and `InsertTx` publish the
+kind of their arguments' static type, and an `InsertManyParams{Args: ...}`
+literal publishes the kind of its `Args` value (`service-contracts.river-insert`),
+broker `river`. An arguments type without a constant `Kind()` is left as
+`destination_not_literal`. Periodic jobs (`NewPeriodicJob`) are not read.
+Validated on three untuned repos: google-maps-scraper (6 workers, 4 inserts
+linked), goalert (14/14 workers, all 4 non-periodic insert sites linked) and
+bcda-app (4 kinds, 7 consume and 3 publish sites).
+
 Temporal (`go.temporal.io/sdk`) task queues are read the same way, broker
 `temporal`. `worker.New(client, taskQueue, options)` consumes its task queue
 (gofacts reports this function's first two arguments); a

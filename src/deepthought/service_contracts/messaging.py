@@ -1015,6 +1015,13 @@ _TEMPORAL_OPTIONS = re.compile(r"go\.temporal\.io/sdk/(?:internal|client|workflo
 _TEMPORAL_QUEUED = frozenset(
     {"StartWorkflowOptions", "ChildWorkflowOptions", "ActivityOptions"}
 )
+# River: a job is named by its arguments type's Kind() (the JobArgs
+# interface); AddWorker[T](workers, worker) registers the worker of T's
+# jobs, and Client.Insert(ctx, args, opts) (InsertTx(ctx, tx, args, opts))
+# inserts one, as does each InsertManyParams{Args: args} literal given to
+# InsertMany.
+_RIVER = "github.com/riverqueue/river"
+_RIVER_INSERT = {"Insert": 1, "InsertTx": 2}
 _MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
 _MACHINERY_TASKS = re.compile(r"github\.com/RichardKnop/machinery/v[12]/tasks")
 # Watermill: its message package and its Pub/Sub modules (watermill-kafka,
@@ -1044,6 +1051,7 @@ GO_BROKER_IMPORTS = (
     _ASYNQ,
     "go.temporal.io/sdk",
     "RichardKnop/machinery",
+    _RIVER,
     *_GO_AMQP,
     _KAFKA_GO,
     *_SARAMA,
@@ -1107,13 +1115,21 @@ def extract_go(sites, facts):
     """AMQP and Kafka sites of one Go file from its ``go_facts``: (calls,
     literals, reason) where reason says why the file was not, or only partly,
     type-checked (None when it was)."""
-    calls, literals, reason = facts
+    calls, literals, reason = facts[:3]
+    constant_methods = facts[3] if len(facts) > 3 else {}
     if reason is not None:
         sites.unread.append(MessageUnread(sites.file, 1, "go_types", reason))
     nodes = {
         (node.start_point.row + 1, node.start_point.column): node
         for node in _walk(sites.root)
         if node.type in ("call_expression", "composite_literal")
+    }
+    # Elements of a slice or map literal that leave their type out
+    # (``[]T{{...}}``): read only where a rule asks for them.
+    elided = {
+        (node.start_point.row + 1, node.start_point.column): node
+        for node in _walk(sites.root)
+        if node.type == "literal_value"
     }
     at = {(c.line, c.column): c for c in calls}
 
@@ -1255,6 +1271,27 @@ def extract_go(sites, facts):
         if call.declared == _TEMPORAL_WORKER and method == "New":
             sites.add(node, "consume", "temporal", value(argument(call, 1)), "temporal")
             continue
+        if call.declared == _RIVER:
+            kind = None
+            if method in ("AddWorker", "AddWorkerSafely") and call.type_arguments:
+                role, args = "consume", call.type_arguments[0]
+            elif method in _RIVER_INSERT and call.receiver is not None:
+                index = _RIVER_INSERT[method]
+                role = "publish"
+                args = call.types[index] if index < len(call.types) else None
+            else:
+                continue
+            if args is not None:
+                kind = constant_methods.get((*args, "Kind"))
+            if kind is None:
+                sites.unread.append(
+                    MessageUnread(
+                        sites.file, call.line, role, "destination_not_literal"
+                    )
+                )
+            else:
+                sites.add(node, role, "river", kind, "river")
+            continue
         if call.declared == _ASYNQ:
             if method in ("NewTask", "NewTaskWithHeaders"):
                 sites.add(node, "publish", "asynq", value(argument(call, 0)), "asynq")
@@ -1363,6 +1400,24 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        river = node or elided.get((literal.line, literal.column))
+        if (
+            river is not None
+            and literal.type == (_RIVER, "InsertManyParams")
+            and "Args" in dict(literal.element_types)
+        ):
+            # InsertMany(ctx, []InsertManyParams{{Args: SortArgs{}}}): one
+            # job of the Args element's kind per element.
+            kind = constant_methods.get((*dict(literal.element_types)["Args"], "Kind"))
+            if kind is None:
+                sites.unread.append(
+                    MessageUnread(
+                        sites.file, literal.line, "publish", "destination_not_literal"
+                    )
+                )
+            else:
+                sites.add(river, "publish", "river", kind, "river")
+            continue
         if (
             node is not None
             and literal.type[1] in _TEMPORAL_QUEUED
