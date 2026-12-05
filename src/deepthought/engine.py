@@ -57,8 +57,8 @@ from ._version import __version__
 # file means the file was not fully parsed, so its facts are not reused.
 _PARSE_DIAGNOSTICS = {"syntax_error"}
 _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
-# A whole repository by default: a monorepo such as twenty has 27,000
-# source files.
+# A whole repository by default: a large monorepo can hold tens of
+# thousands of source files.
 DEFAULT_MAX_FILES = 250_000
 DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
 # Bumped when the parser reads more from a file than earlier facts hold

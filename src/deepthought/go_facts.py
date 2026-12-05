@@ -857,8 +857,8 @@ class _Run:
 
 
 # How much memory one gofacts run may take: type-checking a large module from
-# source holds its packages' syntax and types (about 1.5 GB for Gitpod's
-# largest).
+# source holds its packages' syntax and types (about 1.5 GB for the largest
+# module of a large Go monorepo).
 FACTS_MEMORY_BYTES = 2 * 1024**3
 FACTS_WORKERS_VARIABLE = "DEEPTHOUGHT_GO_FACTS_WORKERS"
 # Runs kept for later calls in this process, by module and source state.

@@ -1726,8 +1726,8 @@ TIMEOUT_SECONDS_PER_FILE = 0.5
 TIMEOUT_VARIABLE = "DEEPTHOUGHT_INDEXER_TIMEOUT"
 
 
-# A cold install of a large monorepo's packages (twenty's Yarn workspace)
-# takes far longer than indexing its files: installs get at least this.
+# A cold install of a large monorepo's packages (a Yarn workspace of
+# dozens of packages) takes far longer than indexing its files: installs get at least this.
 INSTALL_TIMEOUT_VARIABLE = "DEEPTHOUGHT_INSTALL_TIMEOUT"
 INSTALL_TIMEOUT_FLOOR_SECONDS = 2700
 
