@@ -73,6 +73,10 @@ class GoValue:
     # With env: the text the code uses when the variable is unset or empty,
     # when it gives one (a function returning the lookup, else a constant).
     default: str | None = None
+    # A chain of struct fields through a type the repository decodes its
+    # configuration into: the value's key path from the document's root
+    # ("kafkatopics.orders.name"), lowercased.
+    config: str | None = None
 
 
 @dataclass(frozen=True)
@@ -396,6 +400,13 @@ class GoFacts:
     # constant_method).
     constant_methods: dict = field(default_factory=dict)
     config_reads: list[GoConfigRead] = field(default_factory=list)
+    # Chains of struct fields through a type the repository decodes its
+    # configuration into, with the value's key path from the document's
+    # root (path), whatever their tags.
+    config_values: list[GoConfigRead] = field(default_factory=list)
+    # Names of string constants given to calls and composite literals:
+    # (file, line, 0-based column, value).
+    constant_values: list[tuple] = field(default_factory=list)
     metadata: list[GoMetadataUse] = field(default_factory=list)
     # (file, line, column 0-based, method) of each JSON-RPC method a Go
     # server dispatches on (gofacts jsonrpcHandles).
@@ -1186,6 +1197,7 @@ def _value(item):
         item.get("field"),
         item.get("env"),
         item.get("default"),
+        item.get("config"),
     )
 
 
@@ -1515,6 +1527,24 @@ def _read(text, directory, members, facts):
             seen.add(key)
             facts.config_reads.append(
                 GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
+            )
+        elif kind == "config_value":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "config_value")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.config_values.append(
+                GoConfigRead(file, item["line"], item["column"] - 1, item["path"])
+            )
+        elif kind == "constant_value":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "constant_value")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.constant_values.append(
+                (file, item["line"], item["column"] - 1, item.get("value", ""))
             )
         elif kind == "jsonrpc_handle":
             file = relative(item["file"])

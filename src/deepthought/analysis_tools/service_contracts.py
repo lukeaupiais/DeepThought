@@ -38,6 +38,11 @@ from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
+from ..service_contracts.config_documents import (
+    ConfigDocuments,
+    FileConfig,
+    GoValueReads,
+)
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
 from ..service_contracts.tornado_routes import tornado_routes
@@ -53,6 +58,7 @@ from ..service_contracts.deployed import (
 from ..service_contracts.folding import (
     Folder,
     compiler_values,
+    config_values,
     environment_values,
     module_constants,
 )
@@ -2492,6 +2498,24 @@ CONFIG_READ_RULES = {
         )
     ),
 }
+# A destination read from the repository's configuration documents.
+CONFIG_VALUE_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.config-document-value",
+        "name_matched",
+        "go/types: the destination is a chain of struct fields through a "
+        "struct type the repository decodes its configuration into (a "
+        "JSON, YAML, TOML or XML decoder given the contents of a file read "
+        "by os.ReadFile or os.Open, or a library that reads configuration "
+        "files itself: viper, koanf, cleanenv, go-zero conf), keyed by the "
+        "field tags that decoder reads (else the field names); the text is "
+        "the one the repository's configuration documents (YAML, JSON and "
+        "TOML files that are not package, build, deployment or API "
+        "manifests) nearest the reading file (the deepest directory holding "
+        "both) set at that key path, matched without case. site_rule is "
+        "the call's own rule.",
+    )
+)
 # A broker that is also a datastore read here: its channels live on it.
 DATASTORE_CHANNEL_RULE = register_rule(
     EvidenceRule(
@@ -2945,6 +2969,7 @@ PROTO_RPC_MESSAGE_RULE = register_rule(
 NON_SITE_RULES = frozenset(
     {
         CARRIES_MESSAGE_RULE.rule_id,
+        CONFIG_VALUE_RULE.rule_id,
         PROTO_FILE_RULE.rule_id,
         # The repository holds an SQL file whose sites are read; the sites
         # themselves carry their own rules.
@@ -4343,6 +4368,7 @@ def _go_messaging_facts(root, sources):
             ([], []),
             [],
             [],
+            ([], []),
         )
     facts = go_facts.collect(
         root,
@@ -4430,6 +4456,7 @@ def _go_messaging_facts(root, sources):
         ),
         [m for m in facts.metadata if m.file in set(kubernetes_files)],
         [item for item in facts.listens if item[0] in set(listening)],
+        (facts.config_values, facts.constant_values),
     )
 
 
@@ -5648,6 +5675,7 @@ class ServiceContractTool(AnalysisTool):
             (go_jsonrpc_requests, go_jsonrpc_handles),
             go_metadata,
             go_listens,
+            (go_config_values, go_constant_values),
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -5789,6 +5817,31 @@ class ServiceContractTool(AnalysisTool):
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         deployments = Deployments(deployed_units(root))
+        config_documents = ConfigDocuments(root)
+        # (key path, document) of the configuration values the messaging
+        # site being read uses (FileConfig, ConfigReads).
+        config_used = []
+        config_reads_of, constants_of = {}, {}
+        for read in go_config_values:
+            # The longest chain starting at a place: the expression there.
+            known = config_reads_of.setdefault(read.file, {})
+            place = (read.line, read.column)
+            if place not in known or len(read.path) > len(known[place]):
+                known[place] = read.path
+        for file, line, column, text in go_constant_values:
+            constants_of.setdefault(file, {})[(line, column)] = text
+        go_config_readers = {
+            content: GoValueReads(
+                config_documents,
+                c.file,
+                config_reads_of.get(c.file, {}),
+                constants_of.get(c.file, {}),
+                config_used,
+            )
+            for c, content, _ in [*sources, *test_sources]
+            if c.language == "go"
+            and (c.file in config_reads_of or c.file in constants_of)
+        }
 
         def environment_of(file):
             """The text an environment variable read holds where ``file``
@@ -5833,6 +5886,10 @@ class ServiceContractTool(AnalysisTool):
             the values the deployments running it give, and (Python) the
             constants it imports to the values their modules give (message
             and job destinations)."""
+            if language == "go":
+                # A configuration value a caller passes is read in the
+                # calling file.
+                return config_values(go_config_readers)
             if language not in ("python", "javascript", "typescript"):
                 return contextlib.nullcontext()
             scope = contextlib.ExitStack()
@@ -6201,6 +6258,7 @@ class ServiceContractTool(AnalysisTool):
                         ),
                         go_facts=go_messaging.get(coverage.file),
                         environment=environment_of(coverage.file),
+                        config=FileConfig(config_documents, coverage.file, config_used),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -8616,6 +8674,20 @@ class ServiceContractTool(AnalysisTool):
                             else _evidence(
                                 MESSAGE_RULES[(endpoint.client, endpoint.role)]
                             )
+                        ),
+                        **(
+                            {
+                                "config_keys": sorted(
+                                    {key for key, _ in endpoint.config}
+                                ),
+                                "config_files": sorted({f for _, f in endpoint.config}),
+                                "site_rule": MESSAGE_RULES[
+                                    (endpoint.client, endpoint.role)
+                                ].rule_id,
+                                **_evidence(CONFIG_VALUE_RULE),
+                            }
+                            if endpoint.config
+                            else {}
                         ),
                     },
                 )
