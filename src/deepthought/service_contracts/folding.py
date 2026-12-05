@@ -275,7 +275,7 @@ def _python_string(node, content, folder=None, depth=0):
             if folder is None or len(inner) != 1:
                 parts.append(PLACEHOLDER)
             else:
-                parts.append(folder.evaluate(inner[0], depth + 1))
+                parts.append(folder.part(folder.evaluate(inner[0], depth + 1)))
     return "".join(parts)
 
 
@@ -736,7 +736,9 @@ class Folder:
                 chosen = keywords.get(name)
             else:
                 chosen = None
-            return PLACEHOLDER if chosen is None else self.evaluate(chosen, depth + 1)
+            if chosen is None:
+                return PLACEHOLDER
+            return self.part(self.evaluate(chosen, depth + 1))
 
         parts = re.split(r"(\{\{|\}\}|\{[^{}]*\})", template)
         out = []
@@ -767,7 +769,7 @@ class Folder:
             argument = next(values, None)
             if spread or argument is None or written not in ("%s", "%v", "%d"):
                 return PLACEHOLDER
-            return self.evaluate(argument, depth + 1)
+            return self.part(self.evaluate(argument, depth + 1))
 
         return re.sub(r"%%|%[-+# 0]*\d*(?:\.\d+)?[a-zA-Z]", verb, template)
 
@@ -1170,6 +1172,17 @@ class Folder:
         value = inner.evaluate(returned, depth + 1)
         return value if isinstance(value, str) else None
 
+    def part(self, value):
+        """``value`` as part of a text: a list of strings (ITEMS) is joined
+        by a comma in JavaScript and TypeScript, as an array converts to a
+        string, and is unknown text elsewhere (Python writes a list's
+        repr, Go's fmt brackets a slice)."""
+        if not isinstance(value, str) or ITEMS not in value:
+            return value
+        if self.language in ("javascript", "typescript"):
+            return value.replace(ITEMS, ",")
+        return PLACEHOLDER
+
     def _items(self, elements, depth):
         """A list of strings: its items' values joined by ITEMS; unknown
         text when an item is not a string or is itself a list."""
@@ -1462,13 +1475,15 @@ class Folder:
                 value = _python_string(node, content, self, depth)
                 return PLACEHOLDER if value is None else value
             if kind == "concatenated_string":
-                return "".join(self.evaluate(c, depth) for c in node.named_children)
+                return "".join(
+                    self.part(self.evaluate(c, depth)) for c in node.named_children
+                )
             if kind == "binary_operator":
                 operator = text(node.child_by_field_name("operator"), content)
-                left = self.evaluate(node.child_by_field_name("left"), depth)
+                left = self.part(self.evaluate(node.child_by_field_name("left"), depth))
                 if operator == "+":
-                    return left + self.evaluate(
-                        node.child_by_field_name("right"), depth
+                    return left + self.part(
+                        self.evaluate(node.child_by_field_name("right"), depth)
                     )
                 if operator == "%":
                     return re.sub(
@@ -1529,7 +1544,9 @@ class Folder:
                     elif child.type == "template_substitution":
                         inner = child.named_children
                         parts.append(
-                            self.evaluate(inner[0], depth) if inner else PLACEHOLDER
+                            self.part(self.evaluate(inner[0], depth))
+                            if inner
+                            else PLACEHOLDER
                         )
                     elif child.type == "escape_sequence":
                         parts.append(_unescape(text(child, content)))
@@ -1537,9 +1554,11 @@ class Folder:
             if kind == "binary_expression":
                 operator = node.child_by_field_name("operator")
                 if operator is not None and operator.type == "+":
-                    return self.evaluate(
-                        node.child_by_field_name("left"), depth
-                    ) + self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.part(
+                        self.evaluate(node.child_by_field_name("left"), depth)
+                    ) + self.part(
+                        self.evaluate(node.child_by_field_name("right"), depth)
+                    )
                 if operator is not None and operator.type in ("??", "||"):
                     # options.key ?? fallback, with options an object literal.
                     left = self._field(node.child_by_field_name("left"), depth)
@@ -1593,9 +1612,11 @@ class Folder:
             if kind == "binary_expression":
                 operator = node.child_by_field_name("operator")
                 if operator is not None and operator.type == "+":
-                    return self.evaluate(
-                        node.child_by_field_name("left"), depth
-                    ) + self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.part(
+                        self.evaluate(node.child_by_field_name("left"), depth)
+                    ) + self.part(
+                        self.evaluate(node.child_by_field_name("right"), depth)
+                    )
             if kind == "composite_literal":
                 # []string{a, b}: its elements.
                 kind_of = node.child_by_field_name("type")
