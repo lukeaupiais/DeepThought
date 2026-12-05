@@ -7935,14 +7935,17 @@ react-redux's `useSelector` or `connect`, or reselect's or Redux Toolkit's
 `createSelector` inputs, resolved by SCIP (DefinitelyTyped `@types/`
 declarations count as their package) or, for a library without types, by
 its named import; in TypeScript also any function whose first parameter has
-the type such a function annotates its state with. A property chain on a
+the type such a function annotates its state with, and functions given to a
+variable that holds the hook (`const useAppSelector: TypedUseSelectorHook<S>
+= useSelector`). A property chain on a
 selector's state parameter consumes the longest slice its path starts with;
 the reducer publishes its slice. Destinations are `<package dir>:<path>`,
 since each package builds its own store, and only slices both written and
 read are kept. Untuned: the RealWorld example links its 8 slices to 20
-reads in `mapStateToProps`; Rocket.Chat's app 13 slices to 100 reads (its
-`useAppSelector` alias of `useSelector` is not followed, so slices read only
-through it stay unlinked); goalert's one selector is never used, and adds
+reads in `mapStateToProps`; Rocket.Chat's app 27 slices to 353 reads, 253
+of them through its `useAppSelector` alias of `useSelector` (a variable
+initialised with the hook, or with its `withTypes()`, is the hook too);
+goalert's one selector is never used, and adds
 nothing. Not read: Redux Toolkit `createSlice` reducers and custom reducer
 registries.
 

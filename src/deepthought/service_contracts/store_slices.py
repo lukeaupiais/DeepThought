@@ -88,6 +88,8 @@ class Facts:
         self.state_types = set()
         self.annotated = []
         self.plain = set()
+        self.calls = []
+        self.hooks = set()
         self.paths = {}
 
     def bound(self, node, file, indexed):
@@ -203,10 +205,18 @@ class Facts:
                     call = cache["named"].get(
                         content[callee.start_byte : callee.end_byte].decode()
                     )
-                if call is None:
+                args = list(arguments.named_children)
+                if call is None or (
+                    call[0] not in _REDUX and call not in _SELECTOR_CALLS
+                ):
+                    # Maybe a call of a selector hook's alias, known once
+                    # every file is read.
+                    if args and args[0].type in ("identifier", *_FUNCTIONS):
+                        callees = frozenset(_at(indexed.symbols, file, callee))
+                        if callees:
+                            self.calls.append((callees, identities(args[0])))
                     continue
                 package, name = call
-                args = list(arguments.named_children)
                 if package in _REDUX and name in _COMBINE and args:
                     if args[0].type == "object":
                         add_map(node, args[0])
@@ -236,7 +246,30 @@ class Facts:
                     )
                     for arg in given:
                         self.selectors |= identities(arg)
-            elif node.type == "object" and _reducers_map(node):
+            elif node.type == "variable_declarator":
+                # const useAppSelector: TypedUseSelectorHook<S> = useSelector,
+                # or = useSelector.withTypes<S>(): an alias of the hook.
+                value = node.child_by_field_name("value")
+                while value is not None and value.type in _WRAPPERS:
+                    value = next(iter(value.named_children), None)
+                if value is not None and value.type == "call_expression":
+                    value = value.child_by_field_name("function")
+                    if value is not None and value.type == "member_expression":
+                        value = value.child_by_field_name("object")
+                named = _named(value) if value is not None else None
+                if named is not None:
+                    hook = _library_call(_at(indexed.symbols, file, named))
+                    if hook is None and named.type == "identifier":
+                        if "named" not in cache:
+                            cache["named"] = _named_imports(tree.root_node, content)
+                        hook = cache["named"].get(
+                            content[named.start_byte : named.end_byte].decode()
+                        )
+                    if _SELECTOR_CALLS.get(hook) == "first":
+                        name = node.child_by_field_name("name")
+                        if name is not None:
+                            self.hooks.update(_at(indexed.defined, file, name))
+            if node.type == "object" and _reducers_map(node):
                 # A reducers map bound to a name or exported: nested maps
                 # and combined reducers are linked once all files are read.
                 parent = node.parent
@@ -261,6 +294,9 @@ class Facts:
         """Slice paths of every reducer identity: {identity: {(root, path)}}
         where root is the identity of the map or combined reducer no other
         holds; and the state types selectors annotate."""
+        for callees, given in self.calls:
+            if callees & self.hooks:
+                self.selectors |= given
         for identities, types in self.annotated:
             if identities & self.selectors:
                 self.state_types |= types
