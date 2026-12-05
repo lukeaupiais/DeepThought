@@ -9521,6 +9521,15 @@ commit it was analyzed at in `source_commits`. The same content analyzed at two
 commits (for example when only a README changed) is one snapshot linked to both.
 Links are outside the content fingerprint, so adding one never changes a snapshot.
 
+`deepthought-graph index` names the snapshot by the source revision it read,
+unless `--snapshot` gives one. Re-indexing the same source with a changed
+engine reads different facts, and a complete snapshot never changes. So when the
+revision is already published with other facts, the new facts are published
+under their own identity: the SHA-256 of the revision and the facts'
+fingerprint. The new snapshot sits next to the old one and, being the newest, is
+the one reads pick by default. A `--snapshot` the caller chose is still refused
+when it holds other facts.
+
 `deepthought-graph index` reads HEAD before analysis and links the snapshot only
 when:
 

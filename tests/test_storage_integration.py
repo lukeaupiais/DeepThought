@@ -152,6 +152,36 @@ class StorageNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(rows[0]["line"], 3)
 
+    async def test_changed_facts_of_a_derived_identity_publish_beside_it(self):
+        # The same source read again by a changed analysis: its revision
+        # names the source, so the new facts get an identity of their own.
+        value = output(self.repos[0])
+        self.assertTrue((await self.write(value)).success)
+        value.nodes[1].properties["start_line"] = 99
+        result = await self.coordinator.write_outputs(
+            [value], self.repos[0], distinct_on_conflict=True
+        )
+        self.assertTrue(result.success, result.errors)
+        self.assertNotEqual(result.snapshot_id, "source-v1")
+        rows = await self.rows(
+            "MATCH (n:Symbol {repo_url:$repo}) RETURN n.snapshot_id AS snapshot,"
+            "n.start_line AS line ORDER BY line",
+            repo=self.repos[0],
+        )
+        self.assertEqual(
+            rows,
+            [
+                {"snapshot": "source-v1", "line": 3},
+                {"snapshot": result.snapshot_id, "line": 99},
+            ],
+        )
+        again = await self.coordinator.write_outputs(
+            [value], self.repos[0], distinct_on_conflict=True
+        )
+        self.assertTrue(again.success, again.errors)
+        self.assertEqual(again.snapshot_id, result.snapshot_id)
+        self.assertTrue(again.stats.reused)
+
     async def test_changed_deleted_facts_in_new_snapshot_do_not_mix(self):
         old = output(self.repos[0])
         self.assertTrue((await self.write(old)).success)
