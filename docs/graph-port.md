@@ -7794,6 +7794,24 @@ django-configurations class attribute) links all 10 entries to their tasks,
 squest its 2 conditional entries; paperless-ngx builds its schedule in a
 function, unread.
 
+Django-Q (broker `django-q`, `service_contracts/python_jobs.py`) has no
+decorator: its cluster runs any function, named by its dotted path, as RQ
+does. A call scip-python resolves to `django_q.tasks`' `async_task`,
+`schedule` or `async_iter`, the `AsyncTask` class, or a row of its
+`Schedule` model (`Schedule(...)`, `Schedule.objects.create`,
+`get_or_create`, `update_or_create` and their `defaults`) publishes the
+function its `func` refers to or names, and its `hook`, which the cluster
+runs with the task's result; that function consumes. Rules
+`service-contracts.django-q-enqueue` and `-job`. A job named by a dotted
+name, for Django-Q and RQ (`q.enqueue("pkg.tasks.archive")`), is the
+module-level function scip-python names by that path, or the one that
+module imports under that name (`from .emails import send` makes
+`pkg.tasks.send` the function in `pkg.emails`); one function keeps one
+name. Untuned: vas3k.club links all 49 `async_task`/`schedule` sites to
+their 32 functions, Archery all 23 (8 functions, hooks included);
+ChiefOnboarding links 19 of 21, the 2 others named in old migrations by
+module paths that no longer exist.
+
 arq (broker `arq`) has no decorator: a worker runs the functions it is
 given. `func(f, name=...)` names one by its `name` keyword, else by the
 function's name, and so does a bare function in a worker's `functions` list:

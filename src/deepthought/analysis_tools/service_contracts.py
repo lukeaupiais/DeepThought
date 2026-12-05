@@ -1571,6 +1571,11 @@ MESSAGE_RULES = {
             ),
             ("procrastinate", "defer, defer_async, configure, App.configure_task"),
             ("saq", "Queue.enqueue, Queue.apply"),
+            (
+                "django-q",
+                "async_task, schedule, async_iter, AsyncTask, a Schedule row's "
+                "func, and their hook",
+            ),
         )
     },
     ("celery-beat", "publish"): _message_rule(
@@ -1595,7 +1600,11 @@ MESSAGE_RULES = {
                 "@app.task, @shared_task",
                 "the name keyword, else <module>.<function>",
             ),
-            ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
+            (
+                "rq",
+                "@job, or Queue.enqueue(f) or its dotted name",
+                "<module>.<function>",
+            ),
             ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
             (
                 "arq",
@@ -1623,6 +1632,11 @@ MESSAGE_RULES = {
                 "the functions of a Worker or of a settings dictionary in a "
                 "file that references saq",
                 "the name of a (name, function) pair, else the function's name",
+            ),
+            (
+                "django-q",
+                "the function, or its dotted name, is given to Django-Q to enqueue",
+                "<module>.<function>",
             ),
         )
     },
@@ -6301,13 +6315,14 @@ class ServiceContractTool(AnalysisTool):
             if c.language == "python" and c.file not in tests
         ]
         if not any(
-            library.encode() in content
+            library.replace("-", "_").encode() in content
             for _, content, _ in job_sources
             for library in python_jobs.JOB_METHODS
         ):
             job_sources = []
         jobs = {}
         beat = set(python_jobs.BEAT_SETTINGS)
+        dotted, imported = set(), {}
         from ..indexers import python_source_roots
 
         job_roots = python_source_roots(Path(root)) if job_sources else ()
@@ -6319,6 +6334,20 @@ class ServiceContractTool(AnalysisTool):
                     python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
                 )
             beat |= python_jobs.beat_settings(c.file, tree, content, indexed)
+            dotted |= python_jobs.dotted_names(c.file, tree, content, indexed)
+            imported.update(
+                python_jobs.imported_functions(
+                    c.file, tree, content, indexed, job_roots
+                )
+            )
+        # A job enqueued by its dotted name is the function of that path.
+        scip_definitions = (
+            d for index, _ in scip_indexes if dotted for d in index.definitions
+        )
+        for symbol, job in python_jobs.dotted_jobs(
+            scip_definitions, dotted, imported
+        ).items():
+            jobs.setdefault(symbol, job)
         if jobs or job_sources:
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
