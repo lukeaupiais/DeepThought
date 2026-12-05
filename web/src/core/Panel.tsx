@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
-import { foldAround } from './drawn';
+import { PANEL_MAX, foldAround } from './drawn';
 import { Lens } from './Lens';
 import type { ArchitectureView, Box, DrawnBox, DrawnLine, InsideView, LensView, Line, OpenAt } from './view';
 
@@ -263,10 +263,11 @@ function AreaLevel({ client, elk, repo, snapshot, spot, go }: LevelProps) {
     [client, repo, snapshot, spot.area],
   );
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const keep = useMemo(() => new Set([...expanded, ...(spot.toward ? [spot.toward] : [])]), [expanded, spot.toward]);
+  const pinned = useMemo(() => new Set(spot.toward ? [spot.toward] : []), [spot.toward]);
   const folded = useMemo(
-    () => (view ? foldAround<DrawnBox, DrawnLine>(view.boxes, view.lines, spot.drawn ?? null, keep) : null),
-    [view, spot.drawn, keep],
+    () =>
+      view ? foldAround<DrawnBox, DrawnLine>(view.boxes, view.lines, spot.drawn ?? null, expanded, PANEL_MAX, pinned) : null,
+    [view, spot.drawn, expanded, pinned],
   );
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view || !folded) return <p className="dt-muted dt-small">Loading…</p>;

@@ -59,9 +59,7 @@ DATA_ROLES = (
     "WRITES_COLUMN",
     "USES_DATASTORE",
 )
-ROLE_TYPES = tuple(
-    sorted(set(SERVES + REQUESTS + CONSUMES + PUBLISHES + DATA_ROLES))
-)
+ROLE_TYPES = tuple(sorted(set(SERVES + REQUESTS + CONSUMES + PUBLISHES + DATA_ROLES)))
 
 # Layers, top to bottom.
 LAYERS = ("clients", "entry", "services", "background", "data")
@@ -76,6 +74,8 @@ LAYER_WORDS = {
 AREA_MAX = 12
 # A system this small is drawn as one picture.
 ONE_PICTURE = 15
+# The most areas one level shows besides data and infrastructure.
+AREA_COUNT = 8
 MAX_DEPTH = 6
 INFRASTRUCTURE_AREA = "area:infrastructure"
 DEPLOYMENT_KINDS = ("compose_service", "k8s_workload", "k8s_service")
@@ -112,6 +112,16 @@ def _noun(kind, n):
     return f"{n} {one if n == 1 else many}"
 
 
+def short_name(box):
+    """A box's name as a drawing shows it: the last part of a path-like
+    declared name (a Go module path, ``Deployment/namespace/name``), and
+    a scoped package name as written."""
+    name = box.get("name") or box.get("root") or box.get("kind") or ""
+    if name.startswith("@") or "/" not in name.strip("/"):
+        return name
+    return name.strip("/").rsplit("/", 1)[-1]
+
+
 def _folder(box):
     if box.get("root") not in (None, ""):
         return [p for p in box["root"].split("/") if p]
@@ -121,12 +131,29 @@ def _folder(box):
     return [p for p in manifest.split("/") if p][:-1]
 
 
+def _unit_identity(box):
+    """What a deploy unit is called where it runs: its kind and the last
+    part of its declared name.
+
+    The same workload is often declared in several manifests: a base and
+    its overlays, one Compose file per environment, a chart and a rendered
+    release, one copy per namespace. Each declaration is a separate
+    component in the graph, but they all run as one thing, which the
+    orchestrator names by kind and name. Kubernetes names read
+    ``Kind/name`` or ``Kind/namespace/name``; the resource kind and the
+    name are kept, the namespace dropped."""
+    name = box.get("name") or ""
+    parts = name.split("/")
+    if len(parts) > 1:
+        return (box.get("kind"), parts[0], parts[-1])
+    return (box.get("kind"), None, name)
+
+
 def runnable(service_map):
     """Fold deploy units into what they deploy.
 
     Returns (boxes by id, fold: drawn id of every service-map box,
-    runs_as: drawn id -> deploy unit names, built_in: ids only built into
-    others or not drawn)."""
+    runs_as: drawn id -> the deploy units drawn as it)."""
     boxes = {b["id"]: dict(b) for b in service_map["boxes"]}
     deploys = {}
     selects = {}
@@ -152,12 +179,46 @@ def runnable(service_map):
 
     for box_id in sorted(boxes):
         fold[box_id] = target(box_id)
+    # Declarations of one unit in several manifests run as one thing: when
+    # the declarations that link to code agree on the package, all of them
+    # are drawn as it; when none links to code, they are drawn as one box.
+    same = {}
+    for box_id in sorted(boxes):
+        if boxes[box_id].get("kind") in DEPLOYMENT_KINDS:
+            same.setdefault(_unit_identity(boxes[box_id]), []).append(box_id)
+    for ids in same.values():
+        if len(ids) < 2:
+            continue
+        targets = {fold[i] for i in ids if fold[i] != i}
+        if len(targets) > 1:
+            continue
+        # With no package, the declaration naming a build context speaks
+        # for the rest.
+        into = (
+            next(iter(targets))
+            if targets
+            else min(ids, key=lambda i: (boxes[i].get("root") is None, i))
+        )
+        for i in ids:
+            if fold[i] == i:
+                fold[i] = into
+    # A unit selecting a unit that was just folded follows it.
+    for box_id in sorted(boxes):
+        for _ in range(len(boxes)):
+            if fold[fold[box_id]] == fold[box_id]:
+                break
+            fold[box_id] = fold[fold[box_id]]
     runs_as = {}
     for box_id, drawn in fold.items():
         if drawn != box_id:
             unit = boxes[box_id]
             runs_as.setdefault(drawn, []).append(
-                {"id": box_id, "name": unit.get("name"), "kind": unit.get("kind")}
+                {
+                    "id": box_id,
+                    "name": unit.get("name"),
+                    "kind": unit.get("kind"),
+                    "manifest": unit.get("manifest"),
+                }
             )
     for units in runs_as.values():
         units.sort(key=lambda u: (u["kind"] or "", u["name"] or "", u["id"]))
@@ -226,7 +287,9 @@ def _runtime_lines(service_map, fold, boxes):
             continue
         if kind == "USES_CONTRACT_OF":
             by_class = {}
-            for contract in line["contracts"] or [{"kind": "contract", "name": None, "id": line["id"]}]:
+            for contract in line["contracts"] or [
+                {"kind": "contract", "name": None, "id": line["id"]}
+            ]:
                 cls = _kind_class(contract["kind"]) or "other"
                 by_class.setdefault(cls, []).append(contract)
             for cls, contracts in sorted(by_class.items()):
@@ -263,14 +326,31 @@ def _runtime_lines(service_map, fold, boxes):
     return pairs, inside
 
 
+def _contract_short(kind, name):
+    """A method contract by its method: ``pkg.Service/Method`` reads
+    ``Service/Method``; other contracts keep their written name."""
+    if kind in ("GrpcMethod", "JsonRpcMethod") and name and "/" in name:
+        service, method = name.rsplit("/", 1)
+        return f"{service.rsplit('.', 1)[-1]}/{method}"
+    return name
+
+
 def _label(parts):
-    """``calls · 3 HTTP routes``, or the one contract's name."""
+    """``calls · 3 HTTP routes``, or the one contract's name.
+
+    A configured connection (``connects to``) between boxes that already
+    call, send or share through a contract says the same thing again, so
+    it is left out of the words (the line's members still hold it)."""
     words = []
-    for (verb, kind), names in sorted(parts.items(), key=lambda p: (p[0][0], p[0][1] or "")):
+    if any(kind is not None for _, kind in parts):
+        parts = {p: n for p, n in parts.items() if p[1] is not None}
+    for (verb, kind), names in sorted(
+        parts.items(), key=lambda p: (p[0][0], p[0][1] or "")
+    ):
         if kind is None:
             words.append(verb)
         elif len(names) == 1:
-            words.append(f"{verb} · {next(iter(names))}")
+            words.append(f"{verb} · {_contract_short(kind, next(iter(names)))}")
         else:
             words.append(f"{verb} · {_noun(kind, len(names))}")
     return "; ".join(words)
@@ -289,12 +369,43 @@ def _layers(drawn, roles, pairs, boxes):
         sides = roles.get(box_id, {})
         box = boxes[box_id]
         if not sides:
-            if box.get("kind") in DEPLOYMENT_KINDS and box_id not in roles:
-                first[box_id] = ("data", "runs an image built outside this repository", True)
+            if box.get("kind") in DEPLOYMENT_KINDS:
+                # No code of this repository is linked to the unit: it runs
+                # an image built elsewhere, or one whose build was not
+                # traced. Drawn only when something here talks to it.
+                if box.get("root") is not None:
+                    # It builds from a folder of this repository, but the
+                    # build was not traced to one package.
+                    where = box["root"] + "/" if box["root"] else "the repository root"
+                    first[box_id] = (
+                        "services",
+                        f"builds from {where}; the package it runs is not linked",
+                        False,
+                    )
+                elif box_id in linked:
+                    first[box_id] = (
+                        "data",
+                        "runs an image no code here is linked to",
+                        True,
+                    )
+                else:
+                    first[box_id] = (
+                        None,
+                        "deployed; no code or runtime link found",
+                        True,
+                    )
             elif box_id in linked:
-                first[box_id] = ("services", "linked at run time, no contract role found", False)
+                first[box_id] = (
+                    "services",
+                    "linked at run time, no contract role found",
+                    False,
+                )
             else:
-                first[box_id] = (None, "builds into other packages; no runtime link", True)
+                first[box_id] = (
+                    None,
+                    "builds into other packages; no runtime link",
+                    True,
+                )
             continue
         reason = _role_words(sides)
         if sides.get("serves"):
@@ -317,9 +428,18 @@ def _layers(drawn, roles, pairs, boxes):
     return out
 
 
-def _area_keys(boxes, layers):
-    """Area of each drawn box: its folder, split while too large."""
+def _area_keys(boxes, layers, pairs=None):
+    """Area of each drawn box, and each area's name.
+
+    Areas are the folders the boxes live in, split while too large. When
+    the folders give more than ``AREA_COUNT`` areas (many sibling folders
+    of one or two boxes each), sibling folders are put together by the
+    runtime lines between them: folders not linked to the rest form one
+    area, and the most strongly linked folders are merged (greatest gain in
+    modularity first) until ``AREA_COUNT`` remain. Such areas are marked
+    suggested: they come from the links, not from declared structure."""
     keys = {}
+    names = {INFRASTRUCTURE_AREA: "Data and infrastructure", "area:.": "Whole system"}
     code = [b for b in boxes if layers[b["id"]]["layer"] != "data" or b.get("files")]
     for box in boxes:
         if box not in code:
@@ -327,7 +447,7 @@ def _area_keys(boxes, layers):
     if len(boxes) <= ONE_PICTURE:
         for box in boxes:
             keys[box["id"]] = "area:."
-        return keys
+        return keys, names, set()
 
     def split(members, depth):
         by = {}
@@ -347,16 +467,80 @@ def _area_keys(boxes, layers):
             else:
                 for box in group:
                     keys[box["id"]] = f"area:{key}"
+                    names[f"area:{key}"] = "Whole system" if key == "." else key + "/"
 
     split(code, 1)
-    return keys
+    code_ids = {b["id"] for b in code}
+    seeds = sorted({keys[i] for i in code_ids})
+    suggested = set()
+    if len(seeds) <= AREA_COUNT:
+        return keys, names, suggested
+    # Merge sibling folders by the lines between them.
+    size = Counter(keys[i] for i in code_ids)
+    weight = Counter()
+    for src, dst in pairs or {}:
+        if src in code_ids and dst in code_ids and keys[src] != keys[dst]:
+            weight[tuple(sorted((keys[src], keys[dst])))] += 1
+    group = {seed: seed for seed in seeds}
+    members = {seed: [seed] for seed in seeds}
+    degree = Counter()
+    for (x, y), w in weight.items():
+        degree[x] += w
+        degree[y] += w
+    lonely = [seed for seed in seeds if not degree[seed]]
+    if len(lonely) > 1:
+        lead = "area:~unlinked"
+        members[lead] = lonely
+        for seed in lonely:
+            del members[seed]
+            group[seed] = lead
+    total = 2 * sum(weight.values()) or 1
 
+    def between(x, y):
+        return sum(w for (p, q), w in weight.items() if {group[p], group[q]} == {x, y})
 
-def _area_name(key):
-    if key == INFRASTRUCTURE_AREA:
-        return "Data and infrastructure"
-    path = key[len("area:") :]
-    return "Whole system" if path == "." else path + "/"
+    def deg(x):
+        return sum(degree[seed] for seed in members[x])
+
+    def weight_of(x):
+        return sum(size[seed] for seed in members[x])
+
+    while len(members) > AREA_COUNT:
+        live = sorted(k for k in members if k != "area:~unlinked")
+        best = None
+        for i, x in enumerate(live):
+            for y in live[i + 1 :]:
+                e = between(x, y)
+                if not e:
+                    continue
+                gain = 2 * (e / total - (deg(x) / total) * (deg(y) / total))
+                rank = (-gain, weight_of(x) + weight_of(y), x, y)
+                if best is None or rank < best[0]:
+                    best = (rank, x, y)
+        if best is None:
+            # No lines left between areas: put the two smallest together.
+            x, y = sorted(live, key=lambda k: (weight_of(k), k))[:2]
+        else:
+            _, x, y = best
+        for seed in members[y]:
+            group[seed] = x
+        members[x] += members.pop(y)
+    seed_of = dict(keys)
+    for lead, seeds_in in members.items():
+        if len(seeds_in) == 1 and lead != "area:~unlinked":
+            continue
+        ordered = sorted(seeds_in, key=lambda k: (-size[k], -degree[k], k))
+        key = "area:~unlinked" if lead == "area:~unlinked" else ordered[0] + "+"
+        if lead == "area:~unlinked":
+            names[key] = "Not linked to the rest"
+        else:
+            others = len(ordered) - 1
+            names[key] = f"{names[ordered[0]]} and {_plural(others, 'more folder')}"
+        suggested.add(key)
+        for box_id in code_ids:
+            if group[seed_of[box_id]] == lead:
+                keys[box_id] = key
+    return keys, names, suggested
 
 
 def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=None):
@@ -370,9 +554,24 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
     built_in = [
         {"id": i, "name": boxes[i].get("name"), "kind": boxes[i].get("kind")}
         for i in drawn_ids
-        if layers[i]["layer"] is None
+        if layers[i]["layer"] is None and boxes[i].get("kind") not in DEPLOYMENT_KINDS
     ]
-    keys = _area_keys(shown, layers)
+    not_linked = [
+        {
+            "id": i,
+            "name": boxes[i].get("name"),
+            "kind": boxes[i].get("kind"),
+            "manifest": boxes[i].get("manifest"),
+            "declarations": 1 + len(runs_as.get(i, [])),
+        }
+        for i in drawn_ids
+        if layers[i]["layer"] is None and boxes[i].get("kind") in DEPLOYMENT_KINDS
+    ]
+    keys, area_names, suggested = _area_keys(shown, layers, pairs)
+
+    def _area_name(key):
+        return area_names.get(key, key[len("area:") :] + "/")
+
     members = {}
     for box in shown:
         members.setdefault(keys[box["id"]], []).append(box["id"])
@@ -381,7 +580,8 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
         box = boxes[box_id]
         return {
             "id": box_id,
-            "name": box.get("name") or box.get("root") or box.get("kind"),
+            "name": short_name(box),
+            "full_name": box.get("name"),
             "kind": box.get("kind"),
             "group": "drawn",
             "root": box.get("root"),
@@ -391,7 +591,9 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
             "layer": layers[box_id]["layer"],
             "role": layers[box_id]["role"],
             "role_known": layers[box_id]["role_known"],
-            "runs_as": runs_as.get(box_id, []),
+            "runs_as": [
+                {**unit, "name": short_name(unit)} for unit in runs_as.get(box_id, [])
+            ],
             "area": keys[box_id],
             "area_name": _area_name(keys[box_id]),
             "outside": outside,
@@ -438,8 +640,11 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
                     "files": sum(boxes[i].get("files", 0) for i in ids),
                     "shared_name": False,
                     "layer": top,
-                    "layers": {layer: counted[layer] for layer in LAYERS if counted[layer]},
+                    "layers": {
+                        layer: counted[layer] for layer in LAYERS if counted[layer]
+                    },
                     "members": sorted(ids),
+                    "suggested": key in suggested,
                     "outside": False,
                     "open": None,
                     "area": key,
@@ -487,22 +692,31 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
         "snapshot_id": snapshot_id,
         "area": None if level == "system" else {"id": area, "name": _area_name(area)},
         "areas": [
-            {"id": key, "name": _area_name(key), "boxes": len(ids)}
+            {
+                "id": key,
+                "name": _area_name(key),
+                "boxes": len(ids),
+                "suggested": key in suggested,
+            }
             for key, ids in sorted(members.items())
         ],
         "layers": [{"id": layer, "name": LAYER_WORDS[layer]} for layer in LAYERS],
         "boxes": level_boxes,
         "lines": level_lines,
         "built_in": built_in,
+        "not_linked": not_linked,
         "summary": {
             "drawn_boxes": len(shown),
             "areas": len(members),
-            "role_from_evidence": sum(1 for b in shown if layers[b["id"]]["role_known"]),
+            "role_from_evidence": sum(
+                1 for b in shown if layers[b["id"]]["role_known"]
+            ),
             "by_layer": {
                 layer: sum(1 for b in shown if layers[b["id"]]["layer"] == layer)
                 for layer in LAYERS
             },
             "built_in": len(built_in),
+            "not_linked": len(not_linked),
             "folded_deploy_units": sum(len(v) for v in runs_as.values()),
             "links_inside_boxes": inside,
         },
@@ -518,7 +732,7 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
 
 def area_of(service_map, role_rows, component):
     """The drawn box and area a service-map component is drawn in."""
-    boxes, fold, _ = runnable(service_map)
+    _, fold, _ = runnable(service_map)
     drawn = fold.get(component, component)
     view = assemble_architecture("", "", service_map, role_rows)
     for area in view["areas"]:
@@ -529,6 +743,36 @@ def area_of(service_map, role_rows, component):
         if drawn in box.get("members", ()):
             return drawn, box["id"]
     return drawn, None
+
+
+def library_ids(service_map, role_rows):
+    """Ids of the packages that only build into others (not drawn)."""
+    view = assemble_architecture("", "", service_map, role_rows)
+    return {b["id"] for b in view["built_in"]}
+
+
+def toward_box(service_map, role_rows, contract, component, drawn):
+    """The drawn box at the other end of a line's hop: the box serving a
+    requested ``contract`` (or providing the one it uses), else the drawn
+    box of ``component``; None when it is the line's own box."""
+    _, fold, _ = runnable(service_map)
+    if contract:
+        servers = sorted(
+            {
+                fold.get(r["component"], r["component"])
+                for r in role_rows
+                if r["contract"] == contract
+                and r["relation"] in SERVES + CONSUMES
+                and r["component"] is not None
+            }
+            - {drawn}
+        )
+        if servers:
+            return servers[0]
+    if component:
+        other = fold.get(component, component)
+        return None if other == drawn else other
+    return None
 
 
 def choose_opening(here, line, links, home, drawn, area):
@@ -545,31 +789,73 @@ def choose_opening(here, line, links, home, drawn, area):
     lens = {"path": here["file"], "line": line} if here else None
     if here is None:
         if home is None:
-            return {"level": "system", "reason": "this file is not part of any component"}
-        return {"level": "service", "component": home, "drawn": drawn, "area": area,
-                "reason": "no declaration here; showing the component"}
+            return {
+                "level": "system",
+                "reason": "this file is not part of any component",
+            }
+        return {
+            "level": "service",
+            "component": home,
+            "drawn": drawn,
+            "area": area,
+            "reason": "no declaration here; showing the component",
+        }
     if line == here.get("line"):
-        return {"level": "code", "lens": lens, "component": home, "drawn": drawn,
-                "area": area, "reason": f"declaration of {here.get('name')}"}
+        return {
+            "level": "code",
+            "lens": lens,
+            "component": home,
+            "drawn": drawn,
+            "area": area,
+            "reason": f"declaration of {here.get('name')}",
+        }
     contracts = [k for k in links if k.get("target_kind")]
     for cls, level in (("data", "data"), ("message", "data"), ("request", "area")):
         hit = [k for k in contracts if _kind_class(k["target_kind"]) == cls]
         if hit:
-            first = sorted(hit, key=lambda k: k["target"])[0]
+            first = min(hit, key=lambda k: k["target"])
             verb = first["type"].lower().replace("_", " ")
-            return {"level": level, "component": home, "drawn": drawn, "area": area,
-                    "contract": first["target"], "lens": lens,
-                    "reason": f"this line {verb} {first.get('target_name') or 'a contract'}"}
+            return {
+                "level": level,
+                "component": home,
+                "drawn": drawn,
+                "area": area,
+                "contract": first["target"],
+                "lens": lens,
+                "reason": f"this line {verb} {first.get('target_name') or 'a contract'}",
+            }
     away = sorted(
-        {k["target_component"] for k in links
-         if not k.get("target_kind") and k.get("target_component") not in (None, home)}
+        {
+            k["target_component"]
+            for k in links
+            if not k.get("target_kind")
+            and k.get("target_component") not in (None, home)
+        }
     )
     if away:
-        return {"level": "area", "component": home, "drawn": drawn, "area": area,
-                "toward": away[0], "lens": lens,
-                "reason": "this line calls code in another component"}
+        return {
+            "level": "area",
+            "component": home,
+            "drawn": drawn,
+            "area": area,
+            "toward": away[0],
+            "lens": lens,
+            "reason": "this line calls code in another component",
+        }
     if links:
-        return {"level": "code", "lens": lens, "component": home, "drawn": drawn,
-                "area": area, "reason": "this line's links stay in the component"}
-    return {"level": None, "lens": lens, "component": home, "drawn": drawn,
-            "area": area, "reason": "no stored links on this line; keep the view"}
+        return {
+            "level": "code",
+            "lens": lens,
+            "component": home,
+            "drawn": drawn,
+            "area": area,
+            "reason": "this line's links stay in the component",
+        }
+    return {
+        "level": None,
+        "lens": lens,
+        "component": home,
+        "drawn": drawn,
+        "area": area,
+        "reason": "no stored links on this line; keep the view",
+    }

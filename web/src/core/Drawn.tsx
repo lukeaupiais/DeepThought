@@ -1,6 +1,6 @@
 import type { ELK } from 'elkjs/lib/elk-api';
 import { useEffect, useState } from 'react';
-import { DRAWN_HEIGHT, GUTTER, drawnMeta, layoutDrawn, type DrawnPlaced } from './drawn';
+import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, type DrawnPlaced } from './drawn';
 import { routePath } from './layout';
 import type { Box, Layer, Line } from './view';
 
@@ -45,13 +45,14 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
   useEffect(() => {
     let live = true;
     setError(null);
-    layoutDrawn(elk, boxes, lines)
+    const star = focus ? layoutStar(boxes, lines, focus) : null;
+    (star ? Promise.resolve(star) : layoutDrawn(elk, boxes, lines, focus ?? null))
       .then((p) => live && setPlaced(p))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [elk, boxes, lines]);
+  }, [elk, boxes, lines, focus]);
   if (error) return <p className="dt-error dt-small">Layout failed: {error}</p>;
   if (!placed) return <p className="dt-muted dt-small">Drawing…</p>;
   if (!boxes.length) return <p className="dt-muted dt-small">Nothing to draw here.</p>;
@@ -106,11 +107,14 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
       {lines.map((line) => {
         const at = placed.labels.get(line.id);
         if (!at) return null;
-        const words = clip(line.label ?? line.reads_as, 30);
         return (
           <text key={line.id} className="dt-drawn-words" x={at.x} y={at.y} textAnchor={at.anchor}>
             <title>{line.label ?? line.reads_as}</title>
-            {words}
+            {at.rows.map((row, i) => (
+              <tspan key={i} x={at.x} dy={i === 0 ? 0 : 12}>
+                {row}
+              </tspan>
+            ))}
           </text>
         );
       })}
@@ -135,10 +139,10 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
             <title>{[box.name, box.role, box.root ? `${box.root}/` : null].filter(Boolean).join('\n')}</title>
             <rect width={at.width} height={DRAWN_HEIGHT} rx={box.layer === 'data' && !box.files ? 14 : 5} />
             <text className="dt-drawn-name" x={at.width / 2} y={19} textAnchor="middle">
-              {clip(box.name, 30)}
+              {clip(box.name, placed.wide ? STAR_NAME_MAX : NAME_MAX)}
             </text>
             <text className="dt-drawn-meta" x={at.width / 2} y={34} textAnchor="middle">
-              {clip(drawnMeta(box), 34)}
+              {clip(placed.boxWords.get(box.id) ?? drawnMeta(box), placed.wide ? STAR_META_MAX : META_MAX)}
             </text>
           </g>
         );

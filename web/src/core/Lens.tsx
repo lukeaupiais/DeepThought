@@ -150,16 +150,19 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
         </button>
       )}
 
-      <FlowList title="Called by" flow={flow.callers} bridge={bridge} calledAt="there" />
-      <FlowList title="Calls" flow={flow.callees} bridge={bridge} calledAt="here" />
+      {flow.callers.count + flow.callees.count + coupling.length === 0 && (
+        <p className="dt-muted dt-small">
+          No stored calls or contracts on it, either way. What reads it or runs it is under Impact; the levels above show
+          where it sits.
+        </p>
+      )}
+      {flow.callers.count > 0 && <FlowList title="Called by" flow={flow.callers} bridge={bridge} calledAt="there" />}
+      {flow.callees.count > 0 && <FlowList title="Calls" flow={flow.callees} bridge={bridge} calledAt="here" />}
 
-      <section className="dt-lens-section">
+      {coupling.length > 0 && <section className="dt-lens-section">
         <h3>
           Coupled through contracts <span className="dt-muted">{hidden.length}</span>
         </h3>
-        {coupling.length === 0 && (
-          <p className="dt-muted dt-small">It touches no route, message, table or datastore in the graph.</p>
-        )}
         {coupling.map((c) => (
           <div key={c.contract.id} className="dt-lens-contract">
             <div>
@@ -199,7 +202,7 @@ export function Lens({ client, bridge, repo, snapshot, path, line, onShowOnMap }
             )}
           </div>
         ))}
-      </section>
+      </section>}
 
       {!impact && (
         <section className="dt-lens-section">

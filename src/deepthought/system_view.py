@@ -746,7 +746,7 @@ class SystemViews:
     async def open_at(self, repo_url, snapshot_id, path, line):
         """The view the code at ``path:line`` opens (see
         ``architecture_view.choose_opening``)."""
-        from .architecture_view import area_of, choose_opening
+        from .architecture_view import area_of, choose_opening, library_ids, toward_box
         from .scope_view import home_component
 
         _text(path, "path")
@@ -787,13 +787,35 @@ class SystemViews:
             for row in found:
                 other = home_component(homes.get(row["file"], []))
                 links.append(
-                    {**row, "target_component": other["qualified_name"] if other else None}
+                    {
+                        **row,
+                        "target_component": other["qualified_name"] if other else None,
+                    }
                 )
         drawn = area = None
         if home_id is not None:
-            service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
+            service_map, role_rows = await self._architecture_inputs(
+                repo_url, snapshot_id
+            )
             drawn, area = area_of(service_map, role_rows, home_id)
         answer = choose_opening(here, line, links, home_id, drawn, area)
+        if home_id is not None and answer.get("level") == "area":
+            called = answer.get("toward")
+            answer["toward"] = toward_box(
+                service_map, role_rows, answer.get("contract"), called, drawn
+            )
+            if (
+                called
+                and not answer.get("contract")
+                and answer["toward"] in library_ids(service_map, role_rows)
+            ):
+                # A library is built into the code calling it: the call
+                # stays in that code.
+                answer.update(
+                    level="code",
+                    toward=None,
+                    reason="this line calls a library built into this component",
+                )
         return {"format": VIEW_FORMAT, "level_for": f"{path}:{line}", **answer}
 
     async def lens(self, repo_url, snapshot_id, path, line):
