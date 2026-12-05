@@ -2865,6 +2865,12 @@ class SaTable:
     table: str
     line: int
     column: int
+    # The variable the Table is assigned to (``users = Table(...)``) and
+    # where its name is written (byte column), for SQLAlchemy Core
+    # statements on it.
+    variable: str = ""
+    variable_line: int = 0
+    variable_column: int = 0
 
 
 @dataclass(frozen=True)
@@ -2873,7 +2879,9 @@ class SaAccess:
     caller_id: str | None
     model: str
     writes: bool
-    how: str  # "query", "model_query", "get", "statement" or "instance"
+    # "query", "model_query", "get", "statement", "instance", or
+    # "table_method": a Core statement method of a Table (users.insert()).
+    how: str
     line: int
     column: int
     model_line: int = 0  # where the model's name is written (byte column)
@@ -2886,6 +2894,8 @@ class SaAccess:
     # Column names the chain names by keyword or dict key: (name, writes,
     # line, byte column), for a query or statement on one mapped class.
     keys: tuple = ()
+    # The name is imported into the file or assigned a Table there.
+    bound: bool = False
 
 
 @dataclass(frozen=True)
@@ -3325,6 +3335,16 @@ def extract_sqlalchemy(tree, content, file, definitions):
         if called == "Table":
             name = _string(positional[0], content) if positional else None
             if name:
+                assigned = node.parent
+                variable = (
+                    assigned.child_by_field_name("left")
+                    if assigned is not None
+                    and assigned.type == "assignment"
+                    and assigned.child_by_field_name("right") == node
+                    else None
+                )
+                if variable is not None and variable.type != "identifier":
+                    variable = None
                 tables.append(
                     SaTable(
                         file,
@@ -3332,6 +3352,15 @@ def extract_sqlalchemy(tree, content, file, definitions):
                         name.lower(),
                         node.start_point.row + 1,
                         node.start_point.column,
+                        *(
+                            (
+                                _text(variable, content),
+                                variable.start_point.row + 1,
+                                variable.start_point.column,
+                            )
+                            if variable is not None
+                            else ()
+                        ),
                     )
                 )
             continue
@@ -3348,6 +3377,21 @@ def extract_sqlalchemy(tree, content, file, definitions):
             )
         elif method == "query":
             how, writes, considered = "query", False, positional
+        elif (
+            called is None
+            and method in SQLALCHEMY_READS | SQLALCHEMY_WRITES
+            and not positional
+            and function.child_by_field_name("object").type == "identifier"
+        ):
+            # A Core Table's own statement methods, which take no positional
+            # argument (Session.delete takes the instance): users.insert().
+            access(
+                node,
+                function.child_by_field_name("object"),
+                method in SQLALCHEMY_WRITES,
+                "table_method",
+            )
+            continue
         elif method in SESSION_INSTANCE_METHODS:
             # session.add(user): linked only where a SCIP index resolves the
             # method to SQLAlchemy's Session and infers the variable's type.
@@ -3391,6 +3435,8 @@ def extract_sqlalchemy(tree, content, file, definitions):
                 # Keys are read for a chain on one class: filter_by names
                 # the last entity, so several are ambiguous.
                 access(node, argument, writes, how, keys=len(considered) == 1)
+    bound = set(imports) | {t.variable for t in tables if t.variable}
+    accesses = [replace(a, bound=a.model in bound) for a in accesses]
     return mappings, tables, accesses, classes
 
 

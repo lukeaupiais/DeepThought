@@ -272,6 +272,58 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TaskService.find", moved)
         self.assertNotIn("TaskService.__init__", moved)
 
+    async def test_a_wrapper_of_the_same_interface_method_changes_with_it(self):
+        # A cache layer implements the interface and calls through it to
+        # the next store: a change to the store's method reaches it.
+        files = {
+            "go.mod": "module example.com/store\n\ngo 1.22\n",
+            "store/store.go": (
+                "package store\n\n"
+                "type ChannelStore interface {\n\tGet(id int) string\n}\n"
+            ),
+            "sqlstore/channel.go": (
+                "package sqlstore\n\n"
+                "type SqlChannelStore struct{}\n\n"
+                'func (s SqlChannelStore) Get(id int) string { return "sql" }\n'
+            ),
+            "cache/channel.go": (
+                "package cache\n\n"
+                'import "example.com/store/store"\n\n'
+                "type LocalCacheChannelStore struct {\n\tstore.ChannelStore\n}\n\n"
+                "func (s LocalCacheChannelStore) Get(id int) string "
+                "{ return s.ChannelStore.Get(id) }\n"
+            ),
+            "app/app.go": (
+                "package app\n\n"
+                'import "example.com/store/store"\n\n'
+                "func Show(s store.ChannelStore) string { return s.Get(1) }\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        target = names["SqlChannelStore.Get"]
+        radius = await self.service.get_blast_radius(
+            target, repo, snapshot_id=snapshot, view="places"
+        )
+        wrapper = [
+            line for line in radius["paste"].splitlines() if "LocalCache" in line
+        ]
+        self.assertEqual(len(wrapper), 1, radius["paste"])
+        self.assertIn("wraps ChannelStore.Get", wrapper[0])
+        report = await self.service.check_plan(
+            {"edits": [{"op": "change_signature", "target": target}]},
+            repo,
+            snapshot_id=snapshot,
+        )
+        gap = {i["name"]: i for i in report["scope_gap"]["items"]}
+        self.assertEqual(gap["LocalCacheChannelStore.Get"]["relations"], ["WRAPS"])
+        report = await self.service.check_plan(
+            {"edits": [{"op": "remove", "target": target}]},
+            repo,
+            snapshot_id=snapshot,
+        )
+        gap = {i["name"] for i in report["scope_gap"]["items"]}
+        self.assertNotIn("LocalCacheChannelStore.Get", gap)
+
     async def test_a_changed_interface_method_changes_its_implementations(self):
         # Every method a call through the interface dispatches to declares
         # the same signature; a behaviour change leaves them alone.
