@@ -7937,7 +7937,55 @@ slice name), and reducers a custom registry combines. Rules
 RealWorld React/Redux example links 33 action types from its components
 and middleware to the reducers handling them, goalert's web app its
 `AUTH_LOGOUT`; `type` tests outside reducers (form fields, a service
-worker's messages) add nothing.
+worker's messages) add nothing. A type that is a property no declaration
+names (`APP.INIT` of an object a helper builds from strings at run time) is
+the declared object's symbol plus the property: the same property of the
+same object holds the same value. Rocket.Chat's React Native app links 84
+action types this way (3 without it).
+
+The state those reducers build is read through slices (broker
+`redux-state`, `service_contracts/store_slices.py`). `combineReducers({a: f,
+b: combineReducers({c: g})})` gives `f` the slice `a` and `g` the slice
+`b.c`; a reducers map (an object literal of names, bound or exported) nests
+the same way when it holds a combined reducer, so a map merged into the
+store at run time still names its keys. Values follow the declaration
+scip-typescript resolves them to (an anonymous default export through its
+module); a map no other holds is a root. A selector is a function given to
+react-redux's `useSelector` or `connect`, or reselect's or Redux Toolkit's
+`createSelector` inputs, resolved by SCIP (DefinitelyTyped `@types/`
+declarations count as their package) or, for a library without types, by
+its named import; in TypeScript also any function whose first parameter has
+the type such a function annotates its state with, and functions given to a
+variable that holds the hook (`const useAppSelector: TypedUseSelectorHook<S>
+= useSelector`). A property chain on a
+selector's state parameter consumes the longest slice its path starts with;
+the reducer publishes its slice. Destinations are `<package dir>:<path>`,
+since each package builds its own store, and only slices both written and
+read are kept. Untuned: the RealWorld example links its 8 slices to 20
+reads in `mapStateToProps`; Rocket.Chat's app 27 slices to 353 reads, 253
+of them through its `useAppSelector` alias of `useSelector` (a variable
+initialised with the hook, or with its `withTypes()`, is the hook too);
+goalert's one selector is never used, and adds
+nothing. Not read: custom reducer registries.
+
+Redux Toolkit generates action types (`store_actions.Toolkit`, read in files
+importing `@reduxjs/toolkit`): `createSlice({name: N, reducers: {K: f}})`
+handles `N/K` in `f` and makes its creator (`slice.actions.K`, usually
+destructured and exported), `createAction(T)` makes one of type `T`, and
+`createAsyncThunk(P, ...)` a thunk dispatching `P/pending`, then
+`P/fulfilled` or `P/rejected`. A call of a creator or thunk publishes its
+types (broker `redux`, so a classic reducer's `case 'N/K':` meets it too);
+a slice's case reducer, and a `builder.addCase(creator, ...)` or
+`{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
+consume them. Calls are resolved through SCIP to Redux Toolkit; a slice's
+`reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
+the store gives the slice its store key. scip-typescript gives a
+destructured export, and an import renamed with `as`, only a local symbol,
+so both readers follow such names through the module's export of that name;
+local symbols are never compared across files (they repeat in every
+document, and matching them linked a zustand store's `current.server` to a
+Redux slice before). Untuned: focalboard's web app links 45 action types
+(92 dispatches to 50 case reducers) and its 16 slices to 59 reads.
 
 Socket.IO (broker `socket.io`, the same module) carries events between a
 browser and a server, or between servers: a call scip-typescript resolves

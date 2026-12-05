@@ -83,6 +83,7 @@ from ..service_contracts import (
     script_jobs,
     script_queues,
     store_actions,
+    store_slices,
     python_signals,
     python_sockets,
     temporal_queues,
@@ -7260,6 +7261,54 @@ class ServiceContractTool(AnalysisTool):
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+            # Redux Toolkit's generated action types.
+            toolkit = store_actions.Toolkit(
+                lambda f, m: resolve_script_module(f, m, script_files)
+            )
+            toolkit_sources = [
+                (c, content, tree)
+                for c, content, tree in redux_sources
+                if b"@reduxjs/toolkit" in content
+            ]
+            for c, content, tree in toolkit_sources:
+                toolkit.read(c.file, tree, content, indexed, c.language)
+            for c, content, tree in redux_sources if toolkit.finish() else ():
+                found = toolkit.endpoints(
+                    c.file,
+                    tree,
+                    content,
+                    indexed,
+                    repo_url,
+                    result.definitions,
+                    c.language,
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            # Store slices: the reducer writing each, the selectors reading it.
+            facts = store_slices.Facts()
+            for c, content, tree in redux_sources:
+                facts.read(
+                    c.file,
+                    tree,
+                    content,
+                    indexed,
+                    lambda f, m: resolve_script_module(f, m, script_files),
+                )
+            if facts.finish():
+                package_dirs = {}
+                for c, content, tree in redux_sources:
+                    found = store_slices.endpoints(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        repo_url,
+                        result.definitions,
+                        facts,
+                        store_slices.package_of(root, c.file, package_dirs),
+                    )
+                    endpoints.extend(found[0])
+                    messaging_unread.extend(found[1])
         endpoints = store_actions.matched(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
