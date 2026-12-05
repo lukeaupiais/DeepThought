@@ -417,6 +417,54 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         gap = {i["name"] for i in report["scope_gap"]["items"]}
         self.assertNotIn("LocalCacheChannelStore.Get", gap)
 
+    async def test_a_wrapper_the_call_graph_links_to_the_store_is_a_wrapper(self):
+        # The program builds the cache over the SQL store, so the call graph
+        # links the cache's Get straight to the store's: the walk reaches
+        # it from the store's method, not through the interface method.
+        files = {
+            "go.mod": "module example.com/store\n\ngo 1.22\n",
+            "store/store.go": (
+                "package store\n\n"
+                "type ChannelStore interface {\n\tGet(id int) string\n}\n"
+            ),
+            "sqlstore/channel.go": (
+                "package sqlstore\n\n"
+                "type SqlChannelStore struct{}\n\n"
+                'func (s SqlChannelStore) Get(id int) string { return "sql" }\n'
+            ),
+            "cache/channel.go": (
+                "package cache\n\n"
+                'import "example.com/store/store"\n\n'
+                "type LocalCacheChannelStore struct {\n\tstore.ChannelStore\n}\n\n"
+                "func (s LocalCacheChannelStore) Get(id int) string "
+                "{ return s.ChannelStore.Get(id) }\n"
+            ),
+            "main.go": (
+                "package main\n\n"
+                "import (\n"
+                '\t"example.com/store/cache"\n'
+                '\t"example.com/store/sqlstore"\n'
+                '\t"example.com/store/store"\n'
+                ")\n\n"
+                "func main() {\n"
+                "\tvar s store.ChannelStore = cache.LocalCacheChannelStore{"
+                "ChannelStore: sqlstore.SqlChannelStore{}}\n"
+                "\ts.Get(1)\n"
+                "}\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        radius = await self.service.get_blast_radius(
+            names["SqlChannelStore.Get"], repo, snapshot_id=snapshot, view="places"
+        )
+        wrapper = [
+            line for line in radius["paste"].splitlines() if "LocalCache" in line
+        ]
+        self.assertEqual(len(wrapper), 1, radius["paste"])
+        self.assertIn(
+            "wraps SqlChannelStore.Get: implements the same method", wrapper[0]
+        )
+
     async def test_a_changed_interface_method_changes_its_implementations(self):
         # Every method a call through the interface dispatches to declares
         # the same signature; a behaviour change leaves them alone.

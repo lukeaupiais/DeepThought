@@ -2549,13 +2549,14 @@ def _places(
     crossed=frozenset(),
     passed_on=frozenset(),
     code=None,
-    wrapped=frozenset(),
+    wrapped=None,
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
     counted; what sits behind a handled failure counted per handler.
     ``code``: {node: the source text of the line the change reaches it
-    on}, said on the place's paste line."""
+    on}, said on the place's paste line. ``wrapped``: see ``_wrappers``."""
+    wrapped = wrapped or {}
     entry_of = {node: (kind, label) for kind, label, node in entries}
 
     def direct(node):
@@ -2656,7 +2657,10 @@ def _places(
         if node in wrapped:
             # A wrapper implementing the method it calls: it changes with
             # what it wraps (a cache to invalidate, a check to keep).
-            words = f"wraps {_hop_target(target)}: implements it and calls it"
+            words = (
+                f"wraps {_hop_target(target)}: implements "
+                f"{'it' if wrapped[node] else 'the same method'} and calls it"
+            )
         first = nearest(node)
         if first is not None and first not in (node, hop[0]):
             words += f" (through {_place_name(nodes[first])})"
@@ -3125,26 +3129,32 @@ def _short_subject(subject):
 
 async def _wrappers(tx, nodes, parent):
     """The places that call a method and are themselves one of the methods
-    it dispatches to: a wrapper (a cache, decorator or authorization
-    layer) implementing the same interface method and delegating to the
-    next implementation. It is where the changed method's behaviour is
-    wrapped, not a caller that only passes it on."""
+    it dispatches to, or implement the same interface method as it: a
+    wrapper (a cache, decorator or authorization layer) delegating to the
+    next implementation, reached through the interface method or, where
+    the call graph resolves the delegation, straight from the method it
+    calls. It is where the changed method's behaviour is wrapped, not a
+    caller that only passes it on. By place: whether it implements the
+    method it calls (else a method of the same interface)."""
     pairs = [
         {"node": node, "target": hop[0]}
         for node, hop in parent.items()
         if hop[1] == "CALLS" and node in nodes and hop[0] in nodes
     ]
-    found = set()
+    found = {}
     for start in range(0, len(pairs), 2000):
         rows = await _rows(
             tx,
             "UNWIND $pairs AS pair "
             "MATCH (t) WHERE elementId(t) = pair.target "
-            "MATCH (t)-[:DISPATCHES_TO]->(n) WHERE elementId(n) = pair.node "
-            "RETURN DISTINCT pair.node AS node",
+            "MATCH (n) WHERE elementId(n) = pair.node "
+            "WITH pair, t, n, EXISTS { (t)-[:DISPATCHES_TO]->(n) } AS direct "
+            "WHERE direct OR EXISTS { "
+            "MATCH (i)-[:DISPATCHES_TO]->(t) WHERE (i)-[:DISPATCHES_TO]->(n) } "
+            "RETURN pair.node AS node, direct",
             pairs=pairs[start : start + 2000],
         )
-        found.update(row["node"] for row in rows)
+        found.update((row["node"], row["direct"]) for row in rows)
     return found
 
 
