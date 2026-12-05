@@ -786,7 +786,7 @@ async def _outputs(tx, own, scope):
             **scope,
         )
         if written and stored is None:
-            stored = {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+            stored = await _stored_types(tx, scope["repo_url"], scope["snapshot_id"])
         outputs += [row for row in written if row["owner"] in stored]
     return sorted(outputs, key=lambda r: r["node"].get("qualified_name") or "")
 
@@ -809,6 +809,33 @@ _STORED_TYPES = (
     "OR startNode(r).start_line IS NULL OR r.line = startNode(r).start_line))) "
     "RETURN DISTINCT elementId(t) AS id"
 )
+# ``_STORED_TYPES`` of the snapshots read lately, by their complete
+# marker's node and content hash: a complete snapshot never changes, and a
+# snapshot deleted and written again gets a new marker node.
+_STORED_CACHE = {}
+_STORED_CACHED = 8
+
+
+async def _stored_types(tx, repo_url, snapshot_id):
+    """The ids of ``_STORED_TYPES`` in a snapshot, read once per snapshot:
+    the query scans every declaration of it."""
+    scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+    marker = await _rows(
+        tx,
+        "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id, status: 'complete'}) "
+        "RETURN elementId(s) AS id, s.content_hash AS hash",
+        **scope,
+    )
+    if len(marker) != 1:
+        return {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+    key = (repo_url, snapshot_id, marker[0]["id"], marker[0]["hash"])
+    if key not in _STORED_CACHE:
+        found = frozenset(row["id"] for row in await _rows(tx, _STORED_TYPES, **scope))
+        while len(_STORED_CACHE) >= _STORED_CACHED:
+            _STORED_CACHE.pop(next(iter(_STORED_CACHE)))
+        _STORED_CACHE[key] = found
+    return _STORED_CACHE[key]
 
 
 # How many calls down a stopped service's outputs are looked for, and how
@@ -1171,15 +1198,7 @@ async def _process_bounds(
         )
         if owners:
             if _STORED not in messages:
-                messages[_STORED] = {
-                    row["id"]
-                    for row in await _rows(
-                        tx,
-                        _STORED_TYPES,
-                        repo_url=repo_url,
-                        snapshot_id=snapshot_id,
-                    )
-                }
+                messages[_STORED] = await _stored_types(tx, repo_url, snapshot_id)
             found |= {row["id"] for row in owners if row["owner"] in messages[_STORED]}
         messages.update((field, field in found) for field in fields)
     files = set()
