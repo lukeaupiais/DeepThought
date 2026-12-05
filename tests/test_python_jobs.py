@@ -707,3 +707,236 @@ class ProcrastinateAndSaqTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CELERY_APP = b"""from celery import Celery
+
+app = Celery("proj")
+app.config_from_object("django.conf:settings", namespace="TASKS")
+app.conf.beat_schedule = {
+    "nightly": {"task": "proj.reports.nightly", "schedule": 3600},
+}
+app.conf.update(beat_schedule={"sweep": {"task": "proj.sweep"}})
+"""
+
+SETTINGS = b"""from celery.schedules import crontab
+
+TASKS_BEAT_SCHEDULE = {
+    "fetch": {"task": "mail.fetch", "schedule": crontab()},
+    "dynamic": {"task": task_name(), "schedule": 60},
+}
+TASKS_BEAT_SCHEDULE["backup"] = {"task": "ops.backup", "schedule": crontab()}
+
+class Production:
+    CELERYBEAT_SCHEDULE = {"old": {"task": "old.style"}}
+
+CELERY_BEAT_SCHEDULE = {"ignored": {"task": "not.this.namespace"}}
+
+def build():
+    beat_schedule = {"local": {"task": "not.a.setting"}}
+    return beat_schedule
+
+beat_schedule = build()
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class CeleryBeatTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"proj/celery.py": CELERY_APP, "proj/settings.py": SETTINGS}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        references = {
+            ("proj/celery.py", "app.config_from_object", 0, 4): CELERY.format(
+                "config_from_object"
+            ),
+            ("proj/celery.py", "app.conf.beat", 0, 4): CELERY.format("conf"),
+            ("proj/celery.py", "app.conf.update", 0, 4): CELERY.format("conf"),
+        }
+        self.index = _Index(self.sources, references, {})
+
+    def endpoints(self, file):
+        beat = set(python_jobs.BEAT_SETTINGS)
+        for name in self.sources:
+            beat |= python_jobs.beat_settings(
+                name, self.trees[name], self.sources[name], self.index
+            )
+        found, unread = python_jobs.endpoints(
+            file,
+            self.trees[file],
+            self.sources[file],
+            self.index,
+            {},
+            "repo",
+            [],
+            beat=beat,
+        )
+        return (
+            [(e.role, e.broker, e.destination, e.client, e.line) for e in found],
+            [(u.line, u.role, u.reason) for u in unread],
+        )
+
+    def test_the_namespace_names_the_setting(self):
+        found, unread = self.endpoints("proj/settings.py")
+        self.assertEqual(
+            sorted(found),
+            [
+                ("publish", "celery", "mail.fetch", "celery-beat", 4),
+                ("publish", "celery", "old.style", "celery-beat", 10),
+                ("publish", "celery", "ops.backup", "celery-beat", 7),
+            ],
+        )
+        # The task named at run time, and a schedule built at run time.
+        self.assertEqual(
+            sorted(unread),
+            [
+                (5, "publish", "destination_not_literal"),
+                (18, "publish", "destination_not_literal"),
+            ],
+        )
+
+    def test_the_apps_conf(self):
+        found, unread = self.endpoints("proj/celery.py")
+        self.assertEqual(
+            found,
+            [
+                ("publish", "celery", "proj.reports.nightly", "celery-beat", 6),
+                ("publish", "celery", "proj.sweep", "celery-beat", 8),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+
+DQ_TASKS = b"""def send_mail(to):
+    pass
+
+def archive(path):
+    pass
+
+def after(task):
+    pass
+
+def nightly():
+    pass
+"""
+
+DQ_CALLS = b"""from django_q.tasks import async_task, schedule
+from django_q.models import Schedule
+from app.tasks import send_mail, after
+
+def handle(to, func):
+    async_task(send_mail, to, hook="app.tasks.after")
+    schedule("app.tasks.archive", "/tmp", schedule_type="O")
+    Schedule.objects.create(func="app.tasks.nightly", schedule_type="D")
+    Schedule.objects.update_or_create(name="n", defaults={"func": "app.tasks.nightly"})
+    async_task(func)
+    Other.objects.create(func="not.a.schedule")
+"""
+
+DQ = "scip-python python django-q2 1.7.4 `django_q.tasks`/{}()."
+DQ_SCHEDULE = "scip-python python django-q2 1.7.4 `django_q.models`/Schedule#"
+APP = "scip-python python workspace 0 `app.tasks`/{}()."
+
+
+class _Definition:
+    def __init__(self, symbol):
+        self.symbol = symbol
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class DjangoQTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"app/tasks.py": DQ_TASKS, "app/views.py": DQ_CALLS}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        references = {
+            ("app/views.py", "async_task(send", 0, 0): DQ.format("async_task"),
+            ("app/views.py", "(send_mail,", 0, 1): APP.format("send_mail"),
+            ("app/views.py", "    schedule(", 0, 4): DQ.format("schedule"),
+            ("app/views.py", "Schedule.objects.create", 0, 0): DQ_SCHEDULE,
+            ("app/views.py", "Schedule.objects.update", 0, 0): DQ_SCHEDULE,
+            ("app/views.py", "async_task(func)", 0, 0): DQ.format("async_task"),
+        }
+        definitions = {
+            ("app/tasks.py", f"def {name}(", 0, 4): APP.format(name)
+            for name in ("send_mail", "archive", "after", "nightly")
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found, names = {}, set()
+        for file, tree in self.trees.items():
+            found.update(
+                python_jobs.declared_jobs(file, tree, self.sources[file], self.index)
+            )
+            names |= python_jobs.dotted_names(
+                file, tree, self.sources[file], self.index
+            )
+        definitions = [
+            _Definition(APP.format(n))
+            for n in ("send_mail", "archive", "after", "nightly")
+        ]
+        for symbol, job in python_jobs.dotted_jobs(definitions, names).items():
+            found.setdefault(symbol, job)
+        return found
+
+    def endpoints(self, file):
+        found, unread = python_jobs.endpoints(
+            file, self.trees[file], self.sources[file], self.index, self.jobs(), "r", ()
+        )
+        return (
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [(u.line, u.role, u.reason) for u in unread],
+        )
+
+    def test_every_function_given_or_named_is_a_job(self):
+        self.assertEqual(
+            self.endpoints("app/tasks.py")[0],
+            [
+                ("consume", "django-q", "app.tasks.after", 7),
+                ("consume", "django-q", "app.tasks.archive", 4),
+                ("consume", "django-q", "app.tasks.nightly", 10),
+                ("consume", "django-q", "app.tasks.send_mail", 1),
+            ],
+        )
+
+    def test_calls_and_schedule_rows_enqueue(self):
+        found, unread = self.endpoints("app/views.py")
+        self.assertEqual(
+            found,
+            [
+                ("publish", "django-q", "app.tasks.after", 6),
+                ("publish", "django-q", "app.tasks.archive", 7),
+                ("publish", "django-q", "app.tasks.nightly", 8),
+                ("publish", "django-q", "app.tasks.nightly", 9),
+                ("publish", "django-q", "app.tasks.send_mail", 6),
+            ],
+        )
+        # A function passed in by the caller.
+        self.assertEqual(unread, [(10, "publish", "destination_not_literal")])
+
+    def test_a_function_a_module_imports_is_named_by_that_module_too(self):
+        from deepthought.syntax import make_parser
+
+        reexport = b"from .tasks import archive as cleanup\n\ndef own():\n    pass\n"
+        tree = make_parser("python", ".py").parse(reexport)
+        index = _Index(
+            {"app/jobs.py": reexport},
+            {("app/jobs.py", "archive", 0, 0): APP.format("archive")},
+            {
+                ("app/jobs.py", "def own(", 0, 4): "scip-python python workspace 0 "
+                "`app.jobs`/own()."
+            },
+        )
+        imported = python_jobs.imported_functions("app/jobs.py", tree, reexport, index)
+        self.assertEqual(imported, {"app.jobs.cleanup": APP.format("archive")})
+        self.assertEqual(
+            python_jobs.dotted_jobs([], {("django-q", "app.jobs.cleanup")}, imported),
+            {APP.format("archive"): ("django-q", "app.jobs.cleanup")},
+        )

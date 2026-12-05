@@ -47,6 +47,30 @@ default, and which calls enqueue it:
   (``f(...)``) enqueues it, as do ``f.schedule(...)`` and the signature
   ``f.s(...)``.
 
+Celery beat, the scheduler Celery ships, enqueues the tasks of its
+schedule by name: each entry (``{"task": name, "schedule": ...}``) of the
+``beat_schedule`` setting publishes the task its ``task`` names. Celery reads
+the setting as ``beat_schedule``, by its old name ``CELERYBEAT_SCHEDULE``,
+or, from an object given to ``config_from_object``/``config_from_envvar``
+with a ``namespace``, as ``<NAMESPACE>_BEAT_SCHEDULE``; it is assigned to that
+name (also as a class attribute or one entry at a time,
+``SCHEDULE["key"] = {...}``), to the app's ``conf.beat_schedule``, or given
+as ``conf.update(beat_schedule=...)``. A schedule built at run time is
+unread.
+
+- Django-Q: a cluster runs any function, named ``<module>.<function>``.
+  ``async_task(func)``, ``schedule(func)``, ``async_iter(func, ...)``,
+  ``AsyncTask(func)`` and a ``Schedule`` row created with ``func=...``
+  (``Schedule(...)``, ``Schedule.objects.create``, ``get_or_create``,
+  ``update_or_create`` and their ``defaults``) enqueue the function, or the
+  dotted name, they are given; so does their ``hook``, which the cluster runs
+  with the task's result.
+
+A job named by a dotted name rather than a function reference (RQ's
+``q.enqueue("pkg.tasks.archive")``, Django-Q's ``schedule("pkg.tasks.f")``)
+is run by the module-level function of that module and name, wherever it is
+defined (``dotted_jobs``).
+
 An enqueue whose name is a parameter of the function around it (a helper
 every caller passes the job's name to) takes the name each call passes, as
 the scip-python index resolves the calls (``indexed_calls``).
@@ -139,7 +163,21 @@ JOB_METHODS = {
     "taskiq": frozenset({"kiq", "kicker", "schedule_by_time", "schedule_by_cron"}),
     "procrastinate": frozenset({"defer", "defer_async", "configure"}),
     "saq": frozenset(),
+    "django-q": frozenset(),
 }
+# Django-Q's functions enqueueing the function (or dotted name) they are
+# given, its AsyncTask class, and its Schedule model (a row is a schedule).
+_DJANGO_Q = re.compile(
+    r"^scip-python python \S+ \S+ `django_q\.tasks`/"
+    r"(?:(async_task|schedule|async_iter)\(\)\.|(AsyncTask)#)$"
+)
+_DJANGO_Q_SCHEDULE = re.compile(
+    r"^scip-python python \S+ \S+ `django_q\.models`/Schedule#$"
+)
+_SCHEDULE_ROWS = frozenset({"create", "get_or_create", "update_or_create"})
+# Libraries that name a job by its function's dotted path, so that a dotted
+# name enqueued is that function.
+DOTTED_LIBRARIES = frozenset({"rq", "django-q"})
 # Libraries whose job, called, enqueues itself rather than running here.
 _CALL_ENQUEUES = frozenset({"huey"})
 # Library methods that enqueue the function (or dotted name) they are given:
@@ -183,6 +221,16 @@ _SAQ = re.compile(r"^scip-python python saq ")
 _ARQ_FUNC = re.compile(r"^scip-python python arq \S+ `arq\.worker`/func\(\)\.$")
 _ARQ_FUNCTIONS = re.compile(r"^scip-python python arq \S+ .*\(functions\)$")
 _ARQ = re.compile(r"^scip-python python arq ")
+# Celery's configuration calls, whose namespace prefixes setting names, and
+# the app's conf.
+_CELERY_CONFIG = re.compile(
+    r"^scip-python python celery \S+ .*Celery#config_from_(?:object|envvar)\(\)\.$"
+)
+_CELERY_CONF = re.compile(r"^scip-python python celery \S+ .*Celery#conf(?:\(\))?\.$")
+# The beat schedule setting's names without a namespace (new and old).
+BEAT_SETTINGS = frozenset({"beat_schedule", "CELERYBEAT_SCHEDULE"})
+# The module of a workspace symbol.
+_MODULE = re.compile(r"^scip-python python \S+ \S+ (`[^`]+`|[^/` ]+)/")
 # A module-level function's symbol: "scip-python python <package> <version>
 # `pkg.module`/name()." (the module unquoted when it has no dot).
 _FUNCTION = re.compile(r"^scip-python python \S+ \S+ (`[^`]+`|[^/` ]+)/(\w+)\(\)\.$")
@@ -319,6 +367,7 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
     _arq_jobs(file, tree, content, indexed, folder, found)
     _saq_jobs(file, tree, content, indexed, folder, found)
     _taskiq_registered(file, tree, content, indexed, folder, found)
+    _django_q_jobs(file, tree, content, indexed, found)
     # A function RQ is given to enqueue is a job, whatever declares it.
     for node in _walk(tree.root_node):
         if node.type != "call":
@@ -519,7 +568,15 @@ def _module_value(tree, content, name):
 
 
 def endpoints(
-    file, tree, content, indexed, jobs, repository_id, definitions, calls_of=None
+    file,
+    tree,
+    content,
+    indexed,
+    jobs,
+    repository_id,
+    definitions,
+    calls_of=None,
+    beat=BEAT_SETTINGS,
 ):
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each job it declares, and a publish site at each call enqueueing a job
@@ -531,6 +588,7 @@ def endpoints(
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
     folder = Folder("python", tree.root_node, content)
+    beat_endpoints(file, tree, content, indexed, beat, sites, folder)
     for node in _walk(tree.root_node):
         if node.type == "function_definition":
             name = node.child_by_field_name("name")
@@ -582,6 +640,22 @@ def endpoints(
                     "taskiq",
                     folder,
                 )
+            continue
+        django_q = _django_q_given(file, node, content, indexed)
+        if django_q is not None:
+            for given in django_q:
+                job = _function_job(file, given, indexed.symbols, folder)
+                if job is None:
+                    sites.unread.append(
+                        MessageUnread(
+                            file,
+                            node.start_point[0] + 1,
+                            "publish",
+                            "destination_not_literal",
+                        )
+                    )
+                else:
+                    sites.add(node, "publish", "django-q", job, "django-q")
             continue
         published = None
         # A job of a library whose jobs enqueue themselves when called.
@@ -640,6 +714,22 @@ def endpoints(
     return sites.endpoints, sites.unread
 
 
+def _function_job(file, given, symbols, folder):
+    """The dotted path of the function ``given`` refers to, or the constant
+    dotted name it is; None when neither."""
+    if given is None:
+        return None
+    named = _named(given)
+    for symbol in () if named is None else _at(symbols, file, named):
+        parts = function_name(symbol)
+        if parts is not None:
+            return ".".join(parts)
+    value = folder.evaluate(given)
+    if isinstance(value, str) and value and PLACEHOLDER not in value:
+        return value
+    return None
+
+
 def _enqueued(file, call, method, method_node, symbols, jobs, folder):
     """(library, job name or None) of a library call enqueueing the function
     or name it is given, else None; a name not fixed in the file comes with
@@ -671,3 +761,272 @@ def _enqueued(file, call, method, method_node, symbols, jobs, folder):
             return library, value
         return library, None, given
     return None
+
+
+def beat_settings(file, tree, content, indexed):
+    """The names under which Celery reads the beat schedule setting from the
+    objects this file configures an app with: ``<NAMESPACE>_BEAT_SCHEDULE``
+    (and lower case) for each literal ``namespace`` given to
+    ``config_from_object``/``config_from_envvar``."""
+    names = set()
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "attribute":
+            continue
+        method = callee.child_by_field_name("attribute")
+        if not any(_CELERY_CONFIG.match(s) for s in _at(indexed.symbols, file, method)):
+            continue
+        namespace = _arguments(node)[1].get("namespace")
+        if namespace is not None:
+            value = Folder("python", tree.root_node, content).evaluate(namespace)
+            if isinstance(value, str) and value and PLACEHOLDER not in value:
+                names.add(f"{value}_BEAT_SCHEDULE")
+                names.add(f"{value}_beat_schedule")
+    return names
+
+
+def _beat_schedules(file, tree, content, indexed, settings):
+    """(node, value) of each beat schedule (a whole schedule, or one entry
+    when ``entry``) the file sets: (value node, whether it is one entry)."""
+    for node in _walk(tree.root_node):
+        if node.type == "assignment":
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            entry = False
+            if left.type == "subscript":
+                entry, left = True, left.child_by_field_name("value")
+                if left is None:
+                    continue
+            if left.type == "identifier":
+                # A setting: a module or class body binds it, not a function.
+                if _text(left, content) in settings and not _in_function(node):
+                    yield right, entry
+            elif left.type == "attribute":
+                name = left.child_by_field_name("attribute")
+                owner = _named(left.child_by_field_name("object"))
+                if (
+                    _text(name, content) == "beat_schedule"
+                    and owner is not None
+                    and any(
+                        _CELERY_CONF.match(s) for s in _at(indexed.symbols, file, owner)
+                    )
+                ):
+                    yield right, entry
+        elif node.type == "call":
+            callee = node.child_by_field_name("function")
+            if callee is None or callee.type != "attribute":
+                continue
+            if _text(callee.child_by_field_name("attribute"), content) != "update":
+                continue
+            owner = _named(callee.child_by_field_name("object"))
+            if owner is None or not any(
+                _CELERY_CONF.match(s) for s in _at(indexed.symbols, file, owner)
+            ):
+                continue
+            given = _arguments(node)[1].get("beat_schedule")
+            if given is not None:
+                yield given, False
+
+
+def _in_function(node):
+    node = node.parent
+    while node is not None:
+        if node.type in ("function_definition", "lambda"):
+            return True
+        node = node.parent
+    return False
+
+
+def _dictionary_entries(node, content):
+    """{key text: value node} of a dict literal's literal-keyed pairs; None
+    when ``node`` is not a dict literal or holds a ``**`` spread."""
+    if node is None or node.type != "dictionary":
+        return None
+    entries = {}
+    for pair in node.named_children:
+        if pair.type == "comment":
+            continue
+        if pair.type != "pair":
+            return None
+        key = pair.child_by_field_name("key")
+        if key is None or key.type != "string":
+            return None
+        entries[_text(key, content)[1:-1]] = pair.child_by_field_name("value")
+    return entries
+
+
+def beat_endpoints(file, tree, content, indexed, settings, sites, folder):
+    """Add a publish site of broker ``celery`` (client ``celery-beat``) at each
+    entry of a beat schedule the file sets, naming the task its ``task``
+    names; a schedule or entry that is not a literal is unread."""
+    from .messaging import MessageUnread
+
+    def unread(node):
+        sites.unread.append(
+            MessageUnread(
+                file, node.start_point[0] + 1, "publish", "destination_not_literal"
+            )
+        )
+
+    for value, entry in _beat_schedules(file, tree, content, indexed, settings):
+        schedule = [value] if entry else _dictionary_entries(value, content)
+        if schedule is None:
+            unread(value)
+            continue
+        for item in schedule if entry else schedule.values():
+            fields = _dictionary_entries(item, content)
+            task = None if fields is None else fields.get("task")
+            name = None if task is None else folder.evaluate(task)
+            if not isinstance(name, str) or not name or PLACEHOLDER in name:
+                unread(item)
+                continue
+            sites.add(item, "publish", "celery", name, "celery-beat")
+
+
+def _django_q_given(file, call, content, indexed):
+    """The argument nodes naming the functions a Django-Q call enqueues
+    (its function and its ``hook``; [None] when it gives none), or None when
+    the call is not one."""
+    callee = call.child_by_field_name("function")
+    if callee is None:
+        return None
+    positional, keywords = _arguments(call)
+    named = _named(callee)
+    at = () if named is None else _at(indexed.symbols, file, named)
+    if any(_DJANGO_Q_SCHEDULE.match(s) for s in at):
+        fields = keywords
+    elif any(_DJANGO_Q.match(s) for s in at):
+        fields = dict(keywords)
+        if positional:
+            fields.setdefault("func", positional[0])
+    elif callee.type == "attribute" and (
+        _text(callee.child_by_field_name("attribute"), content) in _SCHEDULE_ROWS
+    ):
+        # Schedule.objects.create(func=...): the manager of Django-Q's model.
+        manager = callee.child_by_field_name("object")
+        if manager is None or manager.type != "attribute":
+            return None
+        if _text(manager.child_by_field_name("attribute"), content) != "objects":
+            return None
+        model = _named(manager.child_by_field_name("object"))
+        if model is None or not any(
+            _DJANGO_Q_SCHEDULE.match(s) for s in _at(indexed.symbols, file, model)
+        ):
+            return None
+        fields = dict(keywords)
+        defaults = _dictionary_entries(keywords.get("defaults"), content) or {}
+        for key in ("func", "hook"):
+            if key in defaults:
+                fields.setdefault(key, defaults[key])
+        if "func" not in fields:
+            return None
+    else:
+        return None
+    return [fields[key] for key in ("func", "hook") if key in fields] or [None]
+
+
+def _django_q_jobs(file, tree, content, indexed, found):
+    """Mark each function a Django-Q call is given (a reference the index
+    resolves) a job named by its dotted path."""
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        for given in _django_q_given(file, node, content, indexed) or ():
+            named = None if given is None else _named(given)
+            for symbol in () if named is None else _at(indexed.symbols, file, named):
+                parts = function_name(symbol)
+                if parts is not None and symbol not in found:
+                    found[symbol] = ("django-q", ".".join(parts))
+
+
+def dotted_names(file, tree, content, indexed):
+    """{(library, dotted name)} the file enqueues by a constant dotted name,
+    for libraries naming a job by its function's dotted path."""
+    folder = Folder("python", tree.root_node, content)
+    names = set()
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        given = _django_q_given(file, node, content, indexed)
+        if given is not None:
+            for item in given:
+                if item is None:
+                    continue
+                value = folder.evaluate(item)
+                if isinstance(value, str) and "." in value and PLACEHOLDER not in value:
+                    names.add(("django-q", value))
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "attribute":
+            continue
+        method_node = callee.child_by_field_name("attribute")
+        method = _text(method_node, content)
+        found = _enqueued(file, node, method, method_node, indexed.symbols, {}, folder)
+        if found is not None and found[0] in DOTTED_LIBRARIES and found[1]:
+            names.add(found[:2])
+    return names
+
+
+def _indexed_module(file, tree, indexed):
+    """The module scip-python names the file's own definitions by, else
+    None."""
+    for node in _walk(tree.root_node):
+        if node.type not in ("function_definition", "class_definition"):
+            continue
+        for symbol in _at(indexed.defined, file, node.child_by_field_name("name")):
+            found = _MODULE.match(symbol)
+            if found is not None and not symbol.startswith("local "):
+                return found.group(1).strip("`")
+    return None
+
+
+def imported_functions(file, tree, content, indexed, roots=(".",)):
+    """{dotted name: function symbol} of the module-level functions the
+    file's module imports (``from m import f`` or ``as g``), which are
+    attributes of the module (``<module>.g``) as much as of their own."""
+    module = _indexed_module(file, tree, indexed) or file_module(file, roots)
+    found = {}
+    if module is None:
+        return found
+    for statement in tree.root_node.named_children:
+        if statement.type != "import_from_statement":
+            continue
+        for item in statement.children_by_field_name("name"):
+            name = item
+            if item.type == "aliased_import":
+                name = item.child_by_field_name("alias")
+                item = item.child_by_field_name("name")
+            if item is None or name is None:
+                continue
+            target = item.named_children[-1] if item.named_children else item
+            for symbol in _at(indexed.symbols, file, target):
+                if function_name(symbol) is not None:
+                    found[f"{module}.{_text(name, content)}"] = symbol
+                    break
+    return found
+
+
+def dotted_jobs(definitions, names, imported=None):
+    """{function symbol: (library, name)} of the module-level functions
+    (``definitions``, the index's) whose dotted path a library naming jobs
+    that way enqueues (``names``, ``dotted_names`` of every file), or that a
+    module imports under that path (``imported``, ``imported_functions`` of
+    every file)."""
+    wanted = {}
+    for library, name in names:
+        wanted.setdefault(name, []).append(library)
+    found = {}
+    for definition in definitions:
+        parts = function_name(definition.symbol or "")
+        if parts is None:
+            continue
+        for library in wanted.get(".".join(parts), ()):
+            found.setdefault(definition.symbol, (library, ".".join(parts)))
+    for name, symbol in (imported or {}).items():
+        for library in wanted.get(name, ()):
+            found.setdefault(symbol, (library, name))
+    return found

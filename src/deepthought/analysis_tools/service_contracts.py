@@ -37,6 +37,7 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
+from ..service_contracts.tornado_routes import tornado_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.deployed import (
@@ -158,6 +159,7 @@ from ..service_contracts.web import (
     extract_web,
     nest_settings,
     python_routers,
+    typed_python_routers,
     python_router_parameters,
 )
 from ..syntax import identifier, make_parser, script_source
@@ -475,7 +477,9 @@ ROUTE_RULES = {
             "service-contracts.flask-route",
             "pattern_matched",
             "A function carries a route decorator of a Flask app or Blueprint "
-            "bound once in the file to flask.Flask or flask.Blueprint; the "
+            "bound once in the file to flask.Flask or flask.Blueprint (or to a "
+            "value whose methods the scip-python index resolves to theirs: a "
+            "subclass, or a class a factory returns); the "
             "Blueprint's url_prefix is joined, but not the prefix given when it "
             "is registered.",
         )
@@ -520,7 +524,9 @@ ROUTE_RULES = {
             "service-contracts.fastapi-route",
             "pattern_matched",
             "A function carries a route decorator of a FastAPI app or APIRouter "
-            "bound once in the file; the APIRouter's own prefix is joined, but not "
+            "bound once in the file (or a value whose methods the scip-python "
+            "index resolves to theirs: a subclass, or a class a factory "
+            "returns); the APIRouter's own prefix is joined, but not "
             "the prefix given to include_router.",
         )
     ),
@@ -641,6 +647,19 @@ ROUTE_RULES = {
             "bases, and the handlers of Django's and DRF's generic views "
             "among its bases (a DRF generic handler goes to the action the "
             "class overrides, such as retrieve).",
+        )
+    ),
+    "tornado": register_rule(
+        EvidenceRule(
+            "service-contracts.tornado-rule",
+            "pattern_matched",
+            "A rule tuple or url()/URLSpec call names a repository class the "
+            "scip-python index resolves, whose bases reach Tornado's "
+            "RequestHandler or WebSocketHandler; its pattern, a regular "
+            "expression Tornado anchors, is read with each group as a "
+            "parameter. Each HTTP method goes to the class's method of that "
+            "name (its own or a repository base's); a WebSocket handler is "
+            "reached by GET.",
         )
     ),
     "express-indexed": register_rule(
@@ -1631,8 +1650,21 @@ MESSAGE_RULES = {
             ),
             ("procrastinate", "defer, defer_async, configure, App.configure_task"),
             ("saq", "Queue.enqueue, Queue.apply"),
+            (
+                "django-q",
+                "async_task, schedule, async_iter, AsyncTask, a Schedule row's "
+                "func, and their hook",
+            ),
         )
     },
+    ("celery-beat", "publish"): _message_rule(
+        "service-contracts.celery-beat-schedule",
+        "An entry of Celery's beat_schedule setting (beat_schedule, "
+        "CELERYBEAT_SCHEDULE or <NAMESPACE>_BEAT_SCHEDULE for the namespace "
+        "given to config_from_object, or the app's conf.beat_schedule) names "
+        "this text as its task: Celery beat enqueues this background job on "
+        "its schedule." + _SAME_NAME,
+    ),
     **{
         (library, "consume"): _message_rule(
             f"service-contracts.{library}-job",
@@ -1647,7 +1679,11 @@ MESSAGE_RULES = {
                 "@app.task, @shared_task",
                 "the name keyword, else <module>.<function>",
             ),
-            ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
+            (
+                "rq",
+                "@job, or Queue.enqueue(f) or its dotted name",
+                "<module>.<function>",
+            ),
             ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
             (
                 "arq",
@@ -1675,6 +1711,11 @@ MESSAGE_RULES = {
                 "the functions of a Worker or of a settings dictionary in a "
                 "file that references saq",
                 "the name of a (name, function) pair, else the function's name",
+            ),
+            (
+                "django-q",
+                "the function, or its dotted name, is given to Django-Q to enqueue",
+                "<module>.<function>",
             ),
         )
     },
@@ -3410,14 +3451,31 @@ def _follow_resolver_maps(root, sources, references, repo_url, definitions):
     return resolvers, unread
 
 
-def _python_mounts(sources):
+def _typed_python_routers(references, sources):
+    """{file: typed_python_routers of the file} for the Python files the
+    scip-python index covers whose routers it types."""
+    found = {}
+    for coverage, content, tree in sources:
+        if coverage.language != "python" or not references.covers(coverage.file):
+            continue
+        typed = typed_python_routers(
+            tree,
+            content,
+            functools.partial(references.symbols, coverage.file),
+        )
+        if typed:
+            found[coverage.file] = typed
+    return found
+
+
+def _python_mounts(sources, typed=None):
     """{file: {router name: full prefixes}} of Python routers mounted in
     other routers (``include_router``, ``register_blueprint``), and
     {(file, router name): (framework, full prefixes)} of every Python
     router, for decorators whose receiver the index resolves to a router
     another module defines (``_python_router_resolver``)."""
     found = {
-        coverage.file: python_routers(tree, content)
+        coverage.file: python_routers(tree, content, (typed or {}).get(coverage.file))
         for coverage, content, tree in sources
         if coverage.language == "python"
     }
@@ -3562,6 +3620,14 @@ _CLIENT_METHODS = (
             r"(?:get|post|put|patch|delete|head|options)(?:\(\))?\.$"
         ),
         "axios",
+    ),
+    (
+        # openapi-fetch's client: one method per HTTP method, in upper case.
+        re.compile(
+            r"^scip-typescript npm openapi-fetch \S+ \S*Client#"
+            r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\.$"
+        ),
+        "openapi-fetch",
     ),
 )
 
@@ -4780,11 +4846,16 @@ def _nest_applications(root, sources):
                         for m in modules
                     }
                     routed[controller] = paths.pop() if len(paths) == 1 else None
+            exclusions = [v for k, v in facts if k == "exclude"]
             found[package] = (
                 next(iter(prefixes), None),
                 None,
                 next(iter(versionings), None),
                 routed,
+                # Unread exclusions (None) leave every route prefixed.
+                None
+                if any(e is None for e in exclusions)
+                else tuple(p for e in exclusions for p in e),
             )
     return found
 
@@ -5416,8 +5487,11 @@ class ServiceContractTool(AnalysisTool):
             return lists[0]
 
         nest = _nest_applications(root, sources)
-        python_mounts, python_routers_found, python_parameters = _python_mounts(sources)
         indexed = ScipReferences(result, scip_indexes, root)
+        typed_routers = _typed_python_routers(indexed, sources)
+        python_mounts, python_routers_found, python_parameters = _python_mounts(
+            sources, typed_routers
+        )
         python_router_of = _python_router_resolver(indexed, python_routers_found)
         script_route_of = _script_route_resolver(indexed)
         fastify = FastifyPlugins(sources, indexed, resolve_script_module)
@@ -5847,6 +5921,7 @@ class ServiceContractTool(AnalysisTool):
                     mounts=python_mounts.get(coverage.file),
                     parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
+                    typed_routers=typed_routers.get(coverage.file),
                     script_route_of=script_route_of,
                     fastify_route_of=fastify.route_of,
                     client_of=client_of,
@@ -6188,6 +6263,15 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_django)
         unread.extend(unread_django)
+        # Tornado rules, identified through the scip-python index.
+        found_tornado, unread_tornado = tornado_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+        )
+        routes.extend(found_tornado)
+        unread.extend(unread_tornado)
         # Flask views registered in code, Flask-RESTful/RESTX resources.
         found_flask, unread_flask = flask_view_routes(
             [source for source in sources if source[0].language == "python"],
@@ -6388,12 +6472,14 @@ class ServiceContractTool(AnalysisTool):
             if c.language == "python" and c.file not in tests
         ]
         if not any(
-            library.encode() in content
+            library.replace("-", "_").encode() in content
             for _, content, _ in job_sources
             for library in python_jobs.JOB_METHODS
         ):
             job_sources = []
         jobs = {}
+        beat = set(python_jobs.BEAT_SETTINGS)
+        dotted, imported = set(), {}
         from ..indexers import python_source_roots
 
         job_roots = python_source_roots(Path(root)) if job_sources else ()
@@ -6404,6 +6490,21 @@ class ServiceContractTool(AnalysisTool):
                 jobs.update(
                     python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
                 )
+            beat |= python_jobs.beat_settings(c.file, tree, content, indexed)
+            dotted |= python_jobs.dotted_names(c.file, tree, content, indexed)
+            imported.update(
+                python_jobs.imported_functions(
+                    c.file, tree, content, indexed, job_roots
+                )
+            )
+        # A job enqueued by its dotted name is the function of that path.
+        scip_definitions = (
+            d for index, _ in scip_indexes if dotted for d in index.definitions
+        )
+        for symbol, job in python_jobs.dotted_jobs(
+            scip_definitions, dotted, imported
+        ).items():
+            jobs.setdefault(symbol, job)
         if jobs or job_sources:
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
@@ -6420,6 +6521,7 @@ class ServiceContractTool(AnalysisTool):
                         calls_of=functools.partial(
                             indexed_calls["python"].calls, c.file
                         ),
+                        beat=beat,
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

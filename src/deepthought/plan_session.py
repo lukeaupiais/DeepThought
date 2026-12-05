@@ -361,6 +361,34 @@ def _layer(root):
     return "edits"
 
 
+# How many layers of generated code a change passes through (generated code
+# that uses other generated code: a query that returns a generated model).
+_GENERATED_DEPTH = 3
+
+
+async def _generated_dependents(tx, rows, walked, repo_url, snapshot_id):
+    """{id: node} of the declarations in generated files among ``rows``'
+    dependents that are not walked yet."""
+    candidates = {
+        r["dependent"]: r["node"]
+        for r in rows
+        if r["dependent"] not in walked
+        and r["node"].get("file")
+        and not r["node"].get("file_node")
+        and not r["node"].get("contract")
+    }
+    if not candidates:
+        return {}
+    made = await _rows(
+        tx,
+        _GENERATED,
+        files=sorted({n["file"] for n in candidates.values()}),
+        **_scope(repo_url, snapshot_id),
+    )
+    paths = set(made[0]["paths"]) if made else set()
+    return {i: n for i, n in candidates.items() if n["file"] in paths}
+
+
 async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     """Resolve one edit and read what it forces and what hides from it."""
     target = edit["target"]
@@ -435,6 +463,33 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                         snapshot_id=snapshot_id,
                         contract_kinds=_CONTRACT_KINDS,
                     )
+            # Generated code passes a change on: regenerating it changes its
+            # declarations (a query's result struct, a message's field), so
+            # their hand-written users change too. Its places stay listed,
+            # to regenerate; what uses them is walked as the target's.
+            walked, kept = dict(seeds), []
+            for _ in range(_GENERATED_DEPTH):
+                passing = await _generated_dependents(
+                    tx, rows, walked, repo_url, snapshot_id
+                )
+                if not passing:
+                    break
+                walked.update(passing)
+                kept += [r for r in rows if r["dependent"] in passing]
+                rows = kept + await _rows(
+                    tx,
+                    _DIRECT,
+                    ids=sorted(walked),
+                    **injecting,
+                    removes=edit["op"] == "remove",
+                    moves=edit["op"] in ("remove", "move", "replace"),
+                    retypes=edit["op"] == "change_signature",
+                    overrides=edit["op"] in ("change_signature", "rename"),
+                    parts=[],
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    contract_kinds=_CONTRACT_KINDS,
+                )
             declared = [
                 n
                 for n in seeds.values()

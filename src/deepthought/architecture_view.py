@@ -39,6 +39,7 @@ graph, and ties are broken by sorting ids, so a graph always gives the same
 drawing.
 """
 
+import re
 from collections import Counter
 
 from .system_view import VIEW_FORMAT, line_id
@@ -119,7 +120,12 @@ def short_name(box):
     name = box.get("name") or box.get("root") or box.get("kind") or ""
     if name.startswith("@") or "/" not in name.strip("/"):
         return name
-    return name.strip("/").rsplit("/", 1)[-1]
+    parts = name.strip("/").split("/")
+    # A Go module's major version suffix (``.../coder/v2``) names a version,
+    # not the module: keep the part before it.
+    if len(parts) > 1 and re.fullmatch(r"v[0-9]+", parts[-1]):
+        return "/".join(parts[-2:])
+    return parts[-1]
 
 
 def _folder(box):

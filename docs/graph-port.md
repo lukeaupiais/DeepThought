@@ -1943,7 +1943,7 @@ PART_OF every service built from it.
 |------|------|----------|
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
-| service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package; a file under a subdirectory no package holds, such as a shared .proto, names no package, and an image of only such files deploys none) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.
@@ -4402,7 +4402,11 @@ writes in a scratch directory: `allowJs`, every file outside
 `--infer-tsconfig` is not used: once `node_modules` holds TypeScript
 declarations it infers `{}` instead of `allowJs` and indexes no file, which
 left graphql-js, Ackee, node-express-boilerplate and robot-shop (424 files)
-`indexer_failed`; all are now covered.
+`indexer_failed`; all are now covered. A root `tsconfig.json` that selects
+no file (`"files": []` with no `include`, `references` or `extends`: only
+compiler options, kept for editors) is indexed the same way, extending it;
+the compiler would stop with `error TS18002` instead (uptime-kuma, 527
+files `indexer_failed`; now covered).
 A configuration the compiler cannot read (`error TS5083`) that an `extends`
 names inside the workspace, outside `node_modules`, and that does not exist
 is written as an empty `{}` in the scratch copy and the run repeated; the
@@ -5206,7 +5210,12 @@ which only client requests are read:
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
   `flask-route-imported-router`, `fastapi-route-imported-router`). Without
-  an index those decorators are not read. Litestar handlers
+  an index those decorators are not read. A router made by a constructor
+  this reader does not know (a subclass, or `APIRouter =
+  router_class(...)`, a class a factory returns) is FastAPI's or Flask's
+  when the index resolves its methods (`router.get`,
+  `router.include_router`) to exactly one of their router classes; its own
+  prefix and mounts are read as theirs. Litestar handlers
   (`service_contracts/litestar.py`, rule `litestar-route`) are functions
   decorated with `get`/`post`/`put`/`patch`/`delete`/`head` or
   `route(path, http_method=...)` imported from `litestar`; a path list is
@@ -5245,7 +5254,12 @@ which only client requests are read:
   with no handler argument (`app.get("port")`) is none. koa-router routers
   join their `prefix` option and the paths they are mounted at with `use`,
   including `router.routes()` mounts and exports; the index decides what
-  is a koa-router `Router`. Plain JavaScript gets these symbols through
+  is a koa-router `Router` (`@koa/router` 13 and later ship their own
+  types: the constant `Router` and the class `RouterImplementation`). A
+  route path written without a leading slash joins its mount path as
+  `/path`. An app that mounts routers with `use` (a Koa or Express app)
+  holds them, so the path it is mounted at, with `use` or koa-mount's
+  `mount(path, app)`, prefixes their routes. Plain JavaScript gets these symbols through
   the DefinitelyTyped packages acquired before indexing. Hono routes (rule
   `hono-route`) are `get`/`post`/.../`all` calls the index resolves to
   Hono's methods, under the app's `basePath` and the paths it is mounted
@@ -5271,7 +5285,23 @@ which only client requests are read:
   waits until the known prefixes settle, whatever order the files are
   read in, so a plugin registered with a known prefix gets no unknown one
   too. A `dir` other than `path.join(__dirname | import.meta.dirname,
-  "...")` is `autoload_dir_not_literal`. Django routes are
+  "...")` is `autoload_dir_not_literal`. Tornado routes
+  (`service_contracts/tornado_routes.py`, rule `tornado-rule`) are read
+  where a rule is written, since its list is often built in one module and
+  given to `Application` in another: a tuple `(pattern, Handler, ...)` or a
+  call the index resolves to `tornado.web.url`/`URLSpec`, whose handler
+  the index resolves to a repository class whose bases reach Tornado's
+  `RequestHandler` or `WebSocketHandler`. The pattern is read as Django's
+  `re_path` regexes are. Each method goes to the class's `get`, `post`,
+  ... (its own or a repository base's); a class extending Tornado's
+  `StaticFileHandler`, `RedirectHandler` or `WebSocketHandler` also
+  answers what they answer (GET, and HEAD for static files). A handler
+  with no method of its own is no route. Untuned: atxserver2 39 routes
+  from its `urls.py` list (only a handler made by a factory call is not
+  read), atxserver2-android-provider 2, tornado-sqlalchemy-template 2
+  (through `url()` inside an `Application` subclass); CarbonDate pins
+  Tornado 5, which does not install on the analysing Python, so its
+  handler base is not resolved and it reads none. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
   `+` and the module's own lists), a call the scip-python index resolves
@@ -5997,7 +6027,11 @@ Counted as unread instead of guessed, by reason:
   module at two paths;
 - `global_prefix_options`, `global_prefix_not_literal` and
   `global_prefix_ambiguous`: every route of a package whose global prefix
-  has exclusions, is not a literal, or is set to two different values.
+  is given more than an options object, is not a literal, or is set to two
+  different values. A prefix with options applies to every route but the
+  paths its `exclude` lists (paths, or `{path, method}` objects), which
+  are served without it; exclusions that are not literal (a constant of
+  another module) leave every route prefixed.
 
 On the 39 samples of the NestJS repository (commit `fed38a71`), 81 routes
 are read from 81 route decorators. The samples' own end-to-end tests make
@@ -6038,6 +6072,12 @@ linked by the usual HTTP resolution:
   destinations below.
   `ws://` and `wss://` URLs are read like `http://` ones. A relative URL is
   read against the site root.
+- **Server-sent events.** `new EventSource(url)` (the browser's global, or
+  from `eventsource` or `event-source-polyfill`) is a GET request of its
+  URL (client `eventsource`), and `fetchEventSource(url, init)` from
+  `@microsoft/fetch-event-source` a fetch whose `init` may set the method.
+  Untuned: libratory links its 3 `EventSource` streams to the server's
+  routes.
 
 A path that is not literal is `route:path_not_literal`. Scripts inside HTML
 pages are not parsed, so clients written there are not found; the script
@@ -6822,12 +6862,14 @@ spreads another object). A call of its `GET`, `POST`, `PUT`, `DELETE`,
 `openapi-fetch`; the URL is the path appended to the base without its
 trailing slashes, and each `{parameter}` of the path is unknown text.
 
-Not read: a client reached through something other than such a binding,
-such as an object of clients (`providers.tmdb.GET`), a function that returns
-one (`getApiClient().GET`) or a wrapper class whose getters return the
-client's methods. Telling those apart needs the
-TypeScript type checker, which cannot type the client without the
-repository's dependencies installed.
+A client reached through something other than such a binding (made by a
+factory of another module or package, an object spreading the client) is
+read when the scip-typescript index resolves the called method to
+openapi-fetch's `Client` method; its base URL is not known there, so the
+URL is the path alone. Without an index (the repository's dependencies not
+installed), such a client, an object of clients (`providers.tmdb.GET`), a
+function that returns one (`getApiClient().GET`) or a wrapper class whose
+getters return the client's methods are not read.
 
 A path held in a constant is read through it, also when the constant is
 checked with `satisfies` (`"/v1/x" satisfies keyof paths`): the values of
@@ -7855,6 +7897,41 @@ the function, while its own `@job` wrapper around RQ's is not read.
 Huey, untuned: Hawkeye links 3 of its 5 tasks (2 are periodic, which nothing
 enqueues) through 3 calls and a `schedule`; filewizard links 8 tasks through
 19 calls; brightsky links its `process` task.
+
+Celery beat, the scheduler Celery ships, enqueues the tasks of its schedule
+by name, so each entry of the `beat_schedule` setting publishes, broker
+`celery`, the task its `task` names (client `celery-beat`, rule
+`service-contracts.celery-beat-schedule`). The setting is read under the
+names Celery reads it by: `beat_schedule`, the old `CELERYBEAT_SCHEDULE`, and
+`<NAMESPACE>_BEAT_SCHEDULE` for each literal `namespace` a call scip-python
+resolves to the app's `config_from_object` or `config_from_envvar` gives
+(Django's `CELERY_BEAT_SCHEDULE`); a module or class body assigns it, whole
+or one entry at a time (`SCHEDULE["key"] = {...}`), or the code sets the
+app's `conf.beat_schedule` or calls `conf.update(beat_schedule=...)`. A
+schedule built at run time, or an entry whose task is not a constant, is
+unread (`destination_not_literal`). `add_periodic_task(schedule, task.s())`
+needs nothing new: the signature already enqueues. Untuned: froide (a
+django-configurations class attribute) links all 10 entries to their tasks,
+squest its 2 conditional entries; paperless-ngx builds its schedule in a
+function, unread.
+
+Django-Q (broker `django-q`, `service_contracts/python_jobs.py`) has no
+decorator: its cluster runs any function, named by its dotted path, as RQ
+does. A call scip-python resolves to `django_q.tasks`' `async_task`,
+`schedule` or `async_iter`, the `AsyncTask` class, or a row of its
+`Schedule` model (`Schedule(...)`, `Schedule.objects.create`,
+`get_or_create`, `update_or_create` and their `defaults`) publishes the
+function its `func` refers to or names, and its `hook`, which the cluster
+runs with the task's result; that function consumes. Rules
+`service-contracts.django-q-enqueue` and `-job`. A job named by a dotted
+name, for Django-Q and RQ (`q.enqueue("pkg.tasks.archive")`), is the
+module-level function scip-python names by that path, or the one that
+module imports under that name (`from .emails import send` makes
+`pkg.tasks.send` the function in `pkg.emails`); one function keeps one
+name. Untuned: vas3k.club links all 49 `async_task`/`schedule` sites to
+their 32 functions, Archery all 23 (8 functions, hooks included);
+ChiefOnboarding links 19 of 21, the 2 others named in old migrations by
+module paths that no longer exist.
 
 arq (broker `arq`) has no decorator: a worker runs the functions it is
 given. `func(f, name=...)` names one by its `name` keyword, else by the

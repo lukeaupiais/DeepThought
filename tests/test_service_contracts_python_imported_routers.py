@@ -1,6 +1,7 @@
 """Python route decorators whose router another module defines: the
 scip-python index resolves the receiver name to that router, so its routes
-are read with the router's full prefix."""
+are read with the router's full prefix. A router the index types as a
+framework's (made by a subclass or a factory) is one too."""
 
 import asyncio
 import importlib.util
@@ -60,6 +61,32 @@ def read_item(item_id: int):
 
 cache = Cache()
 """,
+    # A router class a factory returns, which the type checker types as
+    # FastAPI's APIRouter.
+    "kit/__init__.py": "",
+    "kit/routing.py": """from fastapi import APIRouter as _APIRouter
+
+def router_class(route_class) -> type[_APIRouter]:
+    class Custom(_APIRouter):
+        pass
+    return Custom
+
+APIRouter = router_class(None)
+""",
+    "kit/catalogs.py": """from kit.routing import APIRouter
+
+router = APIRouter(prefix="/catalogs")
+
+@router.get("/{id}")
+def get_catalog(id: str):
+    pass
+""",
+    "kit/api.py": """from kit.routing import APIRouter
+from kit.catalogs import router as catalogs
+
+router = APIRouter(prefix="/v1")
+router.include_router(catalogs)
+""",
     "svc/other.py": """from svc.cache import cache
 
 @cache.route("/not-a-route")
@@ -71,6 +98,7 @@ def cached():
 BP = "scip-python python app 0 `app.api`/bp."
 ITEMS = "scip-python python app 0 `svc.routers`/items."
 CACHE = "scip-python python app 0 `svc.cache`/cache."
+ROUTER = "scip-python python fastapi 0.115.6 `fastapi.routing`/APIRouter#"
 
 # (0-based line, name, nth occurrence on the line, symbol, is definition)
 OCCURRENCES = {
@@ -86,6 +114,8 @@ OCCURRENCES = {
     "svc/cache.py": [(4, "cache", 0, CACHE, True)],
     "svc/other.py": [(0, "cache", 0, CACHE, False), (2, "cache", 0, CACHE, False)],
     "svc/__init__.py": [],
+    "kit/catalogs.py": [(4, "get", 0, ROUTER + "get().", False)],
+    "kit/api.py": [(4, "include_router", 0, ROUTER + "include_router().", False)],
 }
 
 
@@ -147,12 +177,14 @@ class ImportedRouterTest(unittest.TestCase):
             [
                 ("app/api/users.py", "GET", "/api/users/{var}", "flask"),
                 ("app/api/users.py", "POST", "/api/users", "flask"),
+                ("kit/catalogs.py", "GET", "/v1/catalogs/{id}", "fastapi"),
                 ("svc/views.py", "GET", "/items/{item_id}", "fastapi"),
             ],
         )
         self.assertEqual(
             rules,
             [
+                "service-contracts.fastapi-route",
                 "service-contracts.fastapi-route-imported-router",
                 "service-contracts.flask-route-imported-router",
             ],

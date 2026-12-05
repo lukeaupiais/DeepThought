@@ -816,6 +816,14 @@ class SystemViews:
                     toward=None,
                     reason="this line calls a library built into this component",
                 )
+            elif answer.get("contract") and answer["toward"] is None:
+                # Served by the same box (or by nothing drawn): the request
+                # does not leave the component, so the code is the picture.
+                answer.update(
+                    level="code",
+                    reason=answer["reason"]
+                    + ", served in this same component or not at all",
+                )
         return {"format": VIEW_FORMAT, "level_for": f"{path}:{line}", **answer}
 
     async def lens(self, repo_url, snapshot_id, path, line):
