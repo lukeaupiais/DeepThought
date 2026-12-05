@@ -1505,6 +1505,8 @@ MESSAGE_RULES = {
                 "taskiq",
                 "kiq, kicker, schedule_by_time, schedule_by_cron, AsyncKicker",
             ),
+            ("procrastinate", "defer, defer_async, configure, App.configure_task"),
+            ("saq", "Queue.enqueue, Queue.apply"),
         )
     },
     **{
@@ -1538,6 +1540,17 @@ MESSAGE_RULES = {
                 "taskiq",
                 "@broker.task, broker.register_task(f)",
                 "the first argument or task_name keyword, else <module>:<function>",
+            ),
+            (
+                "procrastinate",
+                "@app.task, a blueprint's @task",
+                "the name keyword, else <module>.<function>",
+            ),
+            (
+                "saq",
+                "the functions of a Worker or of a settings dictionary in a "
+                "file that references saq",
+                "the name of a (name, function) pair, else the function's name",
             ),
         )
     },
@@ -6207,9 +6220,12 @@ class ServiceContractTool(AnalysisTool):
 
         job_roots = python_source_roots(Path(root)) if job_sources else ()
         for c, content, tree in job_sources:
-            jobs.update(
-                python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
-            )
+            # Within the file's scope: a job named by a constant another
+            # module defines (name=settings.TASK_NAME) folds to its text.
+            with environment_scope(c.file, c.language, tree, content):
+                jobs.update(
+                    python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
+                )
         if jobs or job_sources:
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:

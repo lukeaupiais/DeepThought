@@ -25,6 +25,16 @@ default, and which calls enqueue it:
   ``task.kicker()`` and ``task.schedule_by_time``/``schedule_by_cron``
   enqueue it, and ``AsyncKicker(task_name, broker, labels)`` enqueues by
   name.
+- Procrastinate: ``@app.task`` (and a blueprint's) declares a task named by
+  its ``name`` keyword, else ``<module>.<function>``; ``f.defer(...)``,
+  ``f.defer_async(...)`` and ``f.configure(...).defer(...)`` enqueue it, and
+  ``app.configure_task(name)`` enqueues by name.
+- saq: a worker runs the functions it is given, named by the function's
+  name or by the name of a ``(name, function)`` pair: the ``functions``
+  keyword of saq's ``Worker``, or the ``"functions"`` entry of a settings
+  dictionary (saq's documented way to give the ``saq`` command its worker)
+  in a file that references saq. ``Queue.enqueue(name)`` and
+  ``Queue.apply(name)`` enqueue by name.
 - arq: a worker runs the functions it is given: ``func(f, name=...)`` names
   one by its ``name`` keyword, else by the function's name, and so does a
   bare function in a worker's ``functions`` list (the ``functions`` keyword
@@ -49,6 +59,7 @@ import root). The broker is the library's name, so a Celery task and an RQ
 job of the same name are different destinations.
 """
 
+import functools
 import re
 
 from .folding import PLACEHOLDER, Folder
@@ -93,6 +104,15 @@ _DECORATORS = (
         None,
     ),
     (
+        "procrastinate",
+        re.compile(
+            r"scip-python python \S+ \S+ `procrastinate\.[\w.]+`/(?:Blueprint|App)#task\(\)\.$"
+        ),
+        "name",
+        True,
+        None,
+    ),
+    (
         "taskiq",
         re.compile(r"scip-python python taskiq \S+ .*Broker#task\(\)\.$"),
         "task_name",
@@ -117,6 +137,8 @@ JOB_METHODS = {
     "arq": frozenset(),
     "huey": frozenset({"schedule", "s"}),
     "taskiq": frozenset({"kiq", "kicker", "schedule_by_time", "schedule_by_cron"}),
+    "procrastinate": frozenset({"defer", "defer_async", "configure"}),
+    "saq": frozenset(),
 }
 # Libraries whose job, called, enqueues itself rather than running here.
 _CALL_ENQUEUES = frozenset({"huey"})
@@ -140,7 +162,22 @@ _ENQUEUE_METHODS = {
         re.compile(r"scip-python python arq \S+ .*ArqRedis#(\w+)\(\)\.$"),
         {"enqueue_job": (0, "function")},
     ),
+    "procrastinate": (
+        re.compile(
+            # scip-python sometimes names procrastinate's package after the
+            # workspace; its module path still says procrastinate.
+            r"scip-python python \S+ \S+ `procrastinate\.[\w.]+`/App#(\w+)\(\)\.$"
+        ),
+        {"configure_task": (0, "name")},
+    ),
+    "saq": (
+        re.compile(r"scip-python python saq \S+ .*Queue#(\w+)\(\)\.$"),
+        {"enqueue": (0, "job_or_func"), "apply": (0, "job_or_func")},
+    ),
 }
+# saq: its Worker class, and any reference into the saq package.
+_SAQ_WORKER = re.compile(r"^scip-python python saq \S+ `saq\.worker`/Worker#$")
+_SAQ = re.compile(r"^scip-python python saq ")
 # arq's func(coroutine, name=...), and any arq parameter named ``functions``
 # (Worker's keyword): the functions a worker runs.
 _ARQ_FUNC = re.compile(r"^scip-python python arq \S+ `arq\.worker`/func\(\)\.$")
@@ -280,6 +317,7 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
                 found[own[0]] = (library, job)
                 break
     _arq_jobs(file, tree, content, indexed, folder, found)
+    _saq_jobs(file, tree, content, indexed, folder, found)
     _taskiq_registered(file, tree, content, indexed, folder, found)
     # A function RQ is given to enqueue is a job, whatever declares it.
     for node in _walk(tree.root_node):
@@ -379,6 +417,53 @@ def _arq_jobs(file, tree, content, indexed, folder, found):
             # A worker settings class: its body references arq.
             if any(n.type == "identifier" and resolves(n, _ARQ) for n in _walk(body)):
                 listed(assigned)
+
+
+def _saq_jobs(file, tree, content, indexed, folder, found):
+    """Add to ``found`` the functions one file gives a saq worker to run:
+    the ``functions`` keyword of saq's ``Worker``, and the ``"functions"``
+    entry of a settings dictionary in a file that references saq. An item
+    is a function (named by its name) or a ``(name, function)`` pair."""
+    symbols = functools.partial(_at, indexed.symbols, file)
+
+    def listed(value):
+        if value is not None and value.type == "identifier":
+            value = _module_value(tree, content, _text(value, content))
+        if value is None or value.type not in ("list", "tuple", "set"):
+            return
+        for item in value.named_children:
+            name = None
+            if item.type == "tuple" and len(item.named_children) == 2:
+                written, item = item.named_children
+                name = folder.evaluate(written)
+                if not isinstance(name, str) or not name or PLACEHOLDER in name:
+                    name = None
+            named = _named(item)
+            for symbol in () if named is None else symbols(named):
+                parts = function_name(symbol)
+                if parts is not None and symbol not in found:
+                    found[symbol] = ("saq", name if name is not None else parts[1])
+
+    references_saq = None
+    for node in _walk(tree.root_node):
+        if node.type == "call":
+            callee = node.child_by_field_name("function")
+            named = None if callee is None else _named(callee)
+            if named is not None and any(_SAQ_WORKER.match(s) for s in symbols(named)):
+                listed(_arguments(node)[1].get("functions"))
+        elif node.type == "pair":
+            key = node.child_by_field_name("key")
+            if key is None or key.type != "string":
+                continue
+            if folder.evaluate(key) != "functions":
+                continue
+            if references_saq is None:
+                references_saq = any(
+                    n.type == "identifier" and any(_SAQ.match(s) for s in symbols(n))
+                    for n in _walk(tree.root_node)
+                )
+            if references_saq:
+                listed(node.child_by_field_name("value"))
 
 
 def _taskiq_registered(file, tree, content, indexed, folder, found):

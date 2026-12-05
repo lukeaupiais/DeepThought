@@ -7696,6 +7696,23 @@ links `email:send` both ways and reads its scheduled `prune_usage`;
 WorkflowAI's 35 tasks are read, and its 3 `job.kiq(event)` calls on tasks
 taken from an event's job list are unread.
 
+Procrastinate (broker `procrastinate`): `@app.task` and a blueprint's
+`@task` declare a task named by its `name` keyword, else
+`<module>.<function>`; `defer`, `defer_async` and `configure(...).defer`
+enqueue it, and `app.configure_task(name)` enqueues by name (scip-python
+sometimes names procrastinate's package after the workspace; the module
+path `procrastinate.` still says which library it is). saq (broker `saq`):
+a worker runs the functions given to saq's `Worker(functions=...)` or the
+`"functions"` entry of a settings dictionary (saq's documented way to give
+the `saq` command its worker) in a file that references saq, named by the
+function's name or by the name of a `(name, function)` pair;
+`Queue.enqueue(name)` and `Queue.apply(name)` enqueue by name. A job name
+written as another module's constant (`name=settings.TASK_NAME`) now folds
+in declarations too. Untuned repositories: vorarbeiter (Procrastinate) reads
+its 18 tasks, 7 of them named by another module's constants, and links 15 of
+them to the enqueues through its `defer_job(task, ...)` helper and
+`configure_task(TASK_NAME)` calls; the other 3 are periodic.
+
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
 `service-contracts.faststream-subscriber` and `faststream-publish`) has the
 same API on every broker it supports: `@broker.subscriber(...)` consumes,
