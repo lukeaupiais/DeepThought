@@ -33,7 +33,7 @@ from ..data_contracts import (
 from .. import ts_modules
 from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
-from .. import go_facts, ts_facts
+from .. import go_callgraph, go_facts, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs
@@ -4343,6 +4343,7 @@ def _go_messaging_facts(root, sources):
             ([], []),
             [],
             [],
+            {},
         )
     facts = go_facts.collect(
         root,
@@ -4430,7 +4431,38 @@ def _go_messaging_facts(root, sources):
         ),
         [m for m in facts.metadata if m.file in set(kubernetes_files)],
         [item for item in facts.listens if item[0] in set(listening)],
+        _go_argument_methods(facts),
     )
+
+
+def _go_argument_methods(facts):
+    """{(file, line, column 0-based) of a call: {argument index: {method:
+    text}}} for the module's calls passing a value whose type has methods
+    taking no arguments that return one constant string."""
+    by_type = defaultdict(dict)
+    for (package, name, method), value in facts.constant_methods.items():
+        by_type[(package, name)][method] = value
+    return {
+        site: {
+            index: by_type[named]
+            for index, named in enumerate(types)
+            if named is not None and named in by_type
+        }
+        for site, types in facts.argument_types.items()
+    }
+
+
+def _go_dynamic_callers(root, result):
+    """{(file, line, column) of a Go function's name: [(file, line, column
+    of "(")]} of the calls through interfaces and function values the
+    pinned call graph analyses find reaching it (``go_callgraph``), over
+    the analyzed Go packages; a tool it cannot have is an error."""
+    callers = defaultdict(list)
+    for call in go_callgraph.analyzed_calls(result, root)[0]:
+        callers[(call.callee_file, call.callee_line, call.callee_column)].append(
+            (call.file, call.line, call.lparen)
+        )
+    return dict(callers)
 
 
 _FIBER_PACKAGES = ("github.com/gofiber/fiber/v2", "github.com/gofiber/fiber/v3")
@@ -5648,6 +5680,7 @@ class ServiceContractTool(AnalysisTool):
             (go_jsonrpc_requests, go_jsonrpc_handles),
             go_metadata,
             go_listens,
+            go_argument_methods,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
             (r.file, r.line, r.column, r.path, "go") for r in go_config_reads
@@ -5911,6 +5944,18 @@ class ServiceContractTool(AnalysisTool):
                 },
                 tests=[c.file for c, _, _ in test_sources],
                 language=language,
+                dynamic=(
+                    functools.partial(_go_dynamic_callers, root, result)
+                    if language == "go"
+                    else None
+                ),
+                argument_methods=(
+                    lambda file, line, column: go_argument_methods.get(
+                        (file, line, column)
+                    )
+                )
+                if language == "go"
+                else None,
             )
             for language in ("python", "go")
         }

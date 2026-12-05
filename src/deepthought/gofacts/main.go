@@ -28,6 +28,9 @@
 //     is one return of a constant string, with the method's name and the
 //     string: what a library calls on a value of the type to name it (a
 //     job's kind, a table).
+//   - "argument_types": every call (any package the module checked) passing
+//     a value of a module type that has a constant_method, with the named
+//     type of each argument that is one.
 //   - "model": every named struct type the file declares, with each field's
 //     name, tag, whether it is embedded, and how GORM's schema parser would
 //     take its type (see gormKind).
@@ -1019,16 +1022,72 @@ func main() {
 		}
 	}
 	seenMethods := map[string]bool{}
+	withMethods := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
-			constantMethods(c.files, c.info, emit, where, named, seenMethods)
+			constantMethods(c.files, c.info, emit, where, named, seenMethods, withMethods)
 		}
+	}
+	seenArguments := map[string]bool{}
+	for _, k := range keys {
+		if c := checked[k]; c != nil && c.pkg != nil {
+			argumentTypes(c.files, c.info, emit, where, named, withMethods, seenArguments)
+		}
+	}
+}
+
+// argumentTypes emits an "argument_types" fact for each call in the files
+// passing an argument whose static type is a module type with a
+// constant_method: the named type of each argument (none where it has no
+// such method, or is an interface). A callee taking an interface calls
+// those methods on what each call passes.
+func argumentTypes(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, withMethods map[string]bool, seen map[string]bool) {
+	if len(withMethods) == 0 {
+		return
+	}
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var found []*namedType
+			typed := false
+			for _, arg := range call.Args {
+				var t *namedType
+				if typ := info.TypeOf(arg); typ != nil && !types.IsInterface(typ) {
+					if _, pointer := typ.(*types.Pointer); pointer {
+						typ = typ.(*types.Pointer).Elem()
+					}
+					if _, ok := types.Unalias(typ).(*types.Named); ok {
+						t = named(typ)
+					}
+				}
+				if t != nil && withMethods[t.Package+"."+t.Name] {
+					typed = true
+				} else {
+					t = nil
+				}
+				found = append(found, t)
+			}
+			if !typed {
+				return true
+			}
+			f, line, column := where(call.Pos())
+			key := fmt.Sprintf("%s:%d:%d", f, line, column)
+			if f == "" || seen[key] {
+				return true
+			}
+			seen[key] = true
+			emit(fact{Kind: "argument_types", File: f, Line: line, Column: column, Types: found})
+			return true
+		})
 	}
 }
 
 // constantMethods emits a "constant_method" fact for each method of the
 // files with no parameters whose body is one return of a constant string.
-func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, seen map[string]bool) {
+func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, seen map[string]bool, withMethods map[string]bool) {
 	for _, file := range files {
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -1052,6 +1111,7 @@ func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where
 			if t == nil || f == "" {
 				continue
 			}
+			withMethods[t.Package+"."+t.Name] = true
 			key := fmt.Sprintf("%s:%d:%d", f, line, column)
 			if seen[key] {
 				continue
