@@ -28,6 +28,13 @@ resolves by name, or a Kubernetes Service of the same rendering or manifest
 directory, written as ``name``, ``name.namespace``, ``name.namespace.svc``
 or ``name.namespace.svc.cluster.local`` (a short name in the workload's own
 namespace).
+
+An environment value that is a bare word (``photoprism``: no scheme, port
+or dot) is no address by its shape: database names, user names and
+passwords often equal a service's name. Such a value only names the service
+as the variable (rules ``*-bare-service-name``), which counts for a client
+whose address the code builds from that variable; the unit does not connect
+to the service.
 """
 
 from dataclasses import dataclass
@@ -46,6 +53,9 @@ KUSTOMIZE = "kustomize-env"
 
 COMPOSE_DNS = "compose-service-name"
 KUBERNETES_DNS = "kubernetes-service-name"
+# An environment value that is a bare word equal to a service's name.
+COMPOSE_BARE_DNS = "compose-bare-service-name"
+KUBERNETES_BARE_DNS = "kubernetes-bare-service-name"
 # A Service named in a configuration file a ConfigMap the workload mounts
 # carries (ConfigSetting).
 KUBERNETES_CONFIG_DNS = "kubernetes-config-service-name"
@@ -401,6 +411,8 @@ class ServiceReference:
     target: tuple  # (component kind, manifest, component name)
     host: str
     rule: str
+    # The value is a bare word: no scheme, port or dot says it is an address.
+    bare: bool = False
 
 
 def _path(value, keys):
@@ -933,7 +945,10 @@ def service_references(settings, services):
         kind, manifest, unit = setting.unit
         argument = isinstance(setting, CommandArgument)
         literal = isinstance(setting, CodeAddress)
-        for host in hosts(setting.value, not isinstance(setting, EnvSetting)):
+        variable = isinstance(setting, EnvSetting)
+        addresses = set(hosts(setting.value, qualified=True))
+        for host in hosts(setting.value, qualified=not variable):
+            bare = host not in addresses
             if kind == "compose_service":
                 target = compose.get(manifest, {}).get(host)
                 if target is not None and target[2] != unit:
@@ -946,7 +961,10 @@ def service_references(settings, services):
                             if literal
                             else COMPOSE_ARGUMENT_DNS
                             if argument
+                            else COMPOSE_BARE_DNS
+                            if bare
                             else COMPOSE_DNS,
+                            bare,
                         )
                     )
                 continue
@@ -977,7 +995,10 @@ def service_references(settings, services):
                             if argument
                             else KUBERNETES_CONFIG_DNS
                             if isinstance(setting, ConfigSetting)
+                            else KUBERNETES_BARE_DNS
+                            if bare
                             else KUBERNETES_DNS,
+                            bare,
                         )
                     )
     return found
