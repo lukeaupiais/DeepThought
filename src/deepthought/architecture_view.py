@@ -561,6 +561,10 @@ def _area_keys(boxes, layers, pairs=None):
             group[seed] = x
         members[x] += members.pop(y)
     seed_of = dict(keys)
+    box_lines = Counter()
+    for src, dst in pairs or {}:
+        box_lines[src] += 1
+        box_lines[dst] += 1
     for lead, seeds_in in members.items():
         if len(seeds_in) == 1 and lead != "area:~unlinked":
             continue
@@ -569,14 +573,15 @@ def _area_keys(boxes, layers, pairs=None):
         if lead == "area:~unlinked":
             names[key] = "Not linked to the rest"
         else:
-            # Named by its most linked folders, so no one folder seems to
-            # speak for the rest.
-            linked_first = sorted(seeds_in, key=lambda k: (-degree[k], -size[k], k))
-            shown = [
-                names[k].rstrip("/").rsplit("/", 1)[-1] + "/" for k in linked_first[:2]
-            ]
-            rest = len(linked_first) - len(shown)
-            names[key] = ", ".join(shown) + (f" and {rest} more" if rest else "")
+            # Named by the box in it with the most lines, which readers know
+            # by name, and how many more it holds; folder lists read as noise.
+            inside = [b for b in code if group[seed_of[b["id"]]] == lead]
+            lead_box = min(
+                inside,
+                key=lambda b: (-box_lines[b["id"]], -(b.get("files") or 0), b["id"]),
+            )
+            rest = len(inside) - 1
+            names[key] = short_name(lead_box) + (f" and {rest} more" if rest else "")
         suggested.add(key)
         for box_id in code_ids:
             if group[seed_of[box_id]] == lead:
@@ -609,6 +614,12 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
         if layers[i]["layer"] is None and boxes[i].get("kind") in DEPLOYMENT_KINDS
     ]
     keys, area_names, suggested = _area_keys(shown, layers, pairs)
+    # An area of one box is named by that box.
+    alone = Counter(keys[b["id"]] for b in shown)
+    for b in shown:
+        key = keys[b["id"]]
+        if alone[key] == 1 and key not in (INFRASTRUCTURE_AREA, "area:."):
+            area_names[key] = short_name(b)
 
     def _area_name(key):
         return area_names.get(key, key[len("area:") :] + "/")
