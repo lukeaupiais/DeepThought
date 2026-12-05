@@ -75,6 +75,9 @@ class Component:
     context: str | None = None
     # Compose services: the image the service names, as written.
     image: str | None = None
+    # Compose services: the repository-relative Dockerfile the service
+    # builds with, when it is in the repository.
+    dockerfile: str | None = None
     # Kubernetes objects: metadata.namespace as written (None when absent),
     # the pod template's labels (workloads) or the selector (Services), and
     # the container images (workloads), as sorted tuples.
@@ -108,8 +111,10 @@ class Component:
             self.context is not None
         ):
             raise ValueError("Only Compose services and workloads have a context")
-        if self.kind != "compose_service" and self.image is not None:
-            raise ValueError("Only Compose services have an image")
+        if self.kind != "compose_service" and (
+            self.image is not None or self.dockerfile is not None
+        ):
+            raise ValueError("Only Compose services have an image or Dockerfile")
         if self.kind not in {"k8s_workload", "k8s_service"} and (
             self.namespace,
             self.labels,
@@ -405,6 +410,10 @@ def scan_components(
                             + compose_errors[relative][:500],
                         )
                     )
+                elif _declares_no_services(content):
+                    # An empty overlay (comments only, or no services): a
+                    # valid Compose file with nothing to run.
+                    pass
                 else:
                     diagnostics.append(
                         (relative, "Manifest is not valid or declares no name")
@@ -545,3 +554,20 @@ def enclosing_components(path: str, components) -> list[Component]:
         for kind in sorted(nearest)
         for component in sorted(nearest[kind][1], key=lambda c: c.manifest)
     ]
+
+
+def _declares_no_services(content):
+    """Whether a Compose file is valid YAML that declares no services: an
+    empty document (comments only, an extension point loaded last) or a
+    mapping without services (networks, volumes or ``include`` alone)."""
+    try:
+        import yaml
+
+        documents = list(yaml.safe_load_all(content))
+    except Exception:
+        return False
+    return all(
+        document is None
+        or (isinstance(document, dict) and not document.get("services"))
+        for document in documents
+    )
