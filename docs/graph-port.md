@@ -96,6 +96,13 @@ JavaScript, Python, TypeScript), such as Ruby or Java, never makes a run
 `partial`: the file counts as analyzed and the run warns
 `outside_focus_syntax_error` on it, since what is inside the unparsed part is
 missing. A focus language's syntax error that no parser settles still does.
+A file with a syntax error where a template engine's tag (`{{ }}`, `{% %}`,
+`{# #}`, `<% %>`) stands in place of code, outside every string and
+comment, is a template, not source: a code generator's or scaffold's
+template named for the file it renders (`from {{ module_name }} import`).
+It is left out with its facts, and the run warns `template_source` on it.
+Why: polar's SDK generator keeps 49 such `.py` and `.ts` templates, and
+they stopped the whole repository from publishing.
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested
@@ -1936,6 +1943,7 @@ PART_OF every service built from it.
 |------|------|----------|
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.
@@ -4394,7 +4402,11 @@ writes in a scratch directory: `allowJs`, every file outside
 `--infer-tsconfig` is not used: once `node_modules` holds TypeScript
 declarations it infers `{}` instead of `allowJs` and indexes no file, which
 left graphql-js, Ackee, node-express-boilerplate and robot-shop (424 files)
-`indexer_failed`; all are now covered.
+`indexer_failed`; all are now covered. A root `tsconfig.json` that selects
+no file (`"files": []` with no `include`, `references` or `extends`: only
+compiler options, kept for editors) is indexed the same way, extending it;
+the compiler would stop with `error TS18002` instead (uptime-kuma, 527
+files `indexer_failed`; now covered).
 A configuration the compiler cannot read (`error TS5083`) that an `extends`
 names inside the workspace, outside `node_modules`, and that does not exist
 is written as an empty `{}` in the scratch copy and the run repeated; the
@@ -7628,6 +7640,35 @@ Untuned: changes-page reads its 9 functions and 9 of its 10 sends, each
 linked to its function (the tenth sends a list built at run time, unread);
 OpenStock links its 2 functions and its one send.
 
+In-process event buses are read the same way, as message destinations of
+their own broker; their events never leave the process, but a repository
+with two services using one event name joins them, as for any broker.
+EventEmitter2 (`eventemitter2`, the emitter NestJS's `@nestjs/event-emitter`
+injects; `service_contracts/script_queues.py`): a call scip-typescript
+resolves to `EventEmitter2#emit` or `emitAsync` publishes the event of its
+first argument; `on`, `once`, `many`, `addListener` and the prepend forms,
+and a method decorated with `@nestjs/event-emitter`'s `OnEvent`, consume it
+(the decorated method is the listener). An array (one namespaced event,
+split by the emitter's delimiter) is unread, a wildcard name a
+`topic_pattern`. Rules `service-contracts.eventemitter2-emit` and
+`-listener`. The TypeScript compiler's values now also fold a call of a
+static method without parameters whose body only returns a constant
+(`OrderPaidEvent.getName()`), as calls of such functions already
+did; an instance method may be overridden, so it does not fold. Untuned:
+ghostfolio links its 2 listeners to 13 emits.
+
+Django and blinker signals (`service_contracts/python_signals.py`, brokers
+`django-signal` and `blinker`): the signal object is the destination, named
+by the dotted path of the name it is bound to (`shop.signals.order_paid`).
+A call scip-python resolves to the library's `Signal.send` (Django's
+`send`, `send_robust`, `asend`, `asend_robust`; blinker's `send`,
+`send_async`) publishes; `Signal.connect`, blinker's `@signal.connect` and
+Django's `@receiver(signal)` (or a list of signals) consume, the decorated
+function being the receiver. Signals the library itself defines (Django's
+model signals, which the ORM sends) are not read, nor a receiver that is
+not a bound name. Rules `service-contracts.django-signal-send`/`-receiver`
+and `blinker-send`/`-connect`.
+
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
 `NewTaskWithHeaders` publish a job of that type (gofacts reports these
@@ -8651,6 +8692,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.gorm-column-key` | pattern_matched | a column a `*gorm.DB` call (gofacts: the method GORM declares on `DB`) names in a string, in a chain whose model `gorm-call` gives (every call of a chain starts where the chain does; a chain with several models gives none). The SQL fragments of `Where`, `Or`, `Not`, `Having` (`SELECT 1 FROM t WHERE ...`), `Select`, `Pluck`, `Distinct` (`SELECT ... FROM t`), `Group` and `Order`, with the string values the Go type checker folds, are parsed by sqlglot and their columns resolved by its optimizer against the model table's columns: they read, and `Select` in a chain that writes names written columns. `Update` and `UpdateColumn`'s column and the string keys of a `map[string]...` literal passed to `Updates`, `UpdateColumns` or `Create` write; those of one passed to `Where`, `Not`, `Or`, `First`, `Last`, `Take` or `Find` read. A chain whose `Table` (and `Joins`) arguments read as SQL (string literals, `fmt.Sprintf` with `%s`, `(&T{}).TableName()` as T's table) resolves its fragments against those tables with their aliases (`wsi.phasePersisted` in `Table("t as wsi")`), without the join conditions, and its `Table` model is the chain's even when a finder's argument names another type; a chain continued on a same-file helper's result (`q(db).Where(...)`, `func q(db *gorm.DB) *gorm.DB { return db.Table(...).Joins(...) }`) is that helper's chain. Column names match case-insensitively (SQL folds unquoted names). Every call of a chain is read, told apart by where its name is. `Joins` fragments' own conditions, and chains whose variable is assigned chains of different models, are not read (`chain_model_unknown`) |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name-types` | resolved | the Go type checker finds a `TableName()` method of the type with one return of a constant string (a literal, a named constant, a constant expression), in a module whose `go.mod` requires `gorm.io/gorm` or `github.com/jinzhu/gorm` |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql-types` | pattern_matched | the Go type checker resolves a call to a method of the `go-sql` list declared in a database/sql, sqlx, pgx, GORM or bun package (also when promoted from an embedded field), or to an interface method returning one of their types (sqlc's `DBTX`), and computes SQL text for one of its first three arguments: a constant, a local whose value is followed through the function's statements (`=`, `:=`, `+=`, `if`/`switch`/`select` branches; each path's text kept), `+` joins (other operands unfixed) or sqlx's `Rebind`; one of its texts starts with a reading or writing verb, and the call links the tables of every such text |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time, a subquery and an expression of the builder's own types (goqu's `T(...).As(...)`) give none. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql` | pattern_matched | SQL starting with a reading or writing verb in one of the first three arguments of a database/sql, sqlx, pgx, GORM (`Raw`, `Exec`) or bun query method (`Query*`, `Exec*`, `Prepare*`, `Select`, `Get`, `Named*`, `MustExec*`, `NewRaw`), in a file importing one of those packages or a SQL driver: string literals, `+` joins (other operands unfixed) and `x.Rebind(literal)` |
 | File -[:DECLARES]-> DbTable | `data-contracts.laravel-migration-table` | resolved | `Schema::create('name', ...)` or the target of `Schema::rename(..., 'name')` (`Illuminate\Support\Facades\Schema`) with a fixed string, in PHP outside `test/`, `tests/` and `spec/` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.eloquent-table-name` | pattern_matched | an Eloquent model (a class whose `extends` chain, resolved through `namespace` and `use` statements, reaches `Illuminate\Database\Eloquent\Model` or `Illuminate\Foundation\Auth\User`) with a fixed `protected $table`, its own or the nearest ancestor's in the repository |

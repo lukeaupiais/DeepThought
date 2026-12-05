@@ -50,9 +50,18 @@ module.exports = root
 function read(req, res) {}
 function write(req, res) {}
 """,
+    # @koa/router 13 and later ship their own types: the constructor is a
+    # constant over the class that holds the methods.
+    "src/teams.js": """const Router = require("@koa/router")
+const router = new Router()
+router.post("teams.list", auth(), list)
+function list(ctx) {}
+function auth() {}
+""",
 }
 
 KOA = "scip-typescript npm @types/koa-router 7.4.10 `index.d.ts`/Router"
+KOA15 = "scip-typescript npm @koa/router 15.7.1 dist/`index.d.ts`/"
 EXPRESS = "scip-typescript npm @types/express-serve-static-core 5.1.3 `index.d.ts`/"
 
 # (0-based line, name, nth occurrence on the line, symbol)
@@ -73,6 +82,10 @@ OCCURRENCES = {
         (3, "get", 0, EXPRESS + "IRoute#get."),
         (4, "put", 0, EXPRESS + "IRoute#put."),
         (5, "get", 0, EXPRESS + "IRouter#get."),
+    ],
+    "src/teams.js": [
+        (1, "Router", 0, KOA15 + "Router."),
+        (2, "post", 0, KOA15 + "RouterImplementation#post()."),
     ],
 }
 
@@ -138,6 +151,7 @@ class TypedScriptRouteTest(unittest.TestCase):
             [
                 ("src/items.js", "GET", "/items/{var}", "express"),
                 ("src/items.js", "PUT", "/items/{var}", "express"),
+                ("src/teams.js", "POST", "/teams.list", "koa-router"),
                 ("src/users.js", "DELETE", "/api/users/{var}", "koa-router"),
                 ("src/users.js", "GET", "/api/users", "koa-router"),
                 ("src/users.js", "GET", "/api/users/{var}", "koa-router"),

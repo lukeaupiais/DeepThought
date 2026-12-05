@@ -801,9 +801,63 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(part_of, ["api", "api", "python_project", "worker"])
 
     @needs_deploy_tools
+    def test_a_root_context_deploys_the_packages_its_dockerfile_copies(self):
+        files = {
+            "compose.yaml": "services:\n"
+            "  backend:\n    build:\n      context: .\n"
+            "      dockerfile: backend/Dockerfile\n"
+            "  whole:\n    build:\n      context: .\n"
+            "      dockerfile: whole.Dockerfile\n",
+            "package.json": '{"name": "tooling"}',
+            "backend/pyproject.toml": '[project]\nname = "backend"\n',
+            "backend/app/main.py": "print(1)\n",
+            # The final stage copies from a build stage, which copies the
+            # package's sources from the context.
+            "backend/Dockerfile": "FROM python:3.12 AS build\n"
+            "COPY ./backend/pyproject.toml ./backend/app /src/\n"
+            "FROM python:3.12-slim\n"
+            "COPY --from=build /src /app\n"
+            "COPY backend/scripts/start.sh /start.sh\n",
+            "whole.Dockerfile": "FROM node:20\nCOPY . /app\n",
+        }
+        output = self.analyze(files)
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].split("::")[1],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DEPLOYS"
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "backend",
+                    "backend/pyproject.toml",
+                    "components.compose-dockerfile-copies",
+                ),
+                ("whole", "package.json", "components.compose-build-context"),
+            ],
+        )
+
+    @needs_deploy_tools
     def test_invalid_compose_file(self):
         output = self.analyze({"compose.yaml": "services: [\n"})
         self.assertEqual(output.metadata.custom_metrics["analysis_status"], "partial")
+
+    @needs_deploy_tools
+    def test_a_compose_file_declaring_no_services_is_valid(self):
+        # An extension point kept empty on purpose, and one of networks only.
+        output = self.analyze(
+            {
+                "compose.yaml": "services:\n  api:\n    image: api\n",
+                "compose.extras.yaml": "# Add services here; loaded last.\n",
+                "docker-compose.net.yml": "networks:\n  shared: {}\n",
+            }
+        )
+        self.assertEqual(output.metadata.custom_metrics["analysis_status"], "succeeded")
 
 
 RENDERED = {

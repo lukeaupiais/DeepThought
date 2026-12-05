@@ -78,6 +78,7 @@ from ..data_contracts import (
     extract_entity_manager,
     extract_go_sql,
     go_sql_from_facts,
+    go_query_builder_from_facts,
     GORM_MODULES,
     GoTableName,
     extract_gorm,
@@ -839,6 +840,15 @@ SQL_RULES = {
             "DBTX), and computes the SQL argument's text (constants, locals "
             "assigned once, + joins with text the code does not fix); the "
             "SQL names this table.",
+        ),
+        (
+            "go-query-builder",
+            "The Go type checker (go/types) resolves the call to a squirrel "
+            "or goqu method or package function naming a statement's table "
+            "(From and the Join methods read it; Insert, Replace, Into, "
+            "Update, Table, Delete and a delete builder's From write it) and "
+            "computes the argument's text (constants, locals, + joins); its "
+            "first word, without schema or alias, is this table.",
         ),
         (
             "mybatis-annotation",
@@ -3199,6 +3209,8 @@ class DataContractTool(AnalysisTool):
             "sqlglot": 0,
             "tokens": 0,
             "tokens_not_parsed": 0,
+            # Tables a Go query builder call names (go-query-builder).
+            "builder": 0,
         }
         # Go: the type checker's facts. The tree-sitter rules read SQL calls
         # only in files it did not check and at calls it could not type, and
@@ -3257,7 +3269,9 @@ class DataContractTool(AnalysisTool):
                     "column": use.column,
                 },
             )
-        go_uses = go_sql_from_facts(facts.calls, result.definitions)
+        go_uses = go_sql_from_facts(
+            facts.calls, result.definitions
+        ) + go_query_builder_from_facts(facts.calls, result.definitions)
         for file, content, tree in go_trees:
             found = extract_go_sql(tree, content, file, result.definitions)
             go_names.extend(n for n in found[0] if (n.file, n.line) not in named)

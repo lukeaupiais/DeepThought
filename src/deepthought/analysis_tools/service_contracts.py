@@ -69,6 +69,7 @@ from ..service_contracts import (
     redis_pubsub,
     script_jobs,
     script_queues,
+    python_signals,
     temporal_queues,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
@@ -1459,6 +1460,46 @@ MESSAGE_RULES = {
         "createFunction and a trigger's event folds to this text, or it is "
         "a waitForEvent of the step tools that function's handler is given: "
         "the function runs on, or waits for, this event." + _SAME_NAME,
+    ),
+    ("eventemitter2", "publish"): _message_rule(
+        "service-contracts.eventemitter2-emit",
+        "scip-typescript resolves the call to EventEmitter2's emit or "
+        "emitAsync (the emitter NestJS's event-emitter module injects), and "
+        "the event name folds to this text: the event is emitted in the "
+        "process." + _SAME_NAME,
+    ),
+    ("eventemitter2", "consume"): _message_rule(
+        "service-contracts.eventemitter2-listener",
+        "scip-typescript resolves the call to an EventEmitter2 listener "
+        "method (on, once, many, addListener and their prepend forms) or a "
+        "method decorator to @nestjs/event-emitter's OnEvent, and the event "
+        "name folds to this text: the listener runs on this event." + _SAME_NAME,
+    ),
+    ("django-signal", "publish"): _message_rule(
+        "service-contracts.django-signal-send",
+        "scip-python resolves the call to django.dispatch's Signal.send (or "
+        "send_robust, asend, asend_robust) on a signal bound to a name, and "
+        "this text is that name's dotted path: the signal is sent in the "
+        "process." + _SAME_NAME,
+    ),
+    ("django-signal", "consume"): _message_rule(
+        "service-contracts.django-signal-receiver",
+        "scip-python resolves the call to django.dispatch's Signal.connect, "
+        "or a function's decorator to django.dispatch's receiver, on a "
+        "signal bound to a name whose dotted path is this text: the "
+        "receiver runs when it is sent." + _SAME_NAME,
+    ),
+    ("blinker", "publish"): _message_rule(
+        "service-contracts.blinker-send",
+        "scip-python resolves the call to blinker's Signal.send (or "
+        "send_async) on a signal bound to a name, and this text is that "
+        "name's dotted path: the signal is sent in the process." + _SAME_NAME,
+    ),
+    ("blinker", "consume"): _message_rule(
+        "service-contracts.blinker-connect",
+        "scip-python resolves the call or decorator to blinker's "
+        "Signal.connect on a signal bound to a name whose dotted path is this "
+        "text: the receiver runs when it is sent." + _SAME_NAME,
     ),
     ("asynq", "publish"): _message_rule(
         "service-contracts.asynq-new-task",
@@ -3429,7 +3470,7 @@ _SCRIPT_ROUTE_METHODS = (
     (
         re.compile(
             r"^scip-typescript npm (?:@types/koa-router|@types/koa__router|"
-            r"koa-router|@koa/router) \S+ \S*Router#"
+            r"koa-router|@koa/router) \S+ \S*Router(?:Implementation)?#"
             r"(get|post|put|patch|delete|del|options|head|all)\(\)\.$"
         ),
         "koa-router",
@@ -3442,9 +3483,13 @@ _SCRIPT_ROUTE_METHODS = (
         "hono",
     ),
 )
+# @koa/router 13 and later ship their own types: ``Router`` is a constant
+# typed by a construct signature (the index names the constant) over the
+# class ``RouterImplementation``, which holds the methods.
 _SCRIPT_ROUTER_CONSTRUCTORS = re.compile(
-    r"^scip-typescript npm (?:(?:@types/koa-router|@types/koa__router|koa-router|"
-    r"@koa/router) \S+ \S*Router|hono \S+ \S*Hono)#`<constructor>`\(\)\.$"
+    r"^scip-typescript npm (?:(?:(?:@types/koa-router|@types/koa__router|koa-router|"
+    r"@koa/router) \S+ \S*Router|hono \S+ \S*Hono)#`<constructor>`\(\)\."
+    r"|@koa/router \S+ \S*/Router\.)$"
 )
 # Methods that mount one router under a path in another, besides ``use``:
 # Hono's ``app.route(path, subApp)``.
@@ -6366,6 +6411,21 @@ class ServiceContractTool(AnalysisTool):
                         ),
                         beat=beat,
                     )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        # Django and blinker signals (scip-python resolves the Signal
+        # methods; the signal is the name the receiver is bound to).
+        if any(
+            b"django.dispatch" in content or b"blinker" in content
+            for c, content, _ in sources
+            if c.language == "python"
+        ):
+            for c, content, tree in sources:
+                if c.language != "python" or c.file in tests:
+                    continue
+                found = python_signals.endpoints(
+                    c.file, tree, content, indexed, repo_url, result.definitions
+                )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
         # Temporal task queues (scip-python names the task_queue keyword as
