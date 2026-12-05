@@ -92,6 +92,10 @@ class MessageEndpoint:
     # reducer's switch, a case reducer callback): what the declaration
     # publishes on those lines is what this message leads to.
     scope: tuple = ()
+    # The lines of the publishing code whose values the message carries
+    # (a thunk's returned value): a change reached on one of them changes
+    # the message.
+    value_lines: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -151,6 +155,7 @@ class _Sites:
         payloads_unread=0,
         types=(),
         scope=(),
+        value_lines=(),
     ):
         if ITEMS in destination:
             # A list of destinations (topics split from one setting): a
@@ -168,6 +173,7 @@ class _Sites:
                     payloads_unread,
                     types,
                     scope,
+                    value_lines,
                 )
             return
         line = node.start_point.row + 1
@@ -237,6 +243,7 @@ class _Sites:
                 payloads_unread=payloads_unread,
                 types=tuple(types),
                 scope=tuple(scope),
+                value_lines=tuple(value_lines),
                 # The configuration values read for the site that the
                 # destination holds.
                 config=tuple(

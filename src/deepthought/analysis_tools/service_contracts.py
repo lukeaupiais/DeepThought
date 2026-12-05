@@ -8901,6 +8901,11 @@ class ServiceContractTool(AnalysisTool):
                         ),
                         **({"scope": list(endpoint.scope)} if endpoint.scope else {}),
                         **(
+                            {"value_lines": list(endpoint.value_lines)}
+                            if endpoint.value_lines
+                            else {}
+                        ),
+                        **(
                             {
                                 "argument_from": list(endpoint.argument_from),
                                 "site_rule": MESSAGE_RULES[
