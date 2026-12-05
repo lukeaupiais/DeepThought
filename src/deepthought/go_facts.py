@@ -1227,7 +1227,11 @@ def _read(text, directory, members, facts):
 
     errors = {}
     seen = set()
-    for line in text.splitlines():
+    # One JSON object a line: split on newlines only (splitlines also
+    # splits on U+0085, which encoding/json leaves in strings).
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
         item = json.loads(line)
         kind = item["kind"]
         if kind == "error":

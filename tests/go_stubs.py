@@ -1195,6 +1195,11 @@ func (b DeleteBuilder) From(from string) DeleteBuilder                    { retu
 """,
 }
 
+# A fork of squirrel under its own owner's path, keeping the name.
+STUBS["github.com/acme/squirrel"] = {
+    "squirrel.go": STUBS["github.com/Masterminds/squirrel"]["squirrel.go"],
+}
+
 STUBS["github.com/doug-martin/goqu/v9"] = {
     "goqu.go": """package goqu
 

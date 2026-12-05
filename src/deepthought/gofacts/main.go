@@ -3382,6 +3382,25 @@ var returnedJobs = map[string]int{
 	"github.com/riverqueue/river.NewPeriodicJob": 1,
 }
 
+// forkedBuilder is the query builder a module of another owner keeping its
+// name is a fork of (github.com/<owner>/squirrel, a major version aside):
+// "squirrel", "goqu", else "".
+func forkedBuilder(path string) string {
+	parts := strings.Split(path, "/")
+	if len(parts) == 4 && strings.HasPrefix(parts[3], "v") {
+		if _, err := strconv.Atoi(parts[3][1:]); err == nil {
+			parts = parts[:3]
+		}
+	}
+	if len(parts) != 3 || parts[0] != "github.com" {
+		return ""
+	}
+	if parts[2] == "squirrel" || parts[2] == "goqu" {
+		return parts[2]
+	}
+	return ""
+}
+
 // describedFunction is how many arguments of a package function call to
 // describe: a job queue function's (queueFunctions), or the first of a SQL
 // query builder's package function that names the table a statement reads
@@ -3391,12 +3410,12 @@ func describedFunction(path, name string) int {
 	if n := queueFunctions[path+"."+name]; n > 0 {
 		return n
 	}
-	switch {
-	case path == "github.com/Masterminds/squirrel":
+	switch builder := forkedBuilder(path); {
+	case path == "github.com/Masterminds/squirrel" || builder == "squirrel":
 		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" {
 			return 1
 		}
-	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/"):
+	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/") || builder == "goqu":
 		if name == "From" || name == "Insert" || name == "Update" || name == "Delete" {
 			return 1
 		}

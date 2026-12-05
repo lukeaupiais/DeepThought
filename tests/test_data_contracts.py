@@ -4766,6 +4766,34 @@ func Own() { Q{}.From("ignored") }
             ],
         )
 
+    def test_a_fork_of_a_query_builder_names_its_tables(self):
+        # A fork under another owner's path, keeping the builder's name; a
+        # constant holding U+0085 (a line break to str.splitlines) on the
+        # way.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/acme/squirrel"),
+            "app/store/store.go": """package store
+
+import sq "github.com/acme/squirrel"
+
+const marker = "id\u0085"
+
+func Posts() {
+\tsq.Select(marker).From("posts p")
+\tsq.Insert("audit").Columns("id")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Posts", "posts", "go-query-builder"),
+                ("WRITES", "Posts", "audit", "go-query-builder"),
+            ],
+        )
+
     def test_same_calls_unchecked(self):
         # In files go/types did not check none of these is read: the files
         # that run SQL do not import a SQL package, and the TableName is a
