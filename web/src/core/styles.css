@@ -187,3 +187,79 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-drawn-name { font-size: 12px; font-weight: 600; fill: var(--dt-fg); }
 .dt-drawn-meta { font-size: 10px; fill: var(--dt-muted); }
 .dt-panel-page { max-width: 420px; height: auto; background: var(--dt-surface); border-right: 1px solid var(--dt-line); min-height: 100%; }
+.dt-home { max-width: 560px; margin: 0 auto; min-height: 100%; background: var(--dt-surface); }
+.dt-home-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 12px 4px; border-bottom: 1px solid var(--dt-line); }
+.dt-home-brand { font-weight: 700; letter-spacing: 0.01em; }
+.dt-home-top select, .dt-home-repo { font: inherit; font-size: 14px; }
+.dt-home-top select { border: 1px solid var(--dt-line); border-radius: 6px; padding: 4px 8px; background: var(--dt-surface); color: inherit; max-width: 60%; }
+/* The focused picture (Focused.tsx): drawn like a sketch around one box. */
+.dt-focused svg { width: 100%; height: auto; display: block; font-family: inherit; }
+.dt-f-box rect, .dt-f-box path, .dt-f-box ellipse { fill: var(--dt-surface); stroke: var(--dt-fg); stroke-width: 1.6; }
+.dt-f-box { cursor: pointer; }
+.dt-f-box.is-here rect { fill: #fdebe3; stroke: #d24a12; stroke-width: 2; }
+.dt-f-box.is-outside rect, .dt-f-box.is-outside path, .dt-f-box.is-outside ellipse { stroke-dasharray: 5 4; stroke: var(--dt-muted); }
+.dt-f-box:focus-visible rect { stroke: var(--dt-accent); }
+.dt-f-name { font-size: 13.5px; font-weight: 600; fill: var(--dt-fg); }
+.dt-f-meta { font-size: 11px; fill: var(--dt-muted); }
+.dt-f-line polyline { fill: none; stroke: var(--dt-fg); stroke-width: 1.5; }
+.dt-f-line.is-hot polyline { stroke: #d24a12; stroke-width: 2.2; }
+.dt-f-head { fill: var(--dt-fg); }
+.dt-f-head-hot { fill: #d24a12; }
+.dt-f-words { font-size: 11.5px; fill: var(--dt-fg); paint-order: stroke; stroke: var(--dt-surface); stroke-width: 3px; }
+.dt-f-line.is-hot .dt-f-words { fill: #d24a12; }
+.dt-f-left { font-size: 12.5px; color: var(--dt-muted); margin-top: 6px; }
+.dt-f-left ul { margin: 4px 0; padding-left: 18px; }
+.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; }
+.dt-panel-head { display: flex; align-items: center; justify-content: space-between; }
+.dt-panel-name { font-weight: 600; }
+.dt-panel-head .dt-panel-hold { border: 0; background: none; color: var(--dt-muted); font-size: 12.5px; }
+.dt-panel-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #2fa84f; }
+.dt-panel-hold.is-held .dt-panel-dot { background: #d24a12; }
+.dt-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; flex: 1; }
+.dt-tabs button { border: 0; border-radius: 5px; background: var(--dt-deploy-soft, #f1efea); color: var(--dt-fg); padding: 6px 2px; font: inherit; font-size: 12.5px; cursor: pointer; }
+.dt-tabs button[aria-pressed='true'] { background: #1c2330; color: #fff; font-weight: 600; }
+.dt-tabs button:disabled { opacity: 0.45; cursor: default; }
+.dt-panel-up { margin-top: 10px; border: 0; border-radius: 6px; background: var(--dt-deploy-soft, #f1efea); padding: 10px; font: inherit; font-weight: 600; cursor: pointer; color: var(--dt-fg); }
+.dt-panel-title { font-size: 18px; }
+.dt-code-cap { font-size: 12px; font-weight: 600; margin: 8px 0 0; }
+.dt-code-more { text-align: right; }
+.dt-code-section h3 { font-size: 12.5px; color: var(--dt-muted); font-weight: 600; margin: 12px 0 6px; }
+.dt-chip { border: 1px solid var(--dt-line); border-radius: 18px; background: var(--dt-deploy-soft, #f6f4ef); padding: 7px 12px; font-size: 12.5px; margin-bottom: 6px; }
+.dt-f-frame rect, .dt-f-frame path { fill: none; stroke: var(--dt-muted); stroke-dasharray: 6 5; stroke-width: 1.2; }
+.dt-f-frame text { font-size: 11.5px; fill: var(--dt-muted); }
+
+/* Follow this request */
+.dt-path-follow { display: block; width: 100%; margin: 8px 0 4px; padding: 9px 12px; border: 1.5px solid #d24a12; border-radius: 8px; background: #fdf0e9; color: #9c3209; font-weight: 600; font-size: 13px; text-align: left; cursor: pointer; }
+.dt-path { margin-top: 12px; }
+.dt-path-row { display: flex; align-items: flex-start; gap: 12px; }
+.dt-path-box { flex: 0 0 46%; min-height: 44px; border: 1.5px solid var(--dt-fg); border-radius: 6px; background: var(--dt-surface); color: var(--dt-fg); font-weight: 600; font-size: 14px; padding: 8px 6px; overflow-wrap: anywhere; }
+.dt-path-box:disabled { opacity: 1; cursor: default; }
+.dt-path-store { border-style: dashed; border-radius: 50% / 14px; }
+.dt-path-arrow { width: 46%; height: 30px; position: relative; font-size: 11px; color: var(--dt-muted); }
+.dt-path-arrow::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 6px; border-left: 2px solid #d24a12; }
+.dt-path-arrow::after { content: ''; position: absolute; left: calc(50% - 6px); bottom: 0; border: 6px solid transparent; border-top: 7px solid #d24a12; border-bottom: 0; }
+.dt-path-back::before { border-left-style: dashed; border-color: var(--dt-edge); }
+.dt-path-back::after { border-top-color: var(--dt-edge); }
+.dt-path-back { padding-left: calc(50% + 8px); line-height: 30px; }
+.dt-path-legs { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; }
+.dt-path-leg { display: flex; gap: 8px; align-items: flex-start; background: none; border: 0; padding: 3px 0; text-align: left; font-size: 13px; color: var(--dt-fg); cursor: pointer; overflow-wrap: anywhere; }
+.dt-path-leg:disabled { cursor: default; color: var(--dt-fg); }
+.dt-path-n { flex: 0 0 22px; height: 22px; letter-spacing: -0.5px; border-radius: 50%; background: #d24a12; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.dt-panel-moves { display: flex; gap: 8px; margin-top: 10px; }
+.dt-panel-moves .dt-panel-up { flex: 1; margin-top: 0; }
+
+.dt-pins { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.dt-pins-edit { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.dt-pins-edit input { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-surface); color: var(--dt-fg); }
+.dt-pins-edit button { font: inherit; font-size: 12.5px; padding: 5px 9px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-deploy-soft); color: var(--dt-fg); cursor: pointer; }
+
+/* The main map beside the panel, on a wide screen */
+.dt-home-wide { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 20px; align-items: start; }
+.dt-map { margin: 0; }
+.dt-map svg { width: 100%; height: auto; display: block; }
+.dt-map figcaption { margin-top: 6px; }
+.dt-map-layer { font-size: 11px; fill: var(--dt-muted); font-weight: 600; }
+.dt-home.is-wide { max-width: 1500px; }
+.dt-home-wide { padding: 12px; }
+.dt-path-backbtn { width: 100%; }
+.dt-map .dt-drawn-box.is-faded { opacity: 0.45; }

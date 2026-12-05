@@ -84,16 +84,41 @@ export const DRAWN_HEIGHT = 44;
 const CHAR = 6.9;
 
 /** The second line of a drawn box. */
-export function drawnMeta(box: Box & { role?: string; runs_as?: { name: string; kind: string }[]; members?: string[]; area_name?: string; outside?: boolean }): string {
+const KIND_WORDS: Record<string, string> = {
+  node_package: 'JavaScript package',
+  go_module: 'Go module',
+  python_project: 'Python project',
+  python_package: 'Python package',
+  compose_service: 'container',
+  k8s_workload: 'Kubernetes workload',
+  k8s_service: 'Kubernetes service',
+};
+
+/** What a box does, in a few plain words: the first part of its role. */
+function roleWords(role: string): string {
+  if (role.startsWith('runs an image')) return 'ready-made image';
+  if (role.startsWith('builds from')) return role.split(';')[0];
+  if (role.startsWith('linked at run time')) return '';
+  return role
+    .split(';')[0]
+    .replace('HTTP routes', 'API routes')
+    .replace('HTTP route', 'API route')
+    .replace('message destinations', 'message topics')
+    .replace('message destination', 'message topic');
+}
+
+export function drawnMeta(box: Box & { role?: string; role_known?: boolean; runs_as?: { name: string; kind: string }[]; members?: string[]; area_name?: string; outside?: boolean }): string {
   if (box.members) return `${box.members.length} part${box.members.length === 1 ? '' : 's'}`;
   if (box.outside && box.area_name) return `in ${box.area_name}`;
+  const does = box.role ? roleWords(box.role) : '';
+  if (does) return does;
   if (box.runs_as?.length) {
     const names = [...new Set(box.runs_as.map((u) => u.name))].filter((n) => n !== box.name);
-    const kinds = [...new Set(box.runs_as.map((u) => u.kind.replace(/_/g, ' ')))];
+    const kinds = [...new Set(box.runs_as.map((u) => KIND_WORDS[u.kind] ?? u.kind.replace(/_/g, ' ')))];
     return names.length ? `runs as ${names.join(', ')}` : `runs as ${kinds.join(', ')}`;
   }
   if (box.kind === 'folder') return `folder · ${box.files} file${box.files === 1 ? '' : 's'}`;
-  return box.kind.replace(/_/g, ' ');
+  return KIND_WORDS[box.kind] ?? box.kind.replace(/_/g, ' ');
 }
 
 function clip(text: string, max: number): string {

@@ -360,6 +360,10 @@ def _runtime_lines(service_map, fold, boxes):
     return pairs, inside
 
 
+# How a method contract is called, in words.
+PROTOCOL_WORDS = {"GrpcMethod": "gRPC", "JsonRpcMethod": "JSON-RPC"}
+
+
 def _contract_short(kind, name):
     """A method contract by its method: ``pkg.Service/Method`` reads
     ``Service/Method``; other contracts keep their written name."""
@@ -383,6 +387,14 @@ def _label(parts):
     ):
         if kind is None:
             words.append(verb)
+        elif len(names) == 1 and verb == "calls" and kind in PROTOCOL_WORDS:
+            # One method called: the method and how it is called
+            # (``PlaceOrder · gRPC``); a route is its written name.
+            name = next(iter(names))
+            method = name.rsplit("/", 1)[-1] if "/" in name else name
+            words.append(f"{method} · {PROTOCOL_WORDS[kind]}")
+        elif len(names) == 1 and verb == "calls" and kind == "HttpRoute":
+            words.append(next(iter(names)))
         elif len(names) == 1:
             words.append(f"{verb} · {_contract_short(kind, next(iter(names)))}")
         else:
@@ -809,6 +821,33 @@ def area_of(service_map, role_rows, component):
         if drawn in box.get("members", ()):
             return drawn, box["id"]
     return drawn, None
+
+
+def contract_ends(service_map, role_rows, component):
+    """Each contract's drawn boxes, with their link to it, other than the
+    box ``component`` is drawn in: who is at the other end of a request,
+    message or route the component shares."""
+    boxes, fold, _ = runnable(service_map, role_rows)
+    own = fold.get(component, component)
+    ends = {}
+    for row in role_rows:
+        if row["component"] is None:
+            continue
+        drawn = fold.get(row["component"], row["component"])
+        if drawn == own or drawn not in boxes:
+            continue
+        found = ends.setdefault(row["contract"], [])
+        end = {
+            "relation": row["relation"],
+            "id": drawn,
+            "name": short_name(boxes[drawn]),
+            "kind": boxes[drawn].get("kind"),
+        }
+        if end not in found:
+            found.append(end)
+    for found in ends.values():
+        found.sort(key=lambda e: (e["relation"], e["name"], e["id"]))
+    return ends
 
 
 def library_ids(service_map, role_rows):

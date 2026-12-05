@@ -127,7 +127,7 @@ class LayersAndLines(unittest.TestCase):
     def test_lines_say_what_flows_and_point_the_way_it_goes(self):
         by = {(ln["from"][3:], ln["to"][3:]): ln["label"] for ln in self.view["lines"]}
         self.assertEqual(by[("web", "gateway")], "calls · 2 HTTP routes")
-        self.assertEqual(by[("gateway", "orders")], "calls · Orders.Create")
+        self.assertEqual(by[("gateway", "orders")], "Orders.Create · gRPC")
         # Messages flow from the publisher to the consumer.
         self.assertEqual(by[("orders", "mailer")], "sends · order.created")
 
@@ -180,7 +180,7 @@ class Areas(unittest.TestCase):
         labels = {(ln["from"], ln["to"]): ln["label"] for ln in system["lines"]}
         self.assertEqual(
             labels[("area:services/billing", "area:services/accounts")],
-            "calls · accounts1-route",
+            "accounts1-route",
         )
         self.assertEqual(
             labels[("area:services/billing", INFRASTRUCTURE_AREA)], "connects to"

@@ -19,6 +19,8 @@ export interface Box {
   kind: string;
   /** package | deployment on the service map; inside | outside | contract inside a component. */
   group: string;
+  /** Inside a component: the box holds only test files. */
+  test?: boolean;
   root: string | null;
   manifest: string | null;
   files: number;
@@ -358,7 +360,10 @@ export function contractKindWords(kind: string): string {
     .replace(/^Http\b/, 'HTTP')
     .replace(/^Db\b/, 'database')
     .toLowerCase()
-    .replace(/^http\b/, 'HTTP');
+    .replace(/^http\b/, 'HTTP')
+    .replace(/^grpc\b/, 'gRPC')
+    .replace(/^graphql\b/, 'GraphQL')
+    .replace(/^json rpc\b/, 'JSON-RPC');
 }
 
 /** What a box is called on the canvas and in the details. */
@@ -407,6 +412,8 @@ export interface LensPlace {
   component: LensComponent | null;
   /** In another component than the code at the cursor. */
   elsewhere: boolean;
+  /** In a test file. */
+  test?: boolean;
   evidence_type: EvidenceType;
 }
 
@@ -440,6 +447,38 @@ export interface LensView {
     other_components: number;
   }[];
   impact: LensImpact | null;
+  reading: string;
+}
+
+export interface PathBox {
+  id: string;
+  name: string;
+  kind: string | null;
+  /** A contract the walk ends at (a store written, a request nothing in the repository handles). */
+  contract?: boolean;
+}
+
+export interface PathLeg {
+  number: number;
+  relation: 'REQUESTS' | 'PUBLISHES' | 'WRITES' | 'WRITES_COLUMN' | string;
+  contract: { id: string; name: string; kind: string | null };
+  from: PathBox;
+  to: PathBox;
+  at: { file: string | null; line: number | null };
+  /** Code found answering it, and the one the walk went on from. */
+  handlers: number;
+  handler: { id: string; name: string | null; file: string | null; line: number | null } | null;
+  /** The walk went on from the handler and found more legs. */
+  followed: boolean;
+}
+
+export interface RequestPathView {
+  format: string;
+  level: 'request-path';
+  here: { name: string | null; qualified_name: string; kind: string | null; file: string; line: number };
+  start: PathBox;
+  legs: PathLeg[];
+  left_out: number;
   reading: string;
 }
 

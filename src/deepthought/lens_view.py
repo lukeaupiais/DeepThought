@@ -21,6 +21,7 @@ types, and each row keeps the evidence type of the link it comes from.
 """
 
 from .scope_view import CODE_LINKS, CONTRACT_WORDS, home_component
+from .source_roles import source_roles
 from .system_view import VIEW_FORMAT, strongest
 
 FLOW_RELATIONS = tuple(sorted(k for k, v in CODE_LINKS.items() if v == "CALLS"))
@@ -52,6 +53,7 @@ def _place(row, homes, here_component):
         "line": row.get("line"),
         "component": component,
         "elsewhere": (component or {}).get("id") != (here_component or {}).get("id"),
+        "test": "test" in source_roles(row.get("file")),
     }
     return out
 
@@ -274,5 +276,88 @@ def assemble_lens(
             "same contract, a link its source does not show. Impact: "
             "everything that depends on this code, up to the entry points "
             "that run it."
+        ),
+    }
+
+
+# The request path: how far one walk follows a request, and how many legs a
+# side pane lists.
+PATH_HOPS = 4
+PATH_LEGS = 12
+PATH_CALL_DEPTH = 5
+# Contract relations a walk follows out of a component, and the relation of
+# the code that answers each on the other side.
+PATH_ANSWERED_BY = {"REQUESTS": "HANDLES", "PUBLISHES": "CONSUMES"}
+PATH_ENDS = ("WRITES", "WRITES_COLUMN")
+
+
+def path_box(homes, file):
+    """The component box a leg of the request path starts or ends at."""
+    component = _component(homes, file)
+    if component is None:
+        return {"id": f"file:{file}", "name": file or "?", "kind": "file"}
+    return component
+
+
+def path_legs(rows):
+    """One code's outgoing legs from a walk's rows, in call order.
+
+    ``rows``: the contracts the code (or code it calls in its own component)
+    requests, publishes to or writes, each with ``calls`` (the line of each
+    call on the way there, then of the request: call order), ``file``, ``line``, ``type``, the ``contract`` and an answering
+    ``handler`` or none. A contract appears once, with every handler found.
+    """
+    legs = {}
+    order = sorted(
+        rows,
+        key=lambda r: (
+            r.get("calls") or [],
+            r.get("file") or "",
+            r.get("line") or 0,
+            r["contract"].get("name") or "",
+        ),
+    )
+    for row in order:
+        key = (row["type"] in PATH_ENDS, row["contract"]["id"])
+        leg = legs.get(key)
+        if leg is None:
+            leg = legs[key] = {
+                "relation": row["type"],
+                "contract": row["contract"],
+                "from_file": row.get("file"),
+                "from_line": row.get("line"),
+                "handlers": [],
+            }
+        handler = row.get("handler")
+        if handler and handler["id"] not in {h["id"] for h in leg["handlers"]}:
+            leg["handlers"].append(handler)
+    for leg in legs.values():
+        leg["handlers"].sort(key=lambda h: (h.get("file") or "", h.get("line") or 0))
+    return list(legs.values())
+
+
+def assemble_request_path(repo_url, snapshot_id, here, start, legs, left_out):
+    """The request path answer: numbered legs from the code at the cursor,
+    each from one box to the next (a component, or the store written)."""
+    return {
+        "format": VIEW_FORMAT,
+        "level": "request-path",
+        "repo_url": repo_url,
+        "snapshot_id": snapshot_id,
+        "here": {
+            "name": here.get("name"),
+            "qualified_name": here.get("id"),
+            "kind": here.get("kind"),
+            "file": here.get("file"),
+            "line": here.get("line"),
+        },
+        "start": start,
+        "legs": legs,
+        "left_out": left_out,
+        "reading": (
+            "Each leg is a request sent, a message published or a store "
+            "written by this code or code it calls in its own component, in "
+            "call order; a request is followed into the code that handles it "
+            "and on from there, depth first."
         ),
     }

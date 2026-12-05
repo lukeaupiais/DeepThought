@@ -1,6 +1,6 @@
 import type { ELK } from 'elkjs/lib/elk-api';
-import { useEffect, useState } from 'react';
-import { DRAWN_HEIGHT, GUTTER, PANEL_WIDTH, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, type DrawnPlaced } from './drawn';
+import { useEffect, useMemo, useState } from 'react';
+import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, type DrawnPlaced } from './drawn';
 import { routePath } from './layout';
 import type { Box, Layer, Line } from './view';
 
@@ -39,30 +39,48 @@ function clip(text: string, max: number): string {
  * focus is filled, boxes outside the area in view are dashed, and every line
  * carries its words.
  */
+/** The box a picture with no focus starts on: the one with most lines, from the top layer down. */
+function startBox(boxes: DrawnBoxLike[], lines: DrawnLineLike[]): string | null {
+  const count = new Map<string, number>();
+  for (const l of lines) {
+    count.set(l.from, (count.get(l.from) ?? 0) + 1);
+    count.set(l.to, (count.get(l.to) ?? 0) + 1);
+  }
+  const order: Layer[] = ['clients', 'entry', 'services', 'background', 'data'];
+  const rank = (b: DrawnBoxLike) => (b.layer ? order.indexOf(b.layer) : order.length);
+  const best = [...boxes].sort(
+    (a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0) || rank(a) - rank(b) || a.name.localeCompare(b.name),
+  )[0];
+  return best?.id ?? null;
+}
+
 export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, label }: DrawnProps) {
   const [placed, setPlaced] = useState<DrawnPlaced | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Progressive disclosure: one box is selected and only its own lines are
+  // drawn. Tapping another box selects it; tapping the selected box opens it.
+  const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => setSelected(null), [boxes, focus]);
+  const centre = selected ?? (focus && boxes.some((b) => b.id === focus) ? focus : startBox(boxes, lines));
+  const own = useMemo(
+    () => (centre ? lines.filter((l) => l.from === centre || l.to === centre) : lines),
+    [lines, centre],
+  );
   useEffect(() => {
     let live = true;
     setError(null);
-    const star = focus ? layoutStar(boxes, lines, focus) : null;
-    (star ? Promise.resolve(star) : layoutDrawn(elk, boxes, lines, focus ?? null))
-      .then((p) => {
-        // Too wide for a side panel: keep every box, draw only the focus's
-        // own lines, one column.
-        if (!star && focus && p.width > PANEL_WIDTH) {
-          const own = lines.filter((l) => l.from === focus || l.to === focus);
-          const column = layoutStar(boxes, own, focus);
-          if (column) return { ...column, hidden: lines.length - own.length };
-        }
-        return p;
-      })
+    const star = centre ? layoutStar(boxes, own, centre) : null;
+    (star ? Promise.resolve({ ...star, hidden: lines.length - own.length }) : layoutDrawn(elk, boxes, lines, null))
       .then((p) => live && setPlaced(p))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [elk, boxes, lines, focus]);
+  }, [elk, boxes, lines, own, centre]);
+  const tap = (box: DrawnBoxLike) => {
+    if (box.id !== centre) setSelected(box.id);
+    else onOpen?.(box);
+  };
   if (error) return <p className="dt-error dt-small">Layout failed: {error}</p>;
   if (!placed) return <p className="dt-muted dt-small">Drawing…</p>;
   if (!boxes.length) return <p className="dt-muted dt-small">Nothing to draw here.</p>;
@@ -97,14 +115,12 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
           </text>
         </g>
       ))}
-      {lines.map((line) => {
+      {own.map((line) => {
         const route = placed.routes.get(line.id);
         if (!route) return null;
         // The hop the cursor's line takes is drawn hot; with no such hop,
         // lines that leave the area are.
-        const hot = toward
-          ? !!focus && (line.from === focus || line.to === focus) && (line.from === toward || line.to === toward)
-          : !placed.wide && !!line.crosses_areas;
+        const hot = !!toward && (line.from === toward || line.to === toward);
         return (
           <g
             key={line.id}
@@ -117,7 +133,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
           </g>
         );
       })}
-      {lines.map((line) => {
+      {own.map((line) => {
         const at = placed.labels.get(line.id);
         if (!at) return null;
         return (
@@ -134,7 +150,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
       {boxes.map((box) => {
         const at = placed.boxes.get(box.id);
         if (!at) return null;
-        const cls = `dt-drawn-box${box.id === focus ? ' is-focus' : ''}${box.id === toward ? ' is-toward' : ''}${
+        const cls = `dt-drawn-box${box.id === centre ? ' is-focus' : ''}${box.id === focus && box.id !== centre ? ' is-here' : ''}${box.id === toward ? ' is-toward' : ''}${
           box.outside ? ' is-outside' : ''
         }${onOpen && (box.open || box.group === 'area' || box.group === 'drawn') ? ' can-open' : ''}`;
         return (
@@ -142,11 +158,11 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
             key={box.id}
             className={cls}
             transform={`translate(${at.x} ${at.y})`}
-            onClick={() => onOpen?.(box)}
-            role={onOpen ? 'button' : undefined}
-            tabIndex={onOpen ? 0 : undefined}
+            onClick={() => tap(box)}
+            role="button"
+            tabIndex={0}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') onOpen?.(box);
+              if (e.key === 'Enter') tap(box);
             }}
           >
             <title>{[box.name, box.role, box.root ? `${box.root}/` : null].filter(Boolean).join('\n')}</title>
@@ -161,12 +177,10 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
         );
       })}
     </svg>
-    {!!placed.hidden && (
-      <p className="dt-muted dt-small">
-        Showing the lines of the marked box only; {placed.hidden} line{placed.hidden === 1 ? '' : 's'} between the
-        others left out. Click a box to centre on it.
-      </p>
-    )}
+    <p className="dt-muted dt-small dt-drawn-hint">
+      {own.length ? 'Showing what the highlighted box talks to. ' : 'The highlighted box talks to nothing else drawn here. '}
+      Tap another box to see its links; tap the highlighted one to look inside it.
+    </p>
     </>
   );
 }

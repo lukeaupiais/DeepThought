@@ -4,7 +4,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorkerUrl from 'elkjs/lib/elk-worker.min.js?url';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, HttpGraphClient, Panel, type HostBridge } from '../../core';
+import { App, Home, HttpGraphClient, Panel, type HostBridge } from '../../core';
 
 /**
  * The standalone shell: a browser tab served by `deepthought-graph view`.
@@ -29,8 +29,10 @@ const bridge: HostBridge = {
 // Layout runs in a background worker, so a large map never freezes the page.
 const elk = new ELK({ workerUrl: elkWorkerUrl });
 
+// The first page draws the system from the top level down (Home).
 // ?panel&repo=&snapshot=&path=&line= draws the side panel for that line of
-// code on its own, as an editor would beside the code.
+// code on its own, as an editor would beside the code; ?map opens the full
+// map of every component and link.
 const panel = params.has('panel') && params.get('repo') && params.get('snapshot');
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -45,8 +47,11 @@ createRoot(document.getElementById('root')!).render(
           cursor={params.get('path') ? { path: params.get('path')!, line: Number(params.get('line') ?? 1) } : null}
         />
       </div>
-    ) : (
+    ) : params.has('map') ? (
+      // The full map of every component and link, for exploring by hand.
       <App client={new HttpGraphClient()} bridge={bridge} elk={elk} />
+    ) : (
+      <Home client={new HttpGraphClient()} bridge={bridge} elk={elk} />
     )}
   </StrictMode>,
 );

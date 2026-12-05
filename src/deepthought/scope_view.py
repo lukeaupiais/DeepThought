@@ -61,6 +61,22 @@ CONTRACT_WORDS = {
     "DECLARES": "declares",
     "USES_DATASTORE": "uses",
 }
+# A request or message and the role of the code at its other end.
+PAIRED_ROLES = {
+    "REQUESTS": "HANDLES",
+    "HANDLES": "REQUESTS",
+    "PUBLISHES": "CONSUMES",
+    "CONSUMES": "PUBLISHES",
+}
+# Contract links a running system follows: the rest only carry a
+# contract's types (generated messages) or name one.
+RUNTIME_ROLES = set(PAIRED_ROLES) | {
+    "READS",
+    "WRITES",
+    "READS_COLUMN",
+    "WRITES_COLUMN",
+    "USES_DATASTORE",
+}
 # Links listed behind one line; the total is always given.
 LINKS_PER_LINE = 200
 MODULE_LEVEL = "#module"
@@ -128,6 +144,7 @@ def assemble_inside(
     memberships=None,
     keep_links_of=None,
     marks=(),
+    ends=None,
 ):
     """Build the inside view of ``component`` from rows already read.
 
@@ -147,6 +164,12 @@ def assemble_inside(
     ``marks``: places a plan names (see ``plan_view``), as dicts with
     ``role`` and an ``endpoint`` like a link's; each is counted on the box it
     is drawn in, by role, under ``marks`` in the view.
+    ``ends``: contract id -> the drawn boxes at its other ends, as dicts with
+    ``relation`` (their link to it), ``id``, ``name`` and ``kind``. Given,
+    a request, message or route the component shares with other boxes is
+    drawn as a line to (or from) those boxes, named, instead of to a box of
+    contracts; a contract with no other end keeps its contract box, and
+    links that only carry a contract's types are left out.
     """
     files = sorted(set(files))
     in_component = set(files)
@@ -405,6 +428,8 @@ def assemble_inside(
             link["target"],
         )
     for link in contract_links:
+        if ends is not None and not is_file and link["type"] not in RUNTIME_ROLES:
+            continue
         before = set(boxes)
         source_box, source_in = place(link["source"])
         if not source_in:
@@ -414,6 +439,48 @@ def assemble_inside(
         contract = link["contract"]
         owner = contract.get("owner") or contract
         kind = owner.get("kind") or "contract"
+        paired = PAIRED_ROLES.get(link["type"])
+        others = [
+            end
+            for end in (ends or {}).get(owner["id"], ())
+            if paired and end["relation"] == paired and end["id"] != component_id
+        ]
+        if others and not is_file:
+            for end in others:
+                end_box = add_box(
+                    end["id"],
+                    name=end.get("name") or end["id"],
+                    kind=end.get("kind") or "component",
+                    group="outside",
+                    open={"component": end["id"]},
+                )["id"]
+                # A line points the way the request or message travels.
+                outward = link["type"] in ("REQUESTS", "PUBLISHES")
+                link_to(
+                    source_box if outward else end_box,
+                    end_box if outward else source_box,
+                    "CONTRACT",
+                    link["type"] if outward else paired,
+                    link,
+                    link["source"],
+                    {
+                        "id": contract["id"],
+                        "name": contract.get("name"),
+                        "kind": contract.get("kind"),
+                    },
+                )
+                line = lines[
+                    (source_box, end_box) if outward else (end_box, source_box)
+                ]
+                if contract["id"] not in {c["id"] for c in line["contracts"]}:
+                    line["contracts"].append(
+                        {
+                            "id": contract["id"],
+                            "name": contract.get("name") or contract["id"],
+                            "kind": contract.get("kind") or "contract",
+                        }
+                    )
+            continue
         if is_file:
             target_box = add_box(
                 owner["id"],

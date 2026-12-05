@@ -5,4 +5,5 @@ export { Lens, type LensProps } from './Lens';
 export { HttpGraphClient, type GraphClient, type Transport } from './client';
 export * from './view';
 export { Panel, type PanelProps, type Spot } from './Panel';
+export { Home, type HomeProps } from './Home';
 export { Drawn, type DrawnProps } from './Drawn';
