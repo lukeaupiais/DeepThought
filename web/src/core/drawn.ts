@@ -107,6 +107,9 @@ export function drawnWidth(box: Box, meta?: string, wide = false): number {
 export const STAR_NAME_MAX = 34;
 export const STAR_META_MAX = 44;
 
+/** Wider than this, a picture with a focus is drawn as one column instead. */
+export const PANEL_WIDTH = 460;
+
 /** Boxes side by side in one row of a layer; more wrap to the next row. */
 export const PER_ROW = 3;
 
@@ -139,6 +142,8 @@ export interface DrawnPlaced {
   routes: Map<string, { x: number; y: number }[]>;
   /** Where each line's words go. */
   labels: Map<string, { x: number; y: number; anchor: 'start' | 'middle'; rows: string[] }>;
+  /** Lines between other boxes left out of a one-column picture. */
+  hidden?: number;
   /** One box per row: names and words may run longer. */
   wide?: boolean;
   /** Words of a line to the focus, shown on the box at its other end. */

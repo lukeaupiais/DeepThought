@@ -1,6 +1,6 @@
 import type { ELK } from 'elkjs/lib/elk-api';
 import { useEffect, useState } from 'react';
-import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, type DrawnPlaced } from './drawn';
+import { DRAWN_HEIGHT, GUTTER, PANEL_WIDTH, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, type DrawnPlaced } from './drawn';
 import { routePath } from './layout';
 import type { Box, Layer, Line } from './view';
 
@@ -47,6 +47,16 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
     setError(null);
     const star = focus ? layoutStar(boxes, lines, focus) : null;
     (star ? Promise.resolve(star) : layoutDrawn(elk, boxes, lines, focus ?? null))
+      .then((p) => {
+        // Too wide for a side panel: keep every box, draw only the focus's
+        // own lines, one column.
+        if (!star && focus && p.width > PANEL_WIDTH) {
+          const own = lines.filter((l) => l.from === focus || l.to === focus);
+          const column = layoutStar(boxes, own, focus);
+          if (column) return { ...column, hidden: lines.length - own.length };
+        }
+        return p;
+      })
       .then((p) => live && setPlaced(p))
       .catch((e: Error) => live && setError(e.message));
     return () => {
@@ -59,6 +69,7 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
   const W = Math.max(placed.width, 200);
   const H = placed.height;
   return (
+    <>
     <svg
       className="dt-drawn"
       viewBox={`0 0 ${W} ${H}`}
@@ -148,5 +159,12 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
         );
       })}
     </svg>
+    {!!placed.hidden && (
+      <p className="dt-muted dt-small">
+        Showing the lines of the marked box only; {placed.hidden} line{placed.hidden === 1 ? '' : 's'} between the
+        others left out. Click a box to centre on it.
+      </p>
+    )}
+    </>
   );
 }

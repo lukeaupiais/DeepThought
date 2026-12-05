@@ -132,7 +132,10 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
     code: !!spot.lens,
     data: !!spot.contract,
   };
-  const shown = spot.level === 'data' ? 'code' : spot.level;
+  // With one area, the system is that area: one picture, one button.
+  const whole = spot.area === 'area:.';
+  if (whole) can.area = false;
+  const shown = spot.level === 'data' ? 'code' : whole && spot.level === 'area' ? 'system' : spot.level;
 
   return (
     <div className="dt-panel">

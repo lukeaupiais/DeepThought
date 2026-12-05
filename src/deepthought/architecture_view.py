@@ -534,8 +534,14 @@ def _area_keys(boxes, layers, pairs=None):
         if lead == "area:~unlinked":
             names[key] = "Not linked to the rest"
         else:
-            others = len(ordered) - 1
-            names[key] = f"{names[ordered[0]]} and {_plural(others, 'more folder')}"
+            # Named by its most linked folders, so no one folder seems to
+            # speak for the rest.
+            linked_first = sorted(seeds_in, key=lambda k: (-degree[k], -size[k], k))
+            shown = [
+                names[k].rstrip("/").rsplit("/", 1)[-1] + "/" for k in linked_first[:2]
+            ]
+            rest = len(linked_first) - len(shown)
+            names[key] = ", ".join(shown) + (f" and {rest} more" if rest else "")
         suggested.add(key)
         for box_id in code_ids:
             if group[seed_of[box_id]] == lead:
