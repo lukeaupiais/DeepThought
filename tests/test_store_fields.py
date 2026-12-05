@@ -143,8 +143,9 @@ class StoreFieldTests(unittest.TestCase):
             [
                 ("consume", ".:ui", 30),
                 ("consume", ".:ui.open", 20),
-                ("consume", ".:ui.open", 30),
                 ("publish", ".:ui", 1),
+                # A field write is a write of its slice too.
+                ("publish", ".:ui", 4),
                 # RESET's case writes nothing the reader saw: the slice.
                 ("publish", ".:ui", 8),
                 ("publish", ".:ui.open", 1),

@@ -746,9 +746,9 @@ def _owner(node):
 def scoped(endpoints, facts):
     """``endpoints`` with what the field-level slice sites imply: a case
     that handles an action (a consume site with a scope) but writes no
-    field the reader saw writes its reducer's whole slice there; and a
-    site writing or reading a whole slice writes or reads each field and
-    nested slice of it the other sites name."""
+    field the reader saw writes its reducer's whole slice there; a site
+    writing a whole slice writes each field and nested slice of it the
+    other sites name, and one writing a field writes the slices it is in."""
     from collections import defaultdict
     from dataclasses import replace
 
@@ -792,14 +792,29 @@ def scoped(endpoints, facts):
             prefix = ".".join(parts[:size])
             if prefix in slices:
                 under[f"{package}:{prefix}"].add(destination)
+    # A whole-slice write reaches the readers of each of its fields, and a
+    # field write the readers of the whole slices it is in. Readers are
+    # never copied, so the sites stay linear in the code (a large app reads
+    # whole slices in thousands of places).
     for e in mine:
+        if e.role != "publish":
+            continue
         if whole(e.destination):
-            for destination in sorted(under.get(e.destination, ())):
-                added.append(
-                    replace(
-                        e,
-                        id=identifier(e.id, e.file, destination, "MessageEndpoint", 1),
-                        destination=destination,
-                    )
+            targets = sorted(under.get(e.destination, ()))
+        else:
+            package, _, path = e.destination.rpartition(":")
+            parts = path.split(".")
+            targets = [
+                f"{package}:{'.'.join(parts[:size])}"
+                for size in range(1, len(parts))
+                if ".".join(parts[:size]) in slices
+            ]
+        for destination in targets:
+            added.append(
+                replace(
+                    e,
+                    id=identifier(e.id, e.file, destination, "MessageEndpoint", 1),
+                    destination=destination,
                 )
+            )
     return endpoints + added
