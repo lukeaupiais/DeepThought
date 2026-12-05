@@ -7701,6 +7701,26 @@ queue backend's `enqueue(task_name, ...)` method is called with through a
 typed receiver link, while the 2 calls through an abstract backend attribute
 and the enqueue on the worker's `ctx["redis"]` dict stay unread.
 
+taskiq (broker `taskiq`): `@broker.task` on any broker (the index resolves
+the decorator to taskiq's `AsyncBroker.task`, whatever subclass or
+third-party broker the object is) declares a task named by its first
+argument or `task_name` keyword, else `<module>:<function>`, as taskiq names
+it; `broker.register_task(f, task_name)` does the same. `task.kiq(...)`,
+`task.kicker()` and `task.schedule_by_time`/`schedule_by_cron` enqueue it,
+and `AsyncKicker(task_name, broker, labels)` enqueues by name. A task method
+called on a task the index cannot name (a parameter, an item of a list) is
+`publish:destination_not_literal`. Job declarations are read in every Python
+file of a repository that uses a task queue library: a task is often
+declared on a broker or app another module builds, in a file that never
+names the library (Celery's `@app.task` after `from .celery import app`
+too). Untuned repositories: aiogram_bot_template's 4 tasks and its 3
+enqueues (`kiq`, `schedule_by_time`) link; overfast-api's 8 tasks are read,
+and its one `AsyncKicker(task_name, ...)` stays unread because its
+`enqueue` method is only called through a port interface; FastAPI-boilerplate
+links `email:send` both ways and reads its scheduled `prune_usage`;
+WorkflowAI's 35 tasks are read, and its 3 `job.kiq(event)` calls on tasks
+taken from an event's job list are unread.
+
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
 `service-contracts.faststream-subscriber` and `faststream-publish`) has the
 same API on every broker it supports: `@broker.subscriber(...)` consumes,

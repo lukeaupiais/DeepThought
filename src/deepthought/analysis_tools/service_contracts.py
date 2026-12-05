@@ -1501,6 +1501,10 @@ MESSAGE_RULES = {
             ("dramatiq", "send, send_with_options"),
             ("arq", "ArqRedis.enqueue_job"),
             ("huey", "calling the task, schedule, s"),
+            (
+                "taskiq",
+                "kiq, kicker, schedule_by_time, schedule_by_cron, AsyncKicker",
+            ),
         )
     },
     **{
@@ -1529,6 +1533,11 @@ MESSAGE_RULES = {
                 "huey",
                 "@huey.task, @huey.periodic_task, @huey.context_task, djhuey's",
                 "<module>.<the name keyword, else the function's name>",
+            ),
+            (
+                "taskiq",
+                "@broker.task, broker.register_task(f)",
+                "the first argument or task_name keyword, else <module>:<function>",
             ),
         )
     },
@@ -6179,13 +6188,20 @@ class ServiceContractTool(AnalysisTool):
             messaging_unread.extend(found[1])
         # Background jobs of Python task queues (scip-python): every file's
         # job declarations first, then each file's enqueue calls.
+        # Every file of a repository using a task queue library: a job is
+        # often declared on a queue object another module builds, in a file
+        # that never names the library (the index resolves the decorator).
         job_sources = [
             (c, content, tree)
             for c, content, tree in sources
-            if c.language == "python"
-            and c.file not in tests
-            and any(library.encode() in content for library in python_jobs.JOB_METHODS)
+            if c.language == "python" and c.file not in tests
         ]
+        if not any(
+            library.encode() in content
+            for _, content, _ in job_sources
+            for library in python_jobs.JOB_METHODS
+        ):
+            job_sources = []
         jobs = {}
         from ..indexers import python_source_roots
 
