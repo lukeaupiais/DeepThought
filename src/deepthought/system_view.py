@@ -88,6 +88,11 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
                 "root": component.get("root"),
                 "manifest": component.get("manifest"),
                 "files": component.get("files", 0),
+                **(
+                    {"dockerfile": component["dockerfile"]}
+                    if component.get("dockerfile")
+                    else {}
+                ),
             }
         )
     # Boxes of one name (the same service in several Compose files, say)

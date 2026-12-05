@@ -128,10 +128,22 @@ def short_name(box):
     return parts[-1]
 
 
+def _build_folder(box):
+    """Where a deploy unit's build lives: its build context, or the folder
+    of its Dockerfile when the context is the whole repository."""
+    root = box.get("root")
+    if root == "" and box.get("dockerfile"):
+        return box["dockerfile"].rsplit("/", 1)[0] if "/" in box["dockerfile"] else ""
+    return root
+
+
 def _folder(box):
-    if box.get("root") not in (None, ""):
-        return [p for p in box["root"].split("/") if p]
-    if box.get("root") == "":
+    root = (
+        _build_folder(box) if box.get("kind") in DEPLOYMENT_KINDS else box.get("root")
+    )
+    if root not in (None, ""):
+        return [p for p in root.split("/") if p]
+    if root == "":
         return []
     manifest = box.get("manifest") or ""
     return [p for p in manifest.split("/") if p][:-1]
@@ -398,7 +410,8 @@ def _layers(drawn, roles, pairs, boxes):
                 if box.get("root") is not None:
                     # It builds from a folder of this repository, but the
                     # build was not traced to one package.
-                    where = box["root"] + "/" if box["root"] else "the repository root"
+                    built = _build_folder(box)
+                    where = built + "/" if built else "the repository root"
                     first[box_id] = (
                         "services",
                         f"builds from {where}; the package it runs is not linked",

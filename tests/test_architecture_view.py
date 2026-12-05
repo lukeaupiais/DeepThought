@@ -304,6 +304,24 @@ class Fold(unittest.TestCase):
         self.assertEqual(fold[a["id"]], "r::one")
         self.assertEqual(fold["r::two-web"], "r::two")
 
+    def test_unit_built_from_the_repository_root_is_placed_by_its_dockerfile(self):
+        unit = box("currency", kind="compose_service", files=0, root="")
+        unit["dockerfile"] = "src/currency/Dockerfile"
+        system = {"boxes": [box("api", root="src/api"), unit], "lines": []}
+        roles = [role("api", "HANDLES", "HttpRoute", "GET /")]
+        view = assemble_architecture("repo", "snap", system, roles)
+        drawn = {b["name"]: b for b in view["boxes"]}
+        self.assertEqual(
+            drawn["currency"]["role"],
+            "builds from src/currency/; the package it runs is not linked",
+        )
+        without = dict(unit)
+        del without["dockerfile"]
+        system["boxes"][1] = without
+        view = assemble_architecture("repo", "snap", system, roles)
+        drawn = {b["name"]: b for b in view["boxes"]}
+        self.assertIn("the repository root", drawn["currency"]["role"])
+
     def test_unit_nothing_links_to_is_listed_not_drawn(self):
         system = {
             "boxes": [box("api"), box("job", kind="compose_service", files=0)],

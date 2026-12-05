@@ -80,8 +80,10 @@ map and the contract roles of the code inside each component:
    one box, unless they deploy different packages. When one declaration runs
    a whole workspace (a dev setup mounting the repository) and another a
    package inside it, the package inside is drawn. A unit that builds from a folder of the repository but was not
-   traced to a package is drawn with the services and says so. A unit that
-   runs an image from elsewhere (a database, a queue, a proxy) is drawn only
+   traced to a package is drawn with the services and says so; when its
+   build context is the whole repository, its Dockerfile's folder places
+   and names it. A unit that runs an image from elsewhere (a database, a
+   queue, a proxy) is drawn only
    when something talks to it; the rest are listed as not linked. A package
    with no runtime link and no contract role only builds into others: it is
    listed, not drawn.
