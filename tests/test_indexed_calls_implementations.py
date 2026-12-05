@@ -20,6 +20,10 @@ class Device {
   start() {
     this.connection.publish("rooms/status");
   }
+
+  async stop() {
+    await this.connection.publish<string>("rooms/offline");
+  }
 }
 """
 
@@ -41,16 +45,16 @@ class _Index:
     """The interface method's site at the call; its implementations."""
 
     def __init__(self, implementations):
-        self.call = ("c.ts", *_place(SOURCE, "publish", 2))
+        self.calls = {("c.ts", *_place(SOURCE, "publish", n)) for n in (2, 3)}
         self.implementations = implementations
 
     def definition_sites(self, file, line, column):
-        if (file, line, column) == self.call:
+        if (file, line, column) in self.calls:
             return (("c.ts", *_place(SOURCE, "publish", 0)),)
         return ()
 
     def implementation_sites(self, file, line, column):
-        if (file, line, column) == self.call:
+        if (file, line, column) in self.calls:
             return tuple(sorted(self.implementations))
         return ()
 
@@ -89,13 +93,20 @@ class ImplementationCallTests(unittest.TestCase):
 
     def test_the_only_implementation_takes_the_call(self):
         line = _place(SOURCE, "publish", 2)[0]
+        # The grammar reads ``await x.publish<T>(...)`` as a call of
+        # ``await x.publish``: still a call of publish.
+        awaited = _place(SOURCE, "publish", 3)[0]
         self.assertEqual(
-            self._calls([self.broker]), [({0: "rooms/status"}, f"c.ts:{line}")]
+            sorted(self._calls([self.broker]), key=lambda found: found[1]),
+            [
+                ({0: "rooms/status"}, f"c.ts:{line}"),
+                ({0: "rooms/offline"}, f"c.ts:{awaited}"),
+            ],
         )
 
     def test_a_test_double_leaves_it_the_only_one(self):
         fake = ("c.test.ts", *_place(OTHER, "publish"))
-        self.assertEqual(len(self._calls([self.broker, fake])), 1)
+        self.assertEqual(len(self._calls([self.broker, fake])), 2)
 
     def test_two_implementations_leave_the_call_to_neither(self):
         other = ("other.ts", *_place(OTHER, "publish"))

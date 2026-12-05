@@ -58,6 +58,11 @@ def _script_callee(call):
     """The name node a JavaScript or TypeScript call is written with:
     ``f``, ``obj.f``, ``this.repo.f``, ``obj?.f``; or None."""
     callee = call.child_by_field_name("function")
+    if callee is not None and callee.type == "await_expression":
+        # The grammar reads ``await obj.f<T>(...)`` as a call of
+        # ``await obj.f`` with type arguments: the call is still ``obj.f``.
+        inner = [c for c in callee.named_children if c.type != "comment"]
+        callee = inner[0] if len(inner) == 1 else None
     if callee is not None and callee.type == "member_expression":
         callee = callee.child_by_field_name("property")
     if callee is None or callee.type not in ("identifier", "property_identifier"):

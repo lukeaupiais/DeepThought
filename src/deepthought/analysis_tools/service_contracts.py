@@ -6115,8 +6115,8 @@ class ServiceContractTool(AnalysisTool):
                             indexed_calls[coverage.language].calls, coverage.file
                         )
                         if coverage.language in indexed_calls
-                        else functools.partial(calls.calls, coverage.file)
-                        if calls is not None and coverage.file in scripts.sources
+                        else script_calls_of(coverage.file)
+                        if coverage.language in ("javascript", "typescript")
                         else None
                     ),
                     axios_imported=(
