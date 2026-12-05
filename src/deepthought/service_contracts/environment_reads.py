@@ -58,6 +58,94 @@ _PYTHON_CALLS = {
     "os.environ.pop": "os.environ.pop",
 }
 _NODE_PROCESS = ("process", "node:process")
+# What a Python name may stand for when it reads the environment.
+_PYTHON_ORIGINS = ("os.environ", "os.getenv", *_PYTHON_CALLS)
+
+
+def python_environment_aliases(sources):
+    """{file: {name: origin}} of the module-level names Python files bind
+    once to ``os.environ``, ``os.getenv`` or one of the environment's
+    lookups (``env = os.environ``, ``settings = os.environ`` in a config
+    module), from ``sources`` ((file, tree, content) of each file). A read
+    through such a name, in its own module or in one importing it, is a
+    read of the environment."""
+    found = {}
+    for file, tree, content in sources:
+        if b"environ" not in content and b"getenv" not in content:
+            continue
+        root = tree.root_node
+        imports = _python_imports(root, content)
+        bound, counts = {}, {}
+        for statement in root.named_children:
+            if statement.type != "expression_statement":
+                continue
+            for node in statement.named_children:
+                if node.type != "assignment":
+                    continue
+                left = node.child_by_field_name("left")
+                right = node.child_by_field_name("right")
+                if left is None or left.type != "identifier":
+                    continue
+                name = text(left, content)
+                counts[name] = counts.get(name, 0) + 1
+                origin = _python_origin_of(right, {**imports, **bound}, content)
+                if origin in _PYTHON_ORIGINS:
+                    bound[name] = origin
+        aliases = {n: o for n, o in bound.items() if counts.get(n) == 1}
+        if aliases:
+            found[file] = aliases
+    return found
+
+
+def _python_origin_of(node, imports, content):
+    if node is None or node.type not in ("identifier", "attribute"):
+        return None
+    head, _, rest = text(node, content).partition(".")
+    bound = imports.get(head)
+    if bound is None:
+        return None
+    return bound + ("." + rest if rest else "")
+
+
+def _module_files(file, dotted):
+    """The path suffixes a module ``dotted`` (relative to ``file`` when it
+    starts with dots) may be written in."""
+    level = len(dotted) - len(dotted.lstrip("."))
+    parts = [p for p in dotted.lstrip(".").split(".") if p]
+    if level and file is None:
+        return ()
+    if level:
+        package = file.split("/")[:-1]
+        if level > 1:
+            package = package[: len(package) - (level - 1)]
+        parts = [*package, *parts]
+    if not parts:
+        return ()
+    stem = "/".join(parts)
+    return (stem + ".py", stem + "/__init__.py")
+
+
+def python_imports_with_aliases(file, root, content, aliases):
+    """The file's imports (``web._python_imports``), with the names that
+    stand for the environment (``python_environment_aliases``) bound to
+    what they stand for: the file's own, and the ones it imports from the
+    one analyzed module the import names."""
+    imports = _python_imports(root, content)
+    if not aliases:
+        return imports
+    resolved = dict(imports)
+    for name, dotted in imports.items():
+        module, _, member = dotted.rpartition(".")
+        if not member or not module.strip("."):
+            continue
+        suffixes = _module_files(file, module)
+        files = [
+            f for f in aliases if any(f == s or f.endswith("/" + s) for s in suffixes)
+        ]
+        if len(files) == 1 and member in aliases[files[0]]:
+            resolved[name] = aliases[files[0]][member]
+    resolved.update(aliases.get(file, {}))
+    return resolved
 
 
 @dataclass(frozen=True)
@@ -200,12 +288,13 @@ class EnvironmentValues:
       with a fallback, ``read || text`` or ``read ?? text``.
     """
 
-    def __init__(self, language, root, content, resolve):
+    def __init__(self, language, root, content, resolve, file=None, aliases=None):
         self.language = language
         self.content = content
         self.resolve = resolve
+        self.aliases = aliases
         if language == "python":
-            self.imports = _python_imports(root, content)
+            self.imports = python_imports_with_aliases(file, root, content, aliases)
         else:
             self.process_global = _process_is_global(root, content)
 
@@ -402,14 +491,19 @@ def _python_helper(file, function, parameter, index, lookup, content):
     )
 
 
-def python_reads(file, tree, content, helpers=None):
+def python_reads(file, tree, content, helpers=None, aliases=None):
     """EnvReads of a Python file. A name that is a parameter of the function
     around the read makes the function an EnvHelper, appended to
-    ``helpers``."""
+    ``helpers``. ``aliases`` are the repository's names standing for the
+    environment (``python_environment_aliases``)."""
     root = tree.root_node
-    if b"environ" not in content and b"getenv" not in content:
+    imports = python_imports_with_aliases(file, root, content, aliases)
+    if (
+        b"environ" not in content
+        and b"getenv" not in content
+        and not any(v in _PYTHON_ORIGINS for k, v in imports.items() if k)
+    ):
         return []
-    imports = _python_imports(root, content)
     folder = Folder("python", root, content)
 
     def origin(node):
