@@ -53,6 +53,7 @@ a name not fixed that way is unread (``destination_not_literal``).
 import re
 
 from .folding import PLACEHOLDER, Folder
+from .script_constants import fold_through_calls
 from .python_jobs import _at, _text, _walk
 
 # A queue library's method or function as scip-typescript names it:
@@ -194,6 +195,7 @@ def endpoints(
     definitions,
     language,
     externals,
+    calls_of=None,
 ):
     """(MessageEndpoints, MessageUnreads) of one JavaScript or TypeScript
     file's pg-boss, graphile-worker and Agenda sites."""
@@ -213,28 +215,43 @@ def endpoints(
             else [value]
         )
         for item in names:
-            name = None if item is None else folder.evaluate(item)
-            if not isinstance(name, str) or not name or PLACEHOLDER in name:
-                sites.unread.append(
-                    MessageUnread(
-                        file, node.start_point[0] + 1, role, "destination_not_literal"
-                    )
+            # A name a parameter gives (a helper wrapping the library's call)
+            # takes each value the helper's callers pass (``calls_of``).
+            found = (
+                [(None, ())]
+                if item is None
+                else fold_through_calls(
+                    folder, lambda f, i=item: f.evaluate(i), calls_of, _unknown
                 )
-                continue
-            if broker == "socket.io" and name in _SOCKET_IO_RESERVED:
-                continue
-            if broker == "eventemitter2" and "*" in name:
-                # A wildcard listener matches events by pattern.
-                sites.unread.append(
-                    MessageUnread(file, node.start_point[0] + 1, role, "topic_pattern")
+            )
+            for name, calls in found:
+                add_one(node, role, broker, name, calls, declaration_id)
+
+    def add_one(node, role, broker, name, calls, declaration_id):
+        if not isinstance(name, str) or not name or PLACEHOLDER in name:
+            sites.unread.append(
+                MessageUnread(
+                    file, node.start_point[0] + 1, role, "destination_not_literal"
                 )
-                continue
-            if declaration_id is not None:
-                sites.add(
-                    node, role, broker, name, broker, declaration_id=declaration_id
-                )
-            else:
-                sites.add(node, role, broker, name, broker)
+            )
+            return
+        if broker == "socket.io" and name in _SOCKET_IO_RESERVED:
+            return
+        if broker == "eventemitter2" and "*" in name:
+            # A wildcard listener matches events by pattern.
+            sites.unread.append(
+                MessageUnread(file, node.start_point[0] + 1, role, "topic_pattern")
+            )
+            return
+        sites.add(
+            node,
+            role,
+            broker,
+            name,
+            broker,
+            declaration_id=declaration_id,
+            argument_from=calls,
+        )
 
     for node in _walk(tree.root_node):
         if node.type in ("string", "template_string"):
@@ -352,6 +369,10 @@ def endpoints(
             else:
                 add(node, role, broker, value)
     return sites.endpoints, sites.unread
+
+
+def _unknown(value):
+    return not isinstance(value, str) or PLACEHOLDER in value
 
 
 def _pair(record, key, content):

@@ -27,6 +27,7 @@ unread.
 import re
 
 from .folding import PLACEHOLDER, Folder
+from .script_constants import fold_through_calls
 from .python_jobs import _arguments, _at, _named, _text, _walk
 from .script_queues import _SOCKET_IO_RESERVED
 
@@ -67,17 +68,30 @@ def _member(file, node, indexed):
     return None
 
 
-def endpoints(file, tree, content, indexed, repository_id, definitions):
+def endpoints(file, tree, content, indexed, repository_id, definitions, calls_of=None):
     """(MessageEndpoints, MessageUnreads) of one Python file's Socket.IO
-    emits and handlers."""
+    emits and handlers. An event name a parameter of the function around the
+    site gives (a helper wrapping ``emit``) takes each value the function's
+    callers pass (``calls_of``, ``indexed_calls.IndexedCalls.calls``)."""
     from .messaging import MessageUnread, _Sites
 
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder("python", tree.root_node, content)
 
     def add(node, role, value, declaration=None, name=None):
-        if name is None:
-            name = None if value is None else folder.evaluate(value)
+        if name is not None or value is None:
+            found = [(name, ())]
+        else:
+            found = fold_through_calls(
+                folder,
+                lambda f: f.evaluate(value),
+                calls_of,
+                lambda v: not isinstance(v, str) or PLACEHOLDER in v,
+            )
+        for name, calls in found:
+            add_one(node, role, name, declaration, calls)
+
+    def add_one(node, role, name, declaration, calls):
         if not isinstance(name, str) or not name or PLACEHOLDER in name:
             sites.unread.append(
                 MessageUnread(
@@ -88,7 +102,13 @@ def endpoints(file, tree, content, indexed, repository_id, definitions):
         if name in _SOCKET_IO_RESERVED:
             return
         sites.add(
-            node, role, "socket.io", name, "socket.io", declaration_id=declaration
+            node,
+            role,
+            "socket.io",
+            name,
+            "socket.io",
+            declaration_id=declaration,
+            argument_from=calls,
         )
 
     for node in _walk(tree.root_node):

@@ -5706,6 +5706,36 @@ class ServiceContractTool(AnalysisTool):
             )
             for language in ("python", "go")
         }
+        # JavaScript and TypeScript calls the index resolves to a method,
+        # from any class (an injected repository's method): ScriptCalls
+        # follows only this.method(...) of the method's own class.
+        script_indexed_calls = IndexedCalls(
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language in ("javascript", "typescript")
+            },
+            tests=[c.file for c, _, _ in test_sources],
+            language="typescript",
+        )
+
+        def script_calls_of(file):
+            """calls_of for fold_through_calls in a script ``file``: the
+            compiler's calls, else, for a method, the indexed ones."""
+
+            def found(name, method=None):
+                values = (
+                    calls.calls(file, name, method)
+                    if calls is not None and file in scripts.sources
+                    else []
+                )
+                if not values and method is not None:
+                    values = script_indexed_calls.calls(file, method)
+                return values
+
+            return found
+
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
                 known_script = scripts is not None and coverage.file in scripts.sources
@@ -5995,6 +6025,7 @@ class ServiceContractTool(AnalysisTool):
                     scripts.externals(coverage.file)
                     if scripts is not None and coverage.file in scripts.sources
                     else None,
+                    calls_of=script_calls_of(coverage.file),
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -6420,7 +6451,15 @@ class ServiceContractTool(AnalysisTool):
                     continue
                 with environment_scope(c.file, c.language, tree, content):
                     found = python_sockets.endpoints(
-                        c.file, tree, content, indexed, repo_url, result.definitions
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        repo_url,
+                        result.definitions,
+                        calls_of=functools.partial(
+                            indexed_calls["python"].calls, c.file
+                        ),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

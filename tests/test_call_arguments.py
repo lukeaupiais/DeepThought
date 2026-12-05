@@ -276,3 +276,79 @@ class GoCallArgumentTests(unittest.TestCase):
                 (22, "GET", "http://orders:8000/api/x", ("client.go:29",)),
             ],
         )
+
+
+TS_SOURCE = """export class Sockets {
+  send(event: string, room: string, ...data: unknown[]) {
+    this.server.to(room).emit(event, ...data);
+  }
+}
+export class Assets {
+  constructor(private sockets: Sockets) {}
+  update(id: string) {
+    this.sockets.send('on_asset_update', id);
+    this.sockets?.send(`on_${id}`, id);
+    other.send('not.this', id);
+  }
+}
+"""
+
+
+class _ScriptIndex:
+    """A written callee resolves to the method of that name, except through
+    ``other``."""
+
+    def __init__(self, tree, content):
+        self.content = content
+        self.defined = {}
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type == "method_definition":
+                name = node.child_by_field_name("name")
+                self.defined[content[name.start_byte : name.end_byte].decode()] = (
+                    "s.ts",
+                    name.start_point.row + 1,
+                    name.start_point.column,
+                )
+            stack.extend(node.named_children)
+
+    def definition_sites(self, file, line, column):
+        text = self.content.decode().splitlines()[line - 1]
+        if text[:column].endswith("other."):
+            return ()
+        site = self.defined.get(text[column:].split("(")[0])
+        return (site,) if site else ()
+
+
+@unittest.skipUnless(
+    READY and importlib.util.find_spec("tree_sitter_typescript"),
+    "tree-sitter grammars are not installed",
+)
+class ScriptCallArgumentTests(unittest.TestCase):
+    def test_calls_of_a_method_from_another_class(self):
+        content = TS_SOURCE.encode()
+        tree = make_parser("typescript", ".ts").parse(content)
+        calls = IndexedCalls(
+            _ScriptIndex(tree, content),
+            {"s.ts": (tree, content)},
+            language="typescript",
+        )
+        method = tree.root_node.named_children[0].named_children[0]
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if (
+                node.type == "method_definition"
+                and node.child_by_field_name("name").text == b"send"
+            ):
+                method = node
+            stack.extend(node.named_children)
+        found = calls.calls("s.ts", method)
+        self.assertEqual(
+            sorted((values[0], values[1], where) for values, where in found),
+            [
+                ("on_\x00", "\x00", "s.ts:10"),
+                ("on_asset_update", "\x00", "s.ts:9"),
+            ],
+        )

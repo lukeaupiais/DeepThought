@@ -1,10 +1,11 @@
-"""The values Python and Go calls pass to a function's parameters.
+"""The values Python, Go and TypeScript/JavaScript calls pass to a
+function's parameters.
 
 A request or message site whose URL or destination is built from a
 parameter of the function around it (``def send_request(url):
 requests.get(url)``, ``func get(path string) { http.Get(base + path) }``)
 is fixed only where the function is called. The language's SCIP index
-(scip-python, scip-go) says which calls those are: a call whose callee
+(scip-python, scip-go, scip-typescript) says which calls those are: a call whose callee
 name (``send_request(...)``, ``module.send_request(...)``,
 ``self.send(...)``, ``c.get(...)``, ``do[T](...)``) the index resolves to
 the function's own definition. Each call's arguments are folded in the
@@ -51,6 +52,48 @@ def _python_callee(call):
     if callee is None or callee.type != "identifier":
         return None
     return callee
+
+
+def _script_callee(call):
+    """The name node a JavaScript or TypeScript call is written with:
+    ``f``, ``obj.f``, ``this.repo.f``, ``obj?.f``; or None."""
+    callee = call.child_by_field_name("function")
+    if callee is not None and callee.type == "member_expression":
+        callee = callee.child_by_field_name("property")
+    if callee is None or callee.type not in ("identifier", "property_identifier"):
+        return None
+    return callee
+
+
+_SCRIPT_FUNCTIONS = ("function_declaration", "method_definition")
+
+
+def _script_parameters(function, content):
+    """{name: index} of a JavaScript or TypeScript function's or method's
+    plain parameters (``x``, ``x?``, ``x = 1``, typed or not), up to a rest
+    or destructured one."""
+    parameters = function.child_by_field_name("parameters")
+    found = {}
+    for index, item in enumerate(
+        c
+        for c in (parameters.named_children if parameters else ())
+        if c.type != "comment"
+    ):
+        pattern = (
+            item.child_by_field_name("pattern")
+            if item.type in ("required_parameter", "optional_parameter")
+            else item
+        )
+        if pattern is not None and pattern.type == "assignment_pattern":
+            pattern = pattern.child_by_field_name("left")
+        if pattern is None or pattern.type != "identifier":
+            if item.type == "rest_parameter" or (
+                pattern is not None and pattern.type == "rest_pattern"
+            ):
+                break
+            continue
+        found[text(pattern, content)] = index
+    return found
 
 
 def _receiver_offset(function, content):
@@ -103,6 +146,8 @@ class IndexedCalls:
                     ("call", _python_callee)
                     if self.language == "python"
                     else ("call_expression", _go_callee)
+                    if self.language == "go"
+                    else ("call_expression", _script_callee)
                 )
                 for node in _walk(tree.root_node):
                     if node.type != kind:
@@ -141,6 +186,10 @@ class IndexedCalls:
             if function.type not in ("function_declaration", "method_declaration"):
                 return []
             offset, index_of = 0, {}
+        elif self.language != "python":
+            if function.type not in _SCRIPT_FUNCTIONS:
+                return []
+            offset, index_of = 0, _script_parameters(function, content)
         else:
             offset = _receiver_offset(function, content)
             parameters = python_parameters(function, content)
@@ -174,8 +223,21 @@ class IndexedCalls:
         argument list it cannot place (a ``*args`` before the keyword) or an
         unknown keyword makes the mapping unsure."""
         arguments = call.child_by_field_name("arguments")
-        if arguments is None or arguments.type != "argument_list":
+        if arguments is None or (
+            arguments.type != "argument_list" and self.language in ("go", "python")
+        ):
             return None
+        if self.language not in ("go", "python"):
+            if arguments.type != "arguments":
+                return None
+            placed = {}
+            for index, argument in enumerate(
+                a for a in arguments.named_children if a.type != "comment"
+            ):
+                if argument.type == "spread_element":
+                    break  # f(...args): not one value per parameter
+                placed[index] = argument
+            return placed
         if self.language == "go":
             placed = {}
             for index, argument in enumerate(
@@ -220,7 +282,13 @@ class IndexedCalls:
         outer = None
         if depth + 1 < _CALL_DEPTH:
 
-            def outer(function, caller=caller):
+            def outer(function, method=None, caller=caller):
+                # JavaScript and TypeScript fold by (name, method node):
+                # a method's own calls are followed.
+                if self.language not in ("python", "go"):
+                    if method is None:
+                        return []
+                    function = method
                 return self.calls(caller, function, depth + 1)
 
         results = []

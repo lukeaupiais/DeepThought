@@ -7668,7 +7668,14 @@ and the client manager's `open`, `close`, `error`, `ping`, `packet`,
 others are emitted with `event.name` where the name's type is a union of
 several events, unread); uptime-kuma links 20 server-to-browser events,
 while its browser's emits (an untyped `let socket` in JavaScript) and the
-server handlers given an untyped socket stay unread.
+server handlers given an untyped socket stay unread. An event name a
+parameter gives (a helper wrapping `emit`, `on` or a queue call) takes each
+value the helper's callers pass, in Python through scip-python's calls and
+in JavaScript and TypeScript through the compiler's, or, for a method called
+from another class (an injected repository's `clientSend(event, ...)`),
+through the calls scip-typescript resolves to it. immich: 0 of its
+server's emits were read (all go through such helpers); now 36 are, linking
+17 events to the web app's listeners.
 
 Python servers and clients join the same events
 (`service_contracts/python_sockets.py`, broker `socket.io`), so a browser's
