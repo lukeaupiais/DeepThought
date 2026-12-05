@@ -354,10 +354,12 @@ def _runtime_lines(service_map, fold, boxes):
                 (a, b), {"parts": {}, "links": 0, "members": [], "kinds": set()}
             )
             # The words a configured connection carries come from its own
-            # address (scheme and port); with none it has no words.
+            # address (scheme and port); with none, the line reads as the
+            # setting that holds the address (see _words).
             entry["parts"].setdefault((verb, None), set()).update(
                 line.get("wire") or ()
             )
+            entry.setdefault("settings", set()).update(line.get("settings") or ())
             entry["links"] += line["links"]
             entry["members"].append(line["id"])
             entry["kinds"].add(kind)
@@ -410,6 +412,19 @@ def _label(parts):
         else:
             words.append(f"{verb} · {_noun(kind, len(names))}")
     return "; ".join(words)
+
+
+def _words(entry):
+    """A drawn line's words: its label, or, for a configured connection whose
+    address names no scheme or port, the setting that holds the address
+    (``FRONTEND_ADDR``), so the reader knows where to look."""
+    words = _label(entry["parts"])
+    if words or any(kind is not None for _, kind in entry["parts"]):
+        return words
+    settings = sorted(entry.get("settings") or ())
+    if not settings:
+        return ""
+    return settings[0] + (f" +{len(settings) - 1}" if len(settings) > 1 else "")
 
 
 def _layers(drawn, roles, pairs, boxes):
@@ -483,10 +498,6 @@ def _layers(drawn, roles, pairs, boxes):
             layer = "services" if servers else "entry"
         out[box_id] = {"layer": layer, "role": reason, "role_known": known}
     return out
-
-
-# How many parts a suggested area's name lists before it counts the rest.
-AREA_NAMED = 3
 
 
 def _area_keys(boxes, layers, pairs=None):
@@ -599,16 +610,21 @@ def _area_keys(boxes, layers, pairs=None):
         if lead == "area:~unlinked":
             names[key] = "Not linked to the rest"
         else:
-            # Named by the parts in it, which readers know by name, busiest
-            # first: all of them up to AREA_NAMED, else those and a count.
-            # Folder lists read as noise, and nothing declares a purpose.
+            # Named after its busiest part, the one most of its lines run
+            # through, as people name an area after what sits at its centre
+            # ("the checkout area"); the parts are listed under the name.
+            # A package at the root of the repository holds the whole
+            # repository, so it names the area only when nothing else can.
             inside = sorted(
                 (b for b in code if group[seed_of[b["id"]]] == lead),
-                key=lambda b: (-box_lines[b["id"]], -(b.get("files") or 0), b["id"]),
+                key=lambda b: (
+                    (b.get("root") or "") in ("", "."),
+                    -box_lines[b["id"]],
+                    -(b.get("files") or 0),
+                    b["id"],
+                ),
             )
-            named = [short_name(b) for b in inside[:AREA_NAMED]]
-            rest = len(inside) - len(named)
-            names[key] = ", ".join(named) + (f" and {rest} more" if rest else "")
+            names[key] = short_name(inside[0])
         suggested.add(key)
         for box_id in code_ids:
             if group[seed_of[box_id]] == lead:
@@ -680,13 +696,14 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
         }
 
     def line_out(src, dst, entry):
+        words = _words(entry)
         return {
             "id": line_id("DRAWN", src, dst),
             "from": src,
             "to": dst,
             "kind": "DRAWN",
-            "reads_as": _label(entry["parts"]),
-            "label": _label(entry["parts"]),
+            "reads_as": words,
+            "label": words,
             "links": entry["links"],
             "evidence_counts": {},
             "rules": [],
@@ -737,6 +754,11 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
                         layer: counted[layer] for layer in LAYERS if counted[layer]
                     },
                     "members": sorted(ids),
+                    # The parts by name, busiest first, for the line under the area's name.
+                    "part_names": [
+                        short_name(boxes[i])
+                        for i in sorted(ids, key=lambda i: (-box_lines[i], i))
+                    ],
                     "suggested": key in suggested,
                     "outside": False,
                     "open": None,
@@ -755,6 +777,7 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
             )
             for part, names in entry["parts"].items():
                 into["parts"].setdefault(part, set()).update(names)
+            into.setdefault("settings", set()).update(entry.get("settings") or ())
             into["links"] += entry["links"]
             into["members"].extend(entry["members"])
             into["kinds"] |= entry["kinds"]

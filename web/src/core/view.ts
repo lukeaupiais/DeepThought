@@ -570,6 +570,8 @@ export interface DrawnBox extends Box {
   outside: boolean;
   /** System level: the boxes of this area, and how many sit in each layer. */
   members?: string[];
+  /** System level: the area's parts by name, busiest first. */
+  part_names?: string[];
   layers?: Partial<Record<Layer, number>>;
 }
 
