@@ -391,6 +391,10 @@ def _component_node(repo_url, component, coordinates=None):
         properties["root"] = component.root
     if component.image is not None:
         properties["image"] = component.image
+    if component.dockerfile is not None:
+        # Where the image is built from, beside its context: a context at
+        # the repository root with src/x/Dockerfile builds src/x.
+        properties["dockerfile"] = component.dockerfile
     if component.kind in {"k8s_workload", "k8s_service"}:
         if component.namespace is not None:
             properties["namespace"] = component.namespace

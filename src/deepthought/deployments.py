@@ -325,6 +325,43 @@ def dockerfile_sources(root, context, dockerfile):
     return ["/".join(p for p in (context, source) if p) for source in found]
 
 
+# Files looked at before a copied folder is taken to hold no code.
+_CODE_SCAN_LIMIT = 20000
+
+
+def _holds_code(root, source, package_roots, limit=_CODE_SCAN_LIMIT):
+    """Whether the repository path ``source`` is a file, or a folder holding
+    a source file of a language the engine reads, outside folders that are
+    package roots of their own. A folder too large to look through holds
+    code."""
+    from .components import SKIPPED_DIRECTORIES
+    from .syntax import LANGUAGES
+
+    path = Path(root) / source
+    if not path.is_dir():
+        return True
+    suffixes = {s for extensions, *_ in LANGUAGES.values() for s in extensions}
+    seen = 0
+    stack = [(path, source)]
+    while stack:
+        folder, relative = stack.pop()
+        try:
+            entries = list(folder.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            seen += 1
+            if seen > limit:
+                return True
+            inner = f"{relative}/{entry.name}" if relative else entry.name
+            if entry.is_dir():
+                if entry.name not in SKIPPED_DIRECTORIES and inner not in package_roots:
+                    stack.append((entry, inner))
+            elif entry.suffix in suffixes:
+                return True
+    return False
+
+
 def resolve_deployments(components, root=None):
     """(service, component, rule) for each package component a Compose
     service builds. When the service's Dockerfile copies parts of its build
@@ -387,6 +424,11 @@ def resolve_deployments(components, root=None):
                     # package.json) is.
                     own = source[len(context) + 1 :] if context else source
                     if "/" in own:
+                        break
+                    # A folder of the context holds the package's code only
+                    # when it holds code (a folder of schemas or config
+                    # does not).
+                    if root is not None and not _holds_code(root, source, by_root):
                         break
                 if directory in by_root:
                     roots.add(directory)

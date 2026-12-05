@@ -811,7 +811,18 @@ class ComposeTests(unittest.TestCase):
             "  payment:\n    build:\n      context: .\n"
             "      dockerfile: payment/Dockerfile\n"
             "  billing:\n    build:\n      context: .\n"
-            "      dockerfile: billing/Dockerfile\n",
+            "      dockerfile: billing/Dockerfile\n"
+            "  accounting:\n    build:\n      context: .\n"
+            "      dockerfile: accounting/Dockerfile\n"
+            "  tools:\n    build:\n      context: .\n"
+            "      dockerfile: tools.Dockerfile\n",
+            # A folder of the context holding no code (shared schemas) is
+            # not the context's package; one holding code is.
+            "pb/demo.proto": 'syntax = "proto3";\n',
+            "accounting/Dockerfile": "FROM mcr.microsoft.com/dotnet/sdk:8.0\n"
+            'COPY ["/pb/", "/pb/"]\n',
+            "scripts/run.js": "console.log(1)\n",
+            "tools.Dockerfile": "FROM node:20\nCOPY scripts /app/scripts\n",
             # A shared file no package holds names none; an image of only
             # such files (a language no component reads) deploys none.
             "payment/package.json": '{"name": "payment"}',
@@ -854,9 +865,17 @@ class ComposeTests(unittest.TestCase):
                     "payment/package.json",
                     "components.compose-dockerfile-copies",
                 ),
+                ("tools", "package.json", "components.compose-build-context"),
                 ("whole", "package.json", "components.compose-build-context"),
             ],
         )
+        # A unit keeps the Dockerfile it builds from, beside its context.
+        built = {
+            n.properties["display_name"]: n.properties.get("dockerfile")
+            for n in output.nodes
+            if n.properties.get("kind") == "compose_service"
+        }
+        self.assertEqual(built["billing"], "billing/Dockerfile")
 
     @needs_deploy_tools
     def test_a_service_running_mounted_code_deploys_its_package(self):
