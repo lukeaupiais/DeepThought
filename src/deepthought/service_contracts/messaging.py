@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import nats, pg_notify, redis_lists, redis_streams
+from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -160,6 +160,15 @@ class _Sites:
                 t != PLACEHOLDER for t in tokens
             ):
                 destination = ".".join("*" if t == PLACEHOLDER else t for t in tokens)
+        if broker == "mqtt" and PLACEHOLDER in destination:
+            # A topic whose variable parts are whole levels (room/<id>/cmd)
+            # is the family with + there, which a wildcard subscription of
+            # that text receives.
+            levels = destination.split("/")
+            if all(v == PLACEHOLDER or PLACEHOLDER not in v for v in levels) and any(
+                v not in (PLACEHOLDER, "") for v in levels
+            ):
+                destination = "/".join("+" if v == PLACEHOLDER else v for v in levels)
         if PLACEHOLDER in destination:
             self.unread.append(
                 MessageUnread(self.file, line, role, "destination_not_literal")
@@ -1086,6 +1095,7 @@ GO_BROKER_IMPORTS = (
     "go-redis/redis",
     "nats-io/nats.go",
     pg_notify.GO_LISTENER,
+    *mqtt_topics.GO_IMPORTS,
     # Amazon SQS and SNS (aws_messaging reads their request literals).
     "github.com/aws/aws-sdk-go/service/sqs",
     "github.com/aws/aws-sdk-go/service/sns",
@@ -1446,6 +1456,13 @@ def extract_go(sites, facts):
             if method == "RegisterTask":
                 add_argument(node, call, 0, "consume", "machinery", "machinery")
             continue
+        topic = mqtt_topics.go_argument(call.declared, method)
+        if topic is not None:
+            role, index = topic
+            add_argument(
+                node, call, index, role, mqtt_topics.BROKER, "paho.mqtt.golang"
+            )
+            continue
         subject = nats.go_argument(call.declared, method)
         if subject is not None:
             role, index = subject
@@ -1499,6 +1516,15 @@ def extract_go(sites, facts):
         sites.config_used.clear()
         node = nodes.get((literal.line, literal.column))
         river = node or elided.get((literal.line, literal.column))
+        mqtt_role = mqtt_topics.go_literal(*literal.type)
+        if mqtt_role is not None:
+            topic = dict(literal.elements).get("Topic")
+            if river is not None and topic is not None:
+                text = value(topic)
+                if mqtt_role == "consume" and PLACEHOLDER not in text:
+                    text = mqtt_topics.filter_of(text)
+                sites.add(river, mqtt_role, mqtt_topics.BROKER, text, "paho.golang")
+            continue
         if (
             river is not None
             and literal.type == (_RIVER, "InsertManyParams")

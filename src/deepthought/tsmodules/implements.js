@@ -13,6 +13,14 @@
 // naming it, and each of its methods (its own or inherited) pairs with the
 // type's member of the same name, as an implements clause would.
 //
+// And, in the same files, each call through a property that the checker
+// gives an object literal's property holding a function of the analyzed
+// files (``{patchChannel}``, ``{save: saveDraft}``, ``{run: jobs.run}``),
+// however the object reached the caller: through generic and mapped
+// types (``bindActionCreators({patchChannel})`` read back as
+// ``props.actions.patchChannel(...)``), a return, a parameter. The call
+// runs that function ("property_call").
+//
 // And, in the same files, each dependency injection provider
 // (``{provide: TOKEN, useClass: C}``, the provider shape NestJS and Angular
 // share) whose token a parameter or property decorated ``@Inject(TOKEN)``
@@ -37,6 +45,9 @@
 //    written (workspace-relative, 0-based, UTF-16), "name",
 //    "base": {"file": absolute path, "line", "character"} of the member's
 //    name}
+//   and per property call: {"kind": "property_call", "file", "line",
+//    "character", "end_line", "end_character": the call expression's span
+//    (0-based, UTF-16), "name": the property, "base": the function's name}
 "use strict";
 // The token-injection decorators of the dependency injection frameworks
 // whose providers take the {provide, useClass} shape: the package, and
@@ -292,6 +303,7 @@ for (const key of [...groups.keys()].sort()) {
     (function visit(node) {
       if (readsConversions) {
         convert(checker, node);
+        propertyCall(checker, node, source, relative);
         injected(checker, node, providers);
       }
       if (readsImplements && ts.isClassLike(node) && node.heritageClauses) {
@@ -400,6 +412,75 @@ function inherited(checker, node, property) {
           character: from.character,
           name: property.getName(),
           base: site(member),
+        }),
+      );
+    }
+  }
+}
+
+function heldFunction(checker, declaration) {
+  // The function an object literal's property holds: the declaration of
+  // the name its value is (a shorthand ``{f}``, ``{k: f}``, ``{k: o.f}``),
+  // when that is a function, a method, or a variable initialized with a
+  // function; else null.
+  let value = null;
+  if (ts.isShorthandPropertyAssignment(declaration)) {
+    value = aliased(checker, checker.getShorthandAssignmentValueSymbol(declaration));
+  } else if (ts.isPropertyAssignment(declaration)) {
+    let initializer = declaration.initializer;
+    while (
+      ts.isParenthesizedExpression(initializer) ||
+      ts.isAsExpression(initializer) ||
+      ts.isSatisfiesExpression(initializer) ||
+      ts.isNonNullExpression(initializer)
+    )
+      initializer = initializer.expression;
+    if (ts.isIdentifier(initializer) || ts.isPropertyAccessExpression(initializer))
+      value = aliased(checker, checker.getSymbolAtLocation(initializer));
+  } else {
+    return null;
+  }
+  for (const d of (value && value.declarations) || []) {
+    if (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) return d;
+    if (
+      ts.isVariableDeclaration(d) &&
+      d.initializer &&
+      (ts.isArrowFunction(d.initializer) || ts.isFunctionExpression(d.initializer))
+    )
+      return d;
+  }
+  return null;
+}
+
+function propertyCall(checker, node, source, relative) {
+  // A call through a property the checker gives an object literal's
+  // property holding a function: the call runs it.
+  if (!ts.isCallExpression(node)) return;
+  const callee = node.expression;
+  if (!ts.isPropertyAccessExpression(callee)) return;
+  const symbol = checker.getSymbolAtLocation(callee.name);
+  if (!symbol) return;
+  const start = source.getLineAndCharacterOfPosition(node.getStart(source));
+  const end = source.getLineAndCharacterOfPosition(node.getEnd());
+  const emitted = new Set();
+  for (const root of checker.getRootSymbols(symbol)) {
+    for (const declaration of root.declarations || []) {
+      const held = heldFunction(checker, declaration);
+      if (!held) continue;
+      const base = site(held);
+      const key = [base.file, base.line, base.character].join("\t");
+      if (emitted.has(key)) continue;
+      emitted.add(key);
+      out.push(
+        JSON.stringify({
+          kind: "property_call",
+          file: relative,
+          line: start.line,
+          character: start.character,
+          end_line: end.line,
+          end_character: end.character,
+          name: callee.name.text,
+          base,
         }),
       );
     }

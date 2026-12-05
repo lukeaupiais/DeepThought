@@ -1025,7 +1025,15 @@ class Folder:
             and child.child_by_field_name("left").type == "identifier"
             and text(child.child_by_field_name("left"), self.content) == attribute
         ]
-        if len(values) != 1:
+        instance = None
+        if not values and text(owner, self.content) == "self":
+            # An instance attribute that __init__ sets once among its own
+            # statements and nothing else in the class assigns: the value
+            # it is set to there (__init__'s parameters are not fixed).
+            instance = self._initialised(body, attribute)
+            if instance is None:
+                return PLACEHOLDER
+        elif len(values) != 1:
             return PLACEHOLDER
         stack = [body]
         while stack:
@@ -1033,7 +1041,9 @@ class Folder:
             if current.type in ("assignment", "augmented_assignment"):
                 left = current.child_by_field_name("left")
                 targets = [left, *left.named_children]
-                if any(
+                if instance is not None and current.id == instance.id:
+                    pass
+                elif any(
                     t.type == "attribute"
                     and text(t.child_by_field_name("attribute"), self.content)
                     == attribute
@@ -1041,7 +1051,43 @@ class Folder:
                 ):
                     return PLACEHOLDER
             stack.extend(current.named_children)
+        if instance is not None:
+            return self._fold(instance.id, instance.child_by_field_name("right"), depth)
         return self._fold(values[0].id, values[0].child_by_field_name("right"), depth)
+
+    def _initialised(self, body, attribute):
+        """The one ``self.<attribute> = value`` among the top-level
+        statements of the class's ``__init__``, else None."""
+        found = []
+        for statement in body.named_children:
+            function = statement
+            if function.type == "decorated_definition":
+                function = function.child_by_field_name("definition")
+            if (
+                function is None
+                or function.type != "function_definition"
+                or text(function.child_by_field_name("name"), self.content)
+                != "__init__"
+            ):
+                continue
+            block = function.child_by_field_name("body")
+            for line in block.named_children if block is not None else ():
+                if line.type != "expression_statement":
+                    continue
+                for child in line.named_children:
+                    if child.type != "assignment":
+                        continue
+                    left = child.child_by_field_name("left")
+                    if (
+                        left.type == "attribute"
+                        and text(left.child_by_field_name("object"), self.content)
+                        == "self"
+                        and text(left.child_by_field_name("attribute"), self.content)
+                        == attribute
+                        and child.child_by_field_name("right") is not None
+                    ):
+                        found.append(child)
+        return found[0] if len(found) == 1 else None
 
     def _assigned_elsewhere(self, name, scope):
         """A module name rebound inside a function (``global``) is not fixed."""
@@ -1119,7 +1165,7 @@ class Folder:
             if value is not None:
                 return value
         content, kind = self.content, node.type
-        if self.modules is not None and kind in ("identifier", "attribute"):
+        if self.modules is not None and kind in ("identifier", "attribute", "call"):
             value = self.modules.value(node, self, depth)
             if value is not None:
                 return value

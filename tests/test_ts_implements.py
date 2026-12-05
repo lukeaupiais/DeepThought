@@ -290,3 +290,81 @@ class DependencyProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# Functions an object literal holds, read back through a generic function
+# and a mapped type, and called through the properties.
+ACTIONS = """\
+export function patchChannel(id: string) { return id; }
+export const removeChannel = (id: string) => id;
+"""
+BIND = """\
+export type Bound<M> = { [K in keyof M]: M[K] };
+export function bindAll<M>(m: M): Bound<M> { return m as Bound<M>; }
+"""
+CONNECTED = """\
+import { patchChannel, removeChannel } from "./actions";
+import { bindAll } from "./bind";
+export function actions() {
+  return bindAll({ patchChannel, remove: removeChannel });
+}
+export type Actions = ReturnType<typeof actions>;
+"""
+MODAL = """\
+import type { Actions } from "./connected";
+export class Modal {
+  constructor(private props: { actions: Actions }) {}
+  save() {
+    this.props.actions.patchChannel("x");
+    const { actions } = this.props;
+    return actions.remove("y");
+  }
+  other(o: { patchChannel(id: string): string }) {
+    return o.patchChannel("z");
+  }
+}
+"""
+
+
+@unittest.skipUnless(
+    importlib.util.find_spec("tree_sitter_typescript") and _compiler(),
+    "the typescript grammar, node and the pinned TypeScript are required",
+)
+class CheckerPropertyCallTests(unittest.TestCase):
+    def test_a_call_through_a_property_holding_a_function_calls_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            for name, text in (
+                ("actions", ACTIONS),
+                ("bind", BIND),
+                ("connected", CONNECTED),
+                ("modal", MODAL),
+            ):
+                (root / f"src/{name}.ts").write_text(text)
+            (root / "tsconfig.json").write_text(
+                '{"compilerOptions": {"strict": true, "target": "es2020"}}'
+            )
+            output = asyncio.run(
+                TreeSitterTool(directory).analyze(
+                    "r", languages={"typescript"}, scip_indexes=()
+                )
+            )
+        calls = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[2],
+                r.target_match["qualified_name"].split("::")[2],
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type == "CALLS"
+            and r.properties["rule_id"] == "typescript.checker-property-call"
+        )
+        # A parameter's own type holds no function: other links nothing.
+        self.assertEqual(
+            calls,
+            [
+                ("Modal.save", "patchChannel", 5),
+                ("Modal.save", "removeChannel", 7),
+            ],
+        )
