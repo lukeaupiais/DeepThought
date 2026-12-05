@@ -91,6 +91,10 @@ type service struct {
 	Environment map[string]*string `json:"environment,omitempty"`
 	Volumes     []volume           `json:"volumes,omitempty"`
 	Profiles    []string           `json:"profiles,omitempty"`
+	// What the container runs, as Compose gives it (after interpolation).
+	Entrypoint []string `json:"entrypoint,omitempty"`
+	Command    []string `json:"command,omitempty"`
+	WorkingDir string   `json:"working_dir,omitempty"`
 }
 
 type fact struct {
@@ -274,7 +278,14 @@ func compose(r request) fact {
 		if !ok {
 			s = project.DisabledServices[name]
 		}
-		item := service{Name: name, Image: s.Image, Profiles: s.Profiles}
+		item := service{
+			Name:       name,
+			Image:      s.Image,
+			Profiles:   s.Profiles,
+			Entrypoint: s.Entrypoint,
+			Command:    s.Command,
+			WorkingDir: s.WorkingDir,
+		}
 		// A context holding text no variable sets builds no known directory.
 		if s.Build != nil && s.Build.Context != "" && filepath.IsAbs(s.Build.Context) && !strings.Contains(s.Build.Context, Placeholder) {
 			if context, ok := inside(s.Build.Context); ok {

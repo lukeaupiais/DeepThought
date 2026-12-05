@@ -843,6 +843,54 @@ class ComposeTests(unittest.TestCase):
         )
 
     @needs_deploy_tools
+    def test_a_service_running_mounted_code_deploys_its_package(self):
+        files = {
+            "compose.yaml": "services:\n"
+            # A toolchain image running the repository from a mount, through
+            # the script's own variable.
+            "  api:\n    image: golang:1.23\n    working_dir: /app\n"
+            "    volumes: ['.:/app']\n"
+            "    command: >\n"
+            '      sh -c "CMD=./cmd/api; exec go run \\"$$CMD\\" serve"\n'
+            "  web:\n    image: node:20\n    working_dir: /src/web\n"
+            "    volumes: ['./web:/src/web']\n"
+            '    command: sh -c "npm ci && npm run dev"\n'
+            "  worker:\n    image: python:3.12\n    volumes: ['./jobs:/jobs']\n"
+            "    command: [python, -m, jobs.run]\n"
+            "    working_dir: /\n"
+            # A script, and code no mount holds, run no package.
+            "  setup:\n    image: alpine\n    volumes: ['./scripts:/scripts']\n"
+            "    command: [sh, /scripts/setup.sh]\n"
+            "  other:\n    image: golang:1.23\n    working_dir: /app\n"
+            "    command: go run ./cmd/api\n",
+            "go.mod": "module example.com/x\n",
+            "package.json": '{"name": "tools"}',
+            "cmd/api/main.go": "package main\n",
+            "web/package.json": '{"name": "web"}',
+            "jobs/pyproject.toml": '[project]\nname = "jobs"\n',
+            "jobs/run.py": "print(1)\n",
+            "scripts/setup.sh": "true\n",
+        }
+        output = self.analyze(files)
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].split("::")[1],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DEPLOYS"
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("api", "go.mod", "components.compose-mounted-run"),
+                ("web", "web/package.json", "components.compose-mounted-run"),
+                ("worker", "jobs/pyproject.toml", "components.compose-mounted-run"),
+            ],
+        )
+
+    @needs_deploy_tools
     def test_invalid_compose_file(self):
         output = self.analyze({"compose.yaml": "services: [\n"})
         self.assertEqual(output.metadata.custom_metrics["analysis_status"], "partial")

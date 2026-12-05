@@ -11,6 +11,8 @@ declares nothing of its own.
 """
 
 import os
+import re
+import shlex
 from pathlib import Path, PurePosixPath
 import posixpath
 
@@ -52,6 +54,7 @@ def compose_declarations(facts):
                     dockerfile=service.dockerfile
                     if service.context is not None
                     else None,
+                    runs=mounted_runs(service) if service.context is None else (),
                 )
             )
             for target in service.depends_on:
@@ -65,6 +68,190 @@ def compose_declarations(facts):
     return declared, errors
 
 
+_SHELLS = frozenset({"sh", "bash", "ash", "dash", "zsh"})
+# Package managers whose script commands (``npm run dev``, ``pnpm dev``)
+# run the package in the working directory, or the one an option names.
+_PACKAGE_MANAGERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_PACKAGE_DIRECTORY_OPTIONS = frozenset({"--prefix", "-C", "--dir", "--cwd"})
+# Python servers given ``module:app``.
+_PYTHON_SERVERS = frozenset({"uvicorn", "gunicorn", "hypercorn", "daphne"})
+_SEPARATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")"})
+_VARIABLE = re.compile(r"\$\$?(?:\{(\w+)\}|(\w+))")
+
+
+def _commands(words):
+    """The simple commands a container's entrypoint and command run, as
+    word lists: a shell's ``-c`` script split at its separators, else the
+    words themselves."""
+    if len(words) >= 3 and posixpath.basename(words[0]) in _SHELLS:
+        if words[1] == "-c" or (words[1].startswith("-") and "c" in words[1]):
+            script = words[2]
+        else:
+            return [list(words)]
+    else:
+        return [list(words)]
+    lexer = shlex.shlex(script.replace("\n", ";"), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    commands, current = [], []
+    try:
+        for token in lexer:
+            if token in _SEPARATORS or set(token) <= set("&|;()"):
+                if current:
+                    commands.append(current)
+                current = []
+            else:
+                current.append(token)
+    except ValueError:
+        return []
+    if current:
+        commands.append(current)
+    return commands
+
+
+def _expand(word, variables):
+    """The values a word can take, through the script's assignments; None
+    when it names a variable the script does not set."""
+    names = [a or b for a, b in _VARIABLE.findall(word)]
+    if not names:
+        return [word]
+    if any(name not in variables for name in names):
+        return None
+    found = [word]
+    for name in names:
+        found = [
+            re.sub(r"\$\$?(?:\{%s\}|%s\b)" % (name, name), lambda _, v=v: v, w)
+            for w in found
+            for v in sorted(variables[name])
+        ]
+    return found
+
+
+def _run_targets(command, cwd):
+    """(container directory, package kind) of each directory one simple
+    command runs code from: the
+    package of ``go run PATH``, ``python -m MODULE`` or ``python FILE``,
+    ``node FILE``, ``uvicorn MODULE:app``, or a package manager's script in
+    the working directory."""
+    if not command:
+        return []
+    tool = posixpath.basename(command[0])
+    rest = command[1:]
+    found = []
+
+    def at(path):
+        if path.startswith("/"):
+            return posixpath.normpath(path)
+        if cwd is None:
+            return None
+        return posixpath.normpath(posixpath.join(cwd, path))
+
+    plain = [w for w in rest if not w.startswith("-")]
+    if tool == "go" and plain[:1] == ["run"]:
+        for word in rest[rest.index("run") + 1 :]:
+            if word.startswith("-"):
+                continue
+            if word.startswith((".", "/")):
+                found.append(
+                    (
+                        at(posixpath.dirname(word) if word.endswith(".go") else word),
+                        "go_module",
+                    )
+                )
+            break
+    elif re.fullmatch(r"python[0-9.]*", tool):
+        if "-m" in rest and rest.index("-m") + 1 < len(rest):
+            module = rest[rest.index("-m") + 1]
+            if re.fullmatch(r"[A-Za-z_][\w.]*", module):
+                found.append((at(module.replace(".", "/")), "python_project"))
+        elif plain and plain[0].endswith(".py"):
+            found.append((at(posixpath.dirname(plain[0]) or "."), "python_project"))
+    elif tool in _PYTHON_SERVERS:
+        for word in plain:
+            match = re.fullmatch(r"([A-Za-z_][\w.]*):[A-Za-z_]\w*(?:\(\))?", word)
+            if match:
+                found.append((at(match.group(1).replace(".", "/")), "python_project"))
+                break
+    elif tool in ("node", "tsx", "ts-node"):
+        if plain and re.search(r"\.[cm]?[jt]sx?$", plain[0]):
+            found.append((at(posixpath.dirname(plain[0]) or "."), "node_package"))
+    elif tool in _PACKAGE_MANAGERS:
+        directory = "."
+        for option, value in zip(rest, rest[1:]):
+            if option in _PACKAGE_DIRECTORY_OPTIONS:
+                directory = value
+        if plain and plain[0] not in ("install", "i", "ci", "add"):
+            found.append((at(directory), "node_package"))
+    return [(path, kind) for path, kind in found if path is not None]
+
+
+def mounted_runs(service):
+    """(repository directory, mounted directory, package kind) of each
+    directory of the repository a Compose service that builds nothing runs code from: its
+    command (``go run ./cmd/api``, ``npm run dev``, ``python -m app``)
+    read through its working directory, ``cd`` and the script's own
+    variable assignments, at a container path a bind mount of a
+    repository directory holds."""
+    binds = [
+        (source, target.rstrip("/") or "/")
+        for source, target in service.volumes
+        if source is not None
+        and not source.startswith(("/", "~"))
+        and PLACEHOLDER not in source
+    ]
+    if not binds:
+        return ()
+    cwd = service.working_dir
+    if cwd is not None and (PLACEHOLDER in cwd or not cwd.startswith("/")):
+        cwd = None
+    variables, found = {}, []
+    for command in _commands([*service.entrypoint, *service.command]):
+        while command and re.fullmatch(r"\w+=.*", command[0]):
+            name, _, value = command[0].partition("=")
+            values = _expand(value, variables)
+            if values is not None:
+                variables.setdefault(name, set()).update(values)
+            command = command[1:]
+        while command and command[0] in ("exec", "env", "nohup"):
+            command = command[1:]
+        words = []
+        for word in command:
+            expanded = _expand(word, variables)
+            if expanded is None:
+                words = None
+                break
+            words.append(expanded)
+        if not words:
+            continue
+        if command[0] == "cd":
+            if len(words) > 1 and len(words[1]) == 1:
+                target = words[1][0]
+                cwd = (
+                    posixpath.normpath(target)
+                    if target.startswith("/")
+                    else posixpath.normpath(posixpath.join(cwd, target))
+                    if cwd is not None
+                    else None
+                )
+            continue
+        variants = [[]]
+        for options in words:
+            variants = [v + [o] for v in variants for o in options][:16]
+        for variant in variants:
+            for path, kind in _run_targets(variant, cwd):
+                best = None
+                for source, target in binds:
+                    if path == target or path.startswith(target.rstrip("/") + "/"):
+                        if best is None or len(target) > len(best[1]):
+                            best = (source, target)
+                if best is None:
+                    continue
+                rest = path[len(best[1]) :].strip("/")
+                directory = join_directory(best[0], rest) if rest else best[0]
+                if directory is not None:
+                    found.append((directory, best[0], kind))
+    return tuple(sorted(set(found)))
+
+
 def image_name(image):
     """The repository's last path segment, without tag or digest:
     ``registry:5000/team/api:1.2`` is ``api``."""
@@ -75,6 +262,7 @@ def image_name(image):
 
 BUILD_CONTEXT = "compose-build-context"
 DOCKERFILE_COPIES = "compose-dockerfile-copies"
+MOUNTED_RUN = "compose-mounted-run"
 
 
 def dockerfile_sources(root, context, dockerfile):
@@ -154,7 +342,25 @@ def resolve_deployments(components, root=None):
             by_root.setdefault(component.root, []).append(component)
     found = []
     for service in components:
-        if service.kind != "compose_service" or service.context is None:
+        if service.kind != "compose_service":
+            continue
+        if service.context is None:
+            # Code of the repository a toolchain image runs from a mount.
+            roots = set()
+            for directory, mounted, kind in service.runs:
+                parts = directory.split("/") if directory else []
+                for end in range(len(parts), -1, -1):
+                    above = "/".join(parts[:end])
+                    if mounted and not (
+                        above == mounted or above.startswith(mounted + "/")
+                    ):
+                        break
+                    held = [c for c in by_root.get(above, ()) if c.kind == kind]
+                    if held:
+                        roots.update(held)
+                        break
+            for target in sorted(roots, key=lambda c: c.manifest):
+                found.append((service, target, MOUNTED_RUN))
             continue
         context = service.context
         roots, rule = set(), BUILD_CONTEXT

@@ -1944,6 +1944,7 @@ PART_OF every service built from it.
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-mounted-run` (a service that builds nothing runs code of the repository from a bind mount: its entrypoint and command, a shell `-c` script split at its separators with its own variable assignments, `cd` and the working directory followed, run `go run PATH` (a Go module), `python -m MODULE`, `python FILE` or `uvicorn MODULE:app` (a Python project), `node FILE` or a package manager script such as `npm run dev` (a Node package); the container path maps back through the mount, and the nearest package of that kind within the mounted directory is deployed) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.

@@ -83,6 +83,11 @@ class ComposeService:
     # repository; None for a volume that is not a bind mount.
     volumes: tuple
     profiles: tuple
+    # What the container runs, as Compose gives it, and its working
+    # directory inside the container.
+    entrypoint: tuple = ()
+    command: tuple = ()
+    working_dir: str | None = None
 
 
 @dataclass(frozen=True)
@@ -457,10 +462,17 @@ def _project(item):
                 tuple(s.get("depends_on") or ()),
                 tuple(sorted(environment.items())),
                 tuple(
-                    (v.get("source") if v.get("type") == "bind" else None, v["target"])
+                    # A bind of the repository root has the source "".
+                    (
+                        v.get("source", "") if v.get("type") == "bind" else None,
+                        v["target"],
+                    )
                     for v in s.get("volumes") or ()
                 ),
                 tuple(s.get("profiles") or ()),
+                tuple(s.get("entrypoint") or ()),
+                tuple(s.get("command") or ()),
+                s.get("working_dir") or None,
             )
         )
     files = tuple(item.get("files") or item["request"]["files"])
