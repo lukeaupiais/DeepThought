@@ -2046,6 +2046,12 @@ async def _walk(
                     f"subject={row['subject']!r}) lists them"
                     for row in shared
                 ]
+        if group is None and stops is None:
+            same = await _same_data(
+                tx, root.get("qualified_name") or subject, seeds, repo_url, snapshot_id
+            )
+            if same:
+                answer["same_data"] = same
         if stops is not None:
             answer["guard"] = _guard_answer(stops, stopped, subject)
         return answer
@@ -2092,6 +2098,12 @@ async def _walk(
                 }
                 for row in shared
             ]
+    if group is None and stops is None:
+        same = await _same_data(
+            tx, root.get("qualified_name") or subject, seeds, repo_url, snapshot_id
+        )
+        if same:
+            answer["same_data"] = same
     if stops is not None:
         answer["guard"] = _guard_answer(stops, stopped, subject)
     return answer
@@ -3053,6 +3065,62 @@ _CODE_LINES = (
     "WHERE i < size(lines) "
     "RETURN x.id AS id, lines[i] AS text"
 )
+
+
+# The tables the subject's callers read, directly or through what they call
+# (two hops, an interface's implementations included), with the callers
+# reaching each.
+_SAME_DATA = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (c)-[:CALLS]->(s) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND NOT elementId(c) IN $ids "
+    "WITH DISTINCT c "
+    "MATCH (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
+    "WHERE t:DbTable OR t:DbColumn "
+    "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
+    "WITH coalesce(table, t) AS table, c "
+    "RETURN table.qualified_name AS table, table.name AS name, "
+    "collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) AS callers"
+)
+_SAME_DATA_SHOWN = 3
+
+
+async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
+    """The data most of the subject's callers go on to read (``_SAME_DATA``),
+    most callers first, and how to list the code reaching the same data
+    without the subject: a guarded walk from each table. When the subject
+    is a check (a permission, a lookup scoped to a user), that is the code
+    reading the data without it; tests are left out."""
+    rows = await _rows(
+        tx,
+        _SAME_DATA,
+        ids=sorted(seeds),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    callers = {
+        ident for row in rows for ident, path in row["callers"] if not _is_test(path)
+    }
+    found = []
+    for row in rows:
+        reach = {ident for ident, path in row["callers"] if not _is_test(path)}
+        # Data most of the callers go on to read: the subject is on the way
+        # to it, as a check on it would be.
+        if len(reach) > 1 and 2 * len(reach) >= len(callers):
+            found.append((-len(reach), row["name"] or "", row["table"], len(reach)))
+    found.sort()
+    return [
+        f"{name}: read by {count} of the {len(callers)} callers; code reading it "
+        f"without {_short_subject(subject)}: getBlastRadius(subject={table!r}, "
+        f"guard={subject!r})"
+        for _, name, table, count in found[:_SAME_DATA_SHOWN]
+    ]
+
+
+def _short_subject(subject):
+    parts = str(subject).split("::")
+    return parts[-2] if len(parts) > 2 else str(subject)
 
 
 async def _wrappers(tx, nodes, parent):
