@@ -649,7 +649,8 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, openin
     <>
       <h2 className="dt-panel-title">{view.area ? `${view.area.name} area` : 'Area'}</h2>
       <p className="dt-muted dt-small">
-        {inner} running part{inner === 1 ? '' : 's'} here · {view.boxes.length - inner} outside it
+        {inner} running part{inner === 1 ? '' : 's'} here
+        {inner > 1 && inner <= 4 ? `: ${view.boxes.filter((b) => !b.outside).map((b) => b.name).join(', ')}` : ''} · {view.boxes.length - inner} outside it
       </p>
       <Focused
         boxes={view.boxes}

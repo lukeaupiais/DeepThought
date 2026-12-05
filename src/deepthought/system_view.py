@@ -156,6 +156,13 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
             line.setdefault("wire", [])
             if wire not in line["wire"]:
                 line["wire"].append(wire)
+        # The setting that holds the address: what a reader looks up to see
+        # how the two are connected, when the address names no scheme or port.
+        setting = properties.get("environment_variable")
+        if isinstance(setting, str) and setting:
+            line.setdefault("settings", [])
+            if setting not in line["settings"]:
+                line["settings"].append(setting)
         evidence = properties.get("evidence_type") or "unknown"
         line["evidence_counts"][evidence] = line["evidence_counts"].get(evidence, 0) + 1
         rule = properties.get("rule_id")
@@ -176,8 +183,9 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
         line = lines[key]
         line["evidence_type"] = strongest(line["evidence_counts"])
         line["rules"].sort()
-        if "wire" in line:
-            line["wire"].sort()
+        for key in ("wire", "settings"):
+            if key in line:
+                line[key].sort()
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
     connected = {line["from"] for line in ordered} | {line["to"] for line in ordered}
