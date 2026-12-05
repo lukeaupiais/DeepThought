@@ -832,14 +832,14 @@ def choose_opening(here, line, links, home, drawn, area):
         if home is None:
             return {
                 "level": "system",
-                "reason": "this file is not part of any component",
+                "reason": "this file is not part of any running part of the system",
             }
         return {
             "level": "service",
             "component": home,
             "drawn": drawn,
             "area": area,
-            "reason": "no declaration here; showing the component",
+            "reason": "the cursor is not on a function or type, so this shows the part of the system the file is in",
         }
     if line == here.get("line"):
         return {
@@ -848,7 +848,7 @@ def choose_opening(here, line, links, home, drawn, area):
             "component": home,
             "drawn": drawn,
             "area": area,
-            "reason": f"declaration of {here.get('name')}",
+            "reason": f"the cursor is on {here.get('name')}",
         }
     contracts = [k for k in links if k.get("target_kind")]
     for cls, level in (("data", "data"), ("message", "data"), ("request", "area")):
@@ -881,7 +881,7 @@ def choose_opening(here, line, links, home, drawn, area):
             "area": area,
             "toward": away[0],
             "lens": lens,
-            "reason": "this line calls code in another component",
+            "reason": "this line calls code in another part of the system",
         }
     if links:
         return {
@@ -890,7 +890,7 @@ def choose_opening(here, line, links, home, drawn, area):
             "component": home,
             "drawn": drawn,
             "area": area,
-            "reason": "this line's links stay in the component",
+            "reason": "this line only uses code in its own part of the system",
         }
     return {
         "level": None,
@@ -898,5 +898,5 @@ def choose_opening(here, line, links, home, drawn, area):
         "component": home,
         "drawn": drawn,
         "area": area,
-        "reason": "no stored links on this line; keep the view",
+        "reason": "this line calls, serves and stores nothing elsewhere, so the view stays as it was",
     }

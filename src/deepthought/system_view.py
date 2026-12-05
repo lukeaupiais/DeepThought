@@ -819,7 +819,7 @@ class SystemViews:
                 answer.update(
                     level="code",
                     toward=None,
-                    reason="this line calls a library built into this component",
+                    reason="this line calls a library built into this part of the system",
                 )
             elif answer.get("contract") and answer["toward"] is None:
                 # Served by the same box (or by nothing drawn): the request
@@ -827,7 +827,7 @@ class SystemViews:
                 answer.update(
                     level="code",
                     reason=answer["reason"]
-                    + ", served in this same component or not at all",
+                    + ", which is served in this same part or nowhere in this repository",
                 )
         return {"format": VIEW_FORMAT, "level_for": f"{path}:{line}", **answer}
 
