@@ -37,6 +37,11 @@ SCHEMA_QUERIES = (
         "FOR (n:UnresolvedCall) ON (n.repo_url,n.snapshot_id,n.name)"
     ),
     (
+        # Completeness counts the ambiguous calls naming a subject.
+        "CREATE INDEX deepthought_unresolved_call_status IF NOT EXISTS "
+        "FOR (n:UnresolvedCall) ON (n.repo_url,n.snapshot_id,n.status)"
+    ),
+    (
         "CREATE INDEX deepthought_call_name IF NOT EXISTS "
         "FOR ()-[r:CALLS]-() ON (r.name)"
     ),
