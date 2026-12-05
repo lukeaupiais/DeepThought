@@ -56,6 +56,24 @@ _FUNCTIONS = frozenset(
 _SYMBOL = re.compile(r"^scip-typescript npm (\S+) \S+ (.+)$")
 
 
+def module_resolver(result, fallback):
+    """``resolve(file, specifier)``: the analyzed file the TypeScript
+    compiler resolves an import of ``result`` to (``paths``, ``baseUrl``
+    and index files as the compiler reads them, from
+    ``result.compiler_modules``), else what ``fallback`` gives."""
+    compiled = result.compiler_modules
+    targets = {}
+    for item in result.imports if compiled is not None else ():
+        target = compiled.runtime.get(item.id)
+        if target:
+            targets.setdefault((item.file, item.specifier), target[0])
+
+    def resolve(file, specifier):
+        return targets.get((file, specifier)) or fallback(file, specifier)
+
+    return resolve
+
+
 def uses_redux(root, file, cache):
     """Whether the package.json nearest above ``file`` depends on Redux."""
     for directory in PurePosixPath(file).parents:

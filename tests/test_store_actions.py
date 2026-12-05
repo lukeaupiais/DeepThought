@@ -167,6 +167,27 @@ export const close = () => ({ type: 'CLOSE' });
             [("consume", "OPEN", 4), ("publish", "OPEN", 16)],
         )
 
+    def test_imports_resolve_where_the_compiler_resolves_them(self):
+        from types import SimpleNamespace
+
+        from deepthought.models import Import
+
+        result = SimpleNamespace(
+            imports=(
+                Import("i1", "src/a.ts", "@/slices/note", "import", 1, 0, 1, 30),
+                Import("i2", "src/a.ts", "./b", "import", 2, 0, 2, 20),
+            ),
+            compiler_modules=SimpleNamespace(runtime={"i1": ("src/slices/note.ts",)}),
+        )
+        resolve = store_actions.module_resolver(
+            result, lambda f, m: "src/b.ts" if m == "./b" else None
+        )
+        # tsconfig paths ("@/...") as the compiler reads them; relative
+        # paths from the fallback.
+        self.assertEqual(resolve("src/a.ts", "@/slices/note"), "src/slices/note.ts")
+        self.assertEqual(resolve("src/a.ts", "./b"), "src/b.ts")
+        self.assertIsNone(resolve("src/a.ts", "@/other"))
+
     def test_only_packages_depending_on_redux_are_read(self):
         with tempfile.TemporaryDirectory() as root:
             for folder, deps in (
