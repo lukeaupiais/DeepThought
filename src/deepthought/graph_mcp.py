@@ -397,7 +397,7 @@ def create_server(instructions=None):
         then says what happens at the first places of each component
         (``file:line Name: how the change reaches it, what happens there``:
         ``calls DataCache.get, falls back to the database``); ``group`` (a
-        component, ``tests`` or ``logging``) describes all of one. A
+        component, ``tests`` or ``mocks``) describes all of one. A
         datastore or a deployed service is walked as a failure (``failure``
         overrides): where a caller handles the error and carries on, the walk
         stops, and what lies behind is counted under
