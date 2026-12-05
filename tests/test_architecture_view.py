@@ -378,6 +378,10 @@ class ManyFolders(unittest.TestCase):
         area = {b: a["id"] for a in view["boxes"] for b in a["members"]}
         self.assertEqual(area["r::c00"], area["r::c03"])
         self.assertEqual(area["r::c06"], area["r::c09"])
+        # A merged area is named by its busiest box, not a list of folders.
+        names = {a["id"]: a["name"] for a in view["areas"]}
+        self.assertTrue(names[area["r::c00"]].startswith("c00 and "))
+        self.assertTrue(names[area["r::c06"]].startswith("c06 and "))
 
     def test_merging_is_deterministic(self):
         a = assemble_architecture("repo", "snap", self.system, self.roles)

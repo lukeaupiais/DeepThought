@@ -100,7 +100,9 @@ map and the contract roles of the code inside each component:
    sibling folders of one or two boxes), folders with no line to the rest
    form one area, and the most strongly linked folders are merged, greatest
    gain in modularity first, until eight remain. Merged areas are marked
-   suggested, since they come from the links rather than declared structure.
+   suggested, since they come from the links rather than declared structure,
+   and named by their busiest box ("server and 6 more"); an area of one box
+   is named by that box.
 4. **Lines**: one per pair of boxes and direction, with what flows along it
    in words (`calls · 3 HTTP routes`, `sends · order.created`). Requests
    point from the caller to the server; messages and shared data point the
