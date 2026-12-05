@@ -707,3 +707,104 @@ class ProcrastinateAndSaqTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+CELERY_APP = b"""from celery import Celery
+
+app = Celery("proj")
+app.config_from_object("django.conf:settings", namespace="TASKS")
+app.conf.beat_schedule = {
+    "nightly": {"task": "proj.reports.nightly", "schedule": 3600},
+}
+app.conf.update(beat_schedule={"sweep": {"task": "proj.sweep"}})
+"""
+
+SETTINGS = b"""from celery.schedules import crontab
+
+TASKS_BEAT_SCHEDULE = {
+    "fetch": {"task": "mail.fetch", "schedule": crontab()},
+    "dynamic": {"task": task_name(), "schedule": 60},
+}
+TASKS_BEAT_SCHEDULE["backup"] = {"task": "ops.backup", "schedule": crontab()}
+
+class Production:
+    CELERYBEAT_SCHEDULE = {"old": {"task": "old.style"}}
+
+CELERY_BEAT_SCHEDULE = {"ignored": {"task": "not.this.namespace"}}
+
+def build():
+    beat_schedule = {"local": {"task": "not.a.setting"}}
+    return beat_schedule
+
+beat_schedule = build()
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class CeleryBeatTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"proj/celery.py": CELERY_APP, "proj/settings.py": SETTINGS}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        references = {
+            ("proj/celery.py", "app.config_from_object", 0, 4): CELERY.format(
+                "config_from_object"
+            ),
+            ("proj/celery.py", "app.conf.beat", 0, 4): CELERY.format("conf"),
+            ("proj/celery.py", "app.conf.update", 0, 4): CELERY.format("conf"),
+        }
+        self.index = _Index(self.sources, references, {})
+
+    def endpoints(self, file):
+        beat = set(python_jobs.BEAT_SETTINGS)
+        for name in self.sources:
+            beat |= python_jobs.beat_settings(
+                name, self.trees[name], self.sources[name], self.index
+            )
+        found, unread = python_jobs.endpoints(
+            file,
+            self.trees[file],
+            self.sources[file],
+            self.index,
+            {},
+            "repo",
+            [],
+            beat=beat,
+        )
+        return (
+            [(e.role, e.broker, e.destination, e.client, e.line) for e in found],
+            [(u.line, u.role, u.reason) for u in unread],
+        )
+
+    def test_the_namespace_names_the_setting(self):
+        found, unread = self.endpoints("proj/settings.py")
+        self.assertEqual(
+            sorted(found),
+            [
+                ("publish", "celery", "mail.fetch", "celery-beat", 4),
+                ("publish", "celery", "old.style", "celery-beat", 10),
+                ("publish", "celery", "ops.backup", "celery-beat", 7),
+            ],
+        )
+        # The task named at run time, and a schedule built at run time.
+        self.assertEqual(
+            sorted(unread),
+            [
+                (5, "publish", "destination_not_literal"),
+                (18, "publish", "destination_not_literal"),
+            ],
+        )
+
+    def test_the_apps_conf(self):
+        found, unread = self.endpoints("proj/celery.py")
+        self.assertEqual(
+            found,
+            [
+                ("publish", "celery", "proj.reports.nightly", "celery-beat", 6),
+                ("publish", "celery", "proj.sweep", "celery-beat", 8),
+            ],
+        )
+        self.assertEqual(unread, [])

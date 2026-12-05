@@ -58,6 +58,42 @@ _AIOHTTP_DEFINITIONS = {
 # Frameworks that read routes, prefixes and path variables as Flask does.
 _FLASK_STYLE = frozenset({"flask", "quart", "sanic"})
 _PY_PREFIX = {"Blueprint": "url_prefix", "APIRouter": "prefix"}
+# The classes of _PY_FRAMEWORKS by the scip-python symbols of their methods,
+# for routers made by a subclass or a factory (``APIRouter =
+# make_router_class(...)``) that the type checker still types as one.
+_PY_TYPED_CLASSES = (
+    (re.compile(r"`fastapi\.routing`/APIRouter#"), ("fastapi", "APIRouter")),
+    (re.compile(r"`fastapi\.applications`/FastAPI#"), ("fastapi", "FastAPI")),
+    (
+        re.compile(r"`flask\.(?:sansio\.)?blueprints`/Blueprint#"),
+        ("flask", "Blueprint"),
+    ),
+    (re.compile(r"`flask\.(?:sansio\.)?app`/Flask#"), ("flask", "Flask")),
+)
+
+
+def typed_python_routers(tree, content, symbols):
+    """{name: (module, constructor) of _PY_FRAMEWORKS} for each name of the
+    file whose attributes (``router.get``, ``router.include_router``) the
+    scip-python index resolves, through ``symbols(line, column)``, to the
+    methods of exactly one router class: the type checker's answer for a
+    router whose constructor this reader does not know (a subclass, or a
+    class a function returns)."""
+    found = defaultdict(set)
+    for node in _walk(tree.root_node):
+        if node.type != "attribute":
+            continue
+        owner = node.child_by_field_name("object")
+        name = node.child_by_field_name("attribute")
+        if owner is None or name is None or owner.type != "identifier":
+            continue
+        for symbol in symbols(name.start_point.row + 1, name.start_point.column):
+            for pattern, kind in _PY_TYPED_CLASSES:
+                if pattern.search(symbol):
+                    found[text(owner, content)].add(kind)
+    return {name: kinds.pop() for name, kinds in found.items() if len(kinds) == 1}
+
+
 _PY_CLIENTS = ("requests", "httpx")
 # Client objects whose methods send requests: their client name, and the
 # keyword that sets a base URL. httpx appends the request path to the base
@@ -137,6 +173,9 @@ class _Context:
         self.mounts = {}
         # {(function, parameter): {(framework, prefixes)}} of the file.
         self.parameter_routers = {}
+        # Python: {name: (module, constructor)} of routers the index types
+        # (``typed_python_routers``).
+        self.typed_routers = {}
         file_definitions = [d for d in definitions if d.file == file]
         self.spans = {
             (d.line, d.column, d.end_line, d.end_column): d for d in file_definitions
@@ -394,7 +433,7 @@ _PY_MOUNTS = {
 }
 
 
-def python_routers(tree, content):
+def python_routers(tree, content, typed=None):
     """Routers of one Python file and the routers it mounts, for composing
     route prefixes across files (``compose_python_prefixes``).
 
@@ -406,7 +445,9 @@ def python_routers(tree, content):
     ``parent.register_blueprint(child, url_prefix=...)`` whose parent is a
     name and whose child is a name or ``name.attribute``; the child is the
     dotted origin through the file's imports, or the local name. ``imports``
-    maps the file's imported names to their origins."""
+    maps the file's imported names to their origins. ``typed``
+    (``typed_python_routers``) gives the class of a router whose
+    constructor is not one of _PY_FRAMEWORKS."""
     root = tree.root_node
     folder = Folder("python", root, content)
     imports = _python_imports(root, content)
@@ -472,6 +513,8 @@ def python_routers(tree, content):
             continue
         origin = _python_origin(value.child_by_field_name("function"), imports, content)
         module, _, constructor = (origin or "").rpartition(".")
+        if (module, constructor) not in _PY_FRAMEWORKS and typed and name in typed:
+            module, constructor = typed[name]
         framework = _PY_FRAMEWORKS.get((module, constructor))
         if framework is None:
             continue
@@ -793,6 +836,9 @@ def extract_python(context):
         value = found[1]
         origin = _python_origin(value.child_by_field_name("function"), imports, content)
         module, _, constructor = (origin or "").rpartition(".")
+        typed = context.typed_routers.get(text(owner, content))
+        if (module, constructor) not in _PY_FRAMEWORKS and typed is not None:
+            module, constructor = typed
         framework = _PY_FRAMEWORKS.get((module, constructor))
         if framework is None:
             return None
@@ -1628,6 +1674,19 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
                 ):
                     continue
             positional = [c for c in arguments.named_children if c.type != "comment"]
+            if len(positional) == 1 and positional[0].type == "call_expression":
+                # koa-mount: app.use(mount("/api", api)) mounts a Koa app or
+                # middleware under a path, (mount(api)) at the root.
+                called = positional[0].child_by_field_name("function")
+                if (
+                    called is not None
+                    and called.type == "identifier"
+                    and modules.get(text(called, content)) == "koa-mount"
+                ):
+                    given = positional[0].child_by_field_name("arguments")
+                    positional = [
+                        c for c in given.named_children if c.type != "comment"
+                    ]
             if not positional:
                 continue
             first = positional[0]
@@ -1704,7 +1763,7 @@ def compose_express_prefixes(found, resolve, define=None):
                     return (other, found[other][4][(line, column)])
             return None
         if kind == "local":
-            if value in routers:
+            if value in routers or value in holders[file]:
                 return (file, value)
             if value in exports:
                 return target(file, "local", exports[value], depth + 1)
@@ -1720,6 +1779,11 @@ def compose_express_prefixes(found, resolve, define=None):
         name = found[other][1].get(export)
         return target(other, "local", name, depth + 1) if name else None
 
+    # A name that mounts routers (a Koa or Express app, ``app.use(router)``)
+    # holds them: mounting it under a path prefixes every route it holds.
+    holders = {
+        file: {parent for parent, _, _ in facts[2]} for file, facts in found.items()
+    }
     parents = {}
     for file, (routers, _, mounts, _, _) in found.items():
         for parent, prefixes, children in mounts:
@@ -1727,7 +1791,11 @@ def compose_express_prefixes(found, resolve, define=None):
                 child = target(file, kind, value)
                 if child is None:
                     continue
-                key = (file, parent) if parent in routers else None
+                key = (
+                    (file, parent)
+                    if parent in routers or parent in holders[file]
+                    else None
+                )
                 parents.setdefault(child, []).append((key, prefixes))
 
     def full(key, active):
@@ -2100,7 +2168,17 @@ def _typed_script_route(
             outer = outer.parent
         if outer.parent is not None and outer.parent.type == "variable_declarator":
             named = outer.parent.child_by_field_name("name")
-    declared = _own_prefix(context, owner) + context.folder.evaluate(path_node)
+    written = context.folder.evaluate(path_node)
+    if (
+        framework == "koa-router"
+        and written
+        and not written.startswith(("/", PLACEHOLDER))
+    ):
+        # koa-router joins a route path to the prefix its router is used
+        # under (``use("/", router.routes())``) as written: "a.b" under "/"
+        # serves "/a.b".
+        written = "/" + written
+    declared = _own_prefix(context, owner) + written
     mounted = (
         router_key(context.folder, named, content)
         if named.type == "identifier"
@@ -2439,6 +2517,17 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 continue
             if verb in _OPENAPI_FETCH_VERBS and positional:
                 base = instance_base(function.child_by_field_name("object"))
+                if base is None and (
+                    context.client_of is not None
+                    and context.client_of(
+                        context.file, function.child_by_field_name("property")
+                    )
+                    == "openapi-fetch"
+                ):
+                    # A client made elsewhere (by a factory of another
+                    # module or package), which the index resolves the
+                    # method of: its base URL is not known here.
+                    base = OpenapiFetchBase("")
                 if isinstance(base, OpenapiFetchBase):
                     context.request_folded(
                         node,
@@ -3226,6 +3315,7 @@ def extract_web(
     fastify_route_of=None,
     client_of=None,
     spec_operations=None,
+    typed_routers=None,
 ):
     """Routes, requests and unread facts of one non-Java source file.
 
@@ -3253,7 +3343,8 @@ def extract_web(
     resolves a called name to (``_client_resolver``), or None;
     ``spec_operations`` the operations of the repository's OpenAPI
     documents (``openapi_specs.operations``), for clients generated from
-    them (``spec_requests``)."""
+    them (``spec_requests``); ``typed_routers`` the Python routers the
+    index types (``typed_python_routers``)."""
     context = _Context(
         tree, content, repository_id, file, definitions, language, externals
     )
@@ -3261,6 +3352,7 @@ def extract_web(
     context.mounts = mounts or {}
     context.parameter_routers = parameter_routers or {}
     context.python_router_of = python_router_of
+    context.typed_routers = typed_routers or {}
     context.script_route_of = script_route_of
     context.fastify_route_of = fastify_route_of
     context.client_of = client_of

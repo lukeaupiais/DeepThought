@@ -5,6 +5,7 @@ import shutil
 import signal
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -308,6 +309,38 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(signals, [signal.SIGSTOP, signal.SIGCONT])
         self.assertEqual(len((Path(root) / "ends").read_text().split()), 2)
+
+    @unittest.skipUnless(Path("/proc/self/statm").exists(), "Linux only")
+    def test_a_stopped_program_continues_beside_another_once_memory_frees(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        binary = Path(root) / "gocallgraph"
+        binary.write_text(
+            f'#!/bin/sh\nsleep 4\necho "$2" >> "{root}/ends"\n'
+            f'printf "{root}/a.go\\t1\\t2\\t{root}/b.go\\t3\\t4\\tM\\n"\n'
+        )
+        binary.chmod(0o755)
+        signals = []
+        kill = os.kill
+        start = time.monotonic()
+
+        def spy(pid, number):
+            signals.append((number, (Path(root) / "ends").exists()))
+            kill(pid, number)
+
+        def memory(swap=True):
+            # Short for the first second, plenty after.
+            return 0 if time.monotonic() - start < 1 else 10**13
+
+        with (
+            mock.patch.object(go_callgraph, "admits", return_value=True),
+            mock.patch.object(go_callgraph, "available_memory", side_effect=memory),
+            mock.patch.object(go_callgraph.os, "kill", side_effect=spy),
+        ):
+            calls, failures = dynamic_calls(root, {"": [".", "b"]}, binary, timeout=60)
+        self.assertEqual(failures, {})
+        # Continued while the other still ran: before either finished.
+        self.assertEqual(signals, [(signal.SIGSTOP, False), (signal.SIGCONT, False)])
 
     @unittest.skipUnless(Path("/proc/self/oom_score_adj").exists(), "Linux only")
     def test_the_kernel_stops_a_program_before_the_analysis(self):
