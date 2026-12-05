@@ -183,3 +183,40 @@ class UnknownPrefixTests(unittest.TestCase):
         self.assertEqual(
             [(r.path, r.base_unknown) for r in routes], [("/items/{id}", True)]
         )
+
+
+ENVIRONMENT_PREFIX = {
+    "app/config.py": "import os\n\nsettings = os.environ\n",
+    "app/routes.py": """
+from fastapi import APIRouter
+
+router = APIRouter()
+
+@router.get("/{id}")
+def item(id: int):
+    pass
+""",
+    "app/main.py": """
+from fastapi import FastAPI
+from app.config import settings
+from app.routes import router
+
+app = FastAPI()
+app.include_router(router, prefix=settings.get("ITEMS_PREFIX", "/items"))
+""",
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter-python is not installed")
+class EnvironmentPrefixTests(unittest.TestCase):
+    def test_a_prefix_read_from_the_environment_takes_its_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in ENVIRONMENT_PREFIX.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+        _, routes, _, _, _ = tool.last_facts
+        self.assertEqual([r.path for r in routes], ["/items/{id}"])

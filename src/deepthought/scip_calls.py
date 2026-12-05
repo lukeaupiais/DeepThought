@@ -586,7 +586,7 @@ class ScipReferences:
             sorted(
                 {
                     native
-                    for encoding in sorted(view.encodings.get(file, ()) | {"utf-8"})
+                    for encoding in sorted({*view.encodings.get(file, ()), "utf-8"})
                     for native in at.get(
                         (file, line, _to_index(text, column, encoding), encoding), ()
                     )

@@ -172,9 +172,30 @@ def object_member_name(function):
     return f"{holder.text.decode()}.{key.text.decode()}"
 
 
+_FIELD_FUNCTIONS = ("arrow_function", "function_expression", "function")
+_CLASS_FIELDS = ("public_field_definition", "field_definition")
+
+
 def method_name(function):
     """The name of a class method (not static, not an accessor) that calls
-    of ``this.name(...)`` in its class reach; None otherwise."""
+    of ``this.name(...)`` in its class reach, or of an instance field whose
+    value is the function (``doFetch = async (url) => ...``); None
+    otherwise."""
+    field = function.parent
+    if (
+        function.type in _FIELD_FUNCTIONS
+        and field is not None
+        and field.type in _CLASS_FIELDS
+        and field.child_by_field_name("value") == function
+    ):
+        if field.parent is None or field.parent.type != "class_body":
+            return None
+        if any(c.type == "static" for c in field.children):
+            return None
+        name = field.child_by_field_name("name")
+        if name is None or name.type != "property_identifier":
+            return None
+        return name
     if function.type != "method_definition":
         return None
     parent = function.parent
@@ -196,6 +217,21 @@ _THIS_BREAKERS = (
     "generator_function_declaration",
     "class_body",
 )
+
+
+def _callee(call):
+    """The function a call expression calls. tree-sitter-typescript reads
+    ``await f<T>(x)`` as a call of ``await f``: the awaited name is the
+    callee."""
+    function = call.child_by_field_name("function")
+    if (
+        function is not None
+        and function.type == "await_expression"
+        and call.child_by_field_name("type_arguments") is not None
+        and function.named_children
+    ):
+        return function.named_children[0]
+    return function
 
 
 def _this_is_class(node, body):
@@ -308,7 +344,7 @@ class ScriptCalls:
                 stack.extend(node.named_children)
                 if node.type != "call_expression":
                     continue
-                function = node.child_by_field_name("function")
+                function = _callee(node)
                 if text(function, content) != local:
                     continue
                 if function.type == "member_expression":
@@ -379,7 +415,7 @@ class ScriptCalls:
             stack.extend(node.named_children)
             if node.type != "call_expression":
                 continue
-            function = node.child_by_field_name("function")
+            function = _callee(node)
             if function.type != "member_expression":
                 continue
             owner = function.child_by_field_name("object")
@@ -413,7 +449,10 @@ def _callable_name(function, content):
         return member, None
     name = method_name(function)
     if name is not None:
-        return text(name, content), function
+        # The member of the class body: the method, or the field holding
+        # the function.
+        member = function if function.type == "method_definition" else function.parent
+        return text(name, content), member
     return None
 
 

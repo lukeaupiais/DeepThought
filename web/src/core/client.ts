@@ -68,11 +68,33 @@ export class HttpGraphClient implements GraphClient {
     private readonly transport: Transport = fetchTransport,
   ) {}
 
-  private async get<T>(path: string, query: Record<string, string> = {}): Promise<T> {
+  /**
+   * Answers already asked for, newest last: a view of one snapshot never
+   * changes, so going back, or opening a picture fetched ahead, is instant.
+   */
+  private readonly answers = new Map<string, Promise<unknown>>();
+
+  private get<T>(path: string, query: Record<string, string> = {}): Promise<T> {
     const search = new URLSearchParams(query).toString();
-    const { ok, status, body } = await this.transport(`${this.base}${path}${search ? `?${search}` : ''}`);
-    if (!ok) throw new Error((body as { error?: string })?.error ?? `request failed (${status})`);
-    return body as T;
+    const url = `${this.base}${path}${search ? `?${search}` : ''}`;
+    const known = this.answers.get(url);
+    if (known) {
+      this.answers.delete(url);
+      this.answers.set(url, known);
+      return known as Promise<T>;
+    }
+    const asked = (async () => {
+      const { ok, status, body } = await this.transport(url);
+      if (!ok) throw new Error((body as { error?: string })?.error ?? `request failed (${status})`);
+      return body as T;
+    })();
+    // Repositories and plans change on disk; a failed answer may work next time.
+    if (!/^\/api\/(repositories|plans?)$/.test(path) && !('plan' in query)) {
+      this.answers.set(url, asked);
+      asked.catch(() => this.answers.delete(url));
+      while (this.answers.size > 96) this.answers.delete(this.answers.keys().next().value as string);
+    }
+    return asked;
   }
 
   async repositories() {
