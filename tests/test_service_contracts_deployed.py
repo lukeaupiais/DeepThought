@@ -15,6 +15,7 @@ from deepthought.service_contracts.deployed import (
     deployed_units,
     dotnet_project,
     locust_host,
+    runs_tests,
 )
 from deploy_tools_ready import needs_deploy_tools
 
@@ -428,6 +429,21 @@ class AspireTests(unittest.TestCase):
                 ("webapp", "src/WebApp", ("webapp",)),
             ],
         )
+
+
+class TestRunnerTests(unittest.TestCase):
+    def test_runs_tests(self):
+        for command in (
+            "go test -v ./integration-test/...",
+            "sh -c 'cd /app && pytest -x'",
+            "python3 -m pytest tests",
+            "npm run test:e2e",
+            "yarn test",
+            "npx vitest run",
+        ):
+            self.assertTrue(runs_tests(command), command)
+        for command in (None, "/app", "go run ./cmd/test-server", "node dist/main.js"):
+            self.assertFalse(runs_tests(command), command)
 
 
 if __name__ == "__main__":

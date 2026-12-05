@@ -37,7 +37,7 @@ import re
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import identifier
-from .folding import Folder, text
+from .folding import ITEMS, Folder, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
@@ -146,6 +146,23 @@ class _Sites:
         payloads_unread=0,
         types=(),
     ):
+        if ITEMS in destination:
+            # A list of destinations (topics split from one setting): a
+            # site for each.
+            for item in dict.fromkeys(destination.split(ITEMS)):
+                self.add(
+                    node,
+                    role,
+                    broker,
+                    item,
+                    client,
+                    declaration_id,
+                    argument_from,
+                    payloads,
+                    payloads_unread,
+                    types,
+                )
+            return
         line = node.start_point.row + 1
         if broker == "redis" and PLACEHOLDER in destination:
             # A channel named from a fixed prefix and a variable rest
@@ -166,10 +183,13 @@ class _Sites:
         if broker == "mqtt" and PLACEHOLDER in destination:
             # A topic whose variable parts are whole levels (room/<id>/cmd)
             # is the family with + there, which a wildcard subscription of
-            # that text receives.
+            # that text receives. Its first level must be fixed: a variable
+            # root (<root>/status) may span any number of levels.
             levels = destination.split("/")
-            if all(v == PLACEHOLDER or PLACEHOLDER not in v for v in levels) and any(
-                v not in (PLACEHOLDER, "") for v in levels
+            first = next((v for v in levels if v), PLACEHOLDER)
+            if (
+                all(v == PLACEHOLDER or PLACEHOLDER not in v for v in levels)
+                and first != PLACEHOLDER
             ):
                 destination = "/".join("+" if v == PLACEHOLDER else v for v in levels)
         if PLACEHOLDER in destination:
@@ -239,7 +259,10 @@ class _Sites:
         built from parameters of the module-level function around the site
         takes, instead, each value that calls of the function give
         (``self.calls_of``)."""
-        for destination, calls in fold_through_calls(folder, compute, self.calls_of):
+        # A destination may be a list (topics split from one setting).
+        with lists_fold():
+            found = fold_through_calls(folder, compute, self.calls_of)
+        for destination, calls in found:
             self.add(
                 node,
                 role,
@@ -1403,6 +1426,17 @@ def extract_go(sites, facts):
         text = value(item)
         found = element(node, field)
         if (
+            found is not None
+            and found.type == "unary_expression"
+            and found.child_by_field_name("operator") is not None
+            and found.child_by_field_name("operator").type == "&"
+            and found.child_by_field_name("operand") is not None
+            and found.child_by_field_name("operand").type == "identifier"
+        ):
+            # A pointer field (confluent-kafka-go's Topic *string) given the
+            # address of a name holds that name's value.
+            found = found.child_by_field_name("operand")
+        if (
             text == PLACEHOLDER
             and sites.calls_of is not None
             and (item is None or (item.env is None and item.result is None))
@@ -1549,7 +1583,7 @@ def extract_go(sites, facts):
         subject = nats.go_argument(call.declared, method)
         if subject is not None:
             role, index = subject
-            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
+            add_argument(node, call, index, role, nats.BROKER, "nats.go")
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:
@@ -1582,12 +1616,24 @@ def extract_go(sites, facts):
             elif method == "Consume" and call.receiver is not None:
                 if call.receiver[1] != "ConsumerGroup":
                     continue
-                for item in strings(argument(call, 1)):
+                listed = argument(call, 1)
+                if listed is None or listed.strings is None:
+                    add_argument(node, call, 1, "consume", "kafka", "sarama")
+                    continue
+                for item in strings(listed):
                     sites.add(node, "consume", "kafka", text_of(item), "sarama")
         elif client == "confluent-kafka-go" and method in (
             "Subscribe",
             "SubscribeTopics",
         ):
+            listed = argument(call, 0)
+            if method == "SubscribeTopics" and (
+                listed is None or listed.strings is None
+            ):
+                # A list the type checker does not fix (a field, a
+                # wrapper's parameter): the values its callers give.
+                add_argument(node, call, 0, "consume", "kafka", "confluent-kafka-go")
+                continue
             names = (
                 [value(argument(call, 0))]
                 if method == "Subscribe"
@@ -1700,7 +1746,28 @@ def extract_go(sites, facts):
         role, field = rule
         elements = dict(literal.elements)
         if client == "kafka-go" and role == "consume" and "GroupTopics" in elements:
-            for item in strings(elements["GroupTopics"]):
+            listed = element(node, "GroupTopics")
+            body = (
+                listed.child_by_field_name("body")
+                if listed is not None and listed.type == "composite_literal"
+                else None
+            )
+            items = (
+                [
+                    c.named_children[0] if c.named_children else c
+                    for c in body.named_children
+                    if c.type == "literal_element"
+                ]
+                if body is not None
+                else []
+            )
+            for index, item in enumerate(strings(elements["GroupTopics"])):
+                if item is None and index < len(items):
+                    # What the type checker gives an element it does not
+                    # fold (a constant, configuration or environment read).
+                    item = Folder("go", sites.root, sites.content).evaluate(
+                        items[index]
+                    )
                 sites.add(node, role, "kafka", text_of(item), client)
         # A kafka-go Message without Topic goes to its Writer's topic.
         if field in elements:

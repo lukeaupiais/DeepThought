@@ -1,0 +1,327 @@
+"""Go destinations read from environment variables through configuration
+structs: fields an env library sets from the variable its tag names,
+fields the module writes once from a read (getEnv(name, fallback)
+helpers), the elements of a topic list, and fields a constructor sets from
+its parameter (with a SCIP index of the constructor's callers)."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought import indexers
+from deepthought.analysis_tools import ServiceContractTool
+
+from deploy_tools_ready import needs_deploy_tools
+from go_stubs import go_mod, go_stub_files, needs_go
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_go"
+)
+
+TAGGED = """package tagged
+
+import (
+\t"context"
+
+\t"github.com/caarlos0/env/v11"
+\t"github.com/segmentio/kafka-go"
+)
+
+type Kafka struct {
+\tOrders  string `env:"ORDERS_TOPIC,required"`
+\tRefunds string `env:"REFUNDS_TOPIC" envDefault:"refunds"`
+}
+
+type Config struct {
+\tKafka Kafka `envPrefix:"APP_"`
+}
+
+func load() (*Config, error) {
+\tcfg := &Config{}
+\treturn cfg, env.Parse(cfg)
+}
+
+func run(ctx context.Context, cfg *Config, w *kafka.Writer) {
+\tw.WriteMessages(ctx, kafka.Message{Topic: cfg.Kafka.Orders})
+\tw.WriteMessages(ctx, kafka.Message{Topic: cfg.Kafka.Refunds})
+}
+"""
+
+HANDWRITTEN = """package handwritten
+
+import (
+\t"os"
+
+\t"github.com/segmentio/kafka-go"
+)
+
+type Config struct {
+\tPaid    string
+\tFailed  string
+\tLogPath string
+}
+
+func getEnv(key, fallback string) string {
+\tif v, ok := os.LookupEnv(key); ok {
+\t\treturn v
+\t}
+\treturn fallback
+}
+
+func Load() Config {
+\treturn Config{
+\t\tPaid:    getEnv("PAID_TOPIC", "payment.paid"),
+\t\tFailed:  getEnv("FAILED_TOPIC", "payment.failed"),
+\t\tLogPath: getEnv("LOG_PATH", "/tmp"),
+\t}
+}
+
+func reader(cfg Config) *kafka.Reader {
+\treturn kafka.NewReader(kafka.ReaderConfig{
+\t\tGroupID:     "g",
+\t\tGroupTopics: []string{cfg.Paid, cfg.Failed},
+\t})
+}
+
+func writer(topic string) *kafka.Writer {
+\treturn &kafka.Writer{Topic: topic}
+}
+
+func writers(cfg Config) {
+\twriter(cfg.Paid)
+}
+"""
+
+COMPOSE = """services:
+  tagged:
+    build: ./tagged
+    environment:
+      APP_ORDERS_TOPIC: orders.v2
+"""
+
+FILES = {
+    **go_stub_files(),
+    "tagged/go.mod": go_mod(
+        "tagged", "github.com/caarlos0/env/v11", "github.com/segmentio/kafka-go"
+    ),
+    "tagged/main.go": TAGGED,
+    "handwritten/go.mod": go_mod("handwritten", "github.com/segmentio/kafka-go"),
+    "handwritten/main.go": HANDWRITTEN,
+    "docker-compose.yml": COMPOSE,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+@needs_deploy_tools
+class GoEnvValueTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name)
+        for name, text in FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        cls.output = asyncio.run(ServiceContractTool(root).analyze("r"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_topics(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.type,
+                r.source_match["qualified_name"].split("::")[1],
+                r.properties["line"],
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                # The tag's variable under the struct's prefix, as the
+                # Compose service building the module sets it.
+                ("orders.v2", "PUBLISHES", "tagged/main.go", 25),
+                # A field written once, from a helper's fallback; each
+                # element of a topic list.
+                ("payment.failed", "CONSUMES", "handwritten/main.go", 31),
+                ("payment.paid", "CONSUMES", "handwritten/main.go", 31),
+                # The tag's default where nothing sets the variable.
+                ("refunds", "PUBLISHES", "tagged/main.go", 26),
+            ],
+        )
+
+    def test_unread(self):
+        # The wrapper's parameter: only an index of its callers reads it.
+        self.assertEqual(
+            self.output.metadata.custom_metrics["unread"],
+            {"publish:destination_not_literal": 1},
+        )
+
+
+BUS_SERVER = """package bus
+
+import "github.com/nats-io/nats.go"
+
+type Server struct {
+\tconn    *nats.Conn
+\tsubject string
+}
+
+func New(conn *nats.Conn, subject string) *Server {
+\treturn &Server{conn: conn, subject: subject}
+}
+
+func (s *Server) Start() {
+\ts.conn.Subscribe(s.subject, func(m *nats.Msg) {})
+}
+
+func Publish(conn *nats.Conn, subject string) {
+\tconn.Publish(subject, nil)
+}
+"""
+
+BUS_MAIN = """package bus
+
+import (
+\t"strings"
+
+\t"github.com/caarlos0/env/v11"
+\t"github.com/nats-io/nats.go"
+)
+
+type Config struct {
+\tSubject string `env:"BUS_SUBJECT"`
+\tTopics  string `env:"BUS_TOPICS" envDefault:"bus.audit,bus.billing"`
+}
+
+func Run() {
+\tcfg := Config{}
+\tenv.Parse(&cfg)
+\tconn, _ := nats.Connect("nats://nats:4222")
+\tNew(conn, cfg.Subject).Start()
+\tPublish(conn, "bus.events")
+\ttopics := strings.Split(cfg.Topics, ",")
+\tNewConsumer(topics).Start()
+}
+"""
+
+BUS_CONSUMER = """package bus
+
+import "github.com/confluentinc/confluent-kafka-go/v2/kafka"
+
+type Consumer struct {
+\tconsumer *kafka.Consumer
+\ttopics   []string
+}
+
+func NewConsumer(topics []string) *Consumer {
+\treturn &Consumer{topics: topics}
+}
+
+func (c *Consumer) Start() {
+\tc.consumer.SubscribeTopics(c.topics, nil)
+}
+"""
+
+# The integration-test container built from the same directory runs the
+# tests, not the service: its (empty) environment does not hide the
+# service's value.
+BUS_COMPOSE = """services:
+  bus:
+    build: ./bus
+    environment:
+      BUS_SUBJECT: bus.rpc
+  bus-tests:
+    build:
+      context: ./bus
+      dockerfile: Dockerfile.test
+"""
+
+BUS_FILES = {
+    **go_stub_files(),
+    "bus/go.mod": go_mod(
+        "example.com/bus",
+        "github.com/caarlos0/env/v11",
+        "github.com/confluentinc/confluent-kafka-go/v2",
+        "github.com/nats-io/nats.go",
+    ),
+    "bus/consumer.go": BUS_CONSUMER,
+    "bus/server.go": BUS_SERVER,
+    "bus/main.go": BUS_MAIN,
+    "bus/Dockerfile": 'FROM scratch\nCMD ["/bus"]\n',
+    "bus/Dockerfile.test": 'FROM golang\nCMD ["go", "test", "-v", "./..."]\n',
+    "docker-compose.yml": BUS_COMPOSE,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+@needs_deploy_tools
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-go"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-go and the scip extra",
+)
+class GoConstructorFieldTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name) / "repo"
+        for name, text in BUS_FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _, index = indexers.index_for_analysis(
+            root,
+            Path(cls.directory.name) / "scip",
+            repository_id="r",
+            languages=("go",),
+            include=None,
+            exclude=None,
+        )
+        cls.output = asyncio.run(
+            ServiceContractTool(root).analyze(
+                "r", languages=("go",), scip_indexes=index
+            )
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_subjects(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.type,
+                r.properties["line"],
+                tuple(r.properties.get("argument_from") or ()),
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                # A list split from a variable's default, through the field
+                # NewConsumer sets: a site for each topic.
+                ("bus.audit", "CONSUMES", 15, ("bus/main.go:22",)),
+                ("bus.billing", "CONSUMES", 15, ("bus/main.go:22",)),
+                # A wrapper's parameter: the literal its caller passes.
+                ("bus.events", "PUBLISHES", 19, ("bus/main.go:20",)),
+                # The field New sets from its parameter: the variable the
+                # caller passes, as the service's container sets it.
+                ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -24,6 +24,7 @@ Everything else is unknown text (PLACEHOLDER).
 """
 
 from contextlib import contextmanager
+import contextvars
 import re
 
 from .http import HTTP_METHODS, PLACEHOLDER
@@ -150,6 +151,30 @@ _JS_CLASSES = ("class_declaration", "class", "abstract_class_declaration")
 _JS_FIELDS = ("public_field_definition", "field_definition")
 _JS_FUNCTION_VALUES = ("arrow_function", "function_expression", "function")
 _MAX_DEPTH = 8
+# Separates the items of a folded list of strings (a list literal, or text
+# split on a fixed separator): a site given one takes each item.
+ITEMS = "\x1e"
+# Lists fold only where a list is a value a caller can use (a messaging
+# site's destinations, ``lists_fold``); anywhere else a list is unknown
+# text, as before.
+_LISTS = contextvars.ContextVar("lists", default=False)
+
+
+@contextmanager
+def lists_fold():
+    """Within the block, folders fold lists of strings (ITEMS)."""
+    token = _LISTS.set(True)
+    try:
+        yield
+    finally:
+        _LISTS.reset(token)
+
+
+def lists_folding():
+    """Whether folders fold lists of strings here (a cache key part)."""
+    return _LISTS.get()
+
+
 _MISSING = object()
 # What ``Folder.parameter_field`` gives for a key the literal does not have.
 MISSING = _MISSING
@@ -181,6 +206,28 @@ def _returned(body):
             "class_declaration",
             "class",
         ):
+            stack.extend(node.named_children)
+    if returns != 1:
+        return None
+    values = [c for c in statements[-1].named_children if c.type != "comment"]
+    return values[0] if len(values) == 1 else None
+
+
+def _python_returned(body):
+    """The expression a Python function body returns on every path: the
+    value of its last statement when that is the body's only ``return``
+    (nested functions, lambdas and classes aside)."""
+    if body is None:
+        return None
+    statements = [c for c in body.named_children if c.type != "comment"]
+    if not statements or statements[-1].type != "return_statement":
+        return None
+    returns, stack = 0, list(statements)
+    while stack:
+        node = stack.pop()
+        if node.type == "return_statement":
+            returns += 1
+        elif node.type not in ("function_definition", "lambda", "class_definition"):
             stack.extend(node.named_children)
     if returns != 1:
         return None
@@ -1044,6 +1091,134 @@ class Folder:
         value = inner.evaluate(returned, depth + 1)
         return value if isinstance(value, str) else None
 
+    def _self_call(self, node, depth):
+        """``self.name(...)`` of a method the enclosing Python class defines
+        once, undecorated, whose body returns one expression: that
+        expression, with the call's arguments for the method's parameters
+        (``self`` is index 0); None otherwise. A method another class of the
+        file defines too (an override), or a ``self.name`` code assigns, is
+        not fixed."""
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "attribute" or depth > _CALL_FOLD_DEPTH:
+            return None
+        owner = function.child_by_field_name("object")
+        if owner.type != "identifier" or text(owner, self.content) != "self":
+            return None
+        name = text(function.child_by_field_name("attribute"), self.content)
+        cls = node.parent
+        while cls is not None and cls.type != "class_definition":
+            cls = cls.parent
+        if cls is None:
+            return None
+        defined = {}
+        assigned = False
+        for found in _python_nodes(self.root):
+            if found.type == "function_definition":
+                if text(found.child_by_field_name("name"), self.content) != name:
+                    continue
+                around = found.parent
+                while around is not None and around.type not in (
+                    "class_definition",
+                    "function_definition",
+                ):
+                    around = around.parent
+                if around is not None and around.type == "class_definition":
+                    defined.setdefault(around.id, []).append(found)
+            elif found.type in ("assignment", "augmented_assignment"):
+                left = found.child_by_field_name("left")
+                if (
+                    left is not None
+                    and left.type == "attribute"
+                    and text(left.child_by_field_name("attribute"), self.content)
+                    == name
+                ):
+                    assigned = True
+        methods = defined.get(cls.id, [])
+        if assigned or len(defined) != 1 or len(methods) != 1:
+            return None
+        method = methods[0]
+        if method.parent is not None and method.parent.type == "decorated_definition":
+            return None
+        returned = _python_returned(method.child_by_field_name("body"))
+        if returned is None:
+            return None
+        parameters = python_parameters(method, self.content)
+        if any(p is None for p in parameters):
+            return None
+        index_of = {p[0]: i for i, p in enumerate(parameters)}
+        arguments = node.child_by_field_name("arguments")
+        values = {}
+        position = 1
+        for argument in arguments.named_children if arguments is not None else ():
+            if argument.type == "comment":
+                continue
+            if argument.type in ("list_splat", "dictionary_splat"):
+                return None
+            if argument.type == "keyword_argument":
+                index = index_of.get(
+                    text(argument.child_by_field_name("name"), self.content)
+                )
+                if index is None:
+                    return None
+                values[index] = self.argument(
+                    argument.child_by_field_name("value"), depth + 1
+                )
+                continue
+            values[position] = self.argument(argument, depth + 1)
+            position += 1
+        inner = self.with_arguments(method, values)
+        value = inner.evaluate(returned, depth + 1)
+        return value if isinstance(value, str) else None
+
+    def _items(self, elements, depth):
+        """A list of strings: its items' values joined by ITEMS; unknown
+        text when an item is not a string or is itself a list."""
+        if not _LISTS.get():
+            return PLACEHOLDER
+        values = []
+        for element in elements:
+            if element.type == "comment":
+                continue
+            if element.type in ("list_splat", "spread_element", "variadic_argument"):
+                return PLACEHOLDER
+            value = self.evaluate(element, depth + 1)
+            if not isinstance(value, str) or ITEMS in value:
+                return PLACEHOLDER
+            values.append(value)
+        if not values:
+            return PLACEHOLDER
+        return ITEMS.join(values)
+
+    def _split(self, subject, separator, depth):
+        """Text split on a fixed separator (``strings.Split(s, ",")``,
+        ``s.split(",")``): its parts as a list of strings. ``separator`` is
+        the separator's node or the call's argument list; Python's
+        ``split()`` without one splits on runs of whitespace."""
+        if not _LISTS.get():
+            return PLACEHOLDER
+        if separator is not None and separator.type in ("argument_list", "arguments"):
+            given = [c for c in separator.named_children if c.type != "comment"]
+            if len(given) > 1:
+                return PLACEHOLDER
+            separator = given[0] if given else None
+        whole = self.evaluate(subject, depth + 1)
+        if not isinstance(whole, str) or PLACEHOLDER in whole or ITEMS in whole:
+            return PLACEHOLDER
+        if separator is None:
+            if self.language != "python":
+                return PLACEHOLDER
+            parts = whole.split()
+        else:
+            if separator.type == "keyword_argument":
+                return PLACEHOLDER
+            by = self.evaluate(separator, depth + 1)
+            if not isinstance(by, str) or not by or PLACEHOLDER in by:
+                return PLACEHOLDER
+            parts = whole.split(by)
+        if not parts:
+            return PLACEHOLDER
+        return ITEMS.join(parts)
+
     def _methods_below(self, cls, name):
         """A class of this file extending ``cls`` declares the method
         ``name`` again."""
@@ -1227,7 +1402,7 @@ class Folder:
                 return value
         configuration = _CONFIG.get(id(self.content))
         if configuration is not None:
-            value = configuration.value(node)
+            value = configuration.value(node, self)
             if value is not None:
                 return value
         content, kind = self.content, node.type
@@ -1304,8 +1479,23 @@ class Folder:
                 return PLACEHOLDER
             if kind == "attribute":
                 return self._class_attribute(node, depth)
+            if kind == "list":
+                return self._items(node.named_children, depth)
             if kind == "call":
+                value = self._self_call(node, depth)
+                if value is not None:
+                    return value
                 function = node.child_by_field_name("function")
+                if (
+                    function.type == "attribute"
+                    and text(function.child_by_field_name("attribute"), content)
+                    == "split"
+                ):
+                    return self._split(
+                        function.child_by_field_name("object"),
+                        node.child_by_field_name("arguments"),
+                        depth,
+                    )
                 if (
                     function.type == "attribute"
                     and text(function.child_by_field_name("attribute"), content)
@@ -1366,10 +1556,24 @@ class Folder:
                 and node.child_by_field_name("property").type == "property_identifier"
             ):
                 return self._this_field(node, depth)
+            if kind == "array":
+                return self._items(node.named_children, depth)
             if kind == "call_expression":
                 value = self._this_call(node, depth)
                 if value is not None:
                     return value
+                function = node.child_by_field_name("function")
+                if (
+                    function is not None
+                    and function.type == "member_expression"
+                    and text(function.child_by_field_name("property"), content)
+                    == "split"
+                ):
+                    return self._split(
+                        function.child_by_field_name("object"),
+                        node.child_by_field_name("arguments"),
+                        depth,
+                    )
             return PLACEHOLDER
         if self.language == "go":
             if kind == "interpreted_string_literal":
@@ -1392,6 +1596,24 @@ class Folder:
                     return self.evaluate(
                         node.child_by_field_name("left"), depth
                     ) + self.evaluate(node.child_by_field_name("right"), depth)
+            if kind == "composite_literal":
+                # []string{a, b}: its elements.
+                kind_of = node.child_by_field_name("type")
+                body = node.child_by_field_name("body")
+                if (
+                    kind_of is not None
+                    and kind_of.type == "slice_type"
+                    and text(kind_of, content) == "[]string"
+                    and body is not None
+                ):
+                    return self._items(
+                        [
+                            c.named_children[0] if c.type == "literal_element" else c
+                            for c in body.named_children
+                        ],
+                        depth,
+                    )
+                return PLACEHOLDER
             if kind == "selector_expression":
                 # net/http's method constants (http.MethodPost is "POST").
                 written = text(node, content)
@@ -1404,6 +1626,15 @@ class Folder:
                 value = self._parameter_method(node, function)
                 if value is not None:
                     return value
+                if text(function, content) == "strings.Split":
+                    arguments = [
+                        c
+                        for c in node.child_by_field_name("arguments").named_children
+                        if c.type != "comment"
+                    ]
+                    if len(arguments) == 2:
+                        return self._split(arguments[0], arguments[1], depth)
+                    return PLACEHOLDER
                 if text(function, content) == "fmt.Sprintf":
                     arguments = [
                         c
