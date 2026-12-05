@@ -240,6 +240,22 @@ func newWorker(ch *amqp.Channel, fast bool) *worker {
 func (w *worker) run() {
 	w.ch.Consume(w.queue, "", true, false, false, false, nil)
 }
+
+// Read through an accessor of the field.
+type mailer struct {
+	ch    *amqp.Channel
+	queue string
+}
+
+func newMailer(ch *amqp.Channel) *mailer {
+	return &mailer{ch: ch, queue: "mail"}
+}
+
+func (m *mailer) Queue() string { return m.queue }
+
+func (m *mailer) run() {
+	m.ch.Consume(m.Queue(), "", true, false, false, false, nil)
+}
 """
 
 
@@ -329,6 +345,7 @@ class MessagingContractTests(unittest.TestCase):
                     "spring-amqp",
                 ),
                 ("main.go", "consume", "amqp", "/audit", "go-amqp"),
+                ("main.go", "consume", "amqp", "/mail", "go-amqp"),
                 ("main.go", "consume", "amqp", "/orders", "go-amqp"),
                 # A package variable nothing reassigns.
                 ("main.go", "consume", "amqp", "/replies", "go-amqp"),
@@ -386,7 +403,7 @@ class MessagingContractTests(unittest.TestCase):
                 rule = get_rule(relationship.properties["rule_id"])
                 self.assertEqual(rule.evidence_type, "pattern_matched")
         metrics = self.output.metadata.custom_metrics
-        self.assertEqual(metrics["message_endpoints"], 19)
+        self.assertEqual(metrics["message_endpoints"], 20)
         self.assertEqual(metrics["unread"]["consume:key_pattern"], 1)
 
     def test_graph_joins_tree_sitter_declarations(self):

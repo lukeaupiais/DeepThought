@@ -975,6 +975,7 @@ func main() {
 	}
 	for _, c := range units {
 		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
+		returningMethods(c.files, c.info)
 	}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
@@ -2813,6 +2814,35 @@ func fieldValues(files []*ast.File, info *types.Info, pkg *types.Package, fixed 
 	}
 }
 
+// returned maps each method of a concrete type whose body is one return of
+// one expression, with no parameters, to that expression and its package's
+// type information: an accessor (func (c *Consumer) Queue() string {
+// return c.queue }) gives what the expression gives.
+type returnedExpr struct {
+	expr ast.Expr
+	info *types.Info
+}
+
+var returned = map[*types.Func]returnedExpr{}
+
+func returningMethods(files []*ast.File, info *types.Info) {
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Body == nil || fn.Type.Params.NumFields() != 0 || len(fn.Body.List) != 1 {
+				continue
+			}
+			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				continue
+			}
+			if obj, ok := info.Defs[fn.Name].(*types.Func); ok {
+				returned[obj] = returnedExpr{ret.Results[0], info}
+			}
+		}
+	}
+}
+
 // onceAssigned maps each local variable of a file that is written exactly
 // once, by its declaration or one plain assignment of one value, to that
 // value. A variable whose address is taken is left out.
@@ -3406,7 +3436,20 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 		return concat(left, right)
 	case *ast.CallExpr:
 		selector, ok := e.Fun.(*ast.SelectorExpr)
-		if !ok || selector.Sel.Name != "Rebind" || len(e.Args) != 1 {
+		if !ok {
+			return unknown
+		}
+		// An accessor of a concrete type (returningMethods): what its one
+		// return gives, with no variable of the caller's known there.
+		if selection := info.Selections[selector]; selection != nil && selection.Kind() == types.MethodVal && len(e.Args) == 0 {
+			if fn, ok := selection.Obj().(*types.Func); ok && !types.IsInterface(selection.Recv()) {
+				if r, ok := returned[fn]; ok {
+					return valueOf(r.expr, r.info, func(*ast.Ident) (value, bool) { return unknown, false }, depth+1)
+				}
+			}
+			return unknown
+		}
+		if selector.Sel.Name != "Rebind" || len(e.Args) != 1 {
 			return unknown
 		}
 		selection := info.Selections[selector]
