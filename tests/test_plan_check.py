@@ -633,6 +633,53 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(": Patch (", paste)
         self.assertIn("main.go", paste)
 
+    async def test_a_dispatcher_running_a_held_handler_is_where_it_stops(self):
+        # Serve runs whichever handler it holds: its caller Listen, and what
+        # Listen does, do not change with patch. Each, which runs the
+        # callback its caller passes, leads on to that caller.
+        files = {
+            "go.mod": "module example.com/svc\n\ngo 1.22\n",
+            "web/web.go": (
+                "package web\n\n"
+                "type Handler struct{ Fn func(id string) }\n\n"
+                "func (h Handler) Serve(id string) { h.Fn(id) }\n\n"
+                "func Listen(routes map[string]Handler) "
+                '{ routes["patch"].Serve("x") }\n\n'
+                "func Each(ids []string, fn func(id string)) {\n"
+                "\tfor _, id := range ids {\n\t\tfn(id)\n\t}\n}\n"
+            ),
+            "api/api.go": (
+                "package api\n\n"
+                'import "example.com/svc/web"\n\n'
+                "func Init(routes map[string]web.Handler) {\n"
+                '\troutes["patch"] = web.Handler{Fn: patch}\n'
+                "}\n\n"
+                "func patch(id string) {}\n\n"
+                "func PatchAll(ids []string) { web.Each(ids, patch) }\n"
+            ),
+            "main.go": (
+                "package main\n\n"
+                'import "example.com/svc/api"\n'
+                'import "example.com/svc/web"\n\n'
+                "func main() {\n"
+                "\troutes := map[string]web.Handler{}\n"
+                "\tapi.Init(routes)\n"
+                "\tweb.Listen(routes)\n"
+                "}\n\n"
+                'func cleanup() { api.PatchAll([]string{"a"}) }\n'
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        radius = await self.service.get_blast_radius(
+            names["patch"], repo, snapshot_id=snapshot, view="places"
+        )
+        paste = radius["paste"]
+        self.assertIn("Handler.Serve", paste)
+        self.assertIn("Each (", paste)
+        self.assertIn("cleanup", paste)
+        self.assertNotIn("Listen", paste)
+        self.assertNotIn("main.go: main", paste)
+
     async def test_a_changed_interface_method_changes_its_implementations(self):
         # Every method a call through the interface dispatches to declares
         # the same signature; a behaviour change leaves them alone.

@@ -1263,3 +1263,43 @@ func (r *Route) HandlerFunc(f func(http.ResponseWriter, *http.Request)) *Route {
 func (r *Route) Name(name string) *Route { return r }
 """
 }
+
+
+STUBS["github.com/eclipse/paho.mqtt.golang"] = {
+    "client.go": """package mqtt
+
+type Message interface{ Payload() []byte }
+
+type MessageHandler func(Client, Message)
+
+type Token interface{ Wait() bool }
+
+type Client interface {
+\tPublish(topic string, qos byte, retained bool, payload interface{}) Token
+\tSubscribe(topic string, qos byte, callback MessageHandler) Token
+\tAddRoute(topic string, callback MessageHandler)
+}
+""",
+}
+
+STUBS["github.com/eclipse/paho.golang"] = {
+    "paho/client.go": """package paho
+
+import "context"
+
+type Publish struct {
+\tTopic   string
+\tPayload []byte
+}
+
+type SubscribeOptions struct{ Topic string }
+
+type Subscribe struct{ Subscriptions []SubscribeOptions }
+
+type Client struct{}
+
+func (c *Client) Publish(ctx context.Context, p *Publish) (interface{}, error) { return nil, nil }
+
+func (c *Client) Subscribe(ctx context.Context, s *Subscribe) (interface{}, error) { return nil, nil }
+""",
+}

@@ -435,5 +435,100 @@ class SettingsFieldTests(unittest.TestCase):
         )
 
 
+TOPICS = b"""PREFIX = "ecv/v1"
+
+
+def event_topic(device_id):
+    'The topic of a device.'
+    return f"{PREFIX}/{device_id}/event"
+
+
+def two_steps(device_id):
+    name = device_id
+    return name
+"""
+
+PUBLISHER = b"""from app.topics import event_topic, two_steps
+
+
+class Publisher:
+    def __init__(self, client, device_id):
+        self.client = client
+        self.topic = event_topic("cam-1")
+        self.other = event_topic(device_id)
+
+    def send(self):
+        self.client.publish(self.topic)
+        self.client.publish(self.other)
+        self.client.publish(two_steps("x"))
+        self.client.publish(event_topic(device_id="x"))
+"""
+
+
+class _Functions:
+    """definition_sites of each call of PUBLISHER's functions: TOPICS's
+    definitions."""
+
+    def __init__(self, defined):
+        self.defined = defined
+
+    def definition_sites(self, file, line, column):
+        site = self.defined.get((line, column)) if file == "app/main.py" else None
+        return (site,) if site else ()
+
+    def symbols(self, file, line, column):
+        return ()
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
+class FunctionReturnTests(unittest.TestCase):
+    def test_returned_values_and_instance_attributes(self):
+        topics, publisher = _parse(TOPICS), _parse(PUBLISHER)
+        event = ("app/topics.py", 4, 4)
+        defined = {
+            _at(PUBLISHER, 7, "event_topic"): event,
+            _at(PUBLISHER, 8, "event_topic"): event,
+            _at(PUBLISHER, 13, "two_steps"): ("app/topics.py", 9, 4),
+            _at(PUBLISHER, 14, "event_topic"): event,
+        }
+        modules = ModuleConstants(
+            _Functions(defined),
+            {
+                "app/topics.py": (topics, TOPICS),
+                "app/main.py": (publisher, PUBLISHER),
+            },
+        )
+        with module_constants({PUBLISHER: modules}):
+            folder = Folder("python", publisher.root_node, PUBLISHER)
+            values = []
+            stack = [publisher.root_node]
+            while stack:
+                node = stack.pop()
+                function = node.child_by_field_name("function")
+                if (
+                    node.type == "call"
+                    and function.type == "attribute"
+                    and function.child_by_field_name("attribute").text == b"publish"
+                ):
+                    arguments = node.child_by_field_name("arguments").named_children
+                    values.append(
+                        (node.start_point.row + 1, folder.evaluate(arguments[0]))
+                    )
+                stack.extend(reversed(node.named_children))
+        self.assertEqual(
+            values,
+            [
+                # Set once in __init__ from a one-return function.
+                (11, "ecv/v1/cam-1/event"),
+                # __init__'s parameter is not fixed.
+                (12, f"ecv/v1/{PLACEHOLDER}/event"),
+                # A body of more than one statement, keyword arguments: not
+                # followed.
+                (13, PLACEHOLDER),
+                (14, PLACEHOLDER),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

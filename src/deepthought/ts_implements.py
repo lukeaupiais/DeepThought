@@ -15,6 +15,12 @@ types are structural, so a class value converted to an interface (passed
 as an argument, returned, assigned or put in a literal where the checker
 expects the interface) is one. The helper reads those conversions too, and
 pairs the class's methods with the interface's members the same way.
+
+And a call through a property the checker gives an object literal's
+property holding a function (``bindActionCreators({patchChannel})`` read
+back through mapped types as ``props.actions.patchChannel(...)``) runs that
+function: the helper reports the call's span and the function
+("property_call").
 """
 
 from dataclasses import dataclass
@@ -43,8 +49,12 @@ class Implemented:
     # "implements" (an implements clause), "conversion" (a class value
     # converted to the type where the checker expects it) or "provider" (a
     # dependency injection provider's class, injected by its token where
-    # the type is declared).
+    # the type is declared), or "property_call" (``file``, ``line`` and
+    # ``character`` start a call through a property holding the function
+    # ``base`` names; ``end_line`` and ``end_character`` end it).
     kind: str = "implements"
+    end_line: int | None = None
+    end_character: int | None = None
 
 
 def implemented_members(root, files, environ=None, timeout=1800, conversions=()):
@@ -83,6 +93,8 @@ def implemented_members(root, files, environ=None, timeout=1800, conversions=())
             row["name"],
             _site(root, row["base"]),
             row.get("kind", "implements"),
+            row["end_line"] + 1 if "end_line" in row else None,
+            row.get("end_character"),
         )
         for row in map(json.loads, completed.stdout.splitlines())
     ]

@@ -7,11 +7,13 @@ It does not port the legacy confidence-scored CALLS output, CFG/data-flow
 output or claim additional languages.
 """
 
+from collections import defaultdict
 import dataclasses
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
 import posixpath
+import re
 import subprocess
 import time
 from copy import deepcopy
@@ -928,6 +930,17 @@ TYPESCRIPT_CHECKER_PROVIDER_RULE = register_rule(
         "C's method (its own or inherited) of the member's name.",
     )
 )
+TYPESCRIPT_CHECKER_PROPERTY_CALL_RULE = register_rule(
+    EvidenceRule(
+        "typescript.checker-property-call",
+        "resolved",
+        "A call through a property (`props.actions.save(...)`) that the "
+        "TypeScript checker gives, through any generic or mapped types, an "
+        "object literal's property of the analyzed files holding a "
+        "function of the analyzed files (`{save}`, `{save: saveDraft}`): "
+        "the call CALLS that function.",
+    )
+)
 _CHECKER_RULES = {
     "implements": TYPESCRIPT_CHECKER_IMPLEMENTATION_RULE,
     "conversion": TYPESCRIPT_CHECKER_CONVERSION_RULE,
@@ -937,8 +950,9 @@ _CHECKER_RULES = {
 
 def _checker_dispatches(root, result):
     """(member id, class method id) pairs of ``ts_implements``, for the
-    JavaScript and TypeScript files whose classes have implements clauses;
-    none without the pinned compiler."""
+    JavaScript and TypeScript files whose classes have implements clauses,
+    and {call site id: function ids} of its property calls; none without
+    the pinned compiler."""
     from .. import ts_implements
 
     methods = {}
@@ -957,29 +971,27 @@ def _checker_dispatches(root, result):
         }
     )
     # Any file may convert a class value of the analyzed files to an
-    # interface.
-    conversions = (
-        sorted(
-            {
-                c.file
-                for c in result.coverage
-                if c.status == "analyzed"
-                and c.file.endswith(typescript)
-                and not c.file.endswith(".d.ts")
-            }
-        )
-        if any(
-            d.kind == "Class" and d.file.endswith(typescript)
-            for d in result.definitions
-        )
-        else []
+    # interface, or call through a property holding a function.
+    conversions = sorted(
+        {
+            c.file
+            for c in result.coverage
+            if c.status == "analyzed"
+            and c.file.endswith(typescript)
+            and not c.file.endswith(".d.ts")
+        }
     )
     try:
         found = ts_implements.implemented_members(root, files, conversions=conversions)
     except ts_modules.TypeScriptUnavailable:
-        return []
+        return [], {}
     pairs = {}
+    calls = _property_calls(
+        root, result, [item for item in found if item.kind == "property_call"]
+    )
     for item in found:
+        if item.kind == "property_call":
+            continue
         if item.base.file is None:
             continue
         sources = methods.get((item.file, item.line, item.name), ())
@@ -989,7 +1001,58 @@ def _checker_dispatches(root, result):
             # An implements clause names the type; it wins over a conversion.
             if pairs.get(pair) != "implements":
                 pairs[pair] = item.kind
-    return sorted(pairs.items())
+    return sorted(pairs.items()), calls
+
+
+def _property_calls(root, result, found):
+    """{call site id: function ids}: the parsed call site spanning each
+    property call, and the innermost function or method declaration of
+    the name it runs that holds the function's name."""
+    from ..scip_calls import _Lines, _to_utf8
+
+    if not found:
+        return {}
+    lines = _Lines(Path(root).resolve())
+
+    def utf8(file, line, column):
+        return _to_utf8(lines.get(file, line), column, "utf-16")
+
+    sites = {
+        (site.file, site.line, site.column, site.end_line, site.end_column): site.id
+        for site in result.call_sites
+    }
+    declared = defaultdict(list)
+    for d in result.definitions:
+        if d.kind in {"Function", "Method"}:
+            declared[(d.file, (d.symbol or "").rpartition(".")[2])].append(d)
+    calls = defaultdict(set)
+    for item in found:
+        base = item.base
+        if base.file is None:
+            continue
+        site = sites.get(
+            (
+                item.file,
+                item.line,
+                utf8(item.file, item.line, item.character),
+                item.end_line,
+                utf8(item.file, item.end_line, item.end_character),
+            )
+        )
+        if site is None:
+            continue
+        name = (lines.get(base.file, base.line) or b"")[
+            utf8(base.file, base.line, base.character) :
+        ]
+        name = re.match(rb"[\w$]*", name).group(0).decode("utf-8", "replace")
+        holding = [
+            d
+            for d in declared.get((base.file, name), ())
+            if d.line <= base.line <= (d.end_line or d.line)
+        ]
+        if holding:
+            calls[site].add(max(holding, key=lambda d: (d.line, d.column)).id)
+    return {site: tuple(sorted(ids)) for site, ids in sorted(calls.items())}
 
 
 def _has_implements(root, file):
@@ -2183,13 +2246,14 @@ class TreeSitterTool(AnalysisTool):
         # clause that names an alias or a mapped type over an interface,
         # which the index does not record.
         indexed = set(recorded.typescript_dispatches)
+        checker_pairs, checker_calls = _checker_dispatches(self.repo_path, result)
         dispatched += [
             (
                 pair,
                 _CHECKER_RULES[kind],
                 ts_modules.TYPESCRIPT_TOOL,
             )
-            for pair, kind in _checker_dispatches(self.repo_path, result)
+            for pair, kind in checker_pairs
             if pair not in indexed
         ]
         for (interface_method, method), rule, producer in dispatched:
@@ -2314,6 +2378,42 @@ class TreeSitterTool(AnalysisTool):
                             "dispatch": "nest-injection",
                             "producer": ts_modules.TYPESCRIPT_TOOL,
                             **_evidence(NEST_INJECTED_CALL_RULE),
+                        },
+                    )
+                )
+        # Calls through a property holding a function, as the TypeScript
+        # checker reads them back through generic and mapped types.
+        linked_to = {
+            r.call_id: r.target_id for r in binding.resolutions if r.status == "linked"
+        }
+        for site_id, targets in checker_calls.items():
+            site = sites[site_id]
+            if site.caller_id is None:
+                continue
+            for target in targets:
+                if linked_to.get(site_id) == target:
+                    continue
+                relationships.append(
+                    RelationshipData(
+                        "CALLS",
+                        [kinds[site.caller_id], "Symbol"],
+                        {
+                            "qualified_name": qualified[site.caller_id],
+                            "repo_url": repo_url,
+                        },
+                        [kinds[target], "Symbol"],
+                        {"qualified_name": qualified[target], "repo_url": repo_url},
+                        {
+                            "call_id": site.id,
+                            **_flow(site),
+                            "callee": site.callee,
+                            "name": _call_name(site.callee),
+                            "call_kind": site.kind,
+                            "line": site.line,
+                            "column": site.column,
+                            "dispatch": "property-value",
+                            "producer": ts_modules.TYPESCRIPT_TOOL,
+                            **_evidence(TYPESCRIPT_CHECKER_PROPERTY_CALL_RULE),
                         },
                     )
                 )

@@ -2976,6 +2976,24 @@ immich 180 of 408 function references are returned (query helpers passed to
 `.select()` in returned queries), on vikunja 84 of 4,332, on wild-workouts
 none after excluding calls.
 
+Code that runs the changed function only through a value it holds (a field,
+a parameter or a variable the call graph tools resolve: `h.HandleFunc(c, w,
+r)` running every registered handler, `fn()` in a list of pending
+callbacks, a migration runner) is a place, but the walk does not go on to
+its callers or its own effects: it runs whatever value it was given, so they
+do not change with this one. A call through a value is a CALLS edge whose
+dispatch is `vta`, `points-to` or `parameter` and whose written name is not
+the target's. Two cases still walk on. Code that names the function, or an
+interface method dispatching to it, as a value itself picked the value it
+runs (`ref = skip ? skipLocked : updateLocked`, `write := storage.Write`).
+And a passer the walk stopped at that also calls the running code
+(`Each(ids, patch)`) hands the function on, so the walk goes on from it. On
+vikunja a file blob's removal drops from 203 places to 114 (every request
+handler that commits a transaction ran the pending-callback dispatcher), a
+storage backend's Remove from 229 to 140, and a data directory helper passed
+to a path resolver from 46 to 4 (the resolver's other callers pass another
+helper); on immich nothing changes.
+
 ### Python versions
 
 The pytest fixture and FastAPI dependency rules read sources with Python's
@@ -5119,6 +5137,23 @@ its declaration. A pair an implements clause also gives stays the clause's.
 On novu, immich and domain-driven-hexagon every injected provider class also
 names its interface, so all pairs are the clause's; the rule links providers
 that do not.
+
+A function put in an object literal's property is often called back through
+a property of a type the literal reached by inference: redux's
+`bindActionCreators({patchChannel}, dispatch)` read back through
+react-redux's `ConnectedProps` as `this.props.actions.patchChannel(...)`, a
+module's `export default {transaction, pagedQuery}` called as
+`prisma.transaction(...)`, a hook returning `{captureException}`. The same
+helper asks the checker for the root symbols of each call's property in
+every analyzed file; where one is an object literal's property whose value
+names a function of the analyzed files (`{f}`, `{k: f}`, `{k: o.f}`; a
+function, a method, or a variable holding an arrow or function
+expression), the call CALLS that function
+(`typescript.checker-property-call`, resolved, dispatch `property-value`).
+A property of a declared type that no literal fills links nothing. On
+umami this links 45 calls (the query helpers its database modules export as
+objects), on documenso 79 (an analytics hook's methods in 58 components),
+on outline 5 (promise callbacks a test keeps in objects).
 
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:
