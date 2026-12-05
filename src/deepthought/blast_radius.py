@@ -2231,29 +2231,35 @@ async def _completeness(
         }
     )
     qualified = sorted({nodes[n]["qualified_name"] for n in targets})
-    # One pass over the unresolved calls: those whose candidates name these
-    # declarations (ambiguous), and those named like one with no candidates.
-    counted = await _rows(
+    # The unresolved calls whose candidates name these declarations
+    # (ambiguous: only an ambiguous call has candidates), and those named
+    # like one with no candidates. Both are index seeks: a call's name is
+    # the last name of its callee (``c.req.param`` calls ``param``).
+    ambiguous = await _rows(
         tx,
-        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WITH u, u.candidates IS NOT NULL "
-        "AND any(c IN u.candidates WHERE c IN $qualified) AS ambiguous, "
-        # A call the resolver placed outside the repository is decided: it
-        # runs a library, not one of these.
-        "CASE WHEN u.candidates IS NULL AND u.name IS NOT NULL "
-        "AND NOT coalesce(u.reason, '') IN $external "
-        "THEN last(split(u.name, '.')) END AS last "
-        "WHERE ambiguous OR last IN $names "
-        "RETURN ambiguous, CASE WHEN ambiguous THEN null ELSE last END AS name, "
-        "count(u) AS n ORDER BY n DESC, name",
+        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "status: 'ambiguous'}) "
+        "WHERE any(c IN coalesce(u.candidates, []) WHERE c IN $qualified) "
+        "RETURN count(u) AS n",
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         qualified=qualified,
+    )
+    ambiguous = [row for row in ambiguous if row["n"]]
+    named = await _rows(
+        tx,
+        "UNWIND $names AS name "
+        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "name: name}) "
+        # A call the resolver placed outside the repository is decided: it
+        # runs a library, not one of these.
+        "WHERE u.candidates IS NULL AND NOT coalesce(u.reason, '') IN $external "
+        "RETURN name, count(u) AS n ORDER BY n DESC, name",
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
         names=names,
         external=sorted(EXTERNAL_REASONS),
     )
-    ambiguous = [row for row in counted if row["ambiguous"]]
-    named = [row for row in counted if not row["ambiguous"]]
     coverage = await _rows(
         tx,
         "MATCH (c:EdgeCoverage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
