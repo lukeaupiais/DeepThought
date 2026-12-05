@@ -814,6 +814,10 @@ class ComponentsTool(AnalysisTool):
 
         diagnostics = list(scan.diagnostics)
         status = "succeeded" if not diagnostics else "partial"
+        # What the services deploy also reads their Dockerfiles, which the
+        # components alone do not show: a snapshot naming the same
+        # components with other DEPLOYS links is another snapshot.
+        deployed = deployments.resolve_deployments(scan.components, self.repo_path)
         identity = {
             "repository_id": repo_url,
             "analyzer": "components",
@@ -862,6 +866,10 @@ class ComponentsTool(AnalysisTool):
             "references": [
                 [list(r.setting.unit), r.setting.name, list(r.target), r.host]
                 for r in scan.references
+            ],
+            "deployments": [
+                [service.manifest, service.name, target.manifest, target.name, rule]
+                for service, target, rule in deployed
             ],
         }
         snapshot_id = sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
@@ -1005,9 +1013,7 @@ class ComponentsTool(AnalysisTool):
                     },
                 )
             )
-        for service, target, rule in deployments.resolve_deployments(
-            scan.components, self.repo_path
-        ):
+        for service, target, rule in deployed:
             relationships.append(
                 RelationshipData(
                     "DEPLOYS",
