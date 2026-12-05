@@ -2471,6 +2471,17 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 continue
             if verb in _OPENAPI_FETCH_VERBS and positional:
                 base = instance_base(function.child_by_field_name("object"))
+                if base is None and (
+                    context.client_of is not None
+                    and context.client_of(
+                        context.file, function.child_by_field_name("property")
+                    )
+                    == "openapi-fetch"
+                ):
+                    # A client made elsewhere (by a factory of another
+                    # module or package), which the index resolves the
+                    # method of: its base URL is not known here.
+                    base = OpenapiFetchBase("")
                 if isinstance(base, OpenapiFetchBase):
                     context.request_folded(
                         node,

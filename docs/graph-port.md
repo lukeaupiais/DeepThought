@@ -6831,12 +6831,14 @@ spreads another object). A call of its `GET`, `POST`, `PUT`, `DELETE`,
 `openapi-fetch`; the URL is the path appended to the base without its
 trailing slashes, and each `{parameter}` of the path is unknown text.
 
-Not read: a client reached through something other than such a binding,
-such as an object of clients (`providers.tmdb.GET`), a function that returns
-one (`getApiClient().GET`) or a wrapper class whose getters return the
-client's methods. Telling those apart needs the
-TypeScript type checker, which cannot type the client without the
-repository's dependencies installed.
+A client reached through something other than such a binding (made by a
+factory of another module or package, an object spreading the client) is
+read when the scip-typescript index resolves the called method to
+openapi-fetch's `Client` method; its base URL is not known there, so the
+URL is the path alone. Without an index (the repository's dependencies not
+installed), such a client, an object of clients (`providers.tmdb.GET`), a
+function that returns one (`getApiClient().GET`) or a wrapper class whose
+getters return the client's methods are not read.
 
 A path held in a constant is read through it, also when the constant is
 checked with `satisfies` (`"/v1/x" satisfies keyof paths`): the values of

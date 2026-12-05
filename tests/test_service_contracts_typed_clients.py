@@ -30,16 +30,24 @@ async def push(client: httpx.AsyncClient, cache):
   store.get("/not-a-request")
 }
 """,
+    # An openapi-fetch client a factory of another package makes.
+    "web/me.js": """import { api } from "./client"
+export const me = () => api.GET("/v1/users/{id}", { params: { path: { id: 1 } } })
+""",
 }
 
 HTTPX = "scip-python python httpx 0.27.0 `httpx._client`/AsyncClient#post()."
 # What scip-typescript writes for a method axios declares on its class.
 AXIOS = "scip-typescript npm axios 1.20.0 `index.d.ts`/Axios#get()."
+OPENAPI_FETCH = "scip-typescript npm openapi-fetch 0.13.4 dist/`index.d.ts`/Client#GET."
 
 # (0-based line, name, nth occurrence on the line, symbol)
 OCCURRENCES = {
     "python": {"app/sync.py": [(3, "post", 0, HTTPX)], "app/__init__.py": []},
-    "javascript": {"web/api.js": [(1, "get", 0, AXIOS)]},
+    "javascript": {
+        "web/api.js": [(1, "get", 0, AXIOS)],
+        "web/me.js": [(1, "GET", 0, OPENAPI_FETCH)],
+    },
 }
 
 
@@ -99,6 +107,7 @@ class TypedClientTest(unittest.TestCase):
             [
                 ("app/sync.py", "POST", "/v1/items", "httpx"),
                 ("web/api.js", "GET", "/api/orders", "axios"),
+                ("web/me.js", "GET", "/v1/users/\x00", "openapi-fetch"),
             ],
         )
 
