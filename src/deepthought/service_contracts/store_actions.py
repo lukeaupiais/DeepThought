@@ -307,7 +307,7 @@ def endpoints(
                     )
         return None
 
-    def add(node, role, value):
+    def add(node, role, value, scope=()):
         name = destination(value)
         if name is None and role == "publish":
             # Most objects with a type property are no actions.
@@ -319,7 +319,7 @@ def endpoints(
                 )
             )
             return
-        sites.add(node, role, BROKER, name, CLIENT)
+        sites.add(node, role, BROKER, name, CLIENT, scope=scope)
 
     for node in _walk(tree.root_node):
         if node.type == "pair":
@@ -337,7 +337,12 @@ def endpoints(
             body = node.child_by_field_name("body")
             for case in body.named_children if body is not None else ():
                 if case.type == "switch_case":
-                    add(case, "consume", case.child_by_field_name("value"))
+                    add(
+                        case,
+                        "consume",
+                        case.child_by_field_name("value"),
+                        _case_lines(case),
+                    )
         elif node.type == "binary_expression":
             operator = node.child_by_field_name("operator")
             if operator is None or operator.type not in ("===", "=="):
@@ -346,11 +351,60 @@ def endpoints(
                 continue
             left = node.child_by_field_name("left")
             right = node.child_by_field_name("right")
+            branch = _lines(_branch(node))
             if _is_type_access(left, content):
-                add(node, "consume", right)
+                add(node, "consume", right, branch)
             elif _is_type_access(right, content):
-                add(node, "consume", left)
+                add(node, "consume", left, branch)
     return sites.endpoints, sites.unread
+
+
+def _lines(node):
+    """(first line, last line) of ``node``, () without one."""
+    if node is None:
+        return ()
+    return (node.start_point[0] + 1, node.end_point[0] + 1)
+
+
+def _case_lines(case):
+    """(first line, last line) of a switch case with the cases that fall
+    through into it: up to the case that has statements of its own."""
+    end = case
+    while not any(c.type != "comment" for c in end.named_children[1:]):
+        following = end.next_named_sibling
+        if following is None or following.type not in ("switch_case", "switch_default"):
+            break
+        end = following
+    return (case.start_point[0] + 1, end.end_point[0] + 1)
+
+
+def _branch(test):
+    """The code a condition guards: the consequence of the ``if`` or the
+    conditional expression the test is the condition of (through ``&&``,
+    ``||`` and parentheses); None elsewhere."""
+    node = test
+    while node.parent is not None and (
+        node.parent.type == "parenthesized_expression"
+        or (
+            node.parent.type == "binary_expression"
+            and node.parent.child_by_field_name("operator").type in ("&&", "||")
+        )
+    ):
+        node = node.parent
+    parent = node.parent
+    if parent is None:
+        return None
+    if (
+        parent.type == "if_statement"
+        and parent.child_by_field_name("condition") == node
+    ):
+        return parent.child_by_field_name("consequence")
+    if (
+        parent.type == "ternary_expression"
+        and parent.child_by_field_name("condition") == node
+    ):
+        return parent.child_by_field_name("consequence")
+    return None
 
 
 def matched(endpoints):
@@ -656,6 +710,21 @@ class Toolkit:
             call = self._call(node, file, indexed)
             arguments = node.child_by_field_name("arguments")
             first = next(iter(arguments.named_children), None) if arguments else None
+            if call == "createAsyncThunk" and first is not None:
+                # The payload creator's result (or failure) is what the
+                # thunk's fulfilled (rejected) action carries.
+                value = folder.evaluate(first)
+                creator = arguments.named_children[1:2]
+                if isinstance(value, str) and value and PLACEHOLDER not in value:
+                    for state in ("fulfilled", "rejected"):
+                        sites.add(
+                            node,
+                            "publish",
+                            BROKER,
+                            f"{value}/{state}",
+                            CLIENT,
+                            scope=_lines(creator[0]) if creator else (),
+                        )
             if first is None or call not in ("createSlice", "createReducer"):
                 continue
             if call == "createSlice" and first.type == "object":
@@ -663,13 +732,20 @@ class Toolkit:
                 reducers = _option(first, content, b"reducers")
                 if isinstance(value, str) and PLACEHOLDER not in value and reducers:
                     for key, handler in _entries(reducers, content):
-                        sites.add(handler, "consume", BROKER, f"{value}/{key}", CLIENT)
+                        sites.add(
+                            handler,
+                            "consume",
+                            BROKER,
+                            f"{value}/{key}",
+                            CLIENT,
+                            scope=_lines(handler),
+                        )
                 extra = _option(first, content, b"extraReducers")
             else:
                 extra = node
             for case, creator in _cases(extra, content):
                 for kind in self.types(creator, file, indexed, content, imported):
-                    sites.add(case, "consume", BROKER, kind, CLIENT)
+                    sites.add(case, "consume", BROKER, kind, CLIENT, scope=_lines(case))
         return sites.endpoints, sites.unread
 
 

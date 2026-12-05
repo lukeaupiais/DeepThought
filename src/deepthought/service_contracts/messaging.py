@@ -87,6 +87,11 @@ class MessageEndpoint:
     # is read from (config_documents): the code reads the key, the
     # repository's configuration document sets it.
     config: tuple = ()
+    # (first line, last line) of the code that handles what a consume site
+    # receives when it is part of a larger declaration (a case of a
+    # reducer's switch, a case reducer callback): what the declaration
+    # publishes on those lines is what this message leads to.
+    scope: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -145,6 +150,7 @@ class _Sites:
         payloads=(),
         payloads_unread=0,
         types=(),
+        scope=(),
     ):
         if ITEMS in destination:
             # A list of destinations (topics split from one setting): a
@@ -161,6 +167,7 @@ class _Sites:
                     payloads,
                     payloads_unread,
                     types,
+                    scope,
                 )
             return
         line = node.start_point.row + 1
@@ -229,6 +236,7 @@ class _Sites:
                 payloads=tuple(payloads),
                 payloads_unread=payloads_unread,
                 types=tuple(types),
+                scope=tuple(scope),
                 # The configuration values read for the site that the
                 # destination holds.
                 config=tuple(

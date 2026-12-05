@@ -345,11 +345,122 @@ _STEP = (
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "r.catch_handling AS handling, r.result_use AS result_use, "
     "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
+    "r.scope AS scope, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
     "ORDER BY target, node.qualified_name, type, line"
 )
+# Code reached because it calls or reads the changed code: what it
+# publishes changes with it only where the change reaches the publish (a
+# publish on a line the code calls or reads it on, an argument whose value
+# comes from such a line, or the declaration publishing as a whole: a
+# thunk, a handler whose result is the message). Its other publishes send
+# what they sent before.
+_DEPENDS_ON = (
+    "CALLS",
+    "DISPATCHES_TO",
+    "REFERENCES_FUNCTION",
+    "READS",
+    "READS_FIELD",
+    "READS_VALUE",
+    "READS_COLUMN",
+    "READS_CONFIG",
+    "READS_ENV",
+)
+_PUBLISH_SOURCES = (
+    "UNWIND $pairs AS x "
+    "MATCH (t) WHERE elementId(t) = x.t "
+    "MATCH (p) WHERE elementId(p) = x.p "
+    "OPTIONAL MATCH (t)-[r]->(p) WHERE type(r) = x.type "
+    "WITH t, x, collect(coalesce(r.lines, [r.line])) AS reached "
+    "OPTIONAL MATCH (t)-[k:CALLS|HAS_UNRESOLVED_CALL]->() "
+    "WHERE k.line IN x.lines AND k.value_from IS NOT NULL "
+    "RETURN x.t AS id, reached, collect([k.line, k.value_from]) AS calls"
+)
+
+
+_ALL_LINES = 1 << 30
+
+
+def _scope(row):
+    """(first, last) line of the code handling the message a CONSUMES row
+    reaches its consumer through, None for any other row."""
+    scope = row.get("scope")
+    if row["type"] != "CONSUMES" or not scope or len(scope) != 2:
+        return None
+    return (scope[0], scope[1])
+
+
+async def _publish_sources(tx, batch, parent, nodes, depth):
+    """The PUBLISHES rows of ``batch`` from code reached only as a caller
+    or reader of what the walk reached that the change does not reach
+    (``_DEPENDS_ON``)."""
+    asked = defaultdict(set)
+    for row in batch:
+        target = row["target"]
+        hop = parent.get(target)
+        if (
+            row["type"] == "PUBLISHES"
+            and depth.get(target)
+            and hop is not None
+            and hop[1] in _DEPENDS_ON
+            and isinstance(row["line"], int)
+            and row["line"] != nodes[target].get("start_line")
+        ):
+            asked[target].add(row["line"])
+    if not asked:
+        return set()
+    pairs = [
+        {
+            "t": target,
+            "p": parent[target][0],
+            "type": parent[target][1],
+            "lines": sorted(lines),
+        }
+        for target, lines in asked.items()
+    ]
+    reaches = {}
+    for row in await _rows(tx, _PUBLISH_SOURCES, pairs=pairs):
+        lines = {
+            line
+            for found in row["reached"]
+            for line in found or ()
+            if isinstance(line, int)
+        }
+        if parent[row["id"]][2] is not None:
+            lines.add(parent[row["id"]][2])
+        reaches[row["id"]] = (
+            lines,
+            {
+                line
+                for line, value_from in row["calls"]
+                if line is not None and _from_lines(value_from, lines)
+            },
+        )
+    unrelated = set()
+    for row in batch:
+        target = row["target"]
+        if row["type"] != "PUBLISHES" or row["line"] not in asked.get(target, ()):
+            continue
+        lines, carried = reaches.get(target, (set(), set()))
+        if not lines:
+            continue
+        scope = row.get("scope")
+        if row["line"] in lines or row["line"] in carried:
+            continue
+        if (
+            scope
+            and len(scope) == 2
+            and any(scope[0] <= line <= scope[1] for line in lines)
+        ):
+            # The code whose result the publish sends (a thunk's payload
+            # creator) is where the change is reached.
+            continue
+        unrelated.add(id(row))
+    return unrelated
+
+
 # Dependents the walk reached before only say whether a target nothing
 # new calls is called, and by code in which files (a test's, or code that
 # runs in another process): one per file and kind is enough.
@@ -1904,6 +2015,9 @@ async def _walk(
     # variable: ``h.HandleFunc(c, w, r)``) with the function it runs.
     passers = defaultdict(set)
     through_value = {}
+    # Code reached only through messages it handles in a part of its code
+    # (a consume site's ``scope``): the (first, last) lines of those parts.
+    scopes = {}
     stopped_passers, running = set(), []
     level = 0
     cut = 0
@@ -1971,6 +2085,7 @@ async def _walk(
         found = []
         batch = rows
         while True:
+            unrelated = await _publish_sources(tx, batch, parent, nodes, depth)
             await _process_bounds(
                 tx,
                 batch,
@@ -1988,6 +2103,21 @@ async def _walk(
             invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
+                if row["type"] == "PUBLISHES":
+                    handled = scopes.get(target) and any(
+                        first <= row["line"] <= last for first, last in scopes[target]
+                    )
+                    if id(row) in unrelated and not handled:
+                        continue
+                    if (
+                        scopes.get(target)
+                        and not handled
+                        and parent.get(target, (None, None))[1] not in _DEPENDS_ON
+                    ):
+                        # Reached through the messages it handles in parts
+                        # of its code (a reducer's cases): what it publishes
+                        # in those parts.
+                        continue
                 if row["type"] == "REFERENCES_FUNCTION":
                     passers[target].add(dependent)
                 if target in through_value and not (
@@ -2086,6 +2216,21 @@ async def _walk(
                         stopped.setdefault(dependent, (target, row["node"]))
                     continue
                 if dependent in depth:
+                    if dependent not in seeds and (
+                        scopes.get(dependent)
+                        or parent.get(dependent, (None, None))[1] in _DEPENDS_ON
+                    ):
+                        # Reached again through another message it handles:
+                        # what it publishes there is reached too.
+                        more = _scope(row)
+                        if more is None and row["type"] == "CONSUMES":
+                            # A message it handles as a whole: all of it.
+                            more = (0, _ALL_LINES)
+                        if more is not None and more not in scopes.setdefault(
+                            dependent, []
+                        ):
+                            scopes[dependent].append(more)
+                            found.append(dependent)
                     if _takes_value(row, dependent, target, parent, received, upgraded):
                         # Reached before only as code depending on code (a
                         # caller): it receives the changed value too, so its
@@ -2112,6 +2257,8 @@ async def _walk(
                     break
                 depth[dependent] = depth[target] + 1
                 nodes[dependent] = row["node"]
+                if _scope(row) is not None:
+                    scopes[dependent] = [_scope(row)]
                 if row["type"] == SAME_FIELD or (
                     target in whole and row["type"] in _WHOLE_HOPS
                 ):

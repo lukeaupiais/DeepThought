@@ -28,12 +28,15 @@ from .python_jobs import _walk
 from .store_actions import (
     _FUNCTIONS,
     _at,
+    _cases,
     _default_imports,
+    _entries,
     _exported,
     _key,
     _library_call,
     _named,
     _named_imports,
+    _option,
 )
 
 BROKER = "redux-state"
@@ -508,8 +511,20 @@ def endpoints(file, tree, content, indexed, repository_id, definitions, facts, p
             for identity in (
                 identities if target is node or target.type not in _FUNCTIONS else ()
             ):
-                for _, path in sorted(facts.paths.get(identity, ())):
+                found = sorted(facts.paths.get(identity, ()))
+                writes = list(_writes(target, content)) if found else []
+                for _, path in found:
                     sites.add(node, "publish", BROKER, f"{package}:{path}", CLIENT)
+                    # Each case writes the fields it assigns, or the whole
+                    # slice where it returns a new one.
+                    for write, field in writes:
+                        sites.add(
+                            write,
+                            "publish",
+                            BROKER,
+                            f"{package}:{path}" + (f".{field}" if field else ""),
+                            CLIENT,
+                        )
             if node.type not in _FUNCTIONS:
                 continue
             annotation = _state_type(node)
@@ -527,6 +542,264 @@ def endpoints(file, tree, content, indexed, repository_id, definitions, facts, p
                 for size in range(len(path), 0, -1):
                     read = ".".join(path[:size])
                     if read in slices:
+                        if (
+                            size < len(path)
+                            and ".".join(path[: size + 1]) not in slices
+                        ):
+                            # A field of the slice: what writes that field.
+                            read += "." + path[size]
                         sites.add(chain, "consume", BROKER, f"{package}:{read}", CLIENT)
                         break
     return sites.endpoints, sites.unread
+
+
+# Array, Map and Set methods that change the object they are called on.
+_MUTATORS = frozenset(
+    {
+        b"push",
+        b"pop",
+        b"shift",
+        b"unshift",
+        b"splice",
+        b"sort",
+        b"reverse",
+        b"fill",
+        b"copyWithin",
+        b"set",
+        b"delete",
+        b"clear",
+        b"add",
+    }
+)
+
+
+def _handlers(target, content):
+    """The functions of a reducer that compute the next state from the
+    state they are given first: the reducer itself, or a Toolkit slice's
+    case reducers (its ``reducers`` map, ``addCase``/``addMatcher``/
+    ``addDefaultCase`` callbacks and computed ``[creator.type]`` keys)."""
+    if target.type in _FUNCTIONS:
+        yield target
+        return
+    if target.type != "call_expression":
+        return
+    arguments = target.child_by_field_name("arguments")
+    first = next(iter(arguments.named_children), None) if arguments else None
+    if first is not None and first.type == "object":
+        for _, handler in _entries(_option(first, content, b"reducers"), content):
+            if handler.type in _FUNCTIONS:
+                yield handler
+    for case, _ in _cases(target, content):
+        if case.type == "pair":
+            handler = case.child_by_field_name("value")
+        else:
+            arguments = case.child_by_field_name("arguments")
+            handler = arguments.named_children[-1] if arguments.named_children else None
+        if handler is not None and handler.type in _FUNCTIONS:
+            yield handler
+    for node in _walk(target):
+        if node.type != "call_expression":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "member_expression":
+            continue
+        name = callee.child_by_field_name("property")
+        if name is None or content[name.start_byte : name.end_byte] not in (
+            b"addMatcher",
+            b"addDefaultCase",
+        ):
+            continue
+        arguments = node.child_by_field_name("arguments")
+        handler = arguments.named_children[-1] if arguments.named_children else None
+        if handler is not None and handler.type in _FUNCTIONS:
+            yield handler
+
+
+def _root(node, name, content):
+    """The first property of a member chain on the identifier ``name``
+    (``state.items[0].done`` -> ``items``); "" for ``name`` itself, None
+    for anything else."""
+    first = None
+    while node.type in ("member_expression", "subscript_expression"):
+        if node.type == "member_expression":
+            prop = node.child_by_field_name("property")
+            first = content[prop.start_byte : prop.end_byte].decode()
+        else:
+            first = None
+        node = node.child_by_field_name("object")
+    if node.type != "identifier" or content[node.start_byte : node.end_byte] != name:
+        return None
+    return first or ""
+
+
+def _returned(value, name, content):
+    """The fields a returned next state sets: the keys an object spreading
+    the given state lists beside it, () for the state itself, None for a
+    new state as a whole."""
+    while value is not None and value.type in (
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+    ):
+        value = value.named_children[0] if value.named_children else None
+    if value is None:
+        return None
+    if (
+        value.type == "identifier"
+        and content[value.start_byte : value.end_byte] == name
+    ):
+        return ()
+    if value.type != "object":
+        return None
+    spread, keys = False, []
+    for child in value.named_children:
+        if child.type == "spread_element":
+            inner = child.named_children[0] if child.named_children else None
+            spread = spread or (inner is not None and _root(inner, name, content) == "")
+        elif child.type == "pair":
+            key = _key(child, content)
+            if key is None:
+                return None
+            keys.append(key.decode())
+        elif child.type == "shorthand_property_identifier":
+            keys.append(content[child.start_byte : child.end_byte].decode())
+        elif child.type == "method_definition":
+            key = child.child_by_field_name("name")
+            keys.append(content[key.start_byte : key.end_byte].decode())
+    return tuple(keys) if spread else None
+
+
+def _writes(target, content):
+    """(node, field) of what a reducer's handlers change in the state they
+    are given: a field they assign, delete, update or mutate in place
+    (``state.items.push(x)``), the fields a returned object sets beside a
+    spread of the state, and "" (the whole slice) for any other new state
+    they return."""
+    for handler in _handlers(target, content):
+        parameters = handler.child_by_field_name("parameters")
+        first = next(iter(parameters.named_children), None) if parameters else None
+        if first is None and handler.type == "arrow_function":
+            first = handler.child_by_field_name("parameter")
+        if first is not None and first.type in (
+            "required_parameter",
+            "optional_parameter",
+        ):
+            first = first.child_by_field_name("pattern")
+        if first is not None and first.type == "assignment_pattern":
+            first = first.child_by_field_name("left")
+        if first is not None and first.type != "identifier":
+            continue
+        # A case that takes no state computes a new one from nothing.
+        name = content[first.start_byte : first.end_byte] if first else None
+        body = handler.child_by_field_name("body")
+        if body is None:
+            continue
+        if body.type != "statement_block":
+            # An expression body is the next state.
+            fields = _returned(body, name, content)
+            for field in fields if fields is not None else ("",):
+                yield body, field
+            continue
+        for node in _walk(body):
+            written = None
+            if node.type in (
+                "assignment_expression",
+                "augmented_assignment_expression",
+            ):
+                written = node.child_by_field_name("left")
+            elif node.type == "update_expression":
+                written = node.child_by_field_name("argument")
+            elif (
+                node.type == "unary_expression"
+                and content[node.start_byte : node.start_byte + 6] == b"delete"
+            ):
+                written = node.child_by_field_name("argument")
+            elif node.type == "call_expression":
+                callee = node.child_by_field_name("function")
+                if callee is not None and callee.type == "member_expression":
+                    prop = callee.child_by_field_name("property")
+                    if content[prop.start_byte : prop.end_byte] in _MUTATORS:
+                        written = callee.child_by_field_name("object")
+            elif node.type == "return_statement" and _owner(node) == handler:
+                value = next(iter(node.named_children), None)
+                if value is None:
+                    continue
+                fields = _returned(value, name, content)
+                for field in fields if fields is not None else ("",):
+                    yield node, field
+                continue
+            if written is None:
+                continue
+            field = _root(written, name, content)
+            if field:
+                yield node, field
+
+
+def _owner(node):
+    """The innermost function around ``node``."""
+    node = node.parent
+    while node is not None and node.type not in _FUNCTIONS:
+        node = node.parent
+    return node
+
+
+def scoped(endpoints, facts):
+    """``endpoints`` with what the field-level slice sites imply: a case
+    that handles an action (a consume site with a scope) but writes no
+    field the reader saw writes its reducer's whole slice there; and a
+    site writing or reading a whole slice writes or reads each field and
+    nested slice of it the other sites name."""
+    from collections import defaultdict
+    from dataclasses import replace
+
+    from ..syntax import identifier
+
+    slices = {path for found in facts.paths.values() for _, path in found}
+
+    def whole(destination):
+        return destination.rpartition(":")[2] in slices
+
+    publishes = defaultdict(list)
+    for e in endpoints:
+        if e.broker == BROKER and e.role == "publish":
+            publishes[(e.file, e.declaration_id)].append((e.line, e.destination))
+    added = []
+    for e in endpoints:
+        if e.broker != "redux" or e.role != "consume" or not e.scope:
+            continue
+        own = publishes.get((e.file, e.declaration_id), ())
+        first, last = e.scope
+        if not own or any(first <= line <= last for line, _ in own):
+            continue
+        for destination in sorted({d for _, d in own if whole(d)}):
+            added.append(
+                replace(
+                    e,
+                    id=identifier(e.id, e.file, destination, "MessageEndpoint", 0),
+                    line=first,
+                    role="publish",
+                    broker=BROKER,
+                    destination=destination,
+                    scope=(),
+                )
+            )
+    mine = [e for e in endpoints if e.broker == BROKER] + added
+    under = defaultdict(set)
+    for destination in {e.destination for e in mine}:
+        package, _, path = destination.rpartition(":")
+        parts = path.split(".")
+        for size in range(1, len(parts)):
+            prefix = ".".join(parts[:size])
+            if prefix in slices:
+                under[f"{package}:{prefix}"].add(destination)
+    for e in mine:
+        if whole(e.destination):
+            for destination in sorted(under.get(e.destination, ())):
+                added.append(
+                    replace(
+                        e,
+                        id=identifier(e.id, e.file, destination, "MessageEndpoint", 1),
+                        destination=destination,
+                    )
+                )
+    return endpoints + added

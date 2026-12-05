@@ -98,8 +98,8 @@ class StoreSliceTests(unittest.TestCase):
             [
                 ("consume", ".:entities.channels.channels", v, 4),
                 ("consume", ".:entities.channels.members", v, 10),
-                ("consume", ".:ui", "src/hooks.ts", 4),
-                ("consume", ".:ui", v, 14),
+                ("consume", ".:ui.open", v, 14),
+                ("consume", ".:ui.width", "src/hooks.ts", 4),
                 ("publish", ".:entities.channels.channels", e, 2),
                 ("publish", ".:entities.channels.members", e, 3),
                 ("publish", ".:ui", "src/reducers/ui.ts", 1),
