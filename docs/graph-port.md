@@ -7629,6 +7629,35 @@ Untuned: changes-page reads its 9 functions and 9 of its 10 sends, each
 linked to its function (the tenth sends a list built at run time, unread);
 OpenStock links its 2 functions and its one send.
 
+In-process event buses are read the same way, as message destinations of
+their own broker; their events never leave the process, but a repository
+with two services using one event name joins them, as for any broker.
+EventEmitter2 (`eventemitter2`, the emitter NestJS's `@nestjs/event-emitter`
+injects; `service_contracts/script_queues.py`): a call scip-typescript
+resolves to `EventEmitter2#emit` or `emitAsync` publishes the event of its
+first argument; `on`, `once`, `many`, `addListener` and the prepend forms,
+and a method decorated with `@nestjs/event-emitter`'s `OnEvent`, consume it
+(the decorated method is the listener). An array (one namespaced event,
+split by the emitter's delimiter) is unread, a wildcard name a
+`topic_pattern`. Rules `service-contracts.eventemitter2-emit` and
+`-listener`. The TypeScript compiler's values now also fold a call of a
+static method without parameters whose body only returns a constant
+(`OrderPaidEvent.getName()`), as calls of such functions already
+did; an instance method may be overridden, so it does not fold. Untuned:
+ghostfolio links its 2 listeners to 13 emits.
+
+Django and blinker signals (`service_contracts/python_signals.py`, brokers
+`django-signal` and `blinker`): the signal object is the destination, named
+by the dotted path of the name it is bound to (`shop.signals.order_paid`).
+A call scip-python resolves to the library's `Signal.send` (Django's
+`send`, `send_robust`, `asend`, `asend_robust`; blinker's `send`,
+`send_async`) publishes; `Signal.connect`, blinker's `@signal.connect` and
+Django's `@receiver(signal)` (or a list of signals) consume, the decorated
+function being the receiver. Signals the library itself defines (Django's
+model signals, which the ORM sends) are not read, nor a receiver that is
+not a bound name. Rules `service-contracts.django-signal-send`/`-receiver`
+and `blinker-send`/`-connect`.
+
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
 `NewTaskWithHeaders` publish a job of that type (gofacts reports these
