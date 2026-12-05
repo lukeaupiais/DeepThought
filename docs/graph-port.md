@@ -5083,6 +5083,23 @@ On novu, immich and domain-driven-hexagon every injected provider class also
 names its interface, so all pairs are the clause's; the rule links providers
 that do not.
 
+A function put in an object literal's property is often called back through
+a property of a type the literal reached by inference: redux's
+`bindActionCreators({patchChannel}, dispatch)` read back through
+react-redux's `ConnectedProps` as `this.props.actions.patchChannel(...)`, a
+module's `export default {transaction, pagedQuery}` called as
+`prisma.transaction(...)`, a hook returning `{captureException}`. The same
+helper asks the checker for the root symbols of each call's property in
+every analyzed file; where one is an object literal's property whose value
+names a function of the analyzed files (`{f}`, `{k: f}`, `{k: o.f}`; a
+function, a method, or a variable holding an arrow or function
+expression), the call CALLS that function
+(`typescript.checker-property-call`, resolved, dispatch `property-value`).
+A property of a declared type that no literal fills links nothing. On
+umami this links 45 calls (the query helpers its database modules export as
+objects), on documenso 79 (an analytics hook's methods in 58 components),
+on outline 5 (promise callbacks a test keeps in objects).
+
 What scip-typescript 0.6.0 records decides what the edge means, so it is
 stated here rather than refined by guessing:
 
