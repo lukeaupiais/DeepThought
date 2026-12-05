@@ -674,13 +674,27 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
     if area is None and one_area:
         area = next(iter(members))
     if area is None:
+        box_lines = Counter()
+        for src, dst in pairs:
+            box_lines[src] += 1
+            box_lines[dst] += 1
         level_boxes = []
         for key in sorted(members, key=lambda k: (k == INFRASTRUCTURE_AREA, k)):
             ids = members[key]
             counted = Counter(layers[i]["layer"] for i in ids)
-            top = min(
-                (layer for layer in counted), key=lambda layer: LAYERS.index(layer)
+            # An area sits in the layer of its busiest box (the one with
+            # the most lines), the box merged areas are named by: a server
+            # area holding one small client stays with the entry points.
+            busiest = min(
+                ids,
+                key=lambda i: (
+                    -box_lines[i],
+                    -(boxes[i].get("files") or 0),
+                    LAYERS.index(layers[i]["layer"]),
+                    i,
+                ),
             )
+            top = layers[busiest]["layer"]
             level_boxes.append(
                 {
                     "id": key,

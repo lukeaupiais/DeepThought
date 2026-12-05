@@ -383,6 +383,15 @@ class ManyFolders(unittest.TestCase):
         self.assertTrue(names[area["r::c00"]].startswith("c00 and "))
         self.assertTrue(names[area["r::c06"]].startswith("c06 and "))
 
+    def test_area_sits_in_the_layer_of_its_busiest_box(self):
+        roles = [r for r in self.roles if r["component"] != "r::c07"]
+        roles.append(role("c07", "REQUESTS", "HttpRoute", "c06-route"))
+        view = assemble_architecture("repo", "snap", self.system, roles)
+        area = next(a for a in view["boxes"] if "r::c06" in a["members"])
+        self.assertIn("r::c07", area["members"])
+        self.assertEqual(area["layers"].get("clients"), 1)
+        self.assertNotEqual(area["layer"], "clients")
+
     def test_merging_is_deterministic(self):
         a = assemble_architecture("repo", "snap", self.system, self.roles)
         b = assemble_architecture(
