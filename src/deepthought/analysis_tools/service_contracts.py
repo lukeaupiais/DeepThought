@@ -69,6 +69,7 @@ from ..service_contracts import (
     error_codes,
     faststream_brokers,
     faust_streams,
+    mqtt_topics,
     pg_notify,
     python_jobs,
     redis_lists,
@@ -1706,6 +1707,39 @@ MESSAGE_RULES = {
                 "async_task, schedule, async_iter, AsyncTask, a Schedule row's "
                 "func, and their hook",
             ),
+        )
+    },
+    **{
+        (client, "publish"): _message_rule(
+            f"service-contracts.{client}-publish",
+            f"The language's type facts resolve the call to {api}'s publish, "
+            "and its topic folds to this text (a variable whole level is +). "
+            "Subscriptions whose filter matches the topic receive it." + _SAME_NAME,
+        )
+        for client, api in (
+            ("paho-mqtt", "paho-mqtt Client"),
+            ("aiomqtt", "aiomqtt Client"),
+            ("fastapi-mqtt", "fastapi-mqtt FastMQTT"),
+            ("mqtt.js", "MQTT.js MqttClient"),
+            ("paho.mqtt.golang", "Eclipse Paho (Go) Client"),
+            ("paho.golang", "paho.golang (a Publish packet literal)"),
+        )
+    },
+    **{
+        (client, "consume"): _message_rule(
+            f"service-contracts.{client}-subscribe",
+            f"The language's type facts resolve the call to {api}, whose topic "
+            "filter folds to this text (a shared $share/<group>/ prefix "
+            "removed). A filter with + or # also consumes each topic published "
+            "in the graph that it matches." + _SAME_NAME,
+        )
+        for client, api in (
+            ("paho-mqtt", "paho-mqtt Client.subscribe or message_callback_add"),
+            ("aiomqtt", "aiomqtt Client.subscribe"),
+            ("fastapi-mqtt", "fastapi-mqtt FastMQTT.subscribe"),
+            ("mqtt.js", "MQTT.js MqttClient.subscribe"),
+            ("paho.mqtt.golang", "Eclipse Paho (Go) Client.Subscribe or AddRoute"),
+            ("paho.golang", "paho.golang (a SubscribeOptions literal)"),
         )
     },
     ("postgres-sql", "publish"): _message_rule(
@@ -6636,6 +6670,35 @@ class ServiceContractTool(AnalysisTool):
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # MQTT topics of Python, JavaScript and TypeScript clients (their
+        # SCIP index; Go's are read with the other Go brokers).
+        if indexed is not None:
+            for c, content, tree in sources:
+                if (
+                    c.language not in ("python", "javascript", "typescript")
+                    or c.file in tests
+                    or not mqtt_topics.may_hold(content)
+                ):
+                    continue
+                if c.language in indexed_calls:
+                    mqtt_calls_of = functools.partial(
+                        indexed_calls[c.language].calls, c.file
+                    )
+                else:
+                    mqtt_calls_of = script_calls_of(c.file)
+                with environment_scope(c.file, c.language, tree, content):
+                    found = mqtt_topics.endpoints(
+                        c.file,
+                        c.language,
+                        tree,
+                        content,
+                        indexed,
+                        repo_url,
+                        result.definitions,
+                        calls_of=mqtt_calls_of,
+                    )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
         # PostgreSQL LISTEN/NOTIFY: the SQL text code runs, asyncpg
         # listeners, and the statements of the repository's SQL files.
         for c, content, tree in sources:
@@ -6952,6 +7015,8 @@ class ServiceContractTool(AnalysisTool):
         # A NATS subscription with wildcards receives each subject published
         # in the graph that it matches.
         endpoints = nats_subjects.expand_wildcards(endpoints)
+        # So does an MQTT subscription with + or # in its filter.
+        endpoints = mqtt_topics.expand_wildcards(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
         self.last_messages = (endpoints, messaging_unread)

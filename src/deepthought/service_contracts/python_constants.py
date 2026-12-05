@@ -8,7 +8,11 @@ is a name another analyzed module binds exactly once at its top level by an
 assignment, the name folds to the value of that assignment, as ``folding``
 folds it in that module: literals, joins, its own constants and, under an
 environment reader (``environment_reads.EnvironmentValues``), its
-environment reads, resolved where the importing file runs. A member of a
+environment reads, resolved where the importing file runs. A call of a
+module-level function (of any analyzed module, its own included) whose body
+is one ``return`` folds to the returned expression, with the call's
+positional arguments, folded where it is made, in place of its parameters.
+A member of a
 string enum (a class deriving from ``enum.StrEnum``, or from ``str`` and an
 ``enum`` class) folds to its string, and so does a class attribute read
 through a class with no base but ``object`` (``Names.SEND``) that the
@@ -38,6 +42,8 @@ class ModuleConstants:
     def value(self, node, folder, depth):
         """The value of ``node`` in ``folder``'s file when it names another
         module's top-level constant, else None."""
+        if node.type == "call":
+            return self._returned(node, folder, depth)
         if node.type == "identifier":
             if folder.binding(node) is not None:
                 return None
@@ -104,6 +110,86 @@ class ModuleConstants:
         if bound is None or bound[1] is None:
             return None
         return module.evaluate(bound[1], depth + 1)
+
+    def _returned(self, node, folder, depth):
+        """The value a call of a module-level function returns when the
+        function's body is one ``return`` statement, else None."""
+        callee = node.child_by_field_name("function")
+        if callee is None:
+            return None
+        target = (
+            callee.child_by_field_name("attribute")
+            if callee.type == "attribute"
+            else callee
+            if callee.type == "identifier"
+            else None
+        )
+        file = self.file_of.get(id(folder.content))
+        if file is None or target is None:
+            return None
+        arguments = node.child_by_field_name("arguments")
+        passed = [
+            c
+            for c in (arguments.named_children if arguments is not None else ())
+            if c.type != "comment"
+        ]
+        if any(
+            c.type in ("keyword_argument", "list_splat", "dictionary_splat")
+            for c in passed
+        ):
+            return None
+        sites = self.indexed.definition_sites(
+            file, target.start_point.row + 1, target.start_point.column
+        )
+        if not sites or len(sites) != 1:
+            return None
+        defined, line, column = sites[0]
+        if defined not in self.sources:
+            return None
+        tree, content = self.sources[defined]
+        root = tree.root_node
+        name = root.descendant_for_point_range((line - 1, column), (line - 1, column))
+        function = name.parent if name is not None else None
+        if (
+            function is None
+            or function.type != "function_definition"
+            or function.child_by_field_name("name") != name
+            or function.parent != root
+        ):
+            return None
+        body = function.child_by_field_name("body")
+        statements = [
+            c
+            for c in (body.named_children if body is not None else ())
+            if c.type != "comment"
+        ]
+        if (
+            statements
+            and statements[0].type == "expression_statement"
+            and statements[0].named_children
+            and statements[0].named_children[0].type == "string"
+        ):
+            statements = statements[1:]  # its docstring
+        if len(statements) != 1 or statements[0].type != "return_statement":
+            return None
+        values = [c for c in statements[0].named_children if c.type != "comment"]
+        if len(values) != 1:
+            return None
+        if depth >= _MAX_DEPTH:
+            return PLACEHOLDER
+        module = Folder("python", root, content)
+        module.modules = self
+        if folder.environment is not None:
+            module.environment = EnvironmentValues(
+                "python", root, content, folder.environment.resolve
+            )
+        if passed:
+            module = module.with_arguments(
+                function,
+                {i: folder.evaluate(a, depth + 1) for i, a in enumerate(passed)},
+            )
+            module.modules = self
+        return module.evaluate(values[0], depth + 1)
 
     def _class_constant(
         self, file, node, defined, cls, name, assignment, module, depth
