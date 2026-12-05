@@ -4402,7 +4402,11 @@ writes in a scratch directory: `allowJs`, every file outside
 `--infer-tsconfig` is not used: once `node_modules` holds TypeScript
 declarations it infers `{}` instead of `allowJs` and indexes no file, which
 left graphql-js, Ackee, node-express-boilerplate and robot-shop (424 files)
-`indexer_failed`; all are now covered.
+`indexer_failed`; all are now covered. A root `tsconfig.json` that selects
+no file (`"files": []` with no `include`, `references` or `extends`: only
+compiler options, kept for editors) is indexed the same way, extending it;
+the compiler would stop with `error TS18002` instead (uptime-kuma, 527
+files `indexer_failed`; now covered).
 A configuration the compiler cannot read (`error TS5083`) that an `extends`
 names inside the workspace, outside `node_modules`, and that does not exist
 is written as an empty `{}` in the scratch copy and the run repeated; the
