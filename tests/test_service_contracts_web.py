@@ -324,8 +324,8 @@ class WebContractTests(unittest.TestCase):
                 ("express", ("GET",), "/products/{var}", False),
                 ("express", ("DELETE",), "/products/{var}", False),
                 ("express", ("*",), "/health", False),
-                ("go-net-http", ("GET", "HEAD"), "/cart", True),
-                ("go-net-http", ("POST",), "/cart", True),
+                ("gorilla-mux", ("GET", "HEAD"), "/cart", True),
+                ("gorilla-mux", ("POST",), "/cart", True),
                 ("go-net-http", ("PUT",), "/items/{id}", False),
                 ("go-net-http", ("*",), "/static/{path...}", False),
             },
@@ -353,6 +353,8 @@ class WebContractTests(unittest.TestCase):
                 # Closures have no declaration: the route hangs off its file.
                 "catalogue/server.js file",
                 "frontend/main.go server.viewCart",
+                # The type checker tells server's addToCart from admin's.
+                "frontend/main.go server.addToCart",
                 "frontend/main.go putItem",
                 "frontend/main.go file",
             },
@@ -364,7 +366,7 @@ class WebContractTests(unittest.TestCase):
         }
         for rule in rules:
             self.assertEqual(get_rule(rule).evidence_type, "pattern_matched")
-        self.assertEqual(len(rules), 3)
+        self.assertEqual(len(rules), 4)
 
     def test_requests_link_across_languages(self):
         routes = {r.id: r for r in self.routes}
@@ -386,9 +388,9 @@ class WebContractTests(unittest.TestCase):
                 ("catalogue/server.js", "GET", "express", "/products/{var}"),
                 ("catalogue/server.js", "GET", "flask", "/orders/{var}"),
                 ("frontend/handlers.go", "PUT", "go-net-http", "/items/{id}"),
-                ("loadgen/locustfile.py", "GET", "go-net-http", "/cart"),
                 ("loadgen/locustfile.py", "GET", "go-net-http", "/static/{path...}"),
-                ("loadgen/locustfile.py", "POST", "go-net-http", "/cart"),
+                ("loadgen/locustfile.py", "GET", "gorilla-mux", "/cart"),
+                ("loadgen/locustfile.py", "POST", "gorilla-mux", "/cart"),
                 ("payment/payment.py", "POST", "flask", "/orders/{var}/items/{*rest}"),
             ],
         )
