@@ -48,7 +48,8 @@ from .python_jobs import _at, _text, _walk
 # Group 1 is the package, 2 the declaring type (None for a function), 3 the
 # member.
 _SYMBOL = re.compile(
-    r"^scip-typescript npm (pg-boss|graphile-worker|agenda|@hokify/agenda|@whisthub/agenda) \S+ "
+    r"^scip-typescript npm (pg-boss|graphile-worker|agenda|@hokify/agenda|"
+    r"@whisthub/agenda|eventemitter2|@nestjs/event-emitter) \S+ "
     r"\S*?(?:(\w+)#)?(\w+)(?:\(\))?\.$"
 )
 _BROKERS = {
@@ -57,6 +58,8 @@ _BROKERS = {
     "agenda": "agenda",
     "@hokify/agenda": "agenda",
     "@whisthub/agenda": "agenda",
+    "eventemitter2": "eventemitter2",
+    "@nestjs/event-emitter": "eventemitter2",
 }
 # (broker, member) -> (role, position of the job's name).
 _CALLS = {
@@ -75,6 +78,17 @@ _CALLS = {
     ("agenda", "create"): ("publish", 0),
     ("agenda", "every"): ("publish", 1),
     ("agenda", "schedule"): ("publish", 1),
+    ("eventemitter2", "emit"): ("publish", 0),
+    ("eventemitter2", "emitAsync"): ("publish", 0),
+    ("eventemitter2", "on"): ("consume", 0),
+    ("eventemitter2", "once"): ("consume", 0),
+    ("eventemitter2", "many"): ("consume", 0),
+    ("eventemitter2", "addListener"): ("consume", 0),
+    ("eventemitter2", "prependListener"): ("consume", 0),
+    ("eventemitter2", "prependOnceListener"): ("consume", 0),
+    ("eventemitter2", "prependMany"): ("consume", 0),
+    # @nestjs/event-emitter's method decorator: the method listens.
+    ("eventemitter2", "OnEvent"): ("consume", 0),
 }
 # Inngest's client method a call resolves to (group 1), and the step tools a
 # function's handler is given, as scip-typescript names them.
@@ -95,6 +109,7 @@ _TYPES = {
     "pg-boss": frozenset({"PgBoss"}),
     "graphile-worker": frozenset({None, "Helpers", "WorkerUtils", "Runner"}),
     "agenda": frozenset({"Agenda"}),
+    "eventemitter2": frozenset({"EventEmitter2", None}),
 }
 
 
@@ -125,7 +140,11 @@ def endpoints(
     sites = _Sites(tree, content, repository_id, file, definitions)
     folder = Folder(language, tree.root_node, content, externals)
 
-    def add(node, role, broker, value):
+    def add(node, role, broker, value, declaration_id=None):
+        if broker == "eventemitter2" and value is not None and value.type == "array":
+            # EventEmitter2 reads an array as one namespaced event; its
+            # delimiter is the emitter's option.
+            value = None
         names = (
             [v for v in value.named_children if v.type != "comment"]
             if value is not None and value.type == "array"
@@ -140,7 +159,18 @@ def endpoints(
                     )
                 )
                 continue
-            sites.add(node, role, broker, name, broker)
+            if broker == "eventemitter2" and "*" in name:
+                # A wildcard listener matches events by pattern.
+                sites.unread.append(
+                    MessageUnread(file, node.start_point[0] + 1, role, "topic_pattern")
+                )
+                continue
+            if declaration_id is not None:
+                sites.add(
+                    node, role, broker, name, broker, declaration_id=declaration_id
+                )
+            else:
+                sites.add(node, role, broker, name, broker)
 
     for node in _walk(tree.root_node):
         if node.type == "call_expression":
@@ -179,11 +209,22 @@ def endpoints(
             ):
                 # send({ name, data }) and the like: the request's name.
                 arguments = [_pair(arguments[0], "name", content)] + arguments[1:]
+            declaration_id = None
+            if member == "OnEvent" and node.parent is not None:
+                if node.parent.type != "decorator":
+                    continue
+                method = node.parent.next_named_sibling
+                while method is not None and method.type == "decorator":
+                    method = method.next_named_sibling
+                if method is None or method.type != "method_definition":
+                    continue
+                declaration_id = sites.declaration(method)
             add(
                 node,
                 role,
                 broker,
                 arguments[position] if len(arguments) > position else None,
+                declaration_id,
             )
         elif node.type in ("pair", "shorthand_property_identifier"):
             key = node.child_by_field_name("key") if node.type == "pair" else node

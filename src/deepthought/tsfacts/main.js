@@ -391,7 +391,11 @@ function analyze(program, checker, file, seen) {
       !(
         ts.isFunctionDeclaration(declaration) ||
         ts.isArrowFunction(declaration) ||
-        ts.isFunctionExpression(declaration)
+        ts.isFunctionExpression(declaration) ||
+        // A static method: Class.name() calls that declaration, which no
+        // instance overrides.
+        (ts.isMethodDeclaration(declaration) &&
+          (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static) !== 0)
       ) ||
       declaration.parameters.length > 0 ||
       !declaration.body

@@ -138,5 +138,60 @@ class InngestTests(unittest.TestCase):
         )
 
 
+EVENTS = b"""import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+export class Orders {
+  constructor(private readonly events: EventEmitter2) {}
+  create() {
+    this.events.emit('order.created', {});
+    this.events.emit(['order', 'paid'], {});
+  }
+}
+export class Mailer {
+  @OnEvent('order.created')
+  onCreated() {}
+  @OnEvent('order.*')
+  onAny() {}
+}
+"""
+EE2 = "scip-typescript npm eventemitter2 6.4.9 `eventemitter2.d.ts`/EventEmitter2#"
+ON_EVENT = (
+    "scip-typescript npm @nestjs/event-emitter 2.1.1 "
+    "dist/decorators/`on-event.decorator.d.ts`/OnEvent."
+)
+
+
+class EventEmitterTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_emits_and_listeners_name_their_events(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(EVENTS)
+        references = {
+            ("e.ts", "emit(", 0, 0): EE2 + "emit().",
+            ("e.ts", "emit(", 1, 0): EE2 + "emit().",
+            ("e.ts", "OnEvent('", 0, 0): ON_EVENT,
+            ("e.ts", "OnEvent('", 1, 0): ON_EVENT,
+        }
+        index = _Index({"e.ts": EVENTS}, references, {})
+        found, unread = script_queues.endpoints(
+            "e.ts", tree, EVENTS, index, "r", (), "typescript", None
+        )
+        self.assertEqual(
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [
+                ("consume", "eventemitter2", "order.created", 10),
+                ("publish", "eventemitter2", "order.created", 5),
+            ],
+        )
+        # A namespaced array and a wildcard listener are not read.
+        self.assertEqual(
+            sorted((u.line, u.role, u.reason) for u in unread),
+            [
+                (6, "publish", "destination_not_literal"),
+                (12, "consume", "topic_pattern"),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
