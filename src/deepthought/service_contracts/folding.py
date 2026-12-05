@@ -128,6 +128,8 @@ _JS_FIELDS = ("public_field_definition", "field_definition")
 _JS_FUNCTION_VALUES = ("arrow_function", "function_expression", "function")
 _MAX_DEPTH = 8
 _MISSING = object()
+# What ``Folder.parameter_field`` gives for a key the literal does not have.
+MISSING = _MISSING
 # How many method calls deep ``this.name(...)`` is folded.
 _CALL_FOLD_DEPTH = 8
 
@@ -555,7 +557,32 @@ class Folder:
                 if pair.type == "method_definition":
                     fields[name] = PLACEHOLDER
             return fields
+        if (
+            node is not None
+            and node.type == "identifier"
+            and self.language in ("javascript", "typescript")
+            and self.binding(node) is None
+        ):
+            # A parameter passed on whole: the object literal its own
+            # caller gives it.
+            passed = self._passed(node, depth)
+            if isinstance(passed, Fields):
+                return passed
         return self.evaluate(node, depth)
+
+    def parameter_field(self, node, key, depth=0):
+        """``node.key`` where ``node`` names a parameter the call gives an
+        object literal (``fetch(url, options)`` reading ``options.method``):
+        its text, ``MISSING`` when the literal has no such key, None when
+        unknown."""
+        if node is None or node.type != "identifier":
+            return None
+        if self.binding(node) is not None:
+            return None
+        fields = self._passed(node, depth)
+        if not isinstance(fields, Fields):
+            return None
+        return fields.get(key, _MISSING)
 
     def _field(self, node, depth):
         """``param.key`` of a parameter given an object literal: its text,

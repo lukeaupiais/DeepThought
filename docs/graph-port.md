@@ -8156,7 +8156,13 @@ instead, each value a call of that function passes:
   class method (not static, not an accessor) takes the calls
   `this.method(...)` in its own class body, where `this` is the instance:
   directly in a method or in an arrow function, not in a plain `function`
-  or a nested class (`private getProducts(url)` of an Angular service). A
+  or a nested class (`private getProducts(url)` of an Angular service). An
+  instance field holding an arrow function or function expression
+  (`doFetch = async (url, options) => ...`, not `static`) is a method the
+  same way. An awaited call with type arguments (`await this.doFetch<T>(url,
+  options)`) is read as the call it is. A `fetch` whose options are a
+  helper's parameter takes the `method` each caller's options literal
+  gives, and `GET` when that literal has no `method`. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -8189,6 +8195,7 @@ instead, each value a call of that function passes:
 | Rabin18Glan/gantabya `f90b2bc` | 2 `produceEvent('trip-events', ...)` in a controller | The send takes `trip-events` and meets the consumer |
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
 | Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
+| outline, documenso, umami, immich, gin-vue-admin (untuned) | no request sent through an instance field helper | Unchanged (62, 67, 15, 9 and 208 request facts, the same as before) |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
 Python and Go HTTP request sites (requests, httpx, aiohttp and the other
