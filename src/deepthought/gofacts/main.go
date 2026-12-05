@@ -2396,6 +2396,21 @@ func netHTTP(t types.Type) bool {
 // through pointers, slices, arrays, maps, channels, variadic parameters and
 // the type arguments of generic types (grpc.ServerStreamingClient[Feature]),
 // not into struct fields or function types.
+// mapValue is the named type of a map's values (through pointers to the
+// map and to its values), or nil.
+func mapValue(t types.Type, named func(types.Type) *namedType) *namedType {
+	if t == nil {
+		return nil
+	}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	if m, ok := t.Underlying().(*types.Map); ok {
+		return named(m.Elem())
+	}
+	return nil
+}
+
 func namedIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 	switch u := types.Unalias(t).(type) {
 	case *types.Pointer:
@@ -3341,6 +3356,11 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			if i < described {
 				a = describe(arg)
 				a.Type = named(info.TypeOf(arg))
+				if a.Type == nil {
+					// A map's values, as a slice's elements: what a
+					// finder filling map[int64]*T (xorm's Find) holds.
+					a.Type = mapValue(info.TypeOf(arg), named)
+				}
 				if t := info.TypeOf(arg); t != nil && types.IsInterface(t) {
 					a.Interface = true
 				}
