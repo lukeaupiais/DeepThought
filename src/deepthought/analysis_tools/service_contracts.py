@@ -21,6 +21,7 @@ import posixpath
 import importlib.util
 import itertools
 import re
+import subprocess
 import time
 
 from .._version import __version__
@@ -33,7 +34,7 @@ from ..data_contracts import (
 from .. import ts_modules
 from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
-from .. import go_callgraph, go_facts, ts_facts
+from .. import go_callgraph, go_facts, js_callgraph, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs
@@ -117,6 +118,7 @@ from ..service_contracts.model import HttpRequest, HttpRoute, Unread
 from ..service_contracts import listeners
 from ..service_contracts.protoc import python_descriptors, route_path
 from ..service_contracts.messaging import (
+    JS_CLIENT_PATTERNS,
     MessageEndpoint,
     MessageUnread,
     extract_messaging,
@@ -1021,6 +1023,22 @@ _SAME_NAME = (
     " Publishers and consumers meet at the destination node with the same "
     "broker and name; consumer groups, brokers and clusters are not checked."
 )
+_ACCESS_PATH = (
+    " The call is found by Jelly's access-path patterns (js_callgraph."
+    "pattern_matches): its receiver flows from the library's export through "
+    "the calls named, across modules, helpers and awaits, where the file "
+    "itself binds no name to the client."
+)
+
+
+def _endpoint_rule(endpoint):
+    """The MESSAGE_RULES rule of a MessageEndpoint: its client's own rule,
+    or the variant for how the site was found (``found_by``)."""
+    if endpoint.found_by:
+        return MESSAGE_RULES[(endpoint.client, endpoint.role, endpoint.found_by)]
+    return MESSAGE_RULES[(endpoint.client, endpoint.role)]
+
+
 MESSAGE_RULES = {
     ("spring-kafka", "publish"): _message_rule(
         "service-contracts.spring-kafka-send",
@@ -1250,6 +1268,20 @@ MESSAGE_RULES = {
         "exchange keyed with the queue name, or a bindQueue of that queue in "
         "the same file." + _SAME_NAME,
     ),
+    ("amqplib", "publish", "access-path"): _message_rule(
+        "service-contracts.amqplib-publish-access-path",
+        "publish(exchange, routingKey, ...) or sendToQueue(queue, ...) (the "
+        "default exchange keyed with the queue name) on the createChannel() or "
+        "createConfirmChannel() of an amqplib connect() names this exchange and "
+        "routing key." + _ACCESS_PATH + _SAME_NAME,
+    ),
+    ("amqplib", "consume", "access-path"): _message_rule(
+        "service-contracts.amqplib-consume-access-path",
+        "consume(queue, ...) on the createChannel() or createConfirmChannel() "
+        "of an amqplib connect() consumes a queue that receives this "
+        "destination: the default exchange keyed with the queue name, or a "
+        "bindQueue of that queue in the same file." + _ACCESS_PATH + _SAME_NAME,
+    ),
     ("nestjs-microservices", "consume"): _message_rule(
         "service-contracts.nestjs-message-pattern",
         "A method of a class decorated @Controller (@nestjs/common) carries "
@@ -1276,6 +1308,16 @@ MESSAGE_RULES = {
         "subscribe({topic}) or subscribe({topics: [...]}) on a name that every "
         "assignment in the file binds to consumer() of a kafkajs Kafka names "
         "this topic." + _SAME_NAME,
+    ),
+    ("kafkajs", "publish", "access-path"): _message_rule(
+        "service-contracts.kafkajs-send-access-path",
+        "send({topic}) or sendBatch({topicMessages: [{topic}]}) on the "
+        "producer() of a kafkajs Kafka names this topic." + _ACCESS_PATH + _SAME_NAME,
+    ),
+    ("kafkajs", "consume", "access-path"): _message_rule(
+        "service-contracts.kafkajs-subscribe-access-path",
+        "subscribe({topic}) or subscribe({topics: [...]}) on the consumer() of "
+        "a kafkajs Kafka names this topic." + _ACCESS_PATH + _SAME_NAME,
     ),
     ("go-amqp", "publish"): _message_rule(
         "service-contracts.go-amqp-publish",
@@ -5106,6 +5148,42 @@ def _go_packages(definitions):
     return packages
 
 
+def _library_calls(root, result, sources):
+    """({file: {call span: (client, kind)}} of the JavaScript and TypeScript
+    calls messaging.JS_CLIENT_PATTERNS match, an error text or None). Jelly
+    runs over the analyzed scripts only when one names a library the
+    patterns start from; a failed run leaves the clients to the per-file
+    readers and is reported."""
+    libraries = {
+        pattern.split("<", 1)[1].split(">", 1)[0].encode()
+        for pattern, _ in JS_CLIENT_PATTERNS.values()
+    }
+    if not any(
+        coverage.language in ("javascript", "typescript")
+        and any(name in content for name in libraries)
+        for coverage, content, _ in sources
+    ):
+        return {}, None
+    files = js_callgraph.analyzed_scripts(result)
+    try:
+        matches = js_callgraph.pattern_matches(
+            root,
+            files,
+            js_callgraph.locate_jelly(),
+            {i: pattern for i, (pattern, _) in JS_CLIENT_PATTERNS.items()},
+        )
+    except (js_callgraph.JellyUnavailable, RuntimeError, OSError) as error:
+        return {}, str(error).splitlines()[0][:300] if str(error) else "failed"
+    except subprocess.TimeoutExpired:
+        return {}, "timed out"
+    found = defaultdict(dict)
+    for m in matches:
+        found[m.file][(m.line - 1, m.column, m.end_line - 1, m.end_column)] = (
+            JS_CLIENT_PATTERNS[m.pattern][1]
+        )
+    return dict(found), None
+
+
 def _evidence(rule):
     return {"evidence_type": rule.evidence_type, "rule_id": rule.rule_id}
 
@@ -6033,6 +6111,7 @@ class ServiceContractTool(AnalysisTool):
             return scope
 
         scripts = _script_constants(root, sources)
+        library_calls, library_failure = _library_calls(root, result, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
                 compiler_values(
@@ -6409,6 +6488,7 @@ class ServiceContractTool(AnalysisTool):
                         go_facts=go_messaging.get(coverage.file),
                         environment=environment_of(coverage.file),
                         config=FileConfig(config_documents, coverage.file, config_used),
+                        library_calls=library_calls.get(coverage.file),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -8908,15 +8988,11 @@ class ServiceContractTool(AnalysisTool):
                         **(
                             {
                                 "argument_from": list(endpoint.argument_from),
-                                "site_rule": MESSAGE_RULES[
-                                    (endpoint.client, endpoint.role)
-                                ].rule_id,
+                                "site_rule": _endpoint_rule(endpoint).rule_id,
                                 **_evidence(ARGUMENT_RULE),
                             }
                             if endpoint.argument_from
-                            else _evidence(
-                                MESSAGE_RULES[(endpoint.client, endpoint.role)]
-                            )
+                            else _evidence(_endpoint_rule(endpoint))
                         ),
                         **(
                             {
@@ -8924,9 +9000,7 @@ class ServiceContractTool(AnalysisTool):
                                     {key for key, _ in endpoint.config}
                                 ),
                                 "config_files": sorted({f for _, f in endpoint.config}),
-                                "site_rule": MESSAGE_RULES[
-                                    (endpoint.client, endpoint.role)
-                                ].rule_id,
+                                "site_rule": _endpoint_rule(endpoint).rule_id,
                                 **_evidence(CONFIG_VALUE_RULE),
                             }
                             if endpoint.config
@@ -9101,6 +9175,11 @@ class ServiceContractTool(AnalysisTool):
                 "payload_field_types": field_carried,
                 "payload_field_types_unresolved": field_unresolved,
                 "message_endpoints": len(endpoints),
+                **(
+                    {"jelly_patterns_failed": library_failure}
+                    if library_failure
+                    else {}
+                ),
                 "message_destinations": len(topics),
                 **({"go_gopath_packages": go_gopath} if go_gopath else {}),
                 "test_source_files": test_files,
