@@ -231,6 +231,9 @@ class FakeViews:
     async def lens_impact(self, repo, snapshot, path, line):
         return {"impact": [path, line]}
 
+    async def request_path(self, repo, snapshot, path, line):
+        return {"path": [path, line]}
+
     async def field_path(self, repo, snapshot, field, line=None):
         if field == "missing":
             raise ValueError("no such field or column in this snapshot")
@@ -294,6 +297,10 @@ class ServerTests(unittest.TestCase):
             "GET /api/lens/impact?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
         )
         self.assertEqual(json.loads(body)["impact"], ["a.py", 4])
+        status, _, body = self.request(
+            "GET /api/lens/path?repo=r&snapshot=s&path=a.py&line=4 HTTP/1.1"
+        )
+        self.assertEqual(json.loads(body)["path"], ["a.py", 4])
         for bad in ("line=0", "line=x", "line="):
             self.assertEqual(
                 self.request(

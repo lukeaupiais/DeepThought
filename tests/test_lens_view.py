@@ -8,7 +8,11 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deepthought.lens_view import LENS_ROWS, assemble_lens  # noqa: E402
+from deepthought.lens_view import (  # noqa: E402
+    LENS_ROWS,
+    assemble_lens,
+    path_legs,
+)
 
 try:
     import neo4j  # noqa: F401
@@ -158,6 +162,54 @@ class LensTests(unittest.TestCase):
         self.assertEqual(impact["walk"], "complete over the stored links")
 
 
+class RequestPathLegTests(unittest.TestCase):
+    def test_legs_come_in_call_order_with_every_handler_once(self):
+        orders = {"id": "c:orders", "name": "POST /orders", "kind": "HttpRoute"}
+        rows_table = {"id": "c:audit", "name": "audit", "kind": "Table"}
+        handler = {"id": "h", "name": "create", "file": "b/api.py", "line": 3}
+        other = {"id": "h2", "name": "create2", "file": "c/api.go", "line": 9}
+        rows = [
+            {
+                "calls": [20, 4],
+                "file": "a/x.py",
+                "line": 1,
+                "type": "WRITES",
+                "contract": rows_table,
+                "handler": None,
+            },
+            {
+                "calls": [10, 7],
+                "file": "a/x.py",
+                "line": 1,
+                "type": "REQUESTS",
+                "contract": orders,
+                "handler": other,
+            },
+            {
+                "calls": [10, 7],
+                "file": "a/x.py",
+                "line": 1,
+                "type": "REQUESTS",
+                "contract": orders,
+                "handler": handler,
+            },
+            {
+                "calls": [10, 7],
+                "file": "a/x.py",
+                "line": 1,
+                "type": "REQUESTS",
+                "contract": orders,
+                "handler": handler,
+            },
+        ]
+        legs = path_legs(rows)
+        self.assertEqual(
+            [leg["contract"]["name"] for leg in legs], ["POST /orders", "audit"]
+        )
+        self.assertEqual([h["id"] for h in legs[0]["handlers"]], ["h", "h2"])
+        self.assertEqual(legs[1]["handlers"], [])
+
+
 @unittest.skipUnless(
     READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
     "Provision isolated Neo4j, the python extra and the java grammar",
@@ -223,3 +275,17 @@ class StoredLensTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(impact["impact"]["dependents"], 2)
         with self.assertRaises(ValueError):
             await self.views.lens(self.repo, self.snapshot, "nowhere.java", 1)
+
+    async def test_a_request_path_follows_a_request_into_its_handler(self):
+        trail = await self.views.request_path(
+            self.repo, self.snapshot, "web/src/main/java/w/StatsReader.java", 5
+        )
+        self.assertEqual(trail["level"], "request-path")
+        self.assertEqual(trail["here"]["name"], "StatsReader.read")
+        (leg,) = trail["legs"]
+        self.assertEqual(leg["number"], 1)
+        self.assertEqual(leg["relation"], "REQUESTS")
+        self.assertEqual(leg["contract"]["name"], "GET /stats/latest")
+        self.assertEqual(leg["handler"]["name"], "StatsController.latest")
+        self.assertFalse(leg["followed"])
+        self.assertEqual(trail["left_out"], 0)

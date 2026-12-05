@@ -423,6 +423,7 @@ class SystemViews:
         return copy.deepcopy(self._inside_views[key])
 
     async def _inside(self, repo_url, snapshot_id, component, path, symbol, line, plan):
+        from .architecture_view import contract_ends
         from .scope_view import CODE_LINKS, assemble_inside
 
         _text(component, "component")
@@ -487,6 +488,8 @@ class SystemViews:
             if link[side]["file"] not in own
         } | {m["file"] for m in marks if m["file"] and m["file"] not in own}
         memberships = await self._homes(repo_url, snapshot_id, others)
+        service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
+        ends = contract_ends(service_map, role_rows, component)
         view = assemble_inside(
             repo_url,
             snapshot_id,
@@ -500,9 +503,11 @@ class SystemViews:
             memberships=memberships,
             keep_links_of=line,
             marks=marks,
+            ends=ends,
         )
         if summary is not None and line is None:
             view["plan"] = summary
+        _mark_tests(view, files)
         return view
 
     async def locate(self, repo_url, snapshot_id, path, line=None):
@@ -945,6 +950,142 @@ class SystemViews:
             self._impacts.popitem(last=False)
         return copy.deepcopy(answer)
 
+    async def request_path(self, repo_url, snapshot_id, path, line):
+        """The request path from the declaration at ``path:line`` (see
+        ``lens_view.assemble_request_path``): what it requests, publishes
+        and writes, itself or through code it calls in its own component,
+        followed into the code that answers each request, depth first."""
+        from .lens_view import (
+            PATH_ANSWERED_BY,
+            PATH_CALL_DEPTH,
+            PATH_ENDS,
+            PATH_HOPS,
+            PATH_LEGS,
+            assemble_request_path,
+            path_box,
+            path_legs,
+        )
+        from .architecture_view import runnable, short_name
+        from .scope_view import home_component
+
+        here = await self._lens_here(repo_url, snapshot_id, path, line)
+        homes = await self._homes(repo_url, snapshot_id, {here["file"]})
+        relations = "|".join(sorted(set(PATH_ANSWERED_BY) | set(PATH_ENDS)))
+        answers = "|".join(sorted(set(PATH_ANSWERED_BY.values())))
+        walk = (
+            "MATCH (h:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id,"
+            "qualified_name:$id}) "
+            "MATCH (h)-[:CONTAINS*0..3]->(s0:Symbol) "
+            "MATCH p=(s0)-[:CALLS|DISPATCHES_TO|REFERENCES_FUNCTION*0.."
+            f"{PATH_CALL_DEPTH}]->(s:Symbol) "
+            "WHERE all(n IN nodes(p) WHERE n.file_path STARTS WITH $root) "
+            "WITH s, min(length(p)) AS depth, "
+            "min([x IN relationships(p) | coalesce(x.line, 0)]) AS calls "
+            f"MATCH (s)-[r:{relations}]->(k:Contract "
+            "{repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "OPTIONAL MATCH (t:Contract {repo_url:$repo_url,"
+            "snapshot_id:$snapshot_id})-[:HAS_COLUMN]->(k) "
+            "WITH s, depth, calls, r, k, collect(t)[0] AS t "
+            "WITH s, depth, calls, r, coalesce(t, k) AS owner "
+            f"OPTIONAL MATCH (o:Symbol)-[r2:{answers}]->(owner) "
+            "WHERE $answered[type(r)] = type(r2) "
+            "RETURN depth, calls + [coalesce(r.line, s.start_line, 0)] AS calls, "
+            "s.file_path AS file, s.start_line AS line, "
+            "type(r) AS type, "
+            "{id: owner.qualified_name, name: coalesce(owner.display_name, "
+            "owner.name), kind: [l IN labels(owner) WHERE NOT l IN "
+            "['Contract', $internal]][0]} AS contract, "
+            "CASE WHEN o IS NULL THEN null ELSE {id: o.qualified_name, "
+            "name: coalesce(o.display_name, o.name), kind: o.kind, "
+            "file: o.file_path, line: o.start_line} END AS handler "
+            "LIMIT 2000"
+        )
+        legs = []
+        left_out = 0
+        seen = {here["id"]}
+
+        def root_of(file):
+            home = home_component(homes.get(file, []))
+            return (home or {}).get("root") or ""
+
+        async def follow(code, box, hop):
+            nonlocal left_out
+            root = root_of(code["file"])
+            rows = await self._rows(
+                walk,
+                repo_url,
+                snapshot_id,
+                id=code["id"],
+                root=f"{root}/" if root else "",
+                answered=PATH_ANSWERED_BY,
+                internal=_internal_label(),
+            )
+            found = path_legs(rows)
+            handler_files = {
+                h["file"] for leg in found for h in leg["handlers"] if h.get("file")
+            }
+            homes.update(
+                await self._homes(repo_url, snapshot_id, handler_files - set(homes))
+            )
+            for leg in found:
+                if len(legs) >= PATH_LEGS:
+                    left_out += 1
+                    continue
+                handler = next(
+                    (h for h in leg["handlers"] if h["id"] not in seen), None
+                )
+                step = {
+                    "number": len(legs) + 1,
+                    "relation": leg["relation"],
+                    "contract": leg["contract"],
+                    "from": box,
+                    "at": {"file": leg["from_file"], "line": leg["from_line"]},
+                    "handlers": len(leg["handlers"]),
+                    "handler": handler,
+                    "followed": False,
+                }
+                if leg["relation"] in PATH_ENDS or not leg["handlers"]:
+                    step["to"] = {
+                        "id": leg["contract"]["id"],
+                        "name": leg["contract"]["name"],
+                        "kind": leg["contract"]["kind"],
+                        "contract": True,
+                    }
+                    legs.append(step)
+                    continue
+                target = handler or leg["handlers"][0]
+                step["to"] = path_box(homes, target.get("file"))
+                step["followed"] = False
+                legs.append(step)
+                if handler and hop + 1 < PATH_HOPS:
+                    seen.add(handler["id"])
+                    before = len(legs)
+                    await follow(handler, step["to"], hop + 1)
+                    step["followed"] = len(legs) > before
+
+        start = path_box(homes, here["file"])
+        await follow(here, start, 0)
+        # Name each end as the drawn views do: the box a component is drawn
+        # as (a deploy unit folded into the package it runs) and its name.
+        service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
+        boxes, fold, _ = runnable(service_map, role_rows)
+
+        def drawn(box):
+            if box.get("contract"):
+                return box
+            box_id = fold.get(box["id"], box["id"])
+            found = boxes.get(box_id)
+            if found is None:
+                return box
+            return {"id": box_id, "name": short_name(found), "kind": found.get("kind")}
+
+        for leg in legs:
+            leg["from"] = drawn(leg["from"])
+            leg["to"] = drawn(leg["to"])
+        return assemble_request_path(
+            repo_url, snapshot_id, here, drawn(start), legs, left_out
+        )
+
     async def data_map(self, repo_url, snapshot_id, line=None):
         """The data-flow view (see ``data_view``); with ``line``, the stored
         links behind that line of it."""
@@ -1216,6 +1357,19 @@ class SystemViews:
             },
             **sides,
         }
+
+
+def _mark_tests(view, files):
+    """Mark the boxes inside a component that hold only test files, so a
+    picture of how the code runs can leave them out (``test``)."""
+    from .source_roles import source_roles
+
+    for box in view.get("boxes", ()):
+        target = (box.get("open") or {}).get("path")
+        if box.get("group") != "inside" or not target:
+            continue
+        held = [f for f in files if f == target or f.startswith(target + "/")]
+        box["test"] = bool(held) and all("test" in source_roles(f) for f in held)
 
 
 def _internal_label():

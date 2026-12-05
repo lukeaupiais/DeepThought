@@ -3,10 +3,10 @@ import { useEffect, useMemo, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
-import { PANEL_MAX, foldAround } from './drawn';
+import { Focused } from './Focused';
 import { shortName } from './names';
-import { Lens } from './Lens';
-import type { ArchitectureView, Box, DrawnBox, DrawnLine, InsideView, LensView, Line, OpenAt } from './view';
+import { CodeLevel } from './CodeLevel';
+import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt } from './view';
 
 /**
  * The side panel: one focused picture of where the cursor is, at one of five
@@ -27,6 +27,13 @@ import type { ArchitectureView, Box, DrawnBox, DrawnLine, InsideView, LensView, 
  */
 
 export type Level = 'system' | 'area' | 'service' | 'folder' | 'code' | 'data';
+const KIND_WORDS: Record<string, string> = {
+  node_package: 'JavaScript package',
+  go_module: 'Go module',
+  python_project: 'Python project',
+  python_package: 'Python package',
+};
+
 const LEVELS: { id: Level; name: string }[] = [
   { id: 'system', name: 'System' },
   { id: 'area', name: 'Area' },
@@ -34,6 +41,15 @@ const LEVELS: { id: Level; name: string }[] = [
   { id: 'folder', name: 'Folder' },
   { id: 'code', name: 'Code' },
 ];
+
+/** A contract line in a few words: up to two contracts by name, else how many. */
+export function contractLineWords(line: Pick<Line, 'contracts'>): string {
+  const kinds = [...new Set(line.contracts.map((c) => c.kind))];
+  const kind = kinds.length === 1 ? contractKindWords(kinds[0]).replace(/ method$/, '') : '';
+  if (line.contracts.length > 2) return `${line.contracts.length} ${kind ? `${kind} ` : ''}contracts`.replace(/HTTP route contracts$/, 'HTTP routes');
+  const names = line.contracts.map((c) => (/^(Grpc|JsonRpc)Method$/.test(c.kind) && c.name.includes('/') ? c.name.slice(c.name.lastIndexOf('/') + 1) : c.name));
+  return kind && !/^HTTP route$/.test(kind) ? `${names.join(', ')} · ${kind}` : names.join(', ');
+}
 
 export interface Spot {
   level: Level;
@@ -93,10 +109,29 @@ export function spotFor(open: OpenAt, at: { path: string; line: number }, now: S
   return null;
 }
 
+function upWords(level: Level, spot: Spot): string {
+  if (level === 'folder') return spot.folder ? `folder ${spot.folder.split('/').slice(-1)[0]}/` : 'folder';
+  if (level === 'service') return 'the service';
+  if (level === 'area') return 'the area';
+  return 'the whole system';
+}
+
+function downWords(level: Level, spot: Spot): string {
+  if (level === 'code') return spot.lens ? `${spot.lens.path.split('/').pop()}:${spot.lens.line}` : 'the code';
+  if (level === 'folder') {
+    const name = spot.folder?.split('/').slice(-1)[0];
+    return !name ? 'the folder' : name.includes('.') ? name : `${name}/`;
+  }
+  if (level === 'service') return 'the service';
+  return 'the area';
+}
+
 export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
   const [back, setBack] = useState<Spot[]>([]);
   const [held, setHeld] = useState(false);
+  // The path of the box holding the cursor in the picture shown: one step down.
+  const [focusPath, setFocusPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Follow the cursor unless held.
@@ -136,46 +171,85 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
   const whole = spot.area === 'area:.';
   if (whole) can.area = false;
   const shown = spot.level === 'data' ? 'code' : whole && spot.level === 'area' ? 'system' : spot.level;
+  const order: Level[] = ['system', 'area', 'service', 'folder', 'code'];
+  const at = order.indexOf(shown);
+  const upId = order.slice(0, Math.max(at, 0)).reverse().find((l) => can[l]);
+  const up = upId && shown !== 'system' ? LEVELS.find((l) => l.id === upId)! : null;
+  const inPicture = shown === 'service' || shown === 'folder';
+  const scopePath = shown === 'folder' ? spot.folder : undefined;
+  const downSpot: Spot | null =
+    inPicture && focusPath && focusPath !== scopePath
+      ? { ...spot, level: 'folder', folder: focusPath, toward: null, reason: undefined }
+      : (() => {
+          const id = order.slice(at + 1).find((l) => can[l] && l !== 'folder');
+          return id ? { ...spot, level: id, toward: null, reason: undefined } : null;
+        })();
 
   return (
     <div className="dt-panel">
+      {cursor !== undefined && (
+        <div className="dt-panel-head">
+          <span className="dt-panel-name">Lens</span>
+          <button
+            type="button"
+            className={`dt-panel-hold${held ? ' is-held' : ''}`}
+            aria-pressed={held}
+            onClick={() => setHeld((h) => !h)}
+            title={held ? 'The panel stays here while you move around the code' : 'The panel follows the cursor'}
+          >
+            <span className="dt-panel-dot" /> {held ? 'Held here' : 'Following cursor'}
+          </button>
+        </div>
+      )}
       <div className="dt-panel-top">
         <button type="button" className="dt-panel-back" disabled={!back.length} onClick={() => {
           setSpot(back[back.length - 1]);
           setBack((b) => b.slice(0, -1));
         }} aria-label="Back">←</button>
-        <div className="dt-switch dt-levels" role="group" aria-label="Level">
+        <div className="dt-tabs" role="group" aria-label="Level">
           {LEVELS.map((l) => (
             <button
               key={l.id}
               type="button"
               aria-pressed={shown === l.id}
               disabled={!can[l.id]}
-              onClick={() => go({ ...spot, level: l.id, toward: null })}
+              onClick={() => go({ ...spot, level: l.id, toward: null, reason: undefined })}
             >
               {l.name}
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          className={`dt-panel-hold${held ? ' is-held' : ''}`}
-          aria-pressed={held}
-          onClick={() => setHeld((h) => !h)}
-          title={held ? 'The panel stays here while you move around the code' : 'The panel follows the cursor'}
-        >
-          {held ? 'Held' : 'Following'}
-        </button>
       </div>
-      {spot.reason && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
+      {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
       {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} />}
       {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
-        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} />
+        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onFocus={setFocusPath} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot }} />}
       {spot.level === 'code' && spot.lens && (
-        <Lens client={client} bridge={bridge} repo={repo} snapshot={snapshot} path={spot.lens.path} line={spot.lens.line} />
+        <CodeLevel
+          client={client}
+          repo={repo}
+          snapshot={snapshot}
+          path={spot.lens.path}
+          line={spot.lens.line}
+          goTo={(path, line) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) })}
+        />
+      )}
+      {(up || downSpot) && (
+        <div className="dt-panel-moves">
+          {up && (
+            <button type="button" className="dt-panel-up" onClick={() => go({ ...spot, level: up.id, toward: null, reason: undefined })}>
+              ↑ Up: {upWords(up.id, spot)}
+            </button>
+          )}
+          {downSpot && (
+            <button type="button" className="dt-panel-up" onClick={() => go(downSpot)}>
+              ↓ Open {downWords(downSpot.level, downSpot)}
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -207,35 +281,11 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
   return { value, error };
 }
 
-function More<B extends Box>({ more, onExpand }: { more: B[]; onExpand(id: string): void }) {
-  if (!more.length) return null;
-  return (
-    <details className="dt-panel-more">
-      <summary>
-        +{more.length} more not drawn
-      </summary>
-      <ul>
-        {more.map((b) => (
-          <li key={b.id}>
-            <button type="button" onClick={() => onExpand(b.id)}>
-              {b.name}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </details>
-  );
-}
 
 function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelProps & { bridge: HostBridge }) {
   const { value: view, error } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const folded = useMemo(
-    () => (view ? foldAround<DrawnBox, DrawnLine>(view.boxes, view.lines, spot.area ?? null, expanded) : null),
-    [view, spot.area, expanded],
-  );
   if (error) return <p className="dt-error dt-small">{error}</p>;
-  if (!view || !folded) return <p className="dt-muted dt-small">Loading…</p>;
+  if (!view) return <p className="dt-muted dt-small">Loading…</p>;
   const one = view.level === 'area';
   const only = one && view.boxes.length === 1 && view.boxes[0].open ? view.boxes[0] : null;
   if (only) {
@@ -258,37 +308,29 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelPro
         {view.summary.areas} area{view.summary.areas === 1 ? '' : 's'} · {view.summary.drawn_boxes} running parts
         {view.summary.built_in ? ` · ${view.summary.built_in} libraries not drawn` : ''}
       </p>
-      <Drawn
-        elk={elk}
-        boxes={folded.boxes}
-        lines={folded.lines}
-        focus={one ? spot.drawn : spot.area}
+      <Focused
+        boxes={view.boxes}
+        lines={view.lines}
+        here={one ? spot.drawn : spot.area}
         label={`The system in ${view.summary.areas} areas`}
+        saveKey={`${repo}|system`}
         onOpen={(b) =>
           one
             ? go({ ...spot, level: 'service', component: b.open?.component ?? b.id, drawn: b.id, area: (b as DrawnBox).area })
             : go({ ...spot, level: 'area', area: b.id, toward: null })
         }
       />
-      <More more={folded.more} onExpand={(id) => setExpanded((s) => new Set([...s, id]))} />
     </>
   );
 }
 
-function AreaLevel({ client, elk, repo, snapshot, spot, go }: LevelProps) {
+function AreaLevel({ client, repo, snapshot, spot, go }: LevelProps) {
   const { value: view, error } = useLoad<ArchitectureView>(
     () => client.architecture(repo, snapshot, spot.area ?? undefined),
     [client, repo, snapshot, spot.area],
   );
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const pinned = useMemo(() => new Set(spot.toward ? [spot.toward] : []), [spot.toward]);
-  const folded = useMemo(
-    () =>
-      view ? foldAround<DrawnBox, DrawnLine>(view.boxes, view.lines, spot.drawn ?? null, expanded, PANEL_MAX, pinned) : null,
-    [view, spot.drawn, expanded, pinned],
-  );
   if (error) return <p className="dt-error dt-small">{error}</p>;
-  if (!view || !folded) return <p className="dt-muted dt-small">Loading…</p>;
+  if (!view) return <p className="dt-muted dt-small">Loading…</p>;
   const inner = view.boxes.filter((b) => !b.outside).length;
   return (
     <>
@@ -296,12 +338,13 @@ function AreaLevel({ client, elk, repo, snapshot, spot, go }: LevelProps) {
       <p className="dt-muted dt-small">
         {inner} running part{inner === 1 ? '' : 's'} here · {view.boxes.length - inner} outside it that they talk to
       </p>
-      <Drawn
-        elk={elk}
-        boxes={folded.boxes}
-        lines={folded.lines}
-        focus={spot.drawn}
+      <Focused
+        boxes={view.boxes}
+        lines={view.lines}
+        here={spot.drawn}
         toward={spot.toward}
+        saveKey={`${repo}|area|${view.area?.id ?? ''}`}
+        frame={view.area?.name}
         label={`The area ${view.area?.name ?? ''}`}
         onOpen={(b) =>
           b.outside
@@ -309,19 +352,17 @@ function AreaLevel({ client, elk, repo, snapshot, spot, go }: LevelProps) {
             : go({ ...spot, level: 'service', component: b.open?.component ?? b.id, drawn: b.id, toward: null })
         }
       />
-      <More more={folded.more} onExpand={(id) => setExpanded((s) => new Set([...s, id]))} />
     </>
   );
 }
 
-function InsideLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelProps & { bridge: HostBridge }) {
+function InsideLevel({ client, repo, snapshot, spot, go, bridge, onFocus }: LevelProps & { bridge: HostBridge; onFocus?(path: string | null): void }) {
   const at =
     spot.level === 'folder' ? { component: spot.component ?? '', path: spot.folder ?? '' } : { component: spot.component ?? '' };
   const { value: view, error } = useLoad<InsideView>(
     () => client.inside(repo, snapshot, at),
     [client, repo, snapshot, at.component, at.path],
   );
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // The box holding the cursor's file: the deepest whose path contains it.
   const focus = useMemo(() => {
     if (!view || !spot.file) return null;
@@ -335,34 +376,65 @@ function InsideLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelPro
     }
     return best?.id ?? null;
   }, [view, spot.file]);
-  const folded = useMemo(
-    () => (view ? foldAround<Box, Line>(view.boxes, view.lines, focus, expanded) : null),
-    [view, focus, expanded],
-  );
+  const focusBox = view?.boxes.find((b) => b.id === focus);
+  // A folder opens as a picture of its own; a file opens at the code.
+  const focusOpen = focusBox?.kind === 'folder' ? focusBox.open?.path ?? null : null;
+  useEffect(() => {
+    onFocus?.(focusOpen);
+    return () => onFocus?.(null);
+  }, [focusOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="dt-error dt-small">{error}</p>;
-  if (!view || !folded) return <p className="dt-muted dt-small">Loading…</p>;
+  if (!view) return <p className="dt-muted dt-small">Loading…</p>;
+  const whole = view.scope.kind === 'folder' && (!view.scope.path || view.scope.name === view.scope.component_name);
+  const inside = view.boxes.filter((b) => b.group === 'inside');
+  const folders = inside.filter((b) => b.kind === 'folder').length;
+  const files = inside.reduce((n, b) => n + (b.kind === 'folder' ? b.files : 1), 0);
+  // What it serves or calls through contracts sits outside it: dashed, named by what it is.
+  const shown = view.boxes.map((b) =>
+    b.group === 'contract' && b.contracts !== undefined
+      ? { ...b, name: `${b.contracts} ${contractKindWords(b.kind)}${b.contracts === 1 ? '' : 's'}`, outside: true, role: 'not linked to another part' }
+      : b.group === 'outside' && b.open?.component && !b.open.path
+        ? { ...b, name: shortName(b.name), outside: true, role: KIND_WORDS[b.kind] ?? kindWords(b.kind) }
+        : b,
+  );
+  // A picture of how the code runs: boxes holding only tests are counted, not drawn.
+  const testIds = new Set(view.boxes.filter((b) => b.test).map((b) => b.id));
+  const worded = view.lines
+    .filter((l) => !testIds.has(l.from) && !testIds.has(l.to))
+    .map((l) => (l.kind === 'CONTRACT' && l.contracts.length ? { ...l, label: contractLineWords(l) } : l));
+  const drawnBoxes = shown.filter((b) => !testIds.has(b.id));
   return (
     <>
-      <h2 className="dt-panel-title">{view.scope.name}</h2>
+      <h2 className="dt-panel-title">
+        {whole ? shortName(view.scope.name) : `${view.scope.path?.split('/').pop() ?? view.scope.name}${view.scope.kind === 'file' ? '' : '/'}`}
+      </h2>
       <p className="dt-muted dt-small">
-        {view.scope.kind === 'folder' && !view.scope.path ? view.scope.component_kind.replace(/_/g, ' ') : view.scope.kind}
+        {whole ? KIND_WORDS[view.scope.component_kind] ?? view.scope.component_kind.replace(/_/g, ' ') : `${view.scope.kind === 'file' ? 'file' : 'folder'} in ${shortName(view.scope.component_name)}`}
         {' · '}
-        {view.boxes.filter((b) => b.group === 'inside').length} parts inside
+        {folders} folder{folders === 1 ? '' : 's'} · {files} file{files === 1 ? '' : 's'}
       </p>
-      <Drawn
-        elk={elk}
-        boxes={folded.boxes}
-        lines={folded.lines}
-        focus={focus}
+      <Focused
+        boxes={drawnBoxes}
+        lines={worded}
+        here={focus}
         label={`Inside ${view.scope.name}`}
+        saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
         onOpen={(b) => {
+          if (b.group === 'outside' && b.open?.component && !b.open.path) {
+            go({ ...spot, level: 'service', component: b.open.component, drawn: b.open.component, folder: undefined, file: undefined });
+            return;
+          }
           if (b.group !== 'inside' || !b.open) return;
           if (b.kind === 'folder') go({ ...spot, level: 'folder', folder: b.open.path ?? '' });
           else if (b.open.path && !b.open.symbol) bridge.openFile(b.open.path, null);
           else if (b.file_path) bridge.openFile(b.file_path, b.line ?? null);
         }}
       />
-      <More more={folded.more} onExpand={(id) => setExpanded((s) => new Set([...s, id]))} />
+      {testIds.size > 0 && (
+        <p className="dt-muted dt-small">
+          {testIds.size} {testIds.size === 1 ? 'box' : 'boxes'} of tests not drawn
+        </p>
+      )}
     </>
   );
 }

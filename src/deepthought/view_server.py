@@ -16,7 +16,8 @@ endpoints over ``SystemViews``:
   top-level declaration that a file and line are drawn in;
 - ``GET /api/lens?repo=&snapshot=&path=&line=``: the Lens for the code at
   a file and line (flow and coupling through contracts), and
-  ``GET /api/lens/impact`` with the same query, what depends on it;
+  ``GET /api/lens/impact`` with the same query, what depends on it, and
+  ``GET /api/lens/path`` with the same query, the request path from it;
 - ``GET /api/view/data?repo=&snapshot=[&line=]``: the data-flow view (which
   components write, read, publish, consume, serve and call each contract),
   or with ``line`` the stored links behind one of its lines;
@@ -156,13 +157,15 @@ class ViewServer:
                         _required(query, "to"),
                     ),
                 )
-            if path in ("/api/lens", "/api/lens/impact"):
+            if path in ("/api/lens", "/api/lens/impact", "/api/lens/path"):
                 line = _required(query, "line")
                 if not line.isdigit() or int(line) < 1:
                     raise ValueError("line must be a positive number")
-                read = (
-                    self.views.lens if path == "/api/lens" else self.views.lens_impact
-                )
+                read = {
+                    "/api/lens": self.views.lens,
+                    "/api/lens/impact": self.views.lens_impact,
+                    "/api/lens/path": self.views.request_path,
+                }[path]
                 return _json(
                     200,
                     await read(

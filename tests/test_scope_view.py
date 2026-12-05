@@ -163,6 +163,41 @@ class FolderTests(unittest.TestCase):
         )
         self.assertEqual([step["name"] for step in view["trail"]], ["Services", "svc"])
 
+    def test_a_route_is_drawn_from_the_parts_that_request_it(self):
+        web = {
+            "relation": "REQUESTS",
+            "id": "repo::web",
+            "name": "web",
+            "kind": "node_package",
+        }
+        carried = dict(route(code("x", "svc/a/x.py")), type="CARRIES_MESSAGE")
+        view = assemble_inside(
+            "repo",
+            "rev",
+            SERVICE,
+            FILES,
+            contract_links=[
+                route(code("z", "svc/b/deep/z.py")),
+                carried,
+                dict(
+                    route(code("y", "svc/a/y.py")),
+                    contract={"id": "route-2", "name": "GET /q", "kind": "HttpRoute"},
+                ),
+            ],
+            ends={"route-1": [web]},
+        )
+        # Served to web: a line from web, named by the route. A route nobody
+        # else requests keeps its contract box; carrying its types draws nothing.
+        self.assertEqual(
+            lines_of(view),
+            [("a", "handles", "HttpRoute", 1), ("web", "requests", "b/deep", 1)],
+        )
+        line = next(x for x in view["lines"] if x["from"] == "repo::web")
+        self.assertEqual([c["name"] for c in line["contracts"]], ["GET /z"])
+        self.assertEqual(
+            {b["id"]: b["group"] for b in view["boxes"]}["repo::web"], "outside"
+        )
+
     def test_a_folder_draws_outside_code_as_its_nearest_sibling(self):
         view = assemble_inside(
             "repo",

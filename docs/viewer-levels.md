@@ -31,21 +31,53 @@ switch to move between them:
 |---------|----------------------------------------------------------------|-----------|
 | System  | the areas of the system and the lines between them             | `/api/view/architecture` |
 | Area    | the runnable parts of one area, and the parts outside it they talk to | `/api/view/architecture?area=` |
-| Service | the folders of one component                                   | `/api/view/inside` |
+| Service | the folders of one component, and the parts at the other end of what it requests, serves, publishes and consumes | `/api/view/inside` |
 | Folder  | the files of one folder                                        | `/api/view/inside?path=` |
 | Code    | the declaration at the cursor: callers, calls, shared data, impact | `/api/lens` |
 
 Going up keeps the box that holds the cursor highlighted. Clicking a box
-goes down into it. A back button returns to the last picture, and the panel
-either follows the cursor or holds still.
+goes down into it. Under every picture two moves are always offered: up one
+level, and open the box that holds the cursor. A back button returns to the
+last picture, and the panel either follows the cursor or holds still.
 
-A picture of up to nine boxes is drawn whole. A larger one keeps the box in
-focus and the boxes one line away from it, up to nine, and lists the rest
-under it ("+N more not drawn"), each of which can be added back. Around a
-focus only the focus's own lines are drawn, as one column: every box in its
-layer band, one box per row, the focus first and its hops joined to it by
-one trunk. Nothing crosses, the text keeps its size in a narrow panel, and
-the words of each line sit on the box at its other end.
+Every level draws the same kind of picture: the box in focus in the middle,
+what leads into it in one row above, what it leads to in a row below and
+one more step down from those, at most three boxes to a row. Boxes with no
+line to the focus, or past a full row, are listed under the picture ("N
+more not drawn"); picking one makes it the focus. Boxes outside the part in
+view are dashed and marked ↗; at the area level the area's own boxes sit in
+a dashed frame named after the area, which steps in and out row by row so
+it holds exactly those boxes.
+
+At the service level a request, route or message the component shares with
+another part is drawn as a line to (or from) that part, named by the
+contract (`PlaceOrder · gRPC`, `POST /orders`); a contract nothing else in
+the repository uses keeps a box of its own, and links that only carry a
+contract's generated types are left out. Boxes that hold only test files
+(by the same path rules the impact walk uses) are counted under the picture,
+not drawn, and the code level counts the tests that call a declaration
+instead of drawing them.
+
+**Follow this request** (`/api/lens/path`): from a declaration, the
+requests it sends, the messages it publishes and the stores it writes,
+itself or through code it calls in its own component, in call order. A
+request is followed into the code that handles it and on from there, depth
+first, up to four hops and twelve legs, each leg numbered with its real
+route, method or topic name. A leg the walk did not follow on (a store
+written, a handler that sends nothing further) is listed beside its sender
+with where it goes.
+
+People can rename, hide and pin a box as the picture's centre; the change
+is kept per picture in the browser and the picture looks the same the next
+time it opens.
+
+On a wide screen the first page shows the **main map** beside the panel:
+the whole system in its layer bands, clients at the top and data at the
+bottom. When every area's services fit one picture (fifteen boxes) they are
+drawn with each area as a named frame; otherwise the areas are the boxes.
+Lines into a box more than five others use (a collector, a shared store)
+are left out and the box says how many use it; picking a box draws its
+lines and opens it in the panel.
 
 ## What a line of code opens
 
@@ -105,7 +137,9 @@ map and the contract roles of the code inside each component:
    and named by their busiest box ("server and 6 more"); an area of one box
    is named by that box.
 4. **Lines**: one per pair of boxes and direction, with what flows along it
-   in words (`calls · 3 HTTP routes`, `sends · order.created`). Requests
+   in words (`calls · 3 HTTP routes`, `sends · order.created`; one method
+   called reads as the method and how it is called, `PlaceOrder · gRPC`,
+   and one route as the route, `POST /orders`). Requests
    point from the caller to the server; messages and shared data point the
    way the data goes. A configured connection between boxes that already
    call or share through a contract is not repeated in the words. Boxes show
