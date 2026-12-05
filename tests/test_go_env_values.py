@@ -190,12 +190,15 @@ func Publish(conn *nats.Conn, subject string) {
 BUS_MAIN = """package bus
 
 import (
+\t"strings"
+
 \t"github.com/caarlos0/env/v11"
 \t"github.com/nats-io/nats.go"
 )
 
 type Config struct {
 \tSubject string `env:"BUS_SUBJECT"`
+\tTopics  string `env:"BUS_TOPICS" envDefault:"bus.audit,bus.billing"`
 }
 
 func Run() {
@@ -204,6 +207,26 @@ func Run() {
 \tconn, _ := nats.Connect("nats://nats:4222")
 \tNew(conn, cfg.Subject).Start()
 \tPublish(conn, "bus.events")
+\ttopics := strings.Split(cfg.Topics, ",")
+\tNewConsumer(topics).Start()
+}
+"""
+
+BUS_CONSUMER = """package bus
+
+import "github.com/confluentinc/confluent-kafka-go/v2/kafka"
+
+type Consumer struct {
+\tconsumer *kafka.Consumer
+\ttopics   []string
+}
+
+func NewConsumer(topics []string) *Consumer {
+\treturn &Consumer{topics: topics}
+}
+
+func (c *Consumer) Start() {
+\tc.consumer.SubscribeTopics(c.topics, nil)
 }
 """
 
@@ -224,8 +247,12 @@ BUS_COMPOSE = """services:
 BUS_FILES = {
     **go_stub_files(),
     "bus/go.mod": go_mod(
-        "example.com/bus", "github.com/caarlos0/env/v11", "github.com/nats-io/nats.go"
+        "example.com/bus",
+        "github.com/caarlos0/env/v11",
+        "github.com/confluentinc/confluent-kafka-go/v2",
+        "github.com/nats-io/nats.go",
     ),
+    "bus/consumer.go": BUS_CONSUMER,
     "bus/server.go": BUS_SERVER,
     "bus/main.go": BUS_MAIN,
     "bus/Dockerfile": 'FROM scratch\nCMD ["/bus"]\n',
@@ -283,11 +310,15 @@ class GoConstructorFieldTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                # A list split from a variable's default, through the field
+                # NewConsumer sets: a site for each topic.
+                ("bus.audit", "CONSUMES", 15, ("bus/main.go:22",)),
+                ("bus.billing", "CONSUMES", 15, ("bus/main.go:22",)),
                 # A wrapper's parameter: the literal its caller passes.
-                ("bus.events", "PUBLISHES", 19, ("bus/main.go:17",)),
+                ("bus.events", "PUBLISHES", 19, ("bus/main.go:20",)),
                 # The field New sets from its parameter: the variable the
                 # caller passes, as the service's container sets it.
-                ("bus.rpc", "CONSUMES", 15, ("bus/main.go:16",)),
+                ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),
             ],
         )
 

@@ -15,7 +15,7 @@ function takes, in turn, what calls of that function pass, up to
 ``_CALL_DEPTH`` levels (``script_constants.fold_through_calls``).
 """
 
-from .folding import Folder, Methods, python_parameters, text
+from .folding import Folder, Methods, lists_folding, python_parameters, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 
@@ -193,7 +193,7 @@ class IndexedCalls:
         """[({index: value}, "file:line")] for each call of the function
         node ``function`` of ``file`` (a Python ``def``, a Go function or
         method declaration) that the index resolves."""
-        key = (file, function.id, depth)
+        key = (file, function.id, depth, lists_folding())
         if key in self._found:
             return self._found[key]
         self._found[key] = []  # a call cycle finds nothing more
