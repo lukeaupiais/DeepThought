@@ -82,6 +82,8 @@ class GoLiteral:
     column: int  # 0-based
     type: tuple[str, str]  # (import path, type name)
     elements: tuple[tuple[str, GoValue], ...]
+    # {key: (import path, type name)} of the elements of a named type.
+    element_types: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,9 @@ class GoCall:
     # The type parameter each argument's static type is (through pointers,
     # slices and arrays), by name, else None.
     type_parameters: tuple = ()
+    # A generic package function's type arguments, (import path, type name)
+    # or None.
+    type_arguments: tuple = ()
 
 
 # A reference gofacts gives: ("o", file, line, column) of a variable or field
@@ -383,6 +388,10 @@ class GopathPackage:
 class GoFacts:
     calls: list[GoCall] = field(default_factory=list)
     table_names: list[GoTableName] = field(default_factory=list)
+    # {(import path, type name, method): text} of the module's methods with
+    # no parameters that return one constant string (gofacts
+    # constant_method).
+    constant_methods: dict = field(default_factory=dict)
     config_reads: list[GoConfigRead] = field(default_factory=list)
     metadata: list[GoMetadataUse] = field(default_factory=list)
     # (file, line, column 0-based, method) of each JSON-RPC method a Go
@@ -1250,7 +1259,17 @@ def _read(text, directory, members, facts):
                     tuple(ref(a.get("callback")) for a in arguments),
                     item.get("via", ""),
                     tuple(a.get("type_parameter") for a in arguments),
+                    tuple(
+                        _type(a.get("type")) for a in item.get("type_arguments") or ()
+                    ),
                 )
+            )
+        elif kind == "constant_method":
+            # Every module type's, whatever files were asked for: a library
+            # calls it on a value of the type wherever the value is made.
+            facts.constant_methods.setdefault(
+                (item["type"]["package"], item["type"]["name"], item["method"]),
+                item["table"],
             )
         elif kind == "grpc_wire_call":
             file = relative(item["file"])
@@ -1402,6 +1421,11 @@ def _read(text, directory, members, facts):
                     item["column"] - 1,
                     _type(item["type"]),
                     tuple((e["key"], _value(e)) for e in item.get("elements") or ()),
+                    tuple(
+                        (e["key"], _type(e["type"]))
+                        for e in item.get("elements") or ()
+                        if e.get("type")
+                    ),
                 )
             )
         elif kind == "struct":

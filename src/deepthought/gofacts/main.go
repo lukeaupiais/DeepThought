@@ -23,6 +23,11 @@
 //     element has, as for arguments (&x has x's value).
 //   - "table_name": every TableName method with no parameters whose body is
 //     one return of a constant string.
+//   - "constant_method": every method of a module type (any package the
+//     module checked, test variants included) with no parameters whose body
+//     is one return of a constant string, with the method's name and the
+//     string: what a library calls on a value of the type to name it (a
+//     job's kind, a table).
 //   - "model": every named struct type the file declares, with each field's
 //     name, tag, whether it is embedded, and how GORM's schema parser would
 //     take its type (see gormKind).
@@ -1003,6 +1008,48 @@ func main() {
 	for _, c := range units {
 		for _, file := range c.files {
 			objects.calls(file, c.info)
+		}
+	}
+	seenMethods := map[string]bool{}
+	for _, k := range keys {
+		if c := checked[k]; c != nil && c.pkg != nil {
+			constantMethods(c.files, c.info, emit, where, named, seenMethods)
+		}
+	}
+}
+
+// constantMethods emits a "constant_method" fact for each method of the
+// files with no parameters whose body is one return of a constant string.
+func constantMethods(files []*ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, seen map[string]bool) {
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || fn.Body == nil || fn.Type.Params.NumFields() != 0 || len(fn.Body.List) != 1 {
+				continue
+			}
+			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				continue
+			}
+			value := info.Types[ret.Results[0]].Value
+			if value == nil || value.Kind() != constant.String {
+				continue
+			}
+			obj, ok := info.Defs[fn.Name].(*types.Func)
+			if !ok {
+				continue
+			}
+			t := named(obj.Type().(*types.Signature).Recv().Type())
+			f, line, column := where(fn.Pos())
+			if t == nil || f == "" {
+				continue
+			}
+			key := fmt.Sprintf("%s:%d:%d", f, line, column)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			emit(fact{Kind: "constant_method", File: f, Line: line, Column: column, Type: t, Method: fn.Name.Name, Table: constant.StringVal(value)})
 		}
 	}
 }
@@ -2101,7 +2148,11 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				if unary, ok := value.(*ast.UnaryExpr); ok && unary.Op == token.AND {
 					value = unary.X
 				}
-				out.Elements = append(out.Elements, element{key.Name, describe(value)})
+				el := element{key.Name, describe(value)}
+				// The element's named type (River's InsertManyParams{Args:
+				// SortArgs{}} inserts a job of that type).
+				el.Type = named(info.TypeOf(value))
+				out.Elements = append(out.Elements, el)
 			}
 			if len(out.Elements) > 0 {
 				emit(out)
@@ -2239,6 +2290,13 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					}
 					out.Arguments = append(out.Arguments, describe(arg))
 				}
+				// A generic function's type arguments (River's
+				// AddWorker[T] registers the worker of job arguments T).
+				if instance, ok := info.Instances[selector.Sel]; ok {
+					for i := 0; i < instance.TypeArgs.Len(); i++ {
+						out.TypeArguments = append(out.TypeArguments, typeArgument{Type: named(instance.TypeArgs.At(i))})
+					}
+				}
 				emit(out)
 				return true
 			}
@@ -2325,6 +2383,10 @@ var queueFunctions = map[string]int{
 	"github.com/hibiken/asynq.NewTask":            1,
 	"github.com/hibiken/asynq.NewTaskWithHeaders": 1,
 	"go.temporal.io/sdk/worker.New":               2,
+	// River: AddWorker[T](workers, worker) registers the worker of the job
+	// arguments T (their Kind names the job).
+	"github.com/riverqueue/river.AddWorker":       1,
+	"github.com/riverqueue/river.AddWorkerSafely": 1,
 }
 
 // Methods whose arguments past the third name what they reach, with how

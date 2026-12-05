@@ -103,6 +103,51 @@ func run(c client.Client) {
 }
 """
 
+RIVER_ARGS = """package jobs
+
+type SortArgs struct{ Strings []string }
+
+func (SortArgs) Kind() string { return "sort" }
+
+type MailArgs struct{}
+
+func (a MailArgs) Kind() string { return "mail" }
+"""
+
+RIVER_WORKER = """package jobs
+
+import (
+\t"context"
+
+\t"github.com/riverqueue/river"
+)
+
+type SortWorker struct{ river.WorkerDefaults[SortArgs] }
+
+func (w *SortWorker) Work(ctx context.Context, job *river.Job[SortArgs]) error { return nil }
+
+func Register(workers *river.Workers) {
+\triver.AddWorker(workers, &SortWorker{})
+}
+"""
+
+RIVER_CLIENT = """package api
+
+import (
+\t"context"
+
+\t"github.com/riverqueue/river"
+
+\t"rivermod/jobs"
+)
+
+func enqueue(ctx context.Context, c *river.Client[any], tx any) {
+\tc.Insert(ctx, jobs.SortArgs{Strings: []string{"b", "a"}}, nil)
+\tc.InsertTx(ctx, tx, jobs.MailArgs{}, &river.InsertOpts{})
+\tc.InsertMany(ctx, []river.InsertManyParams{{Args: jobs.SortArgs{}}})
+}
+"""
+
 # Same names without the libraries mean nothing.
 PLAIN = """package plain
 
@@ -129,6 +174,10 @@ FILES = {
     "starter/start.go": TEMPORAL_STARTER,
     "temporalworker/go.mod": go_mod("temporalworker", "go.temporal.io/sdk"),
     "temporalworker/main.go": TEMPORAL_WORKER,
+    "rivermod/go.mod": go_mod("rivermod", "github.com/riverqueue/river"),
+    "rivermod/jobs/args.go": RIVER_ARGS,
+    "rivermod/jobs/worker.go": RIVER_WORKER,
+    "rivermod/api/enqueue.go": RIVER_CLIENT,
     "plain/go.mod": "module plain\n",
     "plain/main.go": PLAIN,
 }
@@ -166,8 +215,12 @@ class GoJobTests(unittest.TestCase):
                 ("billing-queue", "PUBLISHES", "temporal", "starter/start.go", 20),
                 ("email:welcome", "CONSUMES", "asynq", "worker/mux.go", 13),
                 ("email:welcome", "PUBLISHES", "asynq", "api/signup.go", 8),
+                ("mail", "PUBLISHES", "river", "rivermod/api/enqueue.go", 13),
                 ("orders-queue", "CONSUMES", "temporal", "temporalworker/main.go", 11),
                 ("orders-queue", "PUBLISHES", "temporal", "starter/start.go", 15),
+                ("sort", "CONSUMES", "river", "rivermod/jobs/worker.go", 14),
+                ("sort", "PUBLISHES", "river", "rivermod/api/enqueue.go", 12),
+                ("sort", "PUBLISHES", "river", "rivermod/api/enqueue.go", 14),
             ],
         )
 

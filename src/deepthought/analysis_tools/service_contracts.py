@@ -1415,6 +1415,19 @@ MESSAGE_RULES = {
         "(github.com/hibiken/asynq), and the type argument folds to this "
         "text: a job of this type." + _SAME_NAME,
     ),
+    ("river", "publish"): _message_rule(
+        "service-contracts.river-insert",
+        "go/types resolves the call to Insert (or InsertTx) of River's Client "
+        "(github.com/riverqueue/river), or a literal of its InsertManyParams "
+        "gives Args, and the job arguments' type has a Kind method returning "
+        "this text: this job kind." + _SAME_NAME,
+    ),
+    ("river", "consume"): _message_rule(
+        "service-contracts.river-worker",
+        "go/types resolves the call to River's AddWorker (or AddWorkerSafely), "
+        "and its job arguments type argument has a Kind method returning "
+        "this text: the worker runs the jobs of this kind." + _SAME_NAME,
+    ),
     ("asynq", "consume"): _message_rule(
         "service-contracts.asynq-handle",
         "go/types resolves the call to HandleFunc or Handle of asynq's "
@@ -4048,7 +4061,7 @@ def _go_messaging_facts(root, sources):
             reason = "partly_type_checked"
         else:
             reason = None
-        found[file] = (calls[file], literals[file], reason)
+        found[file] = (calls[file], literals[file], reason, facts.constant_methods)
     handler_calls = {file: calls[file] for file in handlers}
     routes = go_routes_module.GoRouters(facts).routes() if routing else ([], [])
     # A file importing a router package that the type checker could not

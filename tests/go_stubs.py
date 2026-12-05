@@ -1098,3 +1098,52 @@ type Service interface {
 }
 """,
 }
+
+
+STUBS["github.com/riverqueue/river"] = {
+    "river.go": """package river
+
+import "context"
+
+type JobArgs interface{ Kind() string }
+
+type Job[T JobArgs] struct{ Args T }
+
+type Worker[T JobArgs] interface {
+\tWork(ctx context.Context, job *Job[T]) error
+}
+
+type WorkerDefaults[T JobArgs] struct{}
+
+type Workers struct{}
+
+func NewWorkers() *Workers { return &Workers{} }
+
+func AddWorker[T JobArgs](workers *Workers, worker Worker[T]) {}
+
+func AddWorkerSafely[T JobArgs](workers *Workers, worker Worker[T]) error { return nil }
+
+type InsertOpts struct{ Queue string }
+
+type JobInsertResult struct{}
+
+type Client[TTx any] struct{}
+
+func (c *Client[TTx]) Insert(ctx context.Context, args JobArgs, opts *InsertOpts) (*JobInsertResult, error) {
+\treturn nil, nil
+}
+
+type InsertManyParams struct {
+\tArgs       JobArgs
+\tInsertOpts *InsertOpts
+}
+
+func (c *Client[TTx]) InsertMany(ctx context.Context, params []InsertManyParams) ([]*JobInsertResult, error) {
+\treturn nil, nil
+}
+
+func (c *Client[TTx]) InsertTx(ctx context.Context, tx TTx, args JobArgs, opts *InsertOpts) (*JobInsertResult, error) {
+\treturn nil, nil
+}
+""",
+}
