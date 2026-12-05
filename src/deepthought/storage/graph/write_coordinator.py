@@ -100,6 +100,7 @@ _SETTLED_WARNINGS = (
     "grammar_gap:",
     "generated_file_skipped:",
     "outside_focus_syntax_error:",
+    "template_source:",
 )
 
 
