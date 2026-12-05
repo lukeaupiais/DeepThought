@@ -2418,6 +2418,32 @@ JavaScript and TypeScript reads of configuration are not linked: no rule
 finds where a script's configuration object comes from without matching on
 what it is called.
 
+A Go message destination (a topic, subject, queue or task queue a client
+call or literal names) read from such a chain takes its text from the
+repository's own configuration documents: YAML, JSON and TOML files that
+are not package, build, deployment, OpenAPI or JSON Schema files, outside
+dependency, build and hidden directories. Here a configuration type is any
+struct type the repository decodes configuration into, by the file
+decoders above or by a library that reads configuration files itself
+(viper `Unmarshal`/`UnmarshalKey`, koanf `Unmarshal`, cleanenv
+`ReadConfig`, go-zero `conf.Load`/`MustLoad`), keyed by the struct tag
+that decoder reads (`mapstructure`, `koanf`, `json`, `yaml`, `toml`, else
+the field name) from the document's root, through a nested type placed at
+one key path. The key path is looked up without case in the documents
+nearest the reading file (the deepest directory that holds both); one text
+they agree on is the destination, and the PUBLISHES or CONSUMES edge
+carries `config_keys` and `config_files` with
+`service-contracts.config-document-value` (name_matched; `site_rule` names
+the call's own rule). Documents that disagree, or none, leave the site
+unread.
+
+A client literal whose destination element is a parameter of the function
+around it (a wrapper building a writer or reader from what it is given)
+takes, like a call argument, each value the function's callers pass
+(`argument_from`); a caller's argument that names a string constant takes
+the value the type checker gives it (`constant_value` facts), and one that
+reads a configuration chain the document value above.
+
 The key the code reads and the key the deployment sets are one node, so a
 key joins its readers to the workloads that set it. `getBlastRadius` walks
 READS_CONFIG back from a ConfigKey, and takes a ConfigKey or

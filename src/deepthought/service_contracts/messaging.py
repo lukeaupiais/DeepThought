@@ -83,6 +83,10 @@ class MessageEndpoint:
     # (direction, (declaring file, type name, line)) of the types the Go
     # type checker gives for what the site sends (CARRIES).
     types: tuple = ()
+    # ("key path", "document") of each configuration value the destination
+    # is read from (config_documents): the code reads the key, the
+    # repository's configuration document sets it.
+    config: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -112,6 +116,12 @@ class _Sites:
         # variable holds where the file runs (environment_reads.
         # environment_value), None when not known.
         self.environment = None
+        # config.values(key path): the ConfigValues the configuration
+        # documents nearest the file set at the key (config_documents.
+        # FileConfig), None when not read; config_used holds the (key path,
+        # document, text) of the values read for the site being read.
+        self.config = None
+        self.config_used = []
 
     def declaration(self, node, exact=False):
         start = (node.start_point.row + 1, node.start_point.column)
@@ -187,6 +197,17 @@ class _Sites:
                 payloads=tuple(payloads),
                 payloads_unread=payloads_unread,
                 types=tuple(types),
+                # The configuration values read for the site that the
+                # destination holds.
+                config=tuple(
+                    sorted(
+                        {
+                            (key, document)
+                            for key, document, text in self.config_used
+                            if text and text in destination
+                        }
+                    )
+                ),
             )
         )
 
@@ -200,6 +221,7 @@ class _Sites:
         folder,
         payloads=(),
         payloads_unread=0,
+        types=(),
     ):
         """Add the sites of the destination ``compute(folder)`` gives; one
         built from parameters of the module-level function around the site
@@ -215,6 +237,7 @@ class _Sites:
                 argument_from=calls,
                 payloads=payloads,
                 payloads_unread=payloads_unread,
+                types=types,
             )
 
     def consume_queue(
@@ -1142,6 +1165,16 @@ def extract_go(sites, facts):
             return item.text
         if item.env is not None and sites.environment is not None:
             return sites.environment(item.env, item.default)
+        if item.config is not None and sites.config is not None:
+            # A field of the configuration the repository decodes: the
+            # text its configuration documents set at the key, when they
+            # agree on one.
+            found = sites.config.values(item.config)
+            texts = {v.value for v in found}
+            if len(texts) == 1:
+                text = texts.pop()
+                sites.config_used.extend((item.config, v.file, text) for v in found)
+                return text
         if item.result is not None:
             # q.Name after q, err := ch.QueueDeclare(name, ...): the name;
             # for "" the broker names the queue, so it is not known.
@@ -1254,6 +1287,50 @@ def extract_go(sites, facts):
             return
         sites.add(node, role, broker, text, client)
 
+    def element(node, field):
+        """The value node of the keyed element ``field`` of a composite
+        literal node, None when it has none."""
+        body = node.child_by_field_name("body") if node is not None else None
+        for child in body.named_children if body is not None else ():
+            if child.type != "keyed_element" or len(child.named_children) != 2:
+                continue
+            key, found = child.named_children
+            if sites.content[key.start_byte : key.end_byte].decode() == field:
+                return found.named_children[0] if found.named_children else found
+        return None
+
+    def add_element(node, literal, field, role, broker, client, types=()):
+        """A site whose destination is the literal's element ``field``; one
+        that is a parameter of the function around the literal (a wrapper
+        building a client or message from what it is given) takes each
+        value the function's callers pass (``sites.calls_of``). Any other
+        name keeps the type checker's text: a package variable a flag sets
+        is not its zero value."""
+        item = dict(literal.elements).get(field)
+        text = value(item)
+        found = element(node, field)
+        if (
+            text == PLACEHOLDER
+            and sites.calls_of is not None
+            and (item is None or (item.env is None and item.result is None))
+            and found is not None
+            and found.type == "identifier"
+        ):
+            folder = Folder("go", sites.root, sites.content)
+            folder.evaluate(found)
+            if folder.parameters_seen:
+                sites.add_folded(
+                    node,
+                    role,
+                    broker,
+                    lambda f, n=found: f.evaluate(n),
+                    client,
+                    Folder("go", sites.root, sites.content),
+                    types=types,
+                )
+                return
+        sites.add(node, role, broker, text, client, types=types)
+
     sited = []
     for call in calls:
         node = nodes.get((call.line, call.column))
@@ -1270,6 +1347,7 @@ def extract_go(sites, facts):
         if call.declared in _GO_AMQP and call.method == "QueueBind"
     ]
     for node, call in sited:
+        sites.config_used.clear()
         method = call.method
         if call.declared and _GO_REDIS.fullmatch(call.declared):
             # Publish(ctx, channel, message); Subscribe(ctx, channels...),
@@ -1418,6 +1496,7 @@ def extract_go(sites, facts):
                     continue
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
+        sites.config_used.clear()
         node = nodes.get((literal.line, literal.column))
         river = node or elided.get((literal.line, literal.column))
         if (
@@ -1443,13 +1522,7 @@ def extract_go(sites, facts):
             and _TEMPORAL_OPTIONS.fullmatch(literal.type[0])
             and "TaskQueue" in dict(literal.elements)
         ):
-            sites.add(
-                node,
-                "publish",
-                "temporal",
-                value(dict(literal.elements)["TaskQueue"]),
-                "temporal",
-            )
+            add_element(node, literal, "TaskQueue", "publish", "temporal", "temporal")
             continue
         stream = (
             redis_streams.GO_LITERALS.get(literal.type[1])
@@ -1462,13 +1535,7 @@ def extract_go(sites, facts):
             and "Subject" in dict(literal.elements)
         ):
             # PublishMsg(&nats.Msg{Subject: ...}).
-            sites.add(
-                node,
-                "publish",
-                nats.BROKER,
-                value(dict(literal.elements)["Subject"]),
-                "nats.go",
-            )
+            add_element(node, literal, "Subject", "publish", nats.BROKER, "nats.go")
             continue
         if node is not None and stream is not None:
             # go-redis stream arguments: Stream, or Streams (keys, then ids).
@@ -1522,11 +1589,12 @@ def extract_go(sites, facts):
                 sites.add(node, role, "kafka", text_of(item), client)
         # A kafka-go Message without Topic goes to its Writer's topic.
         if field in elements:
-            sites.add(
+            add_element(
                 node,
+                literal,
+                field,
                 role,
                 "kafka",
-                value(elements[field]),
                 client,
                 types=(
                     marshalled(message_value(node, client, literal))
@@ -2371,6 +2439,7 @@ def extract_messaging(
     calls_of=None,
     go_facts=None,
     environment=None,
+    config=None,
 ):
     """Publish and consume sites, and unread ones, of one source file.
 
@@ -2382,10 +2451,16 @@ def extract_messaging(
     a Go file that imports a broker client (``extract_go``).
     ``environment(name, fallback)`` is the text an environment variable
     read holds where the file runs, for a Go destination read from one.
+    ``config`` (``config_documents.FileConfig``) gives the values the
+    repository's configuration documents nearest the file set at a key
+    path, for a Go destination read from a configuration struct.
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
     sites.environment = environment
+    sites.config = config
+    if config is not None:
+        sites.config_used = config.used
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":

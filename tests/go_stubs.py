@@ -1263,3 +1263,18 @@ func (r *Route) HandlerFunc(f func(http.ResponseWriter, *http.Request)) *Route {
 func (r *Route) Name(name string) *Route { return r }
 """
 }
+
+STUBS["github.com/spf13/viper"] = {
+    "viper.go": """package viper
+
+type Viper struct{}
+
+func New() *Viper                                     { return &Viper{} }
+func ReadInConfig() error                             { return nil }
+func Unmarshal(rawVal any) error                      { return nil }
+func UnmarshalKey(key string, rawVal any) error       { return nil }
+func (v *Viper) ReadInConfig() error                  { return nil }
+func (v *Viper) Unmarshal(rawVal any) error           { return nil }
+func (v *Viper) UnmarshalKey(key string, rawVal any) error { return nil }
+""",
+}
