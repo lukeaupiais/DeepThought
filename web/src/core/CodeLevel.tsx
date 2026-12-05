@@ -98,9 +98,12 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
     );
   }
   const hereId = here.qualified_name;
+  // A member of the same type as the declaration is named by its member name.
+  const owner = here.name?.includes('.') ? here.name.slice(0, here.name.lastIndexOf('.') + 1) : null;
+  const named = (name: string | null) => (name && owner && name.startsWith(owner) ? name.slice(owner.length) : name ?? '?');
   const box = (p: LensPlace, i: string): FocusBox & { role?: string; file?: string | null; line?: number | null } => ({
     id: i,
-    name: p.name ?? '?',
+    name: named(p.name),
     kind: p.kind ?? 'code',
     group: 'inside',
     root: null,
@@ -116,7 +119,13 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
   const running = flow.callers.items.filter((p) => !p.test);
   const tests = flow.callers.items.length - running.length;
   const callers = running.slice(0, SHOWN).map((p, i) => box(p, `caller:${i}`));
-  const callees = flow.callees.items.slice(0, SHOWN).map((p, i) => box(p, `callee:${i}`));
+  // Calls that go on to send a request, a message or a write come first:
+  // they are where this code leaves its part of the system.
+  const sends = new Set((trail?.legs ?? []).map((l) => `${l.at.file}:${l.at.line}`));
+  const leaves = (p: LensPlace) => sends.has(`${p.file}:${p.line}`);
+  const ordered = [...flow.callees.items.filter(leaves), ...flow.callees.items.filter((p) => !leaves(p))];
+  const callees = ordered.slice(0, SHOWN).map((p, i) => box(p, `callee:${i}`));
+  const hot = ordered.slice(0, SHOWN).findIndex(leaves);
   const boxes = [
     { id: hereId, name: here.name ?? '?', kind: here.kind ?? 'code', group: 'inside', root: null, manifest: null, files: 1, shared_name: false },
     ...callers,
@@ -159,6 +168,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
         boxes={boxes as never}
         lines={lines as never}
         here={hereId}
+        toward={hot >= 0 ? `callee:${hot}` : null}
         label={`${here.name}, who calls it and what it calls`}
         tapOpens
         onOpen={(b) => {
@@ -184,12 +194,20 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo }: CodeLeve
         <section className="dt-code-section">
           <h3>Shares data with code it never imports</h3>
           {shared.map((c) => {
-            const other = c.others[0];
-            const where = other?.component && other.elsewhere ? ` in ${shortName(other.component.name)} ↗` : '';
+            // Name the other parts and what they do with it; code that only
+            // carries the contract's types says nothing a reader needs.
+            const acting = c.others.filter((o) => !/^carries/.test(o.role));
+            const away = acting.filter((o) => o.elsewhere && o.component);
+            const parts = [...new Map(away.map((o) => [`${o.role} ${o.component!.id}`, `${o.role} in ${shortName(o.component!.name)} ↗`])).values()];
+            const rest = acting.length - away.length;
+            const words = parts.length
+              ? `${parts.slice(0, 2).join(', ')}${parts.length > 2 ? `, +${parts.length - 2} more` : ''}${rest ? ` · also ${rest} here` : ''}`
+              : acting.length
+                ? `also ${acting[0].role === 'writes' ? 'written' : 'used'} in ${acting.length} place${acting.length === 1 ? '' : 's'}`
+                : `its types carried in ${c.other_count} place${c.other_count === 1 ? '' : 's'}`;
             return (
               <div key={c.contract.id} className="dt-chip">
-                {contractKindWords(c.contract.kind ?? '')} <strong>{c.contract.name}</strong> ·{' '}
-                {c.other_count === 1 && other ? `${other.role}${where}` : `also used in ${c.other_count} places`}
+                {contractKindWords(c.contract.kind ?? '')} <strong>{c.contract.name}</strong> · {words}
               </div>
             );
           })}
