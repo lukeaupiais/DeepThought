@@ -62,7 +62,8 @@ function rowOf(ids: string[], byId: Map<string, FocusBox>, y: number, out: Focus
   const slot = (W - GAP * (n + 1)) / n;
   ids.forEach((id, i) => {
     const b = byId.get(id)!;
-    const want = Math.max(widthOf ? widthOf(b) : b.name.length * CHAR + 28, 104);
+    // A wider picture gives each box more room, as a person drawing on a larger sheet would.
+    const want = Math.max(widthOf ? widthOf(b) : b.name.length * CHAR + 28, W > FOCUS_WIDTH ? Math.min(220, slot) : 104);
     const width = Math.round(Math.min(slot, n === 1 ? Math.max(want, 220) : want, W > FOCUS_WIDTH ? 340 : 300));
     const centre = GAP + slot / 2 + i * (slot + GAP);
     out.boxes.set(id, { x: Math.round(centre - width / 2), y, width, height: FOCUS_BOX_HEIGHT });

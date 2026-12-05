@@ -189,6 +189,12 @@ function Key() {
   );
 }
 
+/** A suggested area named after several of its parts reads, on a small tile, as its first part. */
+function tileName(name: string): string {
+  const first = name.split(', ')[0];
+  return first === name ? name : `${first} +`;
+}
+
 /** The areas of the whole system, the one in view filled: where this picture sits. */
 function Overview({ client, repo, snapshot, spot, go }: { client: GraphClient; repo: string; snapshot: string; spot: Spot; go(next: Spot, name?: string): void }) {
   const { value: view } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
@@ -211,7 +217,7 @@ function Overview({ client, repo, snapshot, spot, go }: { client: GraphClient; r
                 : b.open?.component && go({ ...spot, level: 'service', component: b.open.component, drawn: b.id, area: b.area, toward: null, reason: undefined }, b.name)
             }
           >
-            {b.name}
+            {tileName(b.name)}
           </button>
         ))}
       </div>
