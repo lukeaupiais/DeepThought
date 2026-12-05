@@ -12,7 +12,12 @@ when it is not installed, the engine builds it into its cache, and a tool it
 cannot have is an error.
 
 Each package is analyzed as its own program with its tests, offline and
-from the module cache, as ``go_facts`` runs the go command.
+from the module cache, as ``go_facts`` runs the go command. A module's
+programs that load mostly the same packages share one run
+(``program_batches``): it loads and builds what they import once, then
+analyzes each program over its own packages alone, with the edges separate
+runs give (on utask's 61 programs and shiori's 24, byte-identical in about
+half the time).
 """
 
 from collections import defaultdict
@@ -456,9 +461,9 @@ def _dynamic_calls(
     # it held), sampled while it runs: what a kernel kill left it.
     rooms = {}
 
-    def watch(program, process, done, expire):
+    def watch(program, process, done, expire, limit):
         """Samples the program's room, keeps the programs within memory
-        (``balance``) and expires the program after ``timeout`` seconds of
+        (``balance``) and expires the program after ``limit`` seconds of
         running, the time it spent stopped not counted."""
         ran = 0.0
         while not done.wait(0.5):
@@ -468,23 +473,32 @@ def _dynamic_calls(
             if stopped:
                 continue
             ran += 0.5
-            if ran >= timeout:
+            if ran >= limit:
                 expire()
                 return
             free, held = available_memory(), resident_bytes(process.pid)
             if free is not None and held is not None:
                 rooms[program] = free + held
 
-    def run(program, tests=True):
+    def run(program, tests=True, batch=None):
         """(exit status, dynamic edges, stderr tail, timed out): the tool's
-        output is read line by line, never held whole."""
+        output is read line by line, never held whole. With ``batch`` (the
+        module's programs, ``program`` then being any one of them), one run
+        analyzes each of them as its own program (GOCALLGRAPH_EACH), and the
+        edges are {program: its edges} for those it printed."""
         module, package = program
         settings = _module_settings(environment, root, module, modfiles or {})
         if not tests:
             settings = {**settings, "GOCALLGRAPH_TESTS": "0"}
+        if batch is not None:
+            settings = {**settings, "GOCALLGRAPH_EACH": "1"}
+        named = {
+            ("./" + package if package != "." else "."): (module, package)
+            for module, package in (batch or [program])
+        }
         with tempfile.TemporaryFile(mode="w+") as errors:
             process = subprocess.Popen(
-                [str(binary), str(root), "./" + package if package != "." else "."],
+                [str(binary), str(root), *named],
                 cwd=root / module,
                 stdout=subprocess.PIPE,
                 stderr=errors,
@@ -501,11 +515,23 @@ def _dynamic_calls(
 
             done = threading.Event()
             watcher = threading.Thread(
-                target=watch, args=(program, process, done, expire), daemon=True
+                target=watch,
+                args=(
+                    program if batch is None else tuple(batch),
+                    process,
+                    done,
+                    expire,
+                    timeout * len(named),
+                ),
+                daemon=True,
             )
             watcher.start()
             try:
-                found = edges(process.stdout)
+                found = (
+                    edges(process.stdout)
+                    if batch is None
+                    else each_edges(process.stdout, named)
+                )
                 status = process.wait()
             finally:
                 done.set()
@@ -515,6 +541,33 @@ def _dynamic_calls(
                     process.wait()
             errors.seek(0)
             return status, found, errors.read()[-4000:], expired.is_set()
+
+    def each_edges(lines, named):
+        """{program: its edges} from a run of several: each program's edges
+        follow a ``## pattern`` line naming it."""
+        found, state = {}, {"next": None, "ended": False}
+
+        def section():
+            for line in lines:
+                if line.startswith("## "):
+                    state["next"] = line[3:].rstrip("\n")
+                    return
+                yield line
+            state["ended"] = True
+
+        while not state["ended"]:
+            program = named.get(state["next"])
+            got = edges(section())
+            if program is None:
+                continue
+            found[program] = got
+            # A section is whole once the next begins, and kept then, so a
+            # run stopped part way keeps the programs it finished. The last
+            # is whole only when the run ended well (``batched``).
+            if not state["ended"]:
+                kept(program, (0, got, "", False))
+        found["last"] = program
+        return found
 
     def edges(lines):
         found = set()
@@ -539,7 +592,8 @@ def _dynamic_calls(
             )
         return found
 
-    keys = program_keys(root, packages, binary, go, environment, modfiles)
+    closures = {}
+    keys = program_keys(root, packages, binary, go, environment, modfiles, closures)
 
     def kept(program, result):
         # Kept as soon as it finishes, so a run stopped part way through
@@ -556,9 +610,33 @@ def _dynamic_calls(
         finally:
             finished()
 
+    def batched(batch):
+        """{program: result} for the programs of ``batch`` one run analyzed;
+        the others run alone after it."""
+        admitted()
+        try:
+            status, found, errors, timed_out = run(batch[0], batch=batch)
+        finally:
+            finished()
+        last = found.pop("last", None)
+        if status != 0:
+            found.pop(last, None)
+        elif last is not None:
+            kept(last, (0, found[last], "", False))
+        return {program: (0, edges_, "", False) for program, edges_ in found.items()}
+
     results = [_cached(keys.get(program)) for program in programs]
     pending = [n for n, result in enumerate(results) if result is None]
-    with ThreadPoolExecutor(max_workers=callgraph_workers()) as pool:
+    workers = callgraph_workers()
+    batches = program_batches([programs[n] for n in pending], closures, workers)
+    if batches:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for done in pool.map(batched, batches):
+                for number in pending:
+                    if programs[number] in done:
+                        results[number] = done[programs[number]]
+        pending = [n for n, result in enumerate(results) if result is None]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         for number, result in zip(
             pending, pool.map(analyze, [programs[n] for n in pending])
         ):
@@ -626,14 +704,64 @@ def _dynamic_calls(
 RESULTS_VERSION = 1
 
 
-def program_keys(root, packages, binary, go="go", environment=None, modfiles=None):
+# How far the packages a batch of programs loads together may exceed those
+# of its largest program: a quarter more, and a few small packages more
+# (programs of a few packages each take little memory together). A run's
+# memory follows what it loads, and programs share most of what they
+# import, but a package's tests compile the packages between it and them
+# again (``x [x.test]``), which no other program loads.
+BATCH_GROWTH = 1.25
+BATCH_SLACK = 100
+# "0" analyzes every program in a run of its own.
+BATCH_VARIABLE = "DEEPTHOUGHT_GO_CALLGRAPH_BATCH"
+
+
+def program_batches(programs, closures, workers):
+    """The programs to analyze together, each batch one module's, in one run
+    that loads and builds what they import once: programs in order, a batch
+    taking the next while the packages they load together stay within
+    ``BATCH_GROWTH`` and ``BATCH_SLACK`` of its largest program's, and while it holds no more
+    than its share of the module's programs over ``workers`` runs. A program
+    without a known closure, or alone, runs by itself, as every program does
+    when ``$DEEPTHOUGHT_GO_CALLGRAPH_BATCH`` is "0"."""
+    batches = []
+    if os.environ.get(BATCH_VARIABLE) == "0":
+        return batches
+    by_module = defaultdict(list)
+    for program in programs:
+        if program in closures:
+            by_module[program[0]].append(program)
+    for module in sorted(by_module):
+        members = by_module[module]
+        share = max(2, -(-len(members) // max(1, workers)))
+        batch, union, largest = [], set(), 0
+        for program in members:
+            closure = closures[program]
+            grown = union | closure
+            if batch and (
+                len(batch) >= share
+                or len(grown) > BATCH_GROWTH * max(largest, len(closure)) + BATCH_SLACK
+            ):
+                batches.append(batch)
+                batch, union, largest, grown = [], set(), 0, set(closure)
+            batch.append(program)
+            union, largest = grown, max(largest, len(closure))
+        batches.append(batch)
+    return [batch for batch in batches if len(batch) > 1]
+
+
+def program_keys(
+    root, packages, binary, go="go", environment=None, modfiles=None, closures=None
+):
     """{(module, package): key} naming each program's edges by what decides
     them: the tool binary, the toolchain and build settings, and every
     package the program loads (``go list -deps -test``), a directory under
     ``root`` (or outside the module cache and the toolchain) by the bytes of
     its files, one in the module cache or the toolchain by its path, which
     names a version. A program the go command cannot list has no key and is
-    always analyzed."""
+    always analyzed. ``closures`` (a dict, when given) gets {(module,
+    package): the import paths of the packages it loads} for each keyed
+    program."""
     root = Path(root).resolve()
     environment = environment if environment is not None else _environment(go)
     try:
@@ -732,6 +860,8 @@ def program_keys(root, packages, binary, go="go", environment=None, modfiles=Non
             for part in [*common, module, package, *listing]:
                 digest.update(part.encode() + b"\0")
             keys[(module, package)] = digest.hexdigest()
+            if closures is not None:
+                closures[(module, package)] = frozenset(closure)
     return keys
 
 

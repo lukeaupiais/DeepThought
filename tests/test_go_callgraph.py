@@ -209,6 +209,50 @@ class FailureTests(unittest.TestCase):
         self.assertEqual(calls, [DynamicCall("a.go", 1, 1, "b.go", 3, 3, "M")])
         self.assertIn("without its test files", without_tests["."])
 
+    @unittest.skipUnless(GO_READY, "Provision Go")
+    def test_a_batch_killed_part_way_runs_its_unfinished_programs_alone(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/m\n\ngo 1.21\n",
+                "a/a.go": "package a\n",
+                "b/b.go": "package b\n",
+            },
+        )
+        binary = Path(root) / "gocallgraph"
+        # Together, a's edges and then the kernel's kill while b's are
+        # printed; alone, each program's own edge.
+        binary.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$0.runs"\n'
+            'if [ "$GOCALLGRAPH_EACH" = 1 ]; then\n'
+            '  echo "## ./a"\n'
+            f'  printf "{root}/a/a.go\\t1\\t2\\t{root}/a/a.go\\t3\\t4\\tA\\n"\n'
+            '  echo "## ./b"\n'
+            f'  printf "{root}/b/b.go\\t1\\t2\\t{root}/b/b.go\\t9\\t9\\tWrong\\n"\n'
+            "  kill -9 $$\n"
+            "fi\n"
+            'case "$2" in ./b) '
+            f'printf "{root}/b/b.go\\t1\\t2\\t{root}/b/b.go\\t3\\t4\\tB\\n";; esac\n'
+        )
+        binary.chmod(0o755)
+        environ = {"DEEPTHOUGHT_CACHE": tempfile.mkdtemp()}
+        self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        with mock.patch.dict(os.environ, environ):
+            calls, failures = dynamic_calls(root, {"": ["a", "b"]}, binary)
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            calls,
+            [
+                DynamicCall("a/a.go", 1, 1, "a/a.go", 3, 3, "A"),
+                DynamicCall("b/b.go", 1, 1, "b/b.go", 3, 3, "B"),
+            ],
+        )
+        runs = Path(str(binary) + ".runs").read_text().splitlines()
+        self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b"], ["./b"]])
+
     def test_a_program_killed_every_time_says_so(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
@@ -479,7 +523,8 @@ class CallgraphToolTests(unittest.TestCase):
         cache = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, cache)
         packages = {"": [".", "lib"], "broken": ["."]}
-        with mock.patch.dict(os.environ, {"DEEPTHOUGHT_CACHE": cache}):
+        environ = {"DEEPTHOUGHT_CACHE": cache, go_callgraph.BATCH_VARIABLE: "0"}
+        with mock.patch.dict(os.environ, environ):
             first = dynamic_calls(self.root, packages, binary)
             with mock.patch.object(
                 go_callgraph.subprocess, "Popen", wraps=go_callgraph.subprocess.Popen
@@ -516,7 +561,38 @@ class CallgraphToolTests(unittest.TestCase):
                 [(c.file, c.line) for c in changed[0] if c.file.startswith("lib/")],
                 [("lib/lib.go", 10)],
             )
-        self.assertEqual(changed, dynamic_calls(self.root, packages, binary))
+            self.assertEqual(changed, dynamic_calls(self.root, packages, binary))
+
+    def test_a_modules_programs_share_one_run(self):
+        binary = _pinned()
+        packages = {"": [".", "lib", "_examples/ex"], "sub": ["."]}
+        alone = {
+            "DEEPTHOUGHT_CACHE": tempfile.mkdtemp(),
+            go_callgraph.BATCH_VARIABLE: "0",
+        }
+        together = {
+            "DEEPTHOUGHT_CACHE": tempfile.mkdtemp(),
+            go_callgraph.WORKERS_VARIABLE: "1",
+        }
+        for environ in (alone, together):
+            self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        with mock.patch.dict(os.environ, alone):
+            expected = dynamic_calls(self.root, packages, binary)
+        with mock.patch.dict(os.environ, together):
+            with mock.patch.object(
+                go_callgraph.subprocess, "Popen", wraps=go_callgraph.subprocess.Popen
+            ) as runs:
+                found = dynamic_calls(self.root, packages, binary)
+        self.assertEqual(found, expected)
+        self.assertEqual(
+            sorted(
+                call.args[0][2:]
+                for call in runs.call_args_list
+                if call.args[0][0] == str(binary)
+            ),
+            # The root module's three programs in one run; sub's alone.
+            [["."], [".", "./lib", "./_examples/ex"]],
+        )
 
     def test_a_run_stopped_part_way_keeps_the_programs_it_finished(self):
         binary = _pinned()
@@ -531,7 +607,11 @@ class CallgraphToolTests(unittest.TestCase):
                 raise KeyboardInterrupt
             return popen(*args, **kwargs)
 
-        environ = {"DEEPTHOUGHT_CACHE": cache, go_callgraph.WORKERS_VARIABLE: "1"}
+        environ = {
+            "DEEPTHOUGHT_CACHE": cache,
+            go_callgraph.WORKERS_VARIABLE: "1",
+            go_callgraph.BATCH_VARIABLE: "0",
+        }
         with mock.patch.dict(os.environ, environ):
             with mock.patch.object(go_callgraph.subprocess, "Popen", stopped):
                 with self.assertRaises(KeyboardInterrupt):
