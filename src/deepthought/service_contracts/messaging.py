@@ -37,7 +37,7 @@ import re
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import identifier
-from .folding import ITEMS, Folder, text
+from .folding import ITEMS, Folder, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
@@ -256,7 +256,10 @@ class _Sites:
         built from parameters of the module-level function around the site
         takes, instead, each value that calls of the function give
         (``self.calls_of``)."""
-        for destination, calls in fold_through_calls(folder, compute, self.calls_of):
+        # A destination may be a list (topics split from one setting).
+        with lists_fold():
+            found = fold_through_calls(folder, compute, self.calls_of)
+        for destination, calls in found:
             self.add(
                 node,
                 role,

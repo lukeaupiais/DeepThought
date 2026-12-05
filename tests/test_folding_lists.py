@@ -1,10 +1,11 @@
 """Folded lists of strings: list literals and text split on a fixed
-separator, in Python, JavaScript/TypeScript and Go."""
+separator, in Python, JavaScript/TypeScript and Go, where a messaging site
+asks for them (lists_fold); elsewhere a list stays unknown text."""
 
 import importlib.util
 import unittest
 
-from deepthought.service_contracts.folding import ITEMS, Folder
+from deepthought.service_contracts.folding import ITEMS, Folder, lists_fold
 from deepthought.service_contracts.http import PLACEHOLDER
 from deepthought.syntax import make_parser
 
@@ -13,7 +14,10 @@ READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
 )
 
 
-def _value(language, suffix, content, expression):
+def _value(language, suffix, content, expression, lists=True):
+    if lists:
+        with lists_fold():
+            return _value(language, suffix, content, expression, lists=False)
     content = content.encode()
     tree = make_parser(language, suffix).parse(content)
     start = content.rindex(expression.encode())
@@ -36,6 +40,15 @@ class FoldedListTests(unittest.TestCase):
         # An unknown subject, or a separator that is not fixed, is no list.
         self.assertEqual(
             _value("python", ".py", "x = env.split(sep)\n", "env.split(sep)"),
+            PLACEHOLDER,
+        )
+
+    def test_outside_a_messaging_site(self):
+        # A route's list of paths (koa's router.get([...], handler)) is no
+        # single path.
+        source = 'router.get(["/a", "/b"], handler);\n'
+        self.assertEqual(
+            _value("typescript", ".ts", source, '["/a", "/b"]', lists=False),
             PLACEHOLDER,
         )
 

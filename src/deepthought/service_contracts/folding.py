@@ -24,6 +24,7 @@ Everything else is unknown text (PLACEHOLDER).
 """
 
 from contextlib import contextmanager
+import contextvars
 import re
 
 from .http import HTTP_METHODS, PLACEHOLDER
@@ -153,6 +154,27 @@ _MAX_DEPTH = 8
 # Separates the items of a folded list of strings (a list literal, or text
 # split on a fixed separator): a site given one takes each item.
 ITEMS = "\x1e"
+# Lists fold only where a list is a value a caller can use (a messaging
+# site's destinations, ``lists_fold``); anywhere else a list is unknown
+# text, as before.
+_LISTS = contextvars.ContextVar("lists", default=False)
+
+
+@contextmanager
+def lists_fold():
+    """Within the block, folders fold lists of strings (ITEMS)."""
+    token = _LISTS.set(True)
+    try:
+        yield
+    finally:
+        _LISTS.reset(token)
+
+
+def lists_folding():
+    """Whether folders fold lists of strings here (a cache key part)."""
+    return _LISTS.get()
+
+
 _MISSING = object()
 # What ``Folder.parameter_field`` gives for a key the literal does not have.
 MISSING = _MISSING
@@ -1151,6 +1173,8 @@ class Folder:
     def _items(self, elements, depth):
         """A list of strings: its items' values joined by ITEMS; unknown
         text when an item is not a string or is itself a list."""
+        if not _LISTS.get():
+            return PLACEHOLDER
         values = []
         for element in elements:
             if element.type == "comment":
@@ -1170,6 +1194,8 @@ class Folder:
         ``s.split(",")``): its parts as a list of strings. ``separator`` is
         the separator's node or the call's argument list; Python's
         ``split()`` without one splits on runs of whitespace."""
+        if not _LISTS.get():
+            return PLACEHOLDER
         if separator is not None and separator.type in ("argument_list", "arguments"):
             given = [c for c in separator.named_children if c.type != "comment"]
             if len(given) > 1:

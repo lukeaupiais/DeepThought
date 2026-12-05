@@ -10,7 +10,7 @@ module-level function (``ScriptCalls``), for values passed as arguments.
 import json
 import re
 
-from .folding import Folder, text
+from .folding import Folder, lists_folding, text
 from .http import PLACEHOLDER
 
 _CONFLICT = object()
@@ -301,7 +301,13 @@ class ScriptCalls:
         folded in the calling module (none from a spread argument on). An
         argument built from parameters of the calling function takes, in
         turn, what calls of that function pass (``_CALL_DEPTH`` levels)."""
-        key = (file, name, method.id if method is not None else None, depth)
+        key = (
+            file,
+            name,
+            method.id if method is not None else None,
+            depth,
+            lists_folding(),
+        )
         if key not in self._found:
             self._found[key] = []  # a call cycle finds nothing more
             if method is not None:
