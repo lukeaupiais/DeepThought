@@ -97,62 +97,151 @@ export function busiestBox(picture: Pick<MapPicture, 'boxes' | 'lines'>, shared:
   return [...picture.boxes].filter((b) => !shared.has(b.id)).sort((a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0) || rank(a) - rank(b) || a.name.localeCompare(b.name))[0]?.id ?? null;
 }
 
+type Pt = { x: number; y: number };
+type Rect = { x: number; y: number; width: number; height: number };
+type Routed = { points: Pt[]; words: Pt };
+
 /**
- * A straight line for each drawn line whose two boxes share some width and
- * have no other box between them; the others keep the route the layout gave
- * them. Each straight line sits on the shared width nearest the centre of
- * its far box, and its words go beside it half way down.
+ * Plainer routes for the lines of the box in the middle of the map, so a
+ * line bends only when it must. In turn for each line: straight when its
+ * two boxes share some width; else one bend (down from one box, then across
+ * into the side of the other, or across then down); else two bends, across
+ * in the gap just before the far box; else the route the layout gave it.
+ * A route is taken only when
+ * it passes through no other box and crosses, touches or runs along no
+ * other drawn line, so boxes never move and no crossing is added.
  */
 export function straightLines(
   placed: Pick<DrawnPlaced, 'boxes'> & { routes?: DrawnPlaced['routes'] },
   lines: { id: string; from: string; to: string }[],
   centre: string | null,
-): Map<string, { points: { x: number; y: number }[]; words: { x: number; y: number } }> {
-  const out = new Map<string, { points: { x: number; y: number }[]; words: { x: number; y: number } }>();
-  const used: number[] = [];
-  const routeOf = (id: string) => out.get(id)?.points ?? placed.routes?.get(id) ?? [];
-  for (const line of lines) {
-    const a = placed.boxes.get(line.from);
-    const b = placed.boxes.get(line.to);
-    if (!a || !b || a.y === b.y) continue;
-    const lo = Math.max(a.x, b.x) + 10;
-    const hi = Math.min(a.x + a.width, b.x + b.width) - 10;
-    if (lo > hi) continue;
-    const far = line.from === centre ? b : a;
-    let x = Math.round(Math.max(lo, Math.min(hi, far.x + far.width / 2)));
-    // Keep apart from another straight line leaving the same box.
-    while (used.includes(x) && x + 12 <= hi) x += 12;
-    const [top, bottom] = a.y < b.y ? [a, b] : [b, a];
-    const y1 = top.y + top.height;
-    const y2 = bottom.y;
-    const blocked = [...placed.boxes.entries()].some(
-      ([id, o]) => id !== line.from && id !== line.to && o.x - 4 < x && x < o.x + o.width + 4 && o.y < y2 && o.y + o.height > y1,
-    );
-    if (blocked) continue;
-    const points = a.y < b.y ? [{ x, y: y1 }, { x, y: y2 }] : [{ x, y: y2 }, { x, y: y1 }];
-    // Never trade a bend for a crossing: keep the laid-out route if the
-    // straight one would cross or run along another drawn line.
-    if (lines.some((o) => o.id !== line.id && meets(points, routeOf(o.id)))) continue;
-    used.push(x);
-    out.set(line.id, { points, words: { x: x + 6, y: Math.round((y1 + y2) / 2) + 4 } });
+): Map<string, Routed> {
+  // Lines that keep the layout's route: those no plainer route fits. Their
+  // routes are obstacles for the rest; when one of them would touch a
+  // plainer route, it is routed again with it as an obstacle.
+  const kept = new Set<string>();
+  let out = new Map<string, Routed>();
+  for (let round = 0; round < 6; round++) {
+    out = new Map();
+    const routeOf = (id: string): Pt[] => out.get(id)?.points ?? (kept.has(id) ? placed.routes?.get(id) ?? [] : []);
+    const clear = (line: { id: string; from: string; to: string }, points: Pt[]) =>
+      ![...placed.boxes.entries()].some(([id, o]) => id !== line.from && id !== line.to && pairs(points).some(([p, q]) => hitsBox(p, q, o))) &&
+      !lines.some((o) => o.id !== line.id && pairs(points).some(([p, q]) => pairs(routeOf(o.id)).some(([r, t]) => touch(p, q, r, t))));
+    // Straight lines first, then one bend, then two.
+    for (const pass of ['straight', 'elbow', 'step'] as const) {
+      for (const line of lines) {
+        if (out.has(line.id) || kept.has(line.id)) continue;
+        const a = placed.boxes.get(line.from);
+        const b = placed.boxes.get(line.to);
+        if (!a || !b) continue;
+        const near = line.from === centre ? a : b;
+        const far = near === a ? b : a;
+        const tries = pass === 'straight' ? straightTries(near, far) : pass === 'elbow' ? elbowTries(near, far) : stepTries(near, far);
+        for (const t of tries) {
+          const points = near === a ? t : [...t].reverse();
+          if (!clear(line, points)) continue;
+          out.set(line.id, { points, words: wordsAt(points) });
+          break;
+        }
+      }
+    }
+    // Lines left over keep the layout's route, if it touches nothing drawn.
+    let again = false;
+    for (const line of lines) {
+      if (out.has(line.id) || kept.has(line.id)) continue;
+      kept.add(line.id);
+      const route = placed.routes?.get(line.id) ?? [];
+      if ([...out.values()].some((o) => pairs(route).some(([p, q]) => pairs(o.points).some(([r, t]) => touch(p, q, r, t))))) again = true;
+    }
+    if (!again) break;
   }
   return out;
 }
 
-type Pt = { x: number; y: number };
-
-/** Whether a vertical straight line crosses, touches mid-way or runs along a route. */
-function meets(straight: Pt[], route: Pt[]): boolean {
-  const x = straight[0].x;
-  const [y1, y2] = [Math.min(straight[0].y, straight[1].y), Math.max(straight[0].y, straight[1].y)];
-  for (let i = 1; i < route.length; i++) {
-    const p = route[i - 1];
-    const q = route[i];
-    if (p.y === q.y) {
-      if (p.y > y1 + 1 && p.y < y2 - 1 && Math.min(p.x, q.x) <= x + 3 && Math.max(p.x, q.x) >= x - 3) return true;
-    } else if (Math.abs(p.x - x) < 4 && Math.min(Math.max(p.y, q.y), y2) - Math.max(Math.min(p.y, q.y), y1) > 2) return true;
+/** Two bends: out of the top or bottom, across in the gap just before the far box, then into it. */
+function stepTries(near: Rect, far: Rect): Pt[][] {
+  if (near.y === far.y) return [];
+  const down = far.y > near.y;
+  const fx = Math.round(far.x + far.width / 2);
+  const tries: Pt[][] = [];
+  const steps = Math.max(1, Math.floor((near.width - 20) / 12));
+  for (let k = 0; k < 4; k++) {
+    const y = down ? far.y - 10 - k * 6 : far.y + far.height + 10 + k * 6;
+    for (let i = 0; i <= steps; i++) {
+      const right = fx > near.x + near.width / 2;
+      const x = Math.round(right ? near.x + near.width - 10 - i * 12 : near.x + 10 + i * 12);
+      tries.push([{ x, y: down ? near.y + near.height : near.y }, { x, y }, { x: fx, y }, { x: fx, y: down ? far.y : far.y + far.height }]);
+    }
   }
-  return false;
+  return tries;
+}
+
+/** Straight down (or up) where two boxes share width: nearest the far box's centre first. */
+function straightTries(near: Rect, far: Rect): Pt[][] {
+  if (near.y === far.y) return [];
+  const lo = Math.max(near.x, far.x) + 10;
+  const hi = Math.min(near.x + near.width, far.x + far.width) - 10;
+  if (lo > hi) return [];
+  const want = Math.round(Math.max(lo, Math.min(hi, far.x + far.width / 2)));
+  const xs = [want, ...[12, -12, 24, -24, 36, -36].map((d) => want + d).filter((x) => x >= lo && x <= hi)];
+  const down = far.y > near.y;
+  return xs.map((x) => (down ? [{ x, y: near.y + near.height }, { x, y: far.y }] : [{ x, y: near.y }, { x, y: far.y + far.height }]));
+}
+
+/** One bend: out of the near box's top or bottom, then into the far box's side; or out of its side, then into the far box's top or bottom. */
+function elbowTries(near: Rect, far: Rect): Pt[][] {
+  if (near.y === far.y) return [];
+  const down = far.y > near.y;
+  const farMid = far.y + far.height / 2;
+  const nearMid = near.y + near.height / 2;
+  const right = far.x > near.x + near.width / 2;
+  const tries: Pt[][] = [];
+  // Out of the top or bottom, across into the far box's side.
+  const sideX = right ? far.x : far.x + far.width;
+  const steps = Math.max(1, Math.floor((near.width - 20) / 12));
+  for (let i = 0; i <= steps; i++) {
+    // From the corner nearest the far box inward, 12 apart.
+    const x = Math.round(right ? near.x + near.width - 10 - i * 12 : near.x + 10 + i * 12);
+    if ((right && x >= far.x) || (!right && x <= far.x + far.width)) continue;
+    tries.push([{ x, y: down ? near.y + near.height : near.y }, { x, y: farMid }, { x: sideX, y: farMid }]);
+  }
+  // Out of the side, then down (or up) into the far box.
+  const fx = Math.round(far.x + far.width / 2);
+  const nx = right ? near.x + near.width : near.x;
+  if ((right && fx > nx) || (!right && fx < nx)) {
+    for (const d of [0, 8, -8]) {
+      const y = Math.round(nearMid + d);
+      tries.push([{ x: nx, y }, { x: fx, y }, { x: fx, y: down ? far.y : far.y + far.height }]);
+    }
+  }
+  return tries;
+}
+
+/** The words of a line: beside its longest upright stretch, half way along. */
+function wordsAt(points: Pt[]): Pt {
+  const upright = pairs(points)
+    .filter(([p, q]) => p.x === q.x)
+    .sort(([p, q], [r, t]) => Math.abs(t.y - r.y) - Math.abs(q.y - p.y))[0];
+  const [p, q] = upright ?? [points[0], points[points.length - 1]];
+  return { x: p.x + 6, y: Math.round((p.y + q.y) / 2) + 4 };
+}
+
+function pairs(points: Pt[]): [Pt, Pt][] {
+  return points.slice(1).map((q, i) => [points[i], q]);
+}
+
+/** Whether a straight stretch passes through a box (with a little room around it). */
+function hitsBox(p: Pt, q: Pt, o: Rect): boolean {
+  const pad = 4;
+  return Math.min(p.x, q.x) < o.x + o.width + pad && Math.max(p.x, q.x) > o.x - pad && Math.min(p.y, q.y) < o.y + o.height + pad && Math.max(p.y, q.y) > o.y - pad;
+}
+
+/** Whether two upright or level stretches cross, touch or run along each other. */
+function touch(p: Pt, q: Pt, r: Pt, t: Pt): boolean {
+  const gap = 4;
+  const [ax1, ax2, ay1, ay2] = [Math.min(p.x, q.x), Math.max(p.x, q.x), Math.min(p.y, q.y), Math.max(p.y, q.y)];
+  const [bx1, bx2, by1, by2] = [Math.min(r.x, t.x), Math.max(r.x, t.x), Math.min(r.y, t.y), Math.max(r.y, t.y)];
+  return ax1 <= bx2 + gap && bx1 <= ax2 + gap && ay1 <= by2 + gap && by1 <= ay2 + gap;
 }
 
 export interface MainMapProps {

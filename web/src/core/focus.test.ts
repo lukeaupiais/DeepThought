@@ -60,7 +60,7 @@ describe('straight lines', () => {
     for (const l of placed.lines) expect(l.points).toHaveLength(2);
   });
 
-  it('draws a main map line straight when its boxes share width, and not through another box', () => {
+  it('draws a main map line straight when its boxes share width, else with one bend, never through another box', () => {
     const boxes = new Map([
       ['a', { x: 0, y: 0, width: 100, height: 40 }],
       ['b', { x: 50, y: 100, width: 100, height: 40 }],
@@ -73,8 +73,8 @@ describe('straight lines', () => {
       { id: 'ad', from: 'a', to: 'd' },
     ], 'a');
     expect(straight.get('ab')!.points).toEqual([{ x: 90, y: 40 }, { x: 90, y: 100 }]);
-    expect(straight.has('ac')).toBe(false);
-    expect(straight.has('ad')).toBe(false);
+    expect(straight.get('ac')!.points).toHaveLength(3);
+    expect(straight.get('ad')?.points.length ?? 0).not.toBe(2);
   });
 });
 

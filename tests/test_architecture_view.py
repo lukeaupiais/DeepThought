@@ -378,10 +378,10 @@ class ManyFolders(unittest.TestCase):
         area = {b: a["id"] for a in view["boxes"] for b in a["members"]}
         self.assertEqual(area["r::c00"], area["r::c03"])
         self.assertEqual(area["r::c06"], area["r::c09"])
-        # A merged area is named by its busiest box, not a list of folders.
+        # A merged area is named by its parts, busiest first, not by folders.
         names = {a["id"]: a["name"] for a in view["areas"]}
-        self.assertTrue(names[area["r::c00"]].startswith("c00 and "))
-        self.assertTrue(names[area["r::c06"]].startswith("c06 and "))
+        self.assertTrue(names[area["r::c00"]].startswith("c00, "))
+        self.assertTrue(names[area["r::c06"]].startswith("c06, "))
 
     def test_area_sits_in_the_layer_of_its_busiest_box(self):
         roles = [r for r in self.roles if r["component"] != "r::c07"]

@@ -126,6 +126,30 @@ function downWords(level: Level, spot: Spot, names: Map<string, string>): string
   return (spot.area && names.get(spot.area)) || 'the area';
 }
 
+/**
+ * Where Open goes from the box in the middle of a System or Area picture:
+ * into it, or when it has no code of its own (an image, a store declared
+ * only in deploy files) into the busiest box linked to it that has.
+ */
+function openNear(b: Box, boxes: Box[], lines: { from: string; to: string }[], openOf: (b: Box) => Spot | null): [Spot | null, string] {
+  const to = openOf(b);
+  if (to) return [to, b.name];
+  const count = new Map<string, number>();
+  for (const l of lines) {
+    const other = l.from === b.id ? l.to : l.to === b.id ? l.from : null;
+    if (other) count.set(other, (count.get(other) ?? 0) + 1);
+  }
+  const near = boxes
+    .filter((x) => count.has(x.id) && openOf(x))
+    .sort((x, y) => count.get(y.id)! - count.get(x.id)! || x.name.localeCompare(y.name))[0];
+  return near ? [openOf(near), near.name] : [null, ''];
+}
+
+/** What makes two places the same picture, for the Open move. */
+function spotKey(s: Spot): string {
+  return [s.level, s.area ?? '', s.component ?? '', s.folder ?? '', s.lens ? `${s.lens.path}:${s.lens.line}` : ''].join('|');
+}
+
 /** The names a drawn view gives its boxes and areas, so a move can say where it goes. */
 function viewNames(view: ArchitectureView): [string, string][] {
   return [...view.boxes.map((b): [string, string] => [b.id, b.name]), ...view.areas.map((a): [string, string] => [a.id, a.name])];
@@ -140,8 +164,6 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
   const [middle, setMiddle] = useState<{ from: Spot; to: Spot | null; name: string } | null>(null);
   const learn = (pairs: [string, string][]) =>
     setNames((now) => (pairs.every(([id, n]) => now.get(id) === n) ? now : new Map([...now, ...pairs])));
-  // The path of the box holding the cursor in the picture shown: one step down.
-  const [focusPath, setFocusPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Follow the cursor unless held.
@@ -187,11 +209,12 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
   const up = upId && shown !== 'system' ? LEVELS.find((l) => l.id === upId)! : null;
   const inPicture = shown === 'service' || shown === 'folder';
   const scopePath = shown === 'folder' ? spot.folder : undefined;
+  // Open goes into the box in the middle of the picture shown, when the
+  // picture has one that opens; else one level down.
+  const ours = middle && spotKey(middle.from) === spotKey(spot);
   const downSpot: Spot | null =
-    middle && middle.from.level === spot.level && middle.from.area === spot.area && (shown === 'system' || shown === 'area')
-      ? middle.to
-      : inPicture && focusPath && focusPath !== scopePath
-      ? { ...spot, level: 'folder', folder: focusPath, toward: null, reason: undefined }
+    ours && (middle.to || shown === 'system' || shown === 'area')
+      ? middle.to && !(middle.to.level === 'folder' && middle.to.folder === scopePath && inPicture) ? middle.to : null
       : (() => {
           const id = order.slice(at + 1).find((l) => can[l] && l !== 'folder');
           return id ? { ...spot, level: id, toward: null, reason: undefined } : null;
@@ -236,7 +259,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
       {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onNames={learn} onMiddle={(to, name) => setMiddle({ from: spot, to, name })} />}
       {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} onNames={learn} onMiddle={(to, name) => setMiddle({ from: spot, to, name })} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
-        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onFocus={setFocusPath} />
+        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onMiddle={(to, name) => setMiddle({ from: spot, to, name })} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot }} />}
       {spot.level === 'code' && spot.lens && (
@@ -312,7 +335,7 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         <p className="dt-muted dt-small">
           The whole system runs as one part, {only.name}; showing what is inside it.
         </p>
-        <InsideLevel {...{ client, elk, repo, snapshot, go, bridge }} spot={inside} />
+        <InsideLevel {...{ client, elk, repo, snapshot, go, bridge }} spot={inside} onMiddle={onMiddle} />
       </>
     );
   }
@@ -337,8 +360,12 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         here={one ? spot.drawn : spot.area}
         label={`The system in ${view.summary.areas} areas`}
         saveKey={`${repo}|system`}
-        onCentre={(b) => onMiddle(openOf(b), b.name)}
+        onCentre={(b) => {
+          const [to, name] = openNear(b, view.boxes, view.lines, openOf);
+          onMiddle(to, name);
+        }}
         onOpen={(b) => { const to = openOf(b); if (to) go(to); }}
+        prefer={(b) => !!openOf(b) && !(b as DrawnBox).outside}
       />
     </>
   );
@@ -375,14 +402,18 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle }: Leve
         saveKey={`${repo}|area|${view.area?.id ?? ''}`}
         frame={view.area?.name}
         label={`The area ${view.area?.name ?? ''}`}
-        onCentre={(b) => onMiddle(openOf(b), b.name)}
+        onCentre={(b) => {
+          const [to, name] = openNear(b, view.boxes, view.lines, openOf);
+          onMiddle(to, name);
+        }}
         onOpen={(b) => { const to = openOf(b); if (to) go(to); }}
+        prefer={(b) => !!openOf(b) && !(b as DrawnBox).outside}
       />
     </>
   );
 }
 
-function InsideLevel({ client, repo, snapshot, spot, go, bridge, onFocus }: LevelProps & { bridge: HostBridge; onFocus?(path: string | null): void }) {
+function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle }: LevelProps & { bridge: HostBridge; onMiddle?(to: Spot | null, name: string): void }) {
   const at =
     spot.level === 'folder' ? { component: spot.component ?? '', path: spot.folder ?? '' } : { component: spot.component ?? '' };
   const { value: view, error } = useLoad<InsideView>(
@@ -402,13 +433,28 @@ function InsideLevel({ client, repo, snapshot, spot, go, bridge, onFocus }: Leve
     }
     return best?.id ?? null;
   }, [view, spot.file]);
-  const focusBox = view?.boxes.find((b) => b.id === focus);
-  // A folder opens as a picture of its own; a file opens at the code.
-  const focusOpen = focusBox?.kind === 'folder' ? focusBox.open?.path ?? null : null;
+  // The box in the middle of the picture (the cursor's, else the one the
+  // picture centres on): Open goes one step into it, a folder or a file.
+  const [centre, setCentre] = useState<string | null>(null);
+  const focusBox = view?.boxes.find((b) => b.id === (focus ?? centre));
+  const into: { to: Spot; name: string } | null = !focusBox || focusBox.group !== 'inside' || !focusBox.open
+    ? null
+    : focusBox.open.path && !focusBox.open.symbol && focusBox.open.path !== (spot.level === 'folder' ? spot.folder : undefined)
+      ? {
+          to: { ...spot, level: 'folder', folder: focusBox.open.path, toward: null, reason: undefined },
+          name: focusBox.kind === 'folder' ? `${focusBox.name.replace(/\/$/, '')}/` : focusBox.name,
+        }
+      : (focusBox.file_path ?? focusBox.open.path)
+        ? (() => {
+            const path = (focusBox.file_path ?? focusBox.open.path)!;
+            const line = focusBox.line ?? 1;
+            return { to: { ...spot, level: 'code', lens: { path, line }, file: path, toward: null, reason: undefined }, name: focusBox.line ? focusBox.name : path.split('/').pop()! };
+          })()
+        : null;
+  const intoKey = into ? spotKey(into.to) : '';
   useEffect(() => {
-    onFocus?.(focusOpen);
-    return () => onFocus?.(null);
-  }, [focusOpen]); // eslint-disable-line react-hooks/exhaustive-deps
+    onMiddle?.(into?.to ?? null, into?.name ?? '');
+  }, [intoKey]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <p className="dt-muted dt-small">Loading…</p>;
   const whole = view.scope.kind === 'folder' && (!view.scope.path || view.scope.name === view.scope.component_name);
@@ -445,6 +491,8 @@ function InsideLevel({ client, repo, snapshot, spot, go, bridge, onFocus }: Leve
         here={focus}
         label={`Inside ${view.scope.name}`}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
+        onCentre={(b) => setCentre(b.id)}
+        prefer={(b) => b.group === 'inside' && !!b.open}
         onOpen={(b) => {
           if (b.group === 'outside' && b.open?.component && !b.open.path) {
             go({ ...spot, level: 'service', component: b.open.component, drawn: b.open.component, folder: undefined, file: undefined });
