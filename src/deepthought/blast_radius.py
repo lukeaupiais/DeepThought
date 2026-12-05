@@ -3158,7 +3158,7 @@ def _places(
         )
         if (entry and entry[0] == "test") or _is_test(file):
             tests.append(place)
-        elif not direct(hop[0]) and _is_noise(info, hop):
+        elif not direct(hop[0]) and _is_noise(info):
             noise.append(place)
         else:
             places.append(place)
@@ -3168,10 +3168,10 @@ def _places(
             "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
             "tests": _cap_lines([p.line_text() for p in sorted(tests, key=_order)]),
         }
-    if group == "logging":
+    if group == "mocks":
         return {
-            "says": f"{fmt.counted(noise)} only log, measure or mock {subject_words}.",
-            "logging": _cap_lines([p.line_text() for p in sorted(noise, key=_order)]),
+            "says": f"{fmt.counted(noise)} in mocks and fakes reach {subject_words}.",
+            "mocks": _cap_lines([p.line_text() for p in sorted(noise, key=_order)]),
         }
     shown = _fit(places, ask, group)
     if group is not None and not shown["by_component"]:
@@ -3212,9 +3212,7 @@ def _places(
     if tests:
         parts.append(f"{fmt.counted(tests, unit='test')}: {ask('tests')}")
     if noise:
-        parts.append(
-            f"{fmt.counted(noise)} only log, measure or mock it: {ask('logging')}"
-        )
+        parts.append(f"{fmt.counted(noise)} in mocks and fakes: {ask('mocks')}")
     answer = {"says": says + (": " + "; ".join(parts) if parts else "") + "."}
     answer.update(shown)
     if group is not None:
@@ -3352,26 +3350,12 @@ _GROUPS_MIN = 6000
 _STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main", "ui")
 
 
-# Code that only records a value: logging, metrics and tracing, and mocks.
-_NOISE_NAME = re.compile(
-    r"(?i)^(log|logs|logger|logf|logln|debug|debugf|info|infof|warn|warnf|"
-    r"warning|error|errorf|trace|tracef|print|printf|println|inc|dec|observe|"
-    r"set_?attributes?|add_?event|record_?metric|capture_?(exception|message))$"
-)
-_NOISE_PATH = re.compile(
-    r"(?i)(^|/)(log|logs|logging|logger|metrics|telemetry|tracing|tracer|"
-    r"instrumentation|__mocks__|mocks?|fakes?|stubs?)(/|\.|_|$)"
-)
-_MOCK_NAME = re.compile(r"(?:^|\.)(Mock|Fake|Stub)[A-Z_]|(?i:^mock_)")
-
-
-def _is_noise(info, hop):
-    """Whether a place only records what reaches it (a logger, a metric, a
-    span) or stands in for real code (a mock): counted, not listed."""
-    name = info.get("name") or ""
-    if _NOISE_PATH.search(info.get("file") or "") or _MOCK_NAME.search(name):
-        return True
-    return hop[1] in VALUE_HOPS and bool(_NOISE_NAME.match(name.split(".")[-1]))
+def _is_noise(info):
+    """Whether a place stands in for real code: a test double (the ``mock``
+    source role). Code that only logs, counts or traces a value is left out
+    earlier by the library it passes the value to (``_observers``), never by
+    its own name or folder."""
+    return "mock" in source_roles(info.get("file") or "")
 
 
 def _fit(places, ask, group):

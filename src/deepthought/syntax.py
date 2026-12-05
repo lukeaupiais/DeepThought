@@ -3446,8 +3446,96 @@ def _go_error_check(node):
 
 # Go calls that end the process or the goroutine with the failure.
 _GO_PANICS = re.compile(r"^(panic|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln|Exit)$")
-# Go calls that make an error value.
-_GO_ERRORS = re.compile(r"(?i)(err|error|errorf|new|wrap|wrapf|withstack|withmessage)$")
+_GO_FUNCTIONS = {"function_declaration", "method_declaration", "func_literal"}
+
+
+# Functions that make a new non-nil error value, by the import path of the
+# package that declares them, each with the name the package declares
+# itself under (what an unaliased import binds) as its documentation gives
+# it.
+_GO_ERROR_MAKERS = {
+    "errors": ("errors", {"New", "Join"}),
+    "fmt": ("fmt", {"Errorf"}),
+    "github.com/pkg/errors": (
+        "errors",
+        {"New", "Errorf", "Wrap", "Wrapf", "WithStack", "WithMessage", "WithMessagef"},
+    ),
+    "github.com/cockroachdb/errors": (
+        "errors",
+        {"New", "Newf", "Errorf", "Wrap", "Wrapf", "WithStack", "WithMessage"},
+    ),
+    "github.com/go-faster/errors": ("errors", {"New", "Errorf", "Wrap", "Wrapf"}),
+    "golang.org/x/xerrors": ("xerrors", {"New", "Errorf"}),
+    "google.golang.org/grpc/status": ("status", {"Error", "Errorf"}),
+    "connectrpc.com/connect": ("connect", {"NewError"}),
+    "github.com/bufbuild/connect-go": ("connect", {"NewError"}),
+}
+
+
+def _go_makes_error(call):
+    """Whether the Go ``call`` is ``pkg.F(...)`` where ``pkg`` is bound, by
+    the file's imports, to a package whose ``F`` makes a new error
+    (``_GO_ERROR_MAKERS``)."""
+    function = call.child_by_field_name("function")
+    if function is None or function.type != "selector_expression":
+        return False
+    operand = function.child_by_field_name("operand")
+    field = function.child_by_field_name("field")
+    if operand is None or field is None or operand.type != "identifier":
+        return False
+    root = call
+    while root.parent is not None:
+        root = root.parent
+    bound = operand.text.decode("utf-8", "replace")
+    stack = [c for c in root.named_children if c.type == "import_declaration"]
+    while stack:
+        spec = stack.pop()
+        if spec.type in {"import_declaration", "import_spec_list"}:
+            stack.extend(spec.named_children)
+            continue
+        if spec.type != "import_spec":
+            continue
+        path = spec.child_by_field_name("path")
+        alias = spec.child_by_field_name("name")
+        if path is None:
+            continue
+        found = _GO_ERROR_MAKERS.get(path.text.decode("utf-8", "replace").strip('"`'))
+        if found is None:
+            continue
+        name = alias.text.decode("utf-8", "replace") if alias is not None else found[0]
+        if name == bound:
+            return field.text.decode("utf-8", "replace") in found[1]
+    return False
+
+
+def _go_error_result(node):
+    """How many results the Go function around ``node`` declares, when its
+    last result has the predeclared type ``error``; else None."""
+    function = node.parent
+    while function is not None and function.type not in _GO_FUNCTIONS:
+        function = function.parent
+    result = function.child_by_field_name("result") if function is not None else None
+    if result is None:
+        return None
+    if result.type != "parameter_list":
+        return (
+            1 if result.type == "type_identifier" and result.text == b"error" else None
+        )
+    types = []
+    for declaration in result.named_children:
+        if declaration.type != "parameter_declaration":
+            continue
+        kind = declaration.child_by_field_name("type")
+        names = declaration.children_by_field_name("name")
+        types.extend([kind] * max(1, len(names)))
+    if (
+        types
+        and types[-1] is not None
+        and types[-1].type == "type_identifier"
+        and types[-1].text == b"error"
+    ):
+        return len(types)
+    return None
 
 
 def _go_error_handling(check):
@@ -3480,17 +3568,30 @@ def _go_error_handling(check):
             re.compile(rf"(?<![\w.]){re.escape(name)}\b".encode()) if name else None
         )
         for item in items:
-            if item.type == "call_expression" and _GO_ERRORS.search(_call_name(item)):
-                callee = _call_name(item)
-                if callee in {"Errorf", "Wrap", "Wrapf", "WithStack", "WithMessage"}:
-                    return "returns the error"
-                function = item.child_by_field_name("function")
-                shown = (function.text if function is not None else b"").decode(
-                    "utf-8", "replace"
-                )
-                return f"returns the error as {shown or callee}"
             if mentions is not None and mentions.search(item.text or b""):
                 return "returns the error"
+        # The function declares an ``error`` last result and returns there a
+        # declared error value or a new error from a library that makes
+        # one: its caller gets an error. A call of anything else returns
+        # whatever that call returns.
+        last = items[-1] if items else None
+        if (
+            last is not None
+            and _go_error_result(check) == len(items)
+            and (
+                last.type in {"identifier", "selector_expression"}
+                or (last.type == "call_expression" and _go_makes_error(last))
+            )
+        ):
+            target = (
+                last.child_by_field_name("function")
+                if last.type == "call_expression"
+                else last
+            )
+            shown = (target.text if target is not None else b"").decode(
+                "utf-8", "replace"
+            )
+            return f"returns the error as {shown}"
         if not items or all(i.type == "nil" for i in items):
             return "returns nothing (silent)"
         kept = [i for i in items if i.type != "nil"]
@@ -3499,13 +3600,7 @@ def _go_error_handling(check):
         return "skips this iteration (silent)"
     if found["break"]:
         return "stops the loop (silent)"
-    calls = [_call_name(c) for c in found["call"]]
-    handling = [c for c in calls if c and not _LOGGING.match(c)]
-    if handling:
-        return f"handles with {handling[0]}"
-    if calls:
-        return "logs and continues (silent)"
-    return "ignores it (silent)"
+    return _calls_and_carries_on(found["call"])
 
 
 def _caught(node):
@@ -3518,12 +3613,6 @@ def _caught(node):
     return site[0] if site else None
 
 
-# Calls that only report a failure.
-_LOGGING = re.compile(
-    r"(?i)^(log|logs|logger|warn|warning|error|errorf|info|infof|debug|"
-    r"debugf|trace|exception|fatal|print|println|printf|console|report|"
-    r"reporterror|captureexception|capturemessage|notify|log[a-z]*)$"
-)
 _EMPTY_VALUES = {
     b"nil",
     b"null",
@@ -3564,6 +3653,20 @@ def _call_name(call):
     return callee.text.decode("utf-8", "replace")
 
 
+def _calls_and_carries_on(calls):
+    """What a handler that only makes ``calls`` does: it calls the first one
+    as written and goes on, the failure not passed to its caller. Whether
+    that call reports the failure or recovers from it is the callee's to
+    say, not its name's."""
+    for call in calls:
+        callee = call.child_by_field_name("function")
+        shown = (callee.text if callee is not None else b"").decode("utf-8", "replace")
+        if shown:
+            shown = " ".join(shown.split())
+            return f"calls {shown if len(shown) <= 40 else shown[:37] + '...'} and carries on"
+    return "ignores it (silent)"
+
+
 def _value_class(value):
     """What returning ``value`` from a handler means."""
     text = b" ".join((value.text or b"").split()) if value is not None else b""
@@ -3571,8 +3674,6 @@ def _value_class(value):
         return "returns nothing (silent)"
     if text in _FALSE_VALUES or text in {b"[ ]", b"{ }"}:
         return f"returns {text.decode()} (silent)"
-    if value.type in {"call_expression", "call"} and _LOGGING.match(_call_name(value)):
-        return "logs and continues (silent)"
     shown = text.decode("utf-8", "replace")
     return "falls back to " + (shown if len(shown) <= 40 else shown[:37] + "...")
 
@@ -3599,7 +3700,7 @@ def _catch_handling(node):
     """What the handler around the call ``node`` does with its failure:
     ``rethrows [as X]``, ``returns nothing``, ``returns false`` (or another
     empty value), ``falls back to <value>``, ``skips this iteration``,
-    ``logs and continues``, ``ignores it``, ``handles with <call>``, or
+    ``ignores it``, ``calls <call> and carries on``, or
     ``passes to <function>`` for a named ``.catch`` handler; a silent
     failure (the caller sees no error and gets nothing) is marked
     ``(silent)``. None where the call is not caught."""
@@ -3619,10 +3720,8 @@ def _catch_handling(node):
         if body is None:
             return "ignores it (silent)"
         if body.type != "statement_block":
-            if body.type in {"call_expression", "call"} and not _LOGGING.match(
-                _call_name(body)
-            ):
-                return f"handles with {_call_name(body)}"
+            if body.type in {"call_expression", "call"}:
+                return _calls_and_carries_on([body])
             return _value_class(body)
         handler = body
     found = {"throw": [], "return": [], "continue": [], "break": [], "call": []}
@@ -3635,13 +3734,7 @@ def _catch_handling(node):
         return "skips this iteration (silent)"
     if found["break"]:
         return "stops the loop (silent)"
-    calls = [_call_name(c) for c in found["call"]]
-    handling = [c for c in calls if c and not _LOGGING.match(c)]
-    if handling:
-        return f"handles with {handling[0]}"
-    if calls:
-        return "logs and continues (silent)"
-    return "ignores it (silent)"
+    return _calls_and_carries_on(found["call"])
 
 
 def _forwards(node, content, caller_line):

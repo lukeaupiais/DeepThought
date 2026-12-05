@@ -524,7 +524,7 @@ class CallSite:
     value_from: tuple[str, ...] | None = None
     # What the handler does with the failure (``_catch_handling``):
     # ``rethrows as X``, ``returns nothing (silent)``, ``falls back to v``,
-    # ``logs and continues (silent)`` and the like. None where not caught.
+    # ``calls log.Printf and carries on`` and the like. None where not caught.
     catch_handling: str | None = None
 
     def __post_init__(self):
