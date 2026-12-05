@@ -6011,7 +6011,11 @@ Counted as unread instead of guessed, by reason:
   module at two paths;
 - `global_prefix_options`, `global_prefix_not_literal` and
   `global_prefix_ambiguous`: every route of a package whose global prefix
-  has exclusions, is not a literal, or is set to two different values.
+  is given more than an options object, is not a literal, or is set to two
+  different values. A prefix with options applies to every route but the
+  paths its `exclude` lists (paths, or `{path, method}` objects), which
+  are served without it; exclusions that are not literal (a constant of
+  another module) leave every route prefixed.
 
 On the 39 samples of the NestJS repository (commit `fed38a71`), 81 routes
 are read from 81 route decorators. The samples' own end-to-end tests make

@@ -2783,12 +2783,19 @@ def nest_settings(tree, content, language):
         )
         if name == "setGlobalPrefix":
             value = folder.evaluate(positional[0]) if positional else PLACEHOLDER
-            if len(positional) != 1:
+            if not 1 <= len(positional) <= 2:
                 found.append(("unread", "global_prefix_options"))
             elif PLACEHOLDER in value:
                 found.append(("unread", "global_prefix_not_literal"))
             else:
                 found.append(("prefix", value))
+                if len(positional) == 2:
+                    found.append(
+                        (
+                            "exclude",
+                            _nest_prefix_exclusions(folder, positional[1], content),
+                        )
+                    )
         elif name == "enableVersioning":
             found.append(_nest_versioning(folder, positional, content))
         elif owner == "RouterModule":
@@ -2848,6 +2855,37 @@ def nest_settings(tree, content, language):
                 )
             )
     return found
+
+
+def _nest_prefix_exclusions(folder, node, content):
+    """The paths a ``setGlobalPrefix(prefix, {exclude})`` options object
+    serves without the prefix: its ``exclude`` entries, each a path or a
+    ``{path, method}`` object; None when the options or an entry are not
+    literal (a constant imported from another module)."""
+    if (
+        node is None
+        or node.type != "object"
+        or any(c.type == "spread_element" for c in node.named_children)
+    ):
+        return None
+    listed = _js_object(node, content).get("exclude")
+    if listed is None:
+        return ()
+    if listed.type != "array":
+        return None
+    found = []
+    for entry in listed.named_children:
+        if entry.type == "comment":
+            continue
+        if entry.type == "object":
+            entry = _js_object(entry, content).get("path")
+            if entry is None:
+                return None
+        path = folder.evaluate(entry)
+        if not isinstance(path, str) or PLACEHOLDER in path:
+            return None
+        found.append("/" + path.strip("/"))
+    return tuple(found)
 
 
 def _nest_router_routes(folder, node, content, parent):
@@ -2927,7 +2965,10 @@ def extract_nest(context, modules, nest):
     enables versioning with literal options; then a route without one takes
     the default version."""
     content = context.content
-    prefix, reason, versioning, routed = nest
+    prefix, reason, versioning, routed, *rest = nest
+    # Paths the global prefix leaves out (setGlobalPrefix's exclude); None
+    # when they are not read, and then every route takes the prefix.
+    excluded = rest[0] if rest else ()
     for node in _walk(context.root):
         if node.type != "class_declaration":
             continue
@@ -3028,8 +3069,13 @@ def extract_nest(context, modules, nest):
                     for base in bases:
                         for path in _nest_paths(context, args[0] if args else None):
                             for segment in segments:
-                                full = _nest_path(
-                                    join_paths(prefix or "", segment, base, path)
+                                unprefixed = _nest_path(join_paths(segment, base, path))
+                                full = (
+                                    unprefixed
+                                    if excluded and unprefixed in excluded
+                                    else _nest_path(
+                                        join_paths(prefix or "", segment, base, path)
+                                    )
                                 )
                                 if PLACEHOLDER in base or PLACEHOLDER in path:
                                     full = PLACEHOLDER

@@ -4812,11 +4812,16 @@ def _nest_applications(root, sources):
                         for m in modules
                     }
                     routed[controller] = paths.pop() if len(paths) == 1 else None
+            exclusions = [v for k, v in facts if k == "exclude"]
             found[package] = (
                 next(iter(prefixes), None),
                 None,
                 next(iter(versionings), None),
                 routed,
+                # Unread exclusions (None) leave every route prefixed.
+                None
+                if any(e is None for e in exclusions)
+                else tuple(p for e in exclusions for p in e),
             )
     return found
 
