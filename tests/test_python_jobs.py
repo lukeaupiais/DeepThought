@@ -572,5 +572,138 @@ class TaskiqJobTests(unittest.TestCase):
         self.assertEqual(unread, [])
 
 
+PROCRASTINATE = b"""from procrastinate import App
+
+app = App(connector=None)
+
+@app.task(queue="builds")
+def build(x):
+    pass
+
+@app.task(name="named.one")
+async def named(x):
+    pass
+
+def go():
+    build.defer(x=1)
+    named.configure(lock="a").defer(x=2)
+    app.configure_task(name="named.one").defer(x=3)
+"""
+
+SAQ = b"""from saq import Queue, Worker
+
+queue = Queue.from_url("redis://localhost")
+
+async def resize(ctx):
+    pass
+
+async def mail(ctx):
+    pass
+
+async def other(ctx):
+    pass
+
+settings = {"queue": queue, "functions": [resize, ("send.mail", mail)]}
+
+async def go():
+    await queue.enqueue("resize", image=1)
+    await queue.apply("send.mail")
+
+def worker():
+    return Worker(queue, functions=[other])
+"""
+
+PROC = "scip-python python procrastinate 3.5.2 `procrastinate.{}`/{}"
+SAQ_PKG = "scip-python python saq 0.22.5 `saq.{}`/{}"
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ProcrastinateAndSaqTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"tasks.py": PROCRASTINATE, "sq.py": SAQ}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {
+            n: f"scip-python python workspace 0 tasks/{n}()."
+            for n in ("build", "named")
+        }
+        own.update(
+            {
+                n: f"scip-python python workspace 0 sq/{n}()."
+                for n in ("resize", "mail", "other")
+            }
+        )
+        task = PROC.format("blueprints", "Blueprint#task().")
+        references = {
+            ("tasks.py", "app.task", 0, 4): task,
+            ("tasks.py", "app.task", 1, 4): task,
+            ("tasks.py", "build.defer", 0, 0): own["build"],
+            ("tasks.py", "named.configure", 0, 0): own["named"],
+            ("tasks.py", "configure_task", 0, 0): PROC.format(
+                "app", "App#configure_task()."
+            ),
+            ("sq.py", "Queue.from_url", 0, 0): SAQ_PKG.format("queue.base", "Queue#"),
+            ("sq.py", "[resize", 0, 1): own["resize"],
+            ("sq.py", ", mail)", 0, 2): own["mail"],
+            ("sq.py", "[other]", 0, 1): own["other"],
+            ("sq.py", "Worker(queue", 0, 0): SAQ_PKG.format("worker", "Worker#"),
+            ("sq.py", "enqueue(", 0, 0): SAQ_PKG.format(
+                "queue.base", "Queue#enqueue()."
+            ),
+            ("sq.py", "apply(", 0, 0): SAQ_PKG.format("queue.base", "Queue#apply()."),
+        }
+        definitions = {
+            (file, f"def {name}(", 0, 4): symbol
+            for name, symbol in own.items()
+            for file in ("tasks.py" if "tasks/" in symbol else "sq.py",)
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in self.sources:
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_jobs(self):
+        self.assertEqual(
+            sorted(self.jobs().values()),
+            [
+                ("procrastinate", "named.one"),
+                ("procrastinate", "tasks.build"),
+                ("saq", "other"),
+                ("saq", "resize"),
+                ("saq", "send.mail"),
+            ],
+        )
+
+    def test_enqueues(self):
+        jobs = self.jobs()
+        found = []
+        for file in self.sources:
+            found += python_jobs.endpoints(
+                file, self.trees[file], self.sources[file], self.index, jobs, "r", ()
+            )[0]
+        self.assertEqual(
+            sorted(
+                (e.broker, e.destination, e.line) for e in found if e.role == "publish"
+            ),
+            [
+                ("procrastinate", "named.one", 15),
+                ("procrastinate", "named.one", 16),
+                ("procrastinate", "tasks.build", 14),
+                ("saq", "resize", 17),
+                ("saq", "send.mail", 18),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
