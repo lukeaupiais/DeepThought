@@ -661,6 +661,14 @@ class FiberRouterTests(unittest.TestCase):
                     False,
                     "ping",
                 ),
+                (
+                    46,
+                    "gorilla-mux",
+                    ("POST",),
+                    "/api/v4/channels/{channel_id:[A-Za-z0-9]+}/renew",
+                    False,
+                    "renew",
+                ),
             ],
         )
 
@@ -731,11 +739,16 @@ func (api *API) InitChannel() {
 \tapi.BaseRoutes.Channels.Handle("", api.SessionRequired(createChannel)).Methods(http.MethodPost)
 \tapi.BaseRoutes.Channel.Handle("/patch", api.SessionRequired(patchChannel)).Methods("PUT")
 \tapi.BaseRoutes.Channel.HandleFunc("/ping", ping).Methods("GET", "HEAD")
+\tapi.BaseRoutes.Channel.Handle("/renew", authenticated(renew, false)).Methods("POST")
 }
+
+func authenticated(f http.HandlerFunc, admin bool) http.Handler { return f }
 
 func createChannel(c *Context, w http.ResponseWriter, r *http.Request) {}
 func patchChannel(c *Context, w http.ResponseWriter, r *http.Request)  {}
 func ping(w http.ResponseWriter, r *http.Request)                      {}
+func renew(w http.ResponseWriter, r *http.Request)                     {}
+func renew(w http.ResponseWriter, r *http.Request)                     {}
 
 func Main() {
 \tInit(mux.NewRouter())

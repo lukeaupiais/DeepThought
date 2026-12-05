@@ -529,18 +529,13 @@ class GoRouters:
 
     def _handler(self, call, index):
         """The function the handler argument names or calls; for a call
-        that names no function of the module but is given exactly one
-        (auth(patchChannel), a wrapper adding checks around it), that
+        that names no function of the module but is given exactly one as a
+        value (auth(patchChannel), a wrapper adding checks around it), that
         one."""
-        found = call.functions[index] if index < len(call.functions) else None
-        if found is not None:
-            return found
-        ref = call.refs[index] if index < len(call.refs) else None
-        wrapper = self.calls.get(ref) if ref is not None and ref[0] == "c" else None
-        if wrapper is None or self._framework(wrapper) is not None:
-            return None
-        given = {f for f in wrapper.functions if f is not None}
-        return given.pop() if len(given) == 1 else None
+        for found in (call.functions, call.wrapped):
+            if index < len(found) and found[index] is not None:
+                return found[index]
+        return None
 
     @staticmethod
     def _literal(call, index):
