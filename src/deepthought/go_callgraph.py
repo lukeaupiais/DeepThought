@@ -132,9 +132,9 @@ def locate_go_callgraph(environ=None, go="go"):
 
 # What one program is expected to take, and its Go memory limit
 # (GOMEMLIMIT), near which its collector works harder instead of letting the
-# heap grow to twice what is live. Most of Gitpod's package programs (a
-# package's tests and everything they import) peaked under 2 GB; the largest
-# (its installer's cmd and pkg/common) at 5.6 GB. Reserving that much for
+# heap grow to twice what is live. On a large Go monorepo most package
+# programs (a package's tests and everything they import) peaked under 2 GB;
+# the largest at 5.6 GB. Reserving that much for
 # every program ran them one at a time; a program that outgrows its share
 # beside others and is killed for memory runs again alone (dynamic_calls).
 WORKER_MEMORY_BYTES = 4_000_000_000
@@ -374,8 +374,8 @@ def _dynamic_calls(
     ]
     # A program starts only while free memory holds its share besides the
     # room each running one may still grow into, and one always may: a
-    # fixed pool of a run per CPU was killed for memory on Gitpod (15 GB,
-    # 4 CPUs) with each run at 3 to 4 GB. Reserving a whole share for each
+    # fixed pool of a run per CPU was killed for memory on a large Go
+    # monorepo (15 GB, 4 CPUs) with each run at 3 to 4 GB. Reserving a whole share for each
     # running program on top of what it already held left one running at a
     # time there, with the analysis process holding 3 GB.
     gate = threading.Condition()

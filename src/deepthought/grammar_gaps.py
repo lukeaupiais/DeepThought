@@ -227,8 +227,8 @@ def without_generated_oversize(result, root):
     the status recomputed; one ``generated_file_skipped`` Diagnostic per
     file, for the run's warnings).
 
-    Protoc's Java output runs to megabytes (Gitpod's WorkspaceOuterClass.java
-    is 2.7 MB) and holds nothing a contract rule reads that its .proto does
+    Protoc's Java output runs to megabytes (one generated
+    OuterClass.java can be 2.7 MB) and holds nothing a contract rule reads that its .proto does
     not; skipped, it would make every run of the repository partial."""
     from .generated_files import generated_files
 

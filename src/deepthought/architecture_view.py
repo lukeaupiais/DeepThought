@@ -121,7 +121,7 @@ def short_name(box):
     if name.startswith("@") or "/" not in name.strip("/"):
         return name
     parts = name.strip("/").split("/")
-    # A Go module's major version suffix (``.../coder/v2``) names a version,
+    # A Go module's major version suffix (``.../example/v2``) names a version,
     # not the module: keep the part before it.
     if len(parts) > 1 and re.fullmatch(r"v[0-9]+", parts[-1]):
         return "/".join(parts[-2:])

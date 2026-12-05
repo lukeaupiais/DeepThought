@@ -64,7 +64,7 @@ LOCKFILES = (
 # node-modules linker writes node_modules instead of Plug'n'Play, which the
 # TypeScript compiler cannot read. A repository's constraints
 # (yarn.config.cjs, enableConstraintsChecks) are its own policy, such as
-# twenty's demand for its exact Node release, and are not checked: they
+# a demand for one exact Node release, and are not checked: they
 # change nothing installed.
 YARN_BERRY = ["install", "--immutable", "--mode=skip-build"]
 YARN_BERRY_ENVIRONMENT = {
