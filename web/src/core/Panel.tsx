@@ -109,27 +109,35 @@ export function spotFor(open: OpenAt, at: { path: string; line: number }, now: S
   return null;
 }
 
-function upWords(level: Level, spot: Spot): string {
+function upWords(level: Level, spot: Spot, names: Map<string, string>): string {
   if (level === 'folder') return spot.folder ? `folder ${spot.folder.split('/').slice(-1)[0]}/` : 'folder';
-  if (level === 'service') return 'the service';
-  if (level === 'area') return 'the area';
+  if (level === 'service') return spot.drawn && names.get(spot.drawn) ? `inside ${names.get(spot.drawn)}` : 'the service';
+  if (level === 'area') return spot.area && names.get(spot.area) ? `the ${names.get(spot.area)} area` : 'the area';
   return 'the whole system';
 }
 
-function downWords(level: Level, spot: Spot): string {
+function downWords(level: Level, spot: Spot, names: Map<string, string>): string {
   if (level === 'code') return spot.lens ? `${spot.lens.path.split('/').pop()}:${spot.lens.line}` : 'the code';
   if (level === 'folder') {
     const name = spot.folder?.split('/').slice(-1)[0];
     return !name ? 'the folder' : name.includes('.') ? name : `${name}/`;
   }
-  if (level === 'service') return 'the service';
-  return 'the area';
+  if (level === 'service') return (spot.drawn && names.get(spot.drawn)) || 'the service';
+  return (spot.area && names.get(spot.area)) || 'the area';
+}
+
+/** The names a drawn view gives its boxes and areas, so a move can say where it goes. */
+function viewNames(view: ArchitectureView): [string, string][] {
+  return [...view.boxes.map((b): [string, string] => [b.id, b.name]), ...view.areas.map((a): [string, string] => [a.id, a.name])];
 }
 
 export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
   const [back, setBack] = useState<Spot[]>([]);
   const [held, setHeld] = useState(false);
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  const learn = (pairs: [string, string][]) =>
+    setNames((now) => (pairs.every(([id, n]) => now.get(id) === n) ? now : new Map([...now, ...pairs])));
   // The path of the box holding the cursor in the picture shown: one step down.
   const [focusPath, setFocusPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -221,8 +229,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
         </div>
       </div>
       {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
-      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} />}
-      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} />}
+      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onNames={learn} />}
+      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} onNames={learn} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onFocus={setFocusPath} />
       )}
@@ -241,12 +249,12 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
         <div className="dt-panel-moves">
           {up && (
             <button type="button" className="dt-panel-up" onClick={() => go({ ...spot, level: up.id, toward: null, reason: undefined })}>
-              ↑ Up: {upWords(up.id, spot)}
+              ↑ Up: {upWords(up.id, spot, names)}
             </button>
           )}
           {downSpot && (
             <button type="button" className="dt-panel-up" onClick={() => go(downSpot)}>
-              ↓ Open {downWords(downSpot.level, downSpot)}
+              ↓ Open {downWords(downSpot.level, downSpot, names)}
             </button>
           )}
         </div>
@@ -282,8 +290,11 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
 }
 
 
-function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelProps & { bridge: HostBridge }) {
+function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void }) {
   const { value: view, error } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
+  useEffect(() => {
+    if (view) onNames(viewNames(view));
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <p className="dt-muted dt-small">Loading…</p>;
   const one = view.level === 'area';
@@ -324,11 +335,14 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelPro
   );
 }
 
-function AreaLevel({ client, repo, snapshot, spot, go }: LevelProps) {
+function AreaLevel({ client, repo, snapshot, spot, go, onNames }: LevelProps & { onNames(pairs: [string, string][]): void }) {
   const { value: view, error } = useLoad<ArchitectureView>(
     () => client.architecture(repo, snapshot, spot.area ?? undefined),
     [client, repo, snapshot, spot.area],
   );
+  useEffect(() => {
+    if (view) onNames(viewNames(view));
+  }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <p className="dt-muted dt-small">Loading…</p>;
   const inner = view.boxes.filter((b) => !b.outside).length;
