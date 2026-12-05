@@ -380,6 +380,14 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
             plan, {"op": "change_behaviour", "target": names["Row"]}
         )
         self.assertNotIn("copied_from", answer)
+        # A changed converter can change the datum it copies: the readers
+        # of what it copies from are offered too, not the converter itself.
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_behaviour", "target": names["to_view"]}
+        )
+        listed = str(answer["copied_from"]["places"])
+        self.assertIn("describe: reads Row.title", listed)
+        self.assertNotIn("to_view", listed)
 
     async def test_a_title_word_starts_a_library_name_part(self):
         from deepthought.plan_session import _start

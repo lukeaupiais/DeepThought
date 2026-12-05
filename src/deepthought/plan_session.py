@@ -108,6 +108,19 @@ _COPY_READERS = (
 )
 
 
+# The fields a converter fills with copies: a function that reads a field
+# and writes it into another (``dto.Name = row.Name``). Its change can
+# change the copied datum, so the copied-from fields' other readers are
+# offered as for an edited copy target.
+_COPIES_MADE = (
+    "UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id AND NOT n:Field "
+    "MATCH (n)-[:WRITES_FIELD]->(t:Field)<-[:COPIES_FIELD]-(s:Field) "
+    "WHERE (n)-[:READS_FIELD]->(s) "
+    "AND t.repo_url = $repo_url AND t.snapshot_id = $snapshot_id "
+    "RETURN collect(DISTINCT elementId(t)) AS ids"
+)
+
+
 def _codegen_names(contract):
     """``Dispatcher/Listen`` -> the service name its generated code
     carries, and the method's stream prefix."""
@@ -559,10 +572,16 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                 )
             copies = []
             if edit["op"] in _CHANGES_DATUM:
+                made = await _rows(
+                    tx,
+                    _COPIES_MADE,
+                    ids=sorted(seeds),
+                    **_scope(repo_url, snapshot_id),
+                )
                 copies = await _rows(
                     tx,
                     _COPY_READERS,
-                    ids=sorted(seeds),
+                    ids=sorted(set(seeds) | set(made[0]["ids"] if made else ())),
                     key_copies=_KEY_COPIES,
                     parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
                     repo_url=repo_url,
@@ -1303,8 +1322,8 @@ def _copied_from(state, places):
     more = f" and {len(sources) - 4} more" if len(sources) > 4 else ""
     return {
         "says": (
-            f"Other readers of the copied-from value: the edited field holds a "
-            f"copy of {shown}{more}, which {fmt.counted(listed)} also read "
+            f"Other readers of the copied-from value: the edit changes a copy "
+            f"of {shown}{more}, which {fmt.counted(listed)} also read "
             "(besides the copy). They are not in the plan and need no change "
             "unless the copied datum itself changes (its meaning, type or "
             "source); check them if it does."
