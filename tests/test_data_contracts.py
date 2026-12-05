@@ -1406,8 +1406,129 @@ SQLALCHEMY = {
 }
 
 
+SQLALCHEMY_CORE = {
+    "pyproject.toml": '[project]\nname = "app"\n',
+    "app/tables.py": "import sqlalchemy as sa\n"
+    "metadata = sa.MetaData()\n"
+    'users = sa.Table("users", metadata)\n'
+    'orders = sa.Table("Orders", metadata)\n',
+    "app/queries.py": "from sqlalchemy import select, insert\n"
+    "from .tables import users, orders\n"
+    "def find():\n"
+    "    return select(users.c.id)\n"
+    "def add():\n"
+    "    return insert(orders)\n"
+    "def drop():\n"
+    "    return users.delete()\n"
+    "def other(cache):\n"
+    "    return cache.update({})\n",
+    "app/shadow.py": "def merge(users):\n    return users.update()\n",
+}
+
+
 @unittest.skipUnless(PYTHON, "Provision the python grammar")
 class SqlAlchemyTests(unittest.TestCase):
+    def core(self, with_index):
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, SQLALCHEMY_CORE)
+            indexes = (self.core_index(directory),) if with_index else ()
+            output = asyncio.run(
+                DataContractTool(directory).analyze(
+                    "r", languages=["python"], scip_indexes=indexes
+                )
+            )
+        edges = sorted(
+            (
+                r.type,
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].rsplit("::", 1)[1],
+                r.properties["rule_id"].split(".", 1)[1],
+            )
+            for r in output.relationships
+            if r.type in ("READS", "WRITES")
+        )
+        return edges, output.metadata.custom_metrics["sqlalchemy_access_resolution"]
+
+    def core_index(self, directory):
+        """A scip-python index of SQLALCHEMY_CORE's table variables; the
+        parameter users of shadow.py is a local of its own."""
+        import deepthought
+        from deepthought._scip import scip_pb2 as wire
+
+        tables = "scip-python python app 0 `app.tables`/"
+        documents = {
+            "app/tables.py": [
+                (2, "users", tables + "users.", True),
+                (3, "orders", tables + "orders.", True),
+            ],
+            "app/queries.py": [
+                (1, "users", tables + "users.", False),
+                (3, "users", tables + "users.", False),
+                (5, "orders", tables + "orders.", False),
+                (7, "users", tables + "users.", False),
+            ],
+            "app/shadow.py": [
+                (0, "users", "local 0", True),
+                (1, "users", "local 0", False),
+            ],
+        }
+        index = wire.Index()
+        index.metadata.tool_info.name = "scip-python"
+        index.metadata.tool_info.version = "0.6.8"
+        for path, occurrences in documents.items():
+            lines = SQLALCHEMY_CORE[path].split("\n")
+            document = index.documents.add(relative_path=path)
+            for line, text, symbol, definition in occurrences:
+                column = lines[line].index(text)
+                document.occurrences.add(
+                    symbol=symbol,
+                    range=[line, column, column + len(text)],
+                    symbol_roles=wire.Definition if definition else 0,
+                )
+        path = Path(directory) / ".index.scip"
+        path.write_bytes(index.SerializeToString())
+        return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
+
+    def test_core_statements_on_table_variables(self):
+        edges, counts = self.core(False)
+        # By name: the parameter of shadow.py is no import, so its update
+        # is not read; cache is no Table.
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "find", "users", "sqlalchemy-core-table"),
+                ("WRITES", "add", "orders", "sqlalchemy-core-table"),
+                ("WRITES", "drop", "users", "sqlalchemy-core-table"),
+            ],
+        )
+        self.assertEqual(
+            (
+                counts["core_table"],
+                counts["core_table_scip"],
+                counts["core_not_a_table"],
+            ),
+            (3, 0, 1),
+        )
+
+    def test_core_statements_through_a_scip_index(self):
+        edges, counts = self.core(True)
+        self.assertEqual(
+            edges,
+            [
+                ("READS", "find", "users", "sqlalchemy-scip-core-table"),
+                ("WRITES", "add", "orders", "sqlalchemy-scip-core-table"),
+                ("WRITES", "drop", "users", "sqlalchemy-scip-core-table"),
+            ],
+        )
+        self.assertEqual(
+            (
+                counts["core_table"],
+                counts["core_table_scip"],
+                counts["core_not_a_table"],
+            ),
+            (0, 3, 1),
+        )
+
     def test_mapped_classes_tables_and_statements(self):
         with tempfile.TemporaryDirectory() as directory:
             write(directory, SQLALCHEMY)
@@ -1445,6 +1566,9 @@ class SqlAlchemyTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 0,
                 "instance_type_unknown": 0,
+                "core_table": 0,
+                "core_table_scip": 0,
+                "core_not_a_table": 0,
                 "generic": {
                     "lookups": 0,
                     "lookups_unbound": 0,
@@ -1654,6 +1778,9 @@ class SqlModelTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 0,
                 "instance_type_unknown": 0,
+                "core_table": 0,
+                "core_table_scip": 0,
+                "core_not_a_table": 0,
                 "generic": {
                     "lookups": 0,
                     "lookups_unbound": 0,
@@ -1698,6 +1825,9 @@ class SqlModelTests(unittest.TestCase):
                 "instance_method_unresolved": 0,
                 "instance_not_session": 1,
                 "instance_type_unknown": 1,
+                "core_table": 0,
+                "core_table_scip": 0,
+                "core_not_a_table": 0,
                 "generic": {
                     "lookups": 0,
                     "lookups_unbound": 0,

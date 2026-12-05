@@ -977,6 +977,19 @@ the chat model. The port answers from stored edges only:
   message destination, else a deployed service, else a key. On Gitpod, G5's agent
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
+  A code subject's answer also lists, under `same_data`, the tables at
+  least half of its non-test callers go on to read (themselves, or
+  through what they call: two hops, an interface's implementations
+  included), up to 3, each with how many callers read it and the guarded
+  call that lists the code reading it without the subject:
+  "projects: read by 2 of the 2 callers; code reading it without allowed:
+  getBlastRadius(subject=<table>, guard=<subject>)". It is keyed on the
+  data, not on the subject's name or shape. Why: when the subject is a
+  check, the missed places are the jobs, notifications and handlers that
+  read the same data without it, and agents asked about the check did not
+  think to pass `guard`. On healthchecks a project-access check names
+  api_check and api_channel (33 of 38 callers); on immich an access check
+  names asset (39 of 70); a time helper with 155 callers names none.
 
   A Redis pub/sub channel lives on the datastore: service-contracts links
   each MessageDestination whose broker is a datastore it reads (`redis`) to
@@ -1342,6 +1355,49 @@ the chat model. The port answers from stored edges only:
   total". Other edits don't, since the copy site already reads the field.
   Why: a copy holds the same datum, so its declared type changes with the
   source's, in any language the copy rule parses.
+  A replace edit whose replacement is already in the snapshot, and taken
+  by at least one constructor (`constructor`, Python's `__init__`: how
+  dependency injection hands a class what it uses, Nest and Angular
+  providers, a Python class built with its dependencies), also lists the
+  constructor of each class whose code uses the target: its own, else the
+  nearest one it inherits (INHERITS_FROM, up to 3 levels), unless that
+  constructor already takes the replacement. It reads "its class uses
+  Task: inject the replacement here, as its users do (through
+  TaskRecord)". A class whose constructor takes nothing (a static helper,
+  a mapper) is left out, and so is a replacement no constructor takes or
+  one the plan adds. Why: in traced runs that replaced an ORM entity with
+  one of another layer, the methods using the old entity were found but
+  the about 18 constructors that had to inject the new one were not; the
+  graph reached the methods, never the constructors. On the untuned
+  nestjs-boilerplate, replacing UserEntity with UserSchemaClass lists
+  UsersRelationalRepository's and UserSeedService's constructors, the two
+  that take UserEntity today; Go's NewX constructors are functions, not
+  read yet.
+  A method that implements an interface method and calls through it to
+  the next implementation (a cache, decorator or authorization layer, an
+  override calling its base) is a wrapper. Every edit but a remove on
+  another implementation of that method lists the wrapper as a place:
+  "implements the same method as X and calls through to it". In
+  getBlastRadius places the wrapper reads "wraps X: implements it and
+  calls it" and sorts with the places where the change crosses in,
+  instead of being counted as a caller that only passes the change on.
+  Why: a Go plan changing a store method's behaviour never showed its
+  cache layer, which reached it only through the interface method (two
+  hops) and then counted as plumbing. Wrappers found by the rule: 53 on
+  gitpod, 10 on immich, 3 on vikunja, 1 on wild-workouts.
+  A change_signature or rename edit on a method lists every method a call
+  to it dispatches to (DISPATCHES_TO: an interface method's
+  implementations, a method's overrides) as places: "implements
+  Store.Get". A remove or a behaviour change doesn't. Why: they declare
+  the same signature, so a wrapper or second store implementing the
+  interface changes with it; before this only IMPLEMENTS links from an
+  implementation reached them, and Go's type checker and the TypeScript
+  checker record implementations as dispatch. On four untuned repositories
+  (two Go, two TypeScript) a changed interface method now lists the 2 to
+  196 implementations it left out before. In Go a type satisfies an
+  interface by its methods alone, so a one-method interface (Name()
+  string) lists every type with that method: a type assertion to the
+  interface stops matching any of them that keeps the old signature.
   A change_signature or change_behaviour edit on a field that holds a copy
   of another field's value (a converter's `dto.Name = row.Name`) also
   answers `copied_from`: the other readers of the copied-from field, by
@@ -7523,6 +7579,45 @@ imported constants. Rules `service-contracts.bull-add`,
 (`@nestjs/bull`, queue names imported from a shared library) links its 3
 queues, 4 `add` sites to their 3 processors.
 
+pg-boss, graphile-worker and Agenda jobs (`service_contracts/script_queues.py`)
+are read through scip-typescript, run with the project's dependencies
+installed: a call is a site when the index resolves its method or function
+to the library's own declaration, however the receiver reached the call (an
+instance another module exports, an injected parameter, a task's `helpers`).
+The job's name sits in a fixed argument of each documented call. pg-boss
+(broker `pg-boss`): `PgBoss#send`, `sendAfter`, `sendThrottled`,
+`sendDebounced`, `schedule` and `insert(name, jobs)` publish to the queue of
+their first argument, `insert(jobs)` to each job's `name`; `work` and `fetch`
+consume. graphile-worker (broker `graphile-worker`): `addJob` of the worker
+utilities, a runner or a task's helpers publishes the task of its first
+argument and `quickAddJob` of its second; each key of the `taskList` a runner
+is given (written there, or the object a `const` in scope holds) is a task it
+consumes. Agenda (broker `agenda`; also its forks `@hokify/agenda` and
+`@whisthub/agenda`, which keep its API): `define` consumes, `now` and
+`create` publish the job of their first argument, `every` and `schedule` of
+their second (each name of an array). Names fold with the compiler's values
+of imported constants; any other name is `destination_not_literal`. Not
+read: `taskDirectory` task files, task objects spread in from elsewhere, and
+graphile-worker's SQL `add_job`. Rules `service-contracts.pg-boss-send`/`-work`,
+`graphile-worker-add-job`/`-task` and `agenda-schedule`/`-define`. Untuned:
+Spoke (graphile-worker) reads 25 tasks and 7 of 7 `addJob` sites, each
+linked to its task; elmo (pg-boss 12) links 7 workers and 7 sends, its
+names imported from a workspace package stay unread; vincent-starter-app
+(`@whisthub/agenda`) links its job's `define` and `create`.
+
+Inngest events are read by the same module, broker `inngest`, the event name
+as destination. A call scip-typescript resolves to the Inngest client's
+`createFunction(options, trigger, handler)` consumes each trigger's `event`
+(one object, an array, or the options' `triggers`; a cron trigger names
+none), and each `waitForEvent(id, {event})` of the step tools its handler
+is given (the handler parameter the index resolves to Inngest's `step`);
+the client's `send(payload)` and the handler's `sendEvent(id, payload)`
+publish each payload's `name` (one object or an array). Rules
+`service-contracts.inngest-send` and `service-contracts.inngest-function`.
+Untuned: changes-page reads its 9 functions and 9 of its 10 sends, each
+linked to its function (the tenth sends a list built at run time, unread);
+OpenStock links its 2 functions and its one send.
+
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
 `NewTaskWithHeaders` publish a job of that type (gofacts reports these
@@ -7535,6 +7630,21 @@ Brokers `asynq` and `machinery`; rules `service-contracts.asynq-new-task`,
 passed in from a caller of a wrapper is not read: shellhub and convoy wrap
 both sides behind their own queue interface, so theirs stay unread
 (convoy: 10 enqueue and 4 handler sites, each `publish`/`consume:destination_not_literal`).
+
+River (`github.com/riverqueue/river`) jobs are keyed by their kind, which
+River takes from the job arguments' `Kind()` method. gofacts emits a
+`constant_method` fact for every method with no parameters whose body is a
+single `return` of a constant string, so the kind of an arguments type is
+known wherever go/types sees the type. `river.AddWorker[T]` and
+`AddWorkerSafely[T]` consume the kind of their type argument
+(`service-contracts.river-worker`); `Client.Insert` and `InsertTx` publish the
+kind of their arguments' static type, and an `InsertManyParams{Args: ...}`
+literal publishes the kind of its `Args` value (`service-contracts.river-insert`),
+broker `river`. An arguments type without a constant `Kind()` is left as
+`destination_not_literal`. Periodic jobs (`NewPeriodicJob`) are not read.
+Validated on three untuned repos: google-maps-scraper (6 workers, 4 inserts
+linked), goalert (14/14 workers, all 4 non-periodic insert sites linked) and
+bcda-app (4 kinds, 7 consume and 3 publish sites).
 
 Temporal (`go.temporal.io/sdk`) task queues are read the same way, broker
 `temporal`. `worker.New(client, taskQueue, options)` consumes its task queue
@@ -7652,6 +7762,69 @@ the function, while its own `@job` wrapper around RQ's is not read.
 Huey, untuned: Hawkeye links 3 of its 5 tasks (2 are periodic, which nothing
 enqueues) through 3 calls and a `schedule`; filewizard links 8 tasks through
 19 calls; brightsky links its `process` task.
+
+arq (broker `arq`) has no decorator: a worker runs the functions it is
+given. `func(f, name=...)` names one by its `name` keyword, else by the
+function's name, and so does a bare function in a worker's `functions` list:
+the `functions` keyword of arq's `Worker` (the index resolves the keyword to
+arq's parameter), or the `functions` attribute of a worker settings class,
+arq's documented way to give the `arq` command its worker's keywords (a class
+whose body references arq; a list bound once at module level is followed).
+`ArqRedis.enqueue_job(name)` (or `function=`) enqueues by name. For every
+library, a job name built from parameters of the function around the
+enqueue (a helper each caller passes the job's name to) takes what each call
+of that function passes, as the scip-python index resolves the calls
+(`indexed_calls`), like request URLs. Python constant folding also reads a
+class attribute through a class with no base but `object` (`Names.SEND`),
+bound once in the class body to a fixed text and never assigned again
+there; an Enum member or an attribute read through an instance is not
+folded. Untuned repositories: dograh's 9 worker functions (a settings class
+mixing `func(...)` and bare functions) all link to the 9 job names its
+`enqueue_job(FunctionNames.X, ...)` helper is called with across 12 files;
+LongParser's 6 settings-class functions are read and the 2 job names its
+queue backend's `enqueue(task_name, ...)` method is called with through a
+typed receiver link, while the 2 calls through an abstract backend attribute
+and the enqueue on the worker's `ctx["redis"]` dict stay unread.
+
+taskiq (broker `taskiq`): `@broker.task` on any broker (the index resolves
+the decorator to taskiq's `AsyncBroker.task`, whatever subclass or
+third-party broker the object is) declares a task named by its first
+argument or `task_name` keyword, else `<module>:<function>`, as taskiq names
+it; `broker.register_task(f, task_name)` does the same. `task.kiq(...)`,
+`task.kicker()` and `task.schedule_by_time`/`schedule_by_cron` enqueue it,
+and `AsyncKicker(task_name, broker, labels)` enqueues by name. A task method
+called on a task the index cannot name (a parameter, an item of a list) is
+`publish:destination_not_literal`. Job declarations are read in every Python
+file of a repository that uses a task queue library: a task is often
+declared on a broker or app another module builds, in a file that never
+names the library (Celery's `@app.task` after `from .celery import app`
+too). Untuned repositories: aiogram_bot_template's 4 tasks and its 3
+enqueues (`kiq`, `schedule_by_time`) link; overfast-api's 8 tasks are read,
+and its one `AsyncKicker(task_name, ...)` stays unread because its
+`enqueue` method is only called through a port interface; FastAPI-boilerplate
+links `email:send` both ways and reads its scheduled `prune_usage`;
+WorkflowAI's 35 tasks are read, and its 3 `job.kiq(event)` calls on tasks
+taken from an event's job list are unread.
+
+Procrastinate (broker `procrastinate`): `@app.task` and a blueprint's
+`@task` declare a task named by its `name` keyword, else
+`<module>.<function>`; `defer`, `defer_async` and `configure(...).defer`
+enqueue it, and `app.configure_task(name)` enqueues by name (scip-python
+sometimes names procrastinate's package after the workspace; the module
+path `procrastinate.` still says which library it is). saq (broker `saq`):
+a worker runs the functions given to saq's `Worker(functions=...)` or the
+`"functions"` entry of a settings dictionary (saq's documented way to give
+the `saq` command its worker) in a file that references saq, named by the
+function's name or by the name of a `(name, function)` pair;
+`Queue.enqueue(name)` and `Queue.apply(name)` enqueue by name. A job name
+written as another module's constant (`name=settings.TASK_NAME`) now folds
+in declarations too. Untuned repositories: vorarbeiter (Procrastinate) reads
+its 18 tasks, 7 of them named by another module's constants, and links 15 of
+them to the enqueues through its `defer_job(task, ...)` helper and
+`configure_task(TASK_NAME)` calls; the other 3 are periodic. phaze (saq)
+reads 21 worker functions and 4 enqueues by name; its enqueues through a
+`Queue` subclass that overrides `enqueue` stay unread. crossbill-web (saq)
+reads its 3 worker functions and links the one enqueue written by name.
 
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
 `service-contracts.faststream-subscriber` and `faststream-publish`) has the
@@ -8399,6 +8572,8 @@ component roll-up like HTTP routes and message destinations:
 | File -[:DECLARES]-> DbTable | `data-contracts.sqlalchemy-table` | pattern_matched | a call of SQLAlchemy's `Table` (imported from `sqlalchemy`, or through an imported SQLAlchemy module such as `sa.Table` or `db.Table`) with a literal name |
 | Symbol\|File -[:READS]-> DbTable | `data-contracts.sqlalchemy-session-query` | pattern_matched | `.query(Model)` or `.query(Model.column)`, `Model` being the one mapped class of the repository with that name; the receiver is not checked to be a session |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-statement` | pattern_matched | SQLAlchemy's `select` (READS) or `insert`, `update`, `delete` (WRITES) on a mapped class |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-scip-core-table` | resolved | SQLAlchemy Core: `select`, `query` or `select_from` (READS), `insert`, `update` or `delete` (WRITES) on a name, or that name's own `select()` (READS) or `insert()`, `update()`, `delete()` (WRITES) called without positional arguments, where a SCIP index resolves the name to the variable a `Table(...)` is assigned to (`users = Table("users", metadata)`); column references (`users.c.id`) name the variable too. Counted as `core_table_scip` in `sqlalchemy_access_resolution`, and a Table method on a name that is no Table as `core_not_a_table` |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-core-table` | pattern_matched | as `sqlalchemy-scip-core-table`, in a file no SCIP index covers: the name is the one Table variable of the repository with that name, imported into or assigned in the file, and no mapped class has that name (a parameter of the same name is not told apart). On opendatacube/datacube-core 51 statements link to the 5 tables of its Core schema, each through the variable that names it (PRODUCT is `dataset_type`) |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlmodel-default-table` | pattern_matched | a class with the `table=True` class keyword and no `__tablename__` that inherits from `sqlmodel.SQLModel` (bases followed through a SCIP index, or by name in the same file): SQLModel's default name, the class name lowercased |
 | Symbol\|File -[:READS]-> DbTable | `data-contracts.flask-sqlalchemy-model-query` | pattern_matched | Flask-SQLAlchemy's `Model.query` (an attribute read, not a call) on the one mapped class of the repository with that name |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-generic-binding` | resolved | a generic repository's lookups on the model it holds (`select(self.model)` after `self.model = model` for an `__init__` parameter typed `type[M]`) give their table to each class binding `M` through its bases and each function constructing the repository with a model argument; every name resolved through the scip-python index |

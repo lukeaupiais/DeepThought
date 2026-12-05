@@ -34,6 +34,7 @@ _WORDING = {
     "IMPLEMENTS": ("implements {t}", 30),
     "INHERITS_FROM": ("extends {t}", 31),
     "DISPATCHES_TO": ("runs {t} through an interface", 32),
+    "WRAPS": ("implements the same method as {t} and calls through to it", 33),
     "CALLS": ("calls {t}", 40),
     "RUNS": ("runs {t}", 41),
     "REFERENCES_FUNCTION": ("passes {t} as a value", 42),
@@ -44,6 +45,12 @@ _WORDING = {
     "WRITES_VALUE": ("assigns {t}", 52),
     "COPIES_FIELD": ("is copied into {t}", 52),
     "HOLDS_COPY": ("holds a copy of {t}", 52),
+    # A constructor whose class uses a replaced target; ``via`` names the
+    # replacement, which its other users take in their constructors.
+    "INJECTS": (
+        "its class uses {t}: inject the replacement here, as its users do",
+        29,
+    ),
     "READS_VALUE": ("reads {t}", 53),
     "WRITES": ("writes {t}", 54),
     "READS": ("reads {t}", 55),

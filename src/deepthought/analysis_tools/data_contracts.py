@@ -639,6 +639,29 @@ SA_TABLE_RULE = register_rule(
         "first argument.",
     )
 )
+SA_CORE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlalchemy-core-table",
+        "pattern_matched",
+        "A SQLAlchemy Core statement names the variable a Table of this "
+        "table is assigned to: select, query or the variable's own select "
+        "method (READS), insert, update or delete or its own insert, update "
+        "or delete method (WRITES). No SCIP index covers the file; the "
+        "variable is the one Table variable of the repository with that "
+        "name, imported into or assigned in the file, and no mapped class "
+        "has that name.",
+    )
+)
+SA_CORE_SCIP_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.sqlalchemy-scip-core-table",
+        "resolved",
+        "A SQLAlchemy Core statement (select, query, select_from or the "
+        "variable's own select method: READS; insert, update, delete or its "
+        "own methods of those names: WRITES) names a variable that a SCIP "
+        "index resolves to the assignment of a Table of this table.",
+    )
+)
 SA_QUERY_RULE = register_rule(
     EvidenceRule(
         "data-contracts.sqlalchemy-session-query",
@@ -2918,10 +2941,73 @@ class DataContractTool(AnalysisTool):
             "instance_method_unresolved": 0,
             "instance_not_session": 0,
             "instance_type_unknown": 0,
+            # Statements on a Core Table's variable, by name or through a
+            # SCIP index, and Table methods on a name that is no Table.
+            "core_table": 0,
+            "core_table_scip": 0,
+            "core_not_a_table": 0,
         }
+        # SQLAlchemy Core: Table variables, where each is assigned and by
+        # name.
+        sa_table_at, sa_table_named = {}, defaultdict(set)
+        for item in sa_tables:
+            if item.variable:
+                target = table(item.file, item.table)
+                sa_table_at[(item.file, item.variable_line, item.variable_column)] = (
+                    target
+                )
+                sa_table_named[item.variable].add(target)
+
+        def core_table(access):
+            """(table, through SCIP) of the Core Table variable an access
+            names, or None: the one a SCIP index resolves the name to, else
+            (no index covers the file) the one Table variable of the
+            repository with that name, imported into or assigned in the
+            file, when no mapped class has that name."""
+            if access.how not in ("statement", "query", "get", "table_method"):
+                return None
+            places = references.definition_places(
+                access.file, access.model_line, access.model_column
+            )
+            if places is not None:
+                found = {sa_table_at[p] for p in places if p in sa_table_at}
+                return (found.pop(), True) if len(found) == 1 else None
+            found = sa_table_named.get(access.model, ())
+            if (
+                len(found) == 1
+                and access.bound
+                and access.how != "get"
+                and access.model not in sa_targets
+            ):
+                return next(iter(found)), False
+            return None
+
         for access in sa_accesses:
             if access.model.startswith(("self.", "cls.")):
                 continue  # A held model: deepthought.sa_generic reads it.
+            core = core_table(access)
+            if core is not None:
+                target, scip = core
+                sa_counts["core_table_scip" if scip else "core_table"] += 1
+                properties = {
+                    "table_variable": access.model,
+                    "line": access.model_line,
+                    "column": access.model_column,
+                }
+                if scip:
+                    tool, receipt = references.tool(access.file)
+                    properties.update(indexer=tool, receipt=receipt)
+                link(
+                    "WRITES" if access.writes else "READS",
+                    code(access.file, access.caller_id),
+                    target,
+                    SA_CORE_SCIP_RULE if scip else SA_CORE_RULE,
+                    properties,
+                )
+                continue
+            if access.how == "table_method":
+                sa_counts["core_not_a_table"] += 1
+                continue
             if access.how == "instance":
                 called = references.symbols(
                     access.file, access.method_line, access.method_column

@@ -512,3 +512,72 @@ export function shortNames(boxes: Box[]): Map<string, string> {
   }
   return short;
 }
+
+/** The drawn architecture: layers top to bottom. */
+export type Layer = 'clients' | 'entry' | 'services' | 'background' | 'data';
+export const LAYER_ORDER: Layer[] = ['clients', 'entry', 'services', 'background', 'data'];
+
+/** A box of the drawn architecture: an area (system level) or a runnable part. */
+export interface DrawnBox extends Box {
+  layer: Layer;
+  /** What its code does, in words; why it sits in its layer. */
+  role?: string;
+  role_known?: boolean;
+  /** Deploy units drawn as this box. */
+  runs_as?: { id: string; name: string; kind: string }[];
+  area: string;
+  area_name?: string;
+  /** In an area view: a box of another area this area talks to. */
+  outside: boolean;
+  /** System level: the boxes of this area, and how many sit in each layer. */
+  members?: string[];
+  layers?: Partial<Record<Layer, number>>;
+}
+
+export interface DrawnLine extends Line {
+  /** What flows along the line, in words: "calls · 3 HTTP routes". */
+  label: string;
+  /** The service-map lines behind it. */
+  members: string[];
+  line_kinds: string[];
+  crosses_areas: boolean;
+}
+
+export interface ArchitectureView {
+  format: string;
+  level: 'system' | 'area';
+  repo_url: string;
+  snapshot_id: string;
+  area: { id: string; name: string } | null;
+  areas: { id: string; name: string; boxes: number }[];
+  layers: { id: Layer; name: string }[];
+  boxes: DrawnBox[];
+  lines: DrawnLine[];
+  /** Packages that only build into others: listed, not drawn. */
+  built_in: { id: string; name: string; kind: string }[];
+  summary: {
+    drawn_boxes: number;
+    areas: number;
+    role_from_evidence: number;
+    by_layer: Record<Layer, number>;
+    built_in: number;
+    folded_deploy_units: number;
+    links_inside_boxes: number;
+  };
+  reading: string;
+}
+
+/** The view a line of code opens, and why. */
+export interface OpenAt {
+  level: 'system' | 'area' | 'service' | 'data' | 'code' | null;
+  reason: string;
+  component?: string | null;
+  /** The box the component is drawn as, and its area. */
+  drawn?: string | null;
+  area?: string | null;
+  /** For a call into another component: that component. */
+  toward?: string;
+  /** For a line touching a contract: the contract. */
+  contract?: string;
+  lens?: { path: string; line: number } | null;
+}

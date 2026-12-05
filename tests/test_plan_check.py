@@ -272,6 +272,197 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TaskService.find", moved)
         self.assertNotIn("TaskService.__init__", moved)
 
+    async def test_a_replacement_others_inject_is_injected_where_used(self):
+        # TaskRecord is taken by a constructor, so a class whose code uses
+        # Task must inject it there: its own constructor, else the one it
+        # inherits. A helper whose constructor takes nothing is left out.
+        files = {
+            "models.py": "class Session:\n    pass\n"
+            "class Task:\n    pass\n"
+            "class TaskRecord:\n    pass\n",
+            "records.py": "from models import TaskRecord\n"
+            "class RecordReader:\n"
+            "    def __init__(self, record: TaskRecord):\n"
+            "        self.record = record\n",
+            "service.py": "from models import Session, Task\n"
+            "class TaskService:\n"
+            "    def __init__(self, session: Session):\n"
+            "        self.session = session\n"
+            "    def find(self) -> Task:\n"
+            "        return Task()\n"
+            "class BaseService:\n"
+            "    def __init__(self, session: Session):\n"
+            "        self.session = session\n"
+            "class Child(BaseService):\n"
+            "    def load(self) -> Task:\n"
+            "        return Task()\n"
+            "class Mapper:\n"
+            "    def to(self) -> Task:\n"
+            "        return Task()\n",
+        }
+        repo, snapshot, names = await self.write(files)
+
+        async def gap(replacement):
+            edit = {"op": "replace", "target": names["Task"]}
+            edit["replacement"] = replacement
+            report = await self.service.check_plan(
+                {"edits": [edit]}, repo, snapshot_id=snapshot
+            )
+            return {i["name"]: i for i in report["scope_gap"]["items"]}
+
+        found = await gap(names["TaskRecord"])
+        injected = sorted(n for n, i in found.items() if "INJECTS" in i["relations"])
+        self.assertEqual(injected, ["BaseService.__init__", "TaskService.__init__"])
+        self.assertEqual(found["TaskService.__init__"]["via"], ["TaskRecord"])
+        self.assertIn("Mapper.to", found)
+        # A replacement nothing injects, or a new one, adds no constructor.
+        for replacement in (names["Mapper"], "TaskEntity"):
+            found = await gap(replacement)
+            self.assertNotIn("TaskService.__init__", found)
+
+    async def test_the_data_most_callers_read_offers_the_code_reading_it_without(
+        self,
+    ):
+        # Most callers of the check go on to read projects; a report reads
+        # them without it. Keyed on the data, whatever the check is named.
+        files = {
+            "app/models.py": (
+                "from sqlalchemy import Column, Integer\n"
+                "from sqlalchemy.orm import declarative_base\n"
+                "Base = declarative_base()\n"
+                "class Project(Base):\n"
+                '    __tablename__ = "projects"\n'
+                "    id = Column(Integer, primary_key=True)\n"
+                "    owner = Column(Integer)\n"
+            ),
+            "app/views.py": (
+                "from .models import Project\n"
+                "def allowed(user, project_id):\n"
+                "    return user.id > 0\n"
+                "def show(session, user, project_id):\n"
+                "    allowed(user, project_id)\n"
+                "    return session.query(Project).filter_by(id=project_id).all()\n"
+                "def edit(session, user, project_id):\n"
+                "    allowed(user, project_id)\n"
+                "    return session.query(Project).filter_by(owner=user.id).all()\n"
+                "def report(session):\n"
+                "    return session.query(Project).filter_by(owner=1).all()\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files, data=True)
+        radius = await self.service.get_blast_radius(
+            names["allowed"], repo, snapshot_id=snapshot, view="places"
+        )
+        self.assertEqual(len(radius["same_data"]), 1, radius.get("same_data"))
+        line = radius["same_data"][0]
+        self.assertTrue(line.startswith("projects: read by 2 of the 2 callers"), line)
+        self.assertIn(f"guard={names['allowed']!r}", line)
+        table = line.split("subject=")[1].split(",")[0].strip("'")
+        guarded = await self.service.get_blast_radius(
+            table, repo, snapshot_id=snapshot, guard=names["allowed"], view="places"
+        )
+        self.assertIn("report", guarded["paste"])
+        self.assertNotIn("app/views.py: show", guarded["paste"])
+        self.assertNotIn("same_data", guarded)
+
+    async def test_a_wrapper_of_the_same_interface_method_changes_with_it(self):
+        # A cache layer implements the interface and calls through it to
+        # the next store: a change to the store's method reaches it.
+        files = {
+            "go.mod": "module example.com/store\n\ngo 1.22\n",
+            "store/store.go": (
+                "package store\n\n"
+                "type ChannelStore interface {\n\tGet(id int) string\n}\n"
+            ),
+            "sqlstore/channel.go": (
+                "package sqlstore\n\n"
+                "type SqlChannelStore struct{}\n\n"
+                'func (s SqlChannelStore) Get(id int) string { return "sql" }\n'
+            ),
+            "cache/channel.go": (
+                "package cache\n\n"
+                'import "example.com/store/store"\n\n'
+                "type LocalCacheChannelStore struct {\n\tstore.ChannelStore\n}\n\n"
+                "func (s LocalCacheChannelStore) Get(id int) string "
+                "{ return s.ChannelStore.Get(id) }\n"
+            ),
+            "app/app.go": (
+                "package app\n\n"
+                'import "example.com/store/store"\n\n'
+                "func Show(s store.ChannelStore) string { return s.Get(1) }\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        target = names["SqlChannelStore.Get"]
+        radius = await self.service.get_blast_radius(
+            target, repo, snapshot_id=snapshot, view="places"
+        )
+        wrapper = [
+            line for line in radius["paste"].splitlines() if "LocalCache" in line
+        ]
+        self.assertEqual(len(wrapper), 1, radius["paste"])
+        self.assertIn("wraps ChannelStore.Get", wrapper[0])
+        report = await self.service.check_plan(
+            {"edits": [{"op": "change_signature", "target": target}]},
+            repo,
+            snapshot_id=snapshot,
+        )
+        gap = {i["name"]: i for i in report["scope_gap"]["items"]}
+        self.assertEqual(gap["LocalCacheChannelStore.Get"]["relations"], ["WRAPS"])
+        report = await self.service.check_plan(
+            {"edits": [{"op": "remove", "target": target}]},
+            repo,
+            snapshot_id=snapshot,
+        )
+        gap = {i["name"] for i in report["scope_gap"]["items"]}
+        self.assertNotIn("LocalCacheChannelStore.Get", gap)
+
+    async def test_a_changed_interface_method_changes_its_implementations(self):
+        # Every method a call through the interface dispatches to declares
+        # the same signature; a behaviour change leaves them alone.
+        files = {
+            "go.mod": "module example.com/store\n\ngo 1.22\n",
+            "store.go": (
+                "package store\n\n"
+                "type Store interface {\n\tGet(id int) string\n}\n\n"
+                "type sqlStore struct{}\n\n"
+                'func (s sqlStore) Get(id int) string { return "sql" }\n\n'
+                "type cachedStore struct{ next Store }\n\n"
+                "func (c cachedStore) Get(id int) string { return c.next.Get(id) }\n\n"
+                "func Name(s Store) string { return s.Get(1) }\n"
+            ),
+        }
+        repo, snapshot, _ = await self.write(files)
+        async with self.manager.driver.session(
+            database=self.manager.database
+        ) as session:
+            # The interface's method (Go's index also keeps it as a field).
+            method = await (
+                await session.run(
+                    "MATCH (m:Method {repo_url: $repo, name: 'Store.Get'}) "
+                    "RETURN m.qualified_name AS name",
+                    repo=repo,
+                )
+            ).single()
+
+        async def gap(op):
+            report = await self.service.check_plan(
+                {"edits": [{"op": op, "target": method["name"]}]},
+                repo,
+                snapshot_id=snapshot,
+            )
+            return {i["name"]: i for i in report["scope_gap"]["items"]}
+
+        changed = await gap("change_signature")
+        for name in ("sqlStore.Get", "cachedStore.Get", "Name"):
+            self.assertIn(name, changed)
+        self.assertEqual(changed["sqlStore.Get"]["relations"], ["IMPLEMENTS"])
+        renamed = await gap("rename")
+        self.assertIn("sqlStore.Get", renamed)
+        # Removing the method from the interface leaves the types' methods
+        # as they are.
+        self.assertNotIn("sqlStore.Get", await gap("remove"))
+
     async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
         # A class named like a table is not taken to be its store: without
         # a link from the code, no entity class moves with the table.

@@ -68,6 +68,7 @@ from ..service_contracts import (
     redis_lists,
     redis_pubsub,
     script_jobs,
+    script_queues,
     temporal_queues,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
@@ -1409,11 +1410,73 @@ MESSAGE_RULES = {
         "and the task queue folds to this text: the worker polls this task "
         "queue." + _SAME_NAME,
     ),
+    ("pg-boss", "publish"): _message_rule(
+        "service-contracts.pg-boss-send",
+        "scip-typescript resolves the call to pg-boss's send, sendAfter, "
+        "sendThrottled, sendDebounced or schedule (or a property to the name "
+        "of a job given to insert), and the queue name folds to this text: "
+        "jobs are put on this queue." + _SAME_NAME,
+    ),
+    ("pg-boss", "consume"): _message_rule(
+        "service-contracts.pg-boss-work",
+        "scip-typescript resolves the call to pg-boss's work or fetch, and the "
+        "queue name folds to this text: this code runs the queue's jobs." + _SAME_NAME,
+    ),
+    ("graphile-worker", "publish"): _message_rule(
+        "service-contracts.graphile-worker-add-job",
+        "scip-typescript resolves the call to graphile-worker's addJob or "
+        "quickAddJob, and the task identifier folds to this text: a job of "
+        "this task is added." + _SAME_NAME,
+    ),
+    ("graphile-worker", "consume"): _message_rule(
+        "service-contracts.graphile-worker-task",
+        "scip-typescript resolves a property to graphile-worker's "
+        "RunnerOptions taskList, and this text is one of its keys: the "
+        "runner runs this task." + _SAME_NAME,
+    ),
+    ("agenda", "publish"): _message_rule(
+        "service-contracts.agenda-schedule",
+        "scip-typescript resolves the call to Agenda's now, create, every or "
+        "schedule, and the job name folds to this text: a job of this name "
+        "is scheduled." + _SAME_NAME,
+    ),
+    ("agenda", "consume"): _message_rule(
+        "service-contracts.agenda-define",
+        "scip-typescript resolves the call to Agenda's define, and the job "
+        "name folds to this text: this code runs the jobs of this name." + _SAME_NAME,
+    ),
+    ("inngest", "publish"): _message_rule(
+        "service-contracts.inngest-send",
+        "scip-typescript resolves the call to the Inngest client's send, or "
+        "it is a sendEvent of the step tools an Inngest function's handler "
+        "is given, and an event payload's name folds to this text: the "
+        "event is sent." + _SAME_NAME,
+    ),
+    ("inngest", "consume"): _message_rule(
+        "service-contracts.inngest-function",
+        "scip-typescript resolves the call to the Inngest client's "
+        "createFunction and a trigger's event folds to this text, or it is "
+        "a waitForEvent of the step tools that function's handler is given: "
+        "the function runs on, or waits for, this event." + _SAME_NAME,
+    ),
     ("asynq", "publish"): _message_rule(
         "service-contracts.asynq-new-task",
         "go/types resolves the call to asynq.NewTask (or NewTaskWithHeaders) "
         "(github.com/hibiken/asynq), and the type argument folds to this "
         "text: a job of this type." + _SAME_NAME,
+    ),
+    ("river", "publish"): _message_rule(
+        "service-contracts.river-insert",
+        "go/types resolves the call to Insert (or InsertTx) of River's Client "
+        "(github.com/riverqueue/river), or a literal of its InsertManyParams "
+        "gives Args, and the job arguments' type has a Kind method returning "
+        "this text: this job kind." + _SAME_NAME,
+    ),
+    ("river", "consume"): _message_rule(
+        "service-contracts.river-worker",
+        "go/types resolves the call to River's AddWorker (or AddWorkerSafely), "
+        "and its job arguments type argument has a Kind method returning "
+        "this text: the worker runs the jobs of this kind." + _SAME_NAME,
     ),
     ("asynq", "consume"): _message_rule(
         "service-contracts.asynq-handle",
@@ -1499,7 +1562,14 @@ MESSAGE_RULES = {
             ("celery", "delay, apply_async, s, si, signature, send_task"),
             ("rq", "delay, Queue.enqueue, enqueue_call, enqueue_in, enqueue_at"),
             ("dramatiq", "send, send_with_options"),
+            ("arq", "ArqRedis.enqueue_job"),
             ("huey", "calling the task, schedule, s"),
+            (
+                "taskiq",
+                "kiq, kicker, schedule_by_time, schedule_by_cron, AsyncKicker",
+            ),
+            ("procrastinate", "defer, defer_async, configure, App.configure_task"),
+            ("saq", "Queue.enqueue, Queue.apply"),
         )
     },
     **{
@@ -1519,9 +1589,31 @@ MESSAGE_RULES = {
             ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
             ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
             (
+                "arq",
+                "func(f), or the functions list of a Worker or of a worker "
+                "settings class that references arq",
+                "func's name keyword, else the function's name",
+            ),
+            (
                 "huey",
                 "@huey.task, @huey.periodic_task, @huey.context_task, djhuey's",
                 "<module>.<the name keyword, else the function's name>",
+            ),
+            (
+                "taskiq",
+                "@broker.task, broker.register_task(f)",
+                "the first argument or task_name keyword, else <module>:<function>",
+            ),
+            (
+                "procrastinate",
+                "@app.task, a blueprint's @task",
+                "the name keyword, else <module>.<function>",
+            ),
+            (
+                "saq",
+                "the functions of a Worker or of a settings dictionary in a "
+                "file that references saq",
+                "the name of a (name, function) pair, else the function's name",
             ),
         )
     },
@@ -4019,7 +4111,7 @@ def _go_messaging_facts(root, sources):
             reason = "partly_type_checked"
         else:
             reason = None
-        found[file] = (calls[file], literals[file], reason)
+        found[file] = (calls[file], literals[file], reason, facts.constant_methods)
     handler_calls = {file: calls[file] for file in handlers}
     routes = go_routes_module.GoRouters(facts).routes() if routing else ([], [])
     # A file importing a router package that the type checker could not
@@ -5457,6 +5549,12 @@ class ServiceContractTool(AnalysisTool):
 
         environment_found += python_modules.settings_reads(deployed_spelling)
 
+        python_constants = {
+            content: python_modules
+            for c, content, tree in [*sources, *test_sources]
+            if c.language == "python"
+        }
+
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
             the values the deployments running it give, and (Python) the
@@ -5466,7 +5564,9 @@ class ServiceContractTool(AnalysisTool):
                 return contextlib.nullcontext()
             scope = contextlib.ExitStack()
             if language == "python":
-                scope.enter_context(module_constants({content: python_modules}))
+                # Every Python file's: a value folded through the calls of
+                # a function (indexed_calls) is read in the calling file.
+                scope.enter_context(module_constants(python_constants))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
@@ -5806,6 +5906,25 @@ class ServiceContractTool(AnalysisTool):
                     content,
                     repo_url,
                     coverage.file,
+                    result.definitions,
+                    coverage.language,
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            if (
+                coverage.language in ("javascript", "typescript")
+                and coverage.file not in tests
+                and indexed is not None
+            ):
+                found = script_queues.endpoints(
+                    coverage.file,
+                    tree,
+                    content,
+                    indexed,
+                    repo_url,
                     result.definitions,
                     coverage.language,
                     scripts.externals(coverage.file)
@@ -6164,21 +6283,31 @@ class ServiceContractTool(AnalysisTool):
             messaging_unread.extend(found[1])
         # Background jobs of Python task queues (scip-python): every file's
         # job declarations first, then each file's enqueue calls.
+        # Every file of a repository using a task queue library: a job is
+        # often declared on a queue object another module builds, in a file
+        # that never names the library (the index resolves the decorator).
         job_sources = [
             (c, content, tree)
             for c, content, tree in sources
-            if c.language == "python"
-            and c.file not in tests
-            and any(library.encode() in content for library in python_jobs.JOB_METHODS)
+            if c.language == "python" and c.file not in tests
         ]
+        if not any(
+            library.encode() in content
+            for _, content, _ in job_sources
+            for library in python_jobs.JOB_METHODS
+        ):
+            job_sources = []
         jobs = {}
         from ..indexers import python_source_roots
 
         job_roots = python_source_roots(Path(root)) if job_sources else ()
         for c, content, tree in job_sources:
-            jobs.update(
-                python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
-            )
+            # Within the file's scope: a job named by a constant another
+            # module defines (name=settings.TASK_NAME) folds to its text.
+            with environment_scope(c.file, c.language, tree, content):
+                jobs.update(
+                    python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
+                )
         if jobs or job_sources:
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
@@ -6192,6 +6321,9 @@ class ServiceContractTool(AnalysisTool):
                         jobs,
                         repo_url,
                         result.definitions,
+                        calls_of=functools.partial(
+                            indexed_calls["python"].calls, c.file
+                        ),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

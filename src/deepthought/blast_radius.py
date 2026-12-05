@@ -556,10 +556,11 @@ async def _by_name(tx, scope):
     subject = scope["subject"]
     named = await _rows(
         tx,
-        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE (s:Component AND ($subject IN [s.name, s.display_name, s.root] "
-        "OR s.name ENDS WITH '/' + $subject)) "
-        "OR (s:Symbol AND s.name = $subject AND s.source_definition_id IS NULL) "
+        "CALL { MATCH (s:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE $subject IN [s.name, s.display_name, s.root] "
+        "OR s.name ENDS WITH '/' + $subject RETURN s "
+        "UNION MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "name: $subject}) WHERE s.source_definition_id IS NULL RETURN s } "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 50",
         **scope,
@@ -632,22 +633,29 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     found = await _rows(
         tx,
-        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE (s:Symbol AND s.qualified_name = $subject) "
-        "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
-        "OR (s:Component AND s.qualified_name = $subject) "
-        "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
-        "AND (s.qualified_name = $subject OR s.name = $subject)) "
+        # Each kind by its own index or label, not every node of the
+        # snapshot.
+        "CALL { MATCH (s:GraphNode {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "qualified_name: $subject}) "
+        "WHERE s:Symbol OR s:Contract OR s:Component OR s:ConfigKey "
+        "OR s:EnvironmentVariable OR s:MetadataKey OR s:ExternalPackage RETURN s "
+        "UNION MATCH (s:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name = $subject RETURN s "
         # A configuration key is its lowercased key path (json, else yaml
         # tags): its name in a config file, any case, is it too.
-        "OR (s:ConfigKey AND s.name = toLower($subject)) "
+        "UNION MATCH (s:ConfigKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name IN [$subject, toLower($subject)] RETURN s "
+        "UNION MATCH (s:EnvironmentVariable {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.name = $subject RETURN s "
         # A Kubernetes key or condition type by a Go constant declared
         # with its value (pkg.Const or Const).
-        "OR (s:MetadataKey AND last(split($subject, '.')) IN "
-        "coalesce(s.constants, [])) "
-        "OR (s:File AND s.path = $subject) "
-        "OR (s:ExternalPackage AND (s.qualified_name = $subject "
-        "OR s.name = $subject)) "
+        "UNION MATCH (s:MetadataKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name = $subject "
+        "OR last(split($subject, '.')) IN coalesce(s.constants, []) RETURN s "
+        "UNION MATCH (s:File {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "path: $subject}) RETURN s "
+        "UNION MATCH (s:ExternalPackage {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.name = $subject RETURN s } "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 20",
         **scope,
@@ -778,7 +786,7 @@ async def _outputs(tx, own, scope):
             **scope,
         )
         if written and stored is None:
-            stored = {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+            stored = await _stored_types(tx, scope["repo_url"], scope["snapshot_id"])
         outputs += [row for row in written if row["owner"] in stored]
     return sorted(outputs, key=lambda r: r["node"].get("qualified_name") or "")
 
@@ -801,6 +809,33 @@ _STORED_TYPES = (
     "OR startNode(r).start_line IS NULL OR r.line = startNode(r).start_line))) "
     "RETURN DISTINCT elementId(t) AS id"
 )
+# ``_STORED_TYPES`` of the snapshots read lately, by their complete
+# marker's node and content hash: a complete snapshot never changes, and a
+# snapshot deleted and written again gets a new marker node.
+_STORED_CACHE = {}
+_STORED_CACHED = 8
+
+
+async def _stored_types(tx, repo_url, snapshot_id):
+    """The ids of ``_STORED_TYPES`` in a snapshot, read once per snapshot:
+    the query scans every declaration of it."""
+    scope = {"repo_url": repo_url, "snapshot_id": snapshot_id}
+    marker = await _rows(
+        tx,
+        "MATCH (s:AnalysisSnapshot {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id, status: 'complete'}) "
+        "RETURN elementId(s) AS id, s.content_hash AS hash",
+        **scope,
+    )
+    if len(marker) != 1:
+        return {row["id"] for row in await _rows(tx, _STORED_TYPES, **scope)}
+    key = (repo_url, snapshot_id, marker[0]["id"], marker[0]["hash"])
+    if key not in _STORED_CACHE:
+        found = frozenset(row["id"] for row in await _rows(tx, _STORED_TYPES, **scope))
+        while len(_STORED_CACHE) >= _STORED_CACHED:
+            _STORED_CACHE.pop(next(iter(_STORED_CACHE)))
+        _STORED_CACHE[key] = found
+    return _STORED_CACHE[key]
 
 
 # How many calls down a stopped service's outputs are looked for, and how
@@ -1163,15 +1198,7 @@ async def _process_bounds(
         )
         if owners:
             if _STORED not in messages:
-                messages[_STORED] = {
-                    row["id"]
-                    for row in await _rows(
-                        tx,
-                        _STORED_TYPES,
-                        repo_url=repo_url,
-                        snapshot_id=snapshot_id,
-                    )
-                }
+                messages[_STORED] = await _stored_types(tx, repo_url, snapshot_id)
             found |= {row["id"] for row in owners if row["owner"] in messages[_STORED]}
         messages.update((field, field in found) for field in fields)
     files = set()
@@ -2006,6 +2033,7 @@ async def _walk(
             crossed,
             passed_on,
             code,
+            await _wrappers(tx, nodes, parent),
         )
         if left_out:
             answer["left_out"] = left_out
@@ -2018,6 +2046,12 @@ async def _walk(
                     f"subject={row['subject']!r}) lists them"
                     for row in shared
                 ]
+        if group is None and stops is None:
+            same = await _same_data(
+                tx, root.get("qualified_name") or subject, seeds, repo_url, snapshot_id
+            )
+            if same:
+                answer["same_data"] = same
         if stops is not None:
             answer["guard"] = _guard_answer(stops, stopped, subject)
         return answer
@@ -2045,6 +2079,7 @@ async def _walk(
             None,
             crossed,
             passed_on,
+            wrapped=await _wrappers(tx, nodes, parent),
         )["paste"]
     if left_out:
         answer["left_out"] = left_out
@@ -2063,6 +2098,12 @@ async def _walk(
                 }
                 for row in shared
             ]
+    if group is None and stops is None:
+        same = await _same_data(
+            tx, root.get("qualified_name") or subject, seeds, repo_url, snapshot_id
+        )
+        if same:
+            answer["same_data"] = same
     if stops is not None:
         answer["guard"] = _guard_answer(stops, stopped, subject)
     return answer
@@ -2202,25 +2243,30 @@ async def _completeness(
         }
     )
     qualified = sorted({nodes[n]["qualified_name"] for n in targets})
+    # The unresolved calls whose candidates name these declarations
+    # (ambiguous: only an ambiguous call has candidates), and those named
+    # like one with no candidates. Both are index seeks: a call's name is
+    # the last name of its callee (``c.req.param`` calls ``param``).
     ambiguous = await _rows(
         tx,
-        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE u.candidates IS NOT NULL "
-        "AND any(c IN u.candidates WHERE c IN $qualified) "
+        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "status: 'ambiguous'}) "
+        "WHERE any(c IN coalesce(u.candidates, []) WHERE c IN $qualified) "
         "RETURN count(u) AS n",
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         qualified=qualified,
     )
+    ambiguous = [row for row in ambiguous if row["n"]]
     named = await _rows(
         tx,
-        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "UNWIND $names AS name "
+        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "name: name}) "
         # A call the resolver placed outside the repository is decided: it
         # runs a library, not one of these.
-        "WHERE u.candidates IS NULL AND u.name IS NOT NULL "
-        "AND NOT coalesce(u.reason, '') IN $external "
-        "WITH u, last(split(u.name, '.')) AS last WHERE last IN $names "
-        "RETURN last AS name, count(u) AS n ORDER BY n DESC, name",
+        "WHERE u.candidates IS NULL AND NOT coalesce(u.reason, '') IN $external "
+        "RETURN name, count(u) AS n ORDER BY n DESC, name",
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         names=names,
@@ -2503,6 +2549,7 @@ def _places(
     crossed=frozenset(),
     passed_on=frozenset(),
     code=None,
+    wrapped=frozenset(),
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
@@ -2606,6 +2653,10 @@ def _places(
                     _hop_target(target),
                     1,
                 )
+        if node in wrapped:
+            # A wrapper implementing the method it calls: it changes with
+            # what it wraps (a cache to invalidate, a check to keep).
+            words = f"wraps {_hop_target(target)}: implements it and calls it"
         first = nearest(node)
         if first is not None and first not in (node, hop[0]):
             words += f" (through {_place_name(nodes[first])})"
@@ -2616,7 +2667,7 @@ def _places(
         hops = inside(node)
         if caught:
             tier = 0
-        elif guarded or hops == 0:
+        elif guarded or hops == 0 or node in wrapped:
             tier = 1
         elif entry is not None and entry[0] in _STRONG_ENTRIES:
             tier = 2
@@ -2654,6 +2705,7 @@ def _places(
             # failure, every caller sees the error or the stale data.
             passes_on=(
                 not failure
+                and node not in wrapped
                 and hop[1] in _PASS_ON
                 and not direct(hop[0])
                 and not guarded
@@ -2674,7 +2726,10 @@ def _places(
                 # A request to a contract further along whose response
                 # carries the value gets the whole response: it acts only
                 # where it reads the field (READS_FIELD), not by calling.
-                "acts": failure or depth.get(hop[0]) == 0 or hop[1] in _ACTING_HOPS,
+                "acts": failure
+                or depth.get(hop[0]) == 0
+                or hop[1] in _ACTING_HOPS
+                or node in wrapped,
                 # A module that loads or a method nothing calls, wherever
                 # the change enters it: a Go call checked with
                 # ``if err != nil`` is guarded, but only a caught failure
@@ -3010,6 +3065,87 @@ _CODE_LINES = (
     "WHERE i < size(lines) "
     "RETURN x.id AS id, lines[i] AS text"
 )
+
+
+# The tables the subject's callers read, directly or through what they call
+# (two hops, an interface's implementations included), with the callers
+# reaching each.
+_SAME_DATA = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (c)-[:CALLS]->(s) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND NOT elementId(c) IN $ids "
+    "WITH DISTINCT c "
+    "MATCH (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
+    "WHERE t:DbTable OR t:DbColumn "
+    "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
+    "WITH coalesce(table, t) AS table, c "
+    "RETURN table.qualified_name AS table, table.name AS name, "
+    "collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) AS callers"
+)
+_SAME_DATA_SHOWN = 3
+
+
+async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
+    """The data most of the subject's callers go on to read (``_SAME_DATA``),
+    most callers first, and how to list the code reaching the same data
+    without the subject: a guarded walk from each table. When the subject
+    is a check (a permission, a lookup scoped to a user), that is the code
+    reading the data without it; tests are left out."""
+    rows = await _rows(
+        tx,
+        _SAME_DATA,
+        ids=sorted(seeds),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    callers = {
+        ident for row in rows for ident, path in row["callers"] if not _is_test(path)
+    }
+    found = []
+    for row in rows:
+        reach = {ident for ident, path in row["callers"] if not _is_test(path)}
+        # Data most of the callers go on to read: the subject is on the way
+        # to it, as a check on it would be.
+        if len(reach) > 1 and 2 * len(reach) >= len(callers):
+            found.append((-len(reach), row["name"] or "", row["table"], len(reach)))
+    found.sort()
+    return [
+        f"{name}: read by {count} of the {len(callers)} callers; code reading it "
+        f"without {_short_subject(subject)}: getBlastRadius(subject={table!r}, "
+        f"guard={subject!r})"
+        for _, name, table, count in found[:_SAME_DATA_SHOWN]
+    ]
+
+
+def _short_subject(subject):
+    parts = str(subject).split("::")
+    return parts[-2] if len(parts) > 2 else str(subject)
+
+
+async def _wrappers(tx, nodes, parent):
+    """The places that call a method and are themselves one of the methods
+    it dispatches to: a wrapper (a cache, decorator or authorization
+    layer) implementing the same interface method and delegating to the
+    next implementation. It is where the changed method's behaviour is
+    wrapped, not a caller that only passes it on."""
+    pairs = [
+        {"node": node, "target": hop[0]}
+        for node, hop in parent.items()
+        if hop[1] == "CALLS" and node in nodes and hop[0] in nodes
+    ]
+    found = set()
+    for start in range(0, len(pairs), 2000):
+        rows = await _rows(
+            tx,
+            "UNWIND $pairs AS pair "
+            "MATCH (t) WHERE elementId(t) = pair.target "
+            "MATCH (t)-[:DISPATCHES_TO]->(n) WHERE elementId(n) = pair.node "
+            "RETURN DISTINCT pair.node AS node",
+            pairs=pairs[start : start + 2000],
+        )
+        found.update(row["node"] for row in rows)
+    return found
 
 
 async def _code_lines(tx, nodes, depth, parent):

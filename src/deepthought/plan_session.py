@@ -37,6 +37,7 @@ from .blast_radius import (
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
     _DIRECT,
+    injected_replacement,
     BREAKING,
     _is_place,
     _order,
@@ -387,15 +388,18 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     )
                 except ValueError:
                     replacement = {"name": edit["replacement"], "status": "new"}
+            injecting = await injected_replacement(tx, edit, repo_url, snapshot_id)
             rows = []
             if edit["op"] != "add":
                 rows = await _rows(
                     tx,
                     _DIRECT,
                     ids=sorted(seeds),
+                    **injecting,
                     removes=edit["op"] == "remove",
                     moves=edit["op"] in ("remove", "move", "replace"),
                     retypes=edit["op"] == "change_signature",
+                    overrides=edit["op"] in ("change_signature", "rename"),
                     parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
                     repo_url=repo_url,
                     snapshot_id=snapshot_id,
@@ -421,9 +425,11 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                         tx,
                         _DIRECT,
                         ids=sorted(seeds),
+                        **injecting,
                         removes=edit["op"] == "remove",
                         moves=edit["op"] in ("remove", "move", "replace"),
                         retypes=edit["op"] == "change_signature",
+                        overrides=edit["op"] in ("change_signature", "rename"),
                         parts=[p.rsplit(".", 1)[-1] for p in edit.get("parts") or ()],
                         repo_url=repo_url,
                         snapshot_id=snapshot_id,

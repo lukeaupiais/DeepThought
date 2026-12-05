@@ -333,5 +333,377 @@ class HueyTests(unittest.TestCase):
         self.assertEqual(unread, [])
 
 
+ARQ_WORKER = b"""from arq.connections import RedisSettings
+from arq.worker import Worker, func
+
+async def send_mail(ctx, to):
+    pass
+
+async def resize(ctx, image):
+    pass
+
+async def nightly(ctx):
+    pass
+
+async def helper(ctx):
+    pass
+
+class WorkerSettings:
+    functions = [send_mail, func(resize, name="images.resize")]
+    redis_settings = RedisSettings()
+
+class NotArq:
+    functions = [helper]
+
+def build():
+    return Worker(functions=[nightly])
+"""
+
+ARQ_API = b"""from arq.connections import ArqRedis
+
+async def signup(redis: ArqRedis, to):
+    await redis.enqueue_job("send_mail", to)
+    await redis.enqueue_job(function="images.resize")
+
+async def enqueue(redis: ArqRedis, name, *args):
+    await redis.enqueue_job(name, *args)
+"""
+
+ARQ = "scip-python python arq 0.26.3 `arq.{}`/{}"
+ARQ_OWN = "scip-python python workspace 0 worker/{}()."
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ArqJobTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"worker.py": ARQ_WORKER, "api.py": ARQ_API}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {
+            n: ARQ_OWN.format(n) for n in ("send_mail", "resize", "nightly", "helper")
+        }
+        references = {
+            ("worker.py", "func(resize", 0, 0): ARQ.format("worker", "func()."),
+            ("worker.py", "(resize", 0, 1): own["resize"],
+            ("worker.py", "[send_mail", 0, 1): own["send_mail"],
+            ("worker.py", "[helper", 0, 1): own["helper"],
+            ("worker.py", "[nightly", 0, 1): own["nightly"],
+            ("worker.py", "RedisSettings()", 0, 0): ARQ.format(
+                "connections", "RedisSettings#"
+            ),
+            ("worker.py", "functions=", 0, 0): ARQ.format(
+                "worker", "Worker#__init__().(functions)"
+            ),
+        }
+        for nth in range(3):
+            references[("api.py", "enqueue_job", nth, 0)] = ARQ.format(
+                "connections", "ArqRedis#enqueue_job()."
+            )
+        definitions = {
+            ("worker.py", f"def {name}(", 0, 4): symbol for name, symbol in own.items()
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in ("worker.py", "api.py"):
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_the_functions_a_worker_is_given_are_jobs(self):
+        self.assertEqual(
+            self.jobs(),
+            {
+                ARQ_OWN.format("send_mail"): ("arq", "send_mail"),
+                ARQ_OWN.format("resize"): ("arq", "images.resize"),
+                ARQ_OWN.format("nightly"): ("arq", "nightly"),
+                # A functions list of a class that does not reference arq
+                # is not a worker's.
+            },
+        )
+
+    def test_enqueue_job_names_the_job_and_follows_callers(self):
+        calls = []
+
+        def calls_of(function):
+            calls.append(function)
+            return [({1: "send_mail"}, "svc.py:4"), ({1: "other"}, "svc.py:9")]
+
+        found, unread = python_jobs.endpoints(
+            "api.py",
+            self.trees["api.py"],
+            ARQ_API,
+            self.index,
+            self.jobs(),
+            "r",
+            (),
+            calls_of=calls_of,
+        )
+        self.assertEqual(
+            [(e.role, e.broker, e.destination, e.line, e.argument_from) for e in found],
+            [
+                ("publish", "arq", "send_mail", 4, ()),
+                ("publish", "arq", "images.resize", 5, ()),
+                ("publish", "arq", "other", 8, ("svc.py:9",)),
+                ("publish", "arq", "send_mail", 8, ("svc.py:4",)),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+
+TASKIQ_BROKER = b"""from taskiq_redis import ListQueueBroker
+
+broker = ListQueueBroker(url="redis://x")
+
+@broker.task
+async def plain(x):
+    pass
+
+@broker.task("named.one")
+async def named(x):
+    pass
+
+@broker.task(task_name="kw.two", retry_on_error=True)
+async def kw(x):
+    pass
+
+async def registered(x):
+    pass
+
+broker.register_task(registered, task_name="reg")
+"""
+
+TASKIQ_APP = b"""from taskiq.kicker import AsyncKicker
+from broker import broker, plain, named, kw
+
+async def go():
+    await plain.kiq(1)
+    await named.kicker().with_labels(a=1).kiq(2)
+    await kw.schedule_by_time(None, None, 3)
+    await AsyncKicker("named.one", broker, {}).kiq(1)
+
+async def by_name(task_name):
+    await AsyncKicker(task_name, broker, {}).kiq()
+"""
+
+TASKIQ = "scip-python python taskiq 0.11.20 `taskiq.{}`/{}"
+TASKIQ_OWN = "scip-python python workspace 0 broker/{}()."
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class TaskiqJobTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"broker.py": TASKIQ_BROKER, "app.py": TASKIQ_APP}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {n: TASKIQ_OWN.format(n) for n in ("plain", "named", "kw", "registered")}
+        task = TASKIQ.format("abc.broker", "AsyncBroker#task().")
+        references = {("broker.py", "broker.task", nth, 7): task for nth in range(3)}
+        references[("broker.py", "register_task", 0, 0)] = TASKIQ.format(
+            "abc.broker", "AsyncBroker#register_task()."
+        )
+        references[("broker.py", "(registered", 0, 1)] = own["registered"]
+        for name in ("plain", "named", "kw"):
+            references[("app.py", f"    await {name}.", 0, 10)] = own[name]
+        for nth in range(2):
+            references[("app.py", "AsyncKicker(", nth, 0)] = TASKIQ.format(
+                "kicker", "AsyncKicker#"
+            )
+        definitions = {
+            ("broker.py", f"def {name}(", 0, 4): symbol for name, symbol in own.items()
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in ("broker.py", "app.py"):
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_tasks_are_named_as_taskiq_names_them(self):
+        self.assertEqual(
+            self.jobs(),
+            {
+                TASKIQ_OWN.format("plain"): ("taskiq", "broker:plain"),
+                TASKIQ_OWN.format("named"): ("taskiq", "named.one"),
+                TASKIQ_OWN.format("kw"): ("taskiq", "kw.two"),
+                TASKIQ_OWN.format("registered"): ("taskiq", "reg"),
+            },
+        )
+
+    def test_kiq_kicker_schedules_and_kickers_by_name(self):
+        def calls_of(function):
+            return [({0: "broker:plain"}, "svc.py:3")]
+
+        found, unread = python_jobs.endpoints(
+            "app.py",
+            self.trees["app.py"],
+            TASKIQ_APP,
+            self.index,
+            self.jobs(),
+            "r",
+            (),
+            calls_of=calls_of,
+        )
+        self.assertEqual(
+            [(e.destination, e.line) for e in found if e.role == "publish"],
+            [
+                ("broker:plain", 5),
+                ("named.one", 6),
+                ("kw.two", 7),
+                ("named.one", 8),
+                ("broker:plain", 11),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+
+PROCRASTINATE = b"""from procrastinate import App
+
+app = App(connector=None)
+
+@app.task(queue="builds")
+def build(x):
+    pass
+
+@app.task(name="named.one")
+async def named(x):
+    pass
+
+def go():
+    build.defer(x=1)
+    named.configure(lock="a").defer(x=2)
+    app.configure_task(name="named.one").defer(x=3)
+"""
+
+SAQ = b"""from saq import Queue, Worker
+
+queue = Queue.from_url("redis://localhost")
+
+async def resize(ctx):
+    pass
+
+async def mail(ctx):
+    pass
+
+async def other(ctx):
+    pass
+
+settings = {"queue": queue, "functions": [resize, ("send.mail", mail)]}
+
+async def go():
+    await queue.enqueue("resize", image=1)
+    await queue.apply("send.mail")
+
+def worker():
+    return Worker(queue, functions=[other])
+"""
+
+PROC = "scip-python python procrastinate 3.5.2 `procrastinate.{}`/{}"
+SAQ_PKG = "scip-python python saq 0.22.5 `saq.{}`/{}"
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ProcrastinateAndSaqTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"tasks.py": PROCRASTINATE, "sq.py": SAQ}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {
+            n: f"scip-python python workspace 0 tasks/{n}()."
+            for n in ("build", "named")
+        }
+        own.update(
+            {
+                n: f"scip-python python workspace 0 sq/{n}()."
+                for n in ("resize", "mail", "other")
+            }
+        )
+        task = PROC.format("blueprints", "Blueprint#task().")
+        references = {
+            ("tasks.py", "app.task", 0, 4): task,
+            ("tasks.py", "app.task", 1, 4): task,
+            ("tasks.py", "build.defer", 0, 0): own["build"],
+            ("tasks.py", "named.configure", 0, 0): own["named"],
+            ("tasks.py", "configure_task", 0, 0): PROC.format(
+                "app", "App#configure_task()."
+            ),
+            ("sq.py", "Queue.from_url", 0, 0): SAQ_PKG.format("queue.base", "Queue#"),
+            ("sq.py", "[resize", 0, 1): own["resize"],
+            ("sq.py", ", mail)", 0, 2): own["mail"],
+            ("sq.py", "[other]", 0, 1): own["other"],
+            ("sq.py", "Worker(queue", 0, 0): SAQ_PKG.format("worker", "Worker#"),
+            ("sq.py", "enqueue(", 0, 0): SAQ_PKG.format(
+                "queue.base", "Queue#enqueue()."
+            ),
+            ("sq.py", "apply(", 0, 0): SAQ_PKG.format("queue.base", "Queue#apply()."),
+        }
+        definitions = {
+            (file, f"def {name}(", 0, 4): symbol
+            for name, symbol in own.items()
+            for file in ("tasks.py" if "tasks/" in symbol else "sq.py",)
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in self.sources:
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_jobs(self):
+        self.assertEqual(
+            sorted(self.jobs().values()),
+            [
+                ("procrastinate", "named.one"),
+                ("procrastinate", "tasks.build"),
+                ("saq", "other"),
+                ("saq", "resize"),
+                ("saq", "send.mail"),
+            ],
+        )
+
+    def test_enqueues(self):
+        jobs = self.jobs()
+        found = []
+        for file in self.sources:
+            found += python_jobs.endpoints(
+                file, self.trees[file], self.sources[file], self.index, jobs, "r", ()
+            )[0]
+        self.assertEqual(
+            sorted(
+                (e.broker, e.destination, e.line) for e in found if e.role == "publish"
+            ),
+            [
+                ("procrastinate", "named.one", 15),
+                ("procrastinate", "named.one", 16),
+                ("procrastinate", "tasks.build", 14),
+                ("saq", "resize", 17),
+                ("saq", "send.mail", 18),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
