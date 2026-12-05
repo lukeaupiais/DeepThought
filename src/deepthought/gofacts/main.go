@@ -2297,6 +2297,28 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 						out.TypeArguments = append(out.TypeArguments, typeArgument{Type: named(instance.TypeArgs.At(i))})
 					}
 				}
+				// A constructor argument's results (River's
+				// NewPeriodicJob(schedule, func() (JobArgs, *InsertOpts),
+				// opts) inserts what the function returns): the static type
+				// of each return statement's first result in a function
+				// literal, as type arguments.
+				if index, ok := returnedJobs[pkg.Path()+"."+function.Name()]; ok && index < len(call.Args) {
+					if literal, ok := ast.Unparen(call.Args[index]).(*ast.FuncLit); ok {
+						ast.Inspect(literal.Body, func(n ast.Node) bool {
+							switch n := n.(type) {
+							case *ast.FuncLit:
+								return false
+							case *ast.ReturnStmt:
+								if len(n.Results) > 0 {
+									if t := info.TypeOf(n.Results[0]); t != nil {
+										out.TypeArguments = append(out.TypeArguments, typeArgument{Type: named(t)})
+									}
+								}
+							}
+							return true
+						})
+					}
+				}
 				emit(out)
 				return true
 			}
@@ -2387,6 +2409,14 @@ var queueFunctions = map[string]int{
 	// arguments T (their Kind names the job).
 	"github.com/riverqueue/river.AddWorker":       1,
 	"github.com/riverqueue/river.AddWorkerSafely": 1,
+	"github.com/riverqueue/river.NewPeriodicJob":  1,
+}
+
+// Queue functions given a function literal whose results are the jobs they
+// insert, by that argument's index (River's NewPeriodicJob calls its
+// constructor on each tick and inserts the job arguments it returns).
+var returnedJobs = map[string]int{
+	"github.com/riverqueue/river.NewPeriodicJob": 1,
 }
 
 // Methods whose arguments past the third name what they reach, with how

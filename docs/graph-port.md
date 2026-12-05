@@ -7641,7 +7641,11 @@ known wherever go/types sees the type. `river.AddWorker[T]` and
 kind of their arguments' static type, and an `InsertManyParams{Args: ...}`
 literal publishes the kind of its `Args` value (`service-contracts.river-insert`),
 broker `river`. An arguments type without a constant `Kind()` is left as
-`destination_not_literal`. Periodic jobs (`NewPeriodicJob`) are not read.
+`destination_not_literal`. `NewPeriodicJob(schedule, constructor, opts)`
+publishes the kind of each job its constructor returns: gofacts gives the
+static type of every `return`'s first result in a function-literal
+constructor (a named constructor function is unread). goalert links all 9 of
+its periodic jobs.
 Validated on three untuned repos: google-maps-scraper (6 workers, 4 inserts
 linked), goalert (14/14 workers, all 4 non-periodic insert sites linked) and
 bcda-app (4 kinds, 7 consume and 3 publish sites).
