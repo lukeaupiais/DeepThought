@@ -7548,6 +7548,45 @@ imported constants. Rules `service-contracts.bull-add`,
 (`@nestjs/bull`, queue names imported from a shared library) links its 3
 queues, 4 `add` sites to their 3 processors.
 
+pg-boss, graphile-worker and Agenda jobs (`service_contracts/script_queues.py`)
+are read through scip-typescript, run with the project's dependencies
+installed: a call is a site when the index resolves its method or function
+to the library's own declaration, however the receiver reached the call (an
+instance another module exports, an injected parameter, a task's `helpers`).
+The job's name sits in a fixed argument of each documented call. pg-boss
+(broker `pg-boss`): `PgBoss#send`, `sendAfter`, `sendThrottled`,
+`sendDebounced`, `schedule` and `insert(name, jobs)` publish to the queue of
+their first argument, `insert(jobs)` to each job's `name`; `work` and `fetch`
+consume. graphile-worker (broker `graphile-worker`): `addJob` of the worker
+utilities, a runner or a task's helpers publishes the task of its first
+argument and `quickAddJob` of its second; each key of the `taskList` a runner
+is given (written there, or the object a `const` in scope holds) is a task it
+consumes. Agenda (broker `agenda`; also its forks `@hokify/agenda` and
+`@whisthub/agenda`, which keep its API): `define` consumes, `now` and
+`create` publish the job of their first argument, `every` and `schedule` of
+their second (each name of an array). Names fold with the compiler's values
+of imported constants; any other name is `destination_not_literal`. Not
+read: `taskDirectory` task files, task objects spread in from elsewhere, and
+graphile-worker's SQL `add_job`. Rules `service-contracts.pg-boss-send`/`-work`,
+`graphile-worker-add-job`/`-task` and `agenda-schedule`/`-define`. Untuned:
+Spoke (graphile-worker) reads 25 tasks and 7 of 7 `addJob` sites, each
+linked to its task; elmo (pg-boss 12) links 7 workers and 7 sends, its
+names imported from a workspace package stay unread; vincent-starter-app
+(`@whisthub/agenda`) links its job's `define` and `create`.
+
+Inngest events are read by the same module, broker `inngest`, the event name
+as destination. A call scip-typescript resolves to the Inngest client's
+`createFunction(options, trigger, handler)` consumes each trigger's `event`
+(one object, an array, or the options' `triggers`; a cron trigger names
+none), and each `waitForEvent(id, {event})` of the step tools its handler
+is given (the handler parameter the index resolves to Inngest's `step`);
+the client's `send(payload)` and the handler's `sendEvent(id, payload)`
+publish each payload's `name` (one object or an array). Rules
+`service-contracts.inngest-send` and `service-contracts.inngest-function`.
+Untuned: changes-page reads its 9 functions and 9 of its 10 sends, each
+linked to its function (the tenth sends a list built at run time, unread);
+OpenStock links its 2 functions and its one send.
+
 Go job queues are read from go/types facts as the brokers above are. asynq
 (`github.com/hibiken/asynq`): `asynq.NewTask(type, payload)` and
 `NewTaskWithHeaders` publish a job of that type (gofacts reports these
