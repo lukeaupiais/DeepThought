@@ -216,6 +216,34 @@ class PlanReviewTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("- library rpclib (used by 40)", markdown["markdown"])
 
+    async def test_a_review_pastes_every_place_in_the_plan(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await self.service.open_plan(
+            repo,
+            snapshot_id=snapshot,
+            edits=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        session = opened["session_id"]
+        # Cover the forced use(), then change its behaviour: its caller is
+        # left to re-test, and no place stays open.
+        await self.service.add_plan_edit(
+            session, {"op": "change_behaviour", "target": "app.py:3"}
+        )
+        await self.service.add_plan_edit(
+            session, {"op": "remove", "target": "base.py:1"}
+        )
+        review = await self.service.review_plan(session_id=session)
+        paste = review["paste"]
+        # What the edits name, what they force though covered, the re-test
+        # scope and the members a removal takes all stay listed.
+        for name in ("helper", "use", "top", "Base", "run"):
+            self.assertIn(name, paste)
+        self.assertNotIn("tests/test_base.py", paste)
+        markdown = await self.service.review_plan(session_id=session, format="markdown")
+        self.assertIn(
+            "## Every place in the plan, one line per file", markdown["markdown"]
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
