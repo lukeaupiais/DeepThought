@@ -72,6 +72,32 @@ class GrammarGapTests(unittest.TestCase):
         )
         self.assertEqual({g.file for g in gaps}, {"deadline.go", "sandbox.test.mjs"})
 
+    def test_a_template_engines_source_is_left_out(self):
+        from deepthought.grammar_gaps import TEMPLATE_SOURCE, settled
+
+        files = {
+            # A code generator's template, named for what it renders.
+            "client.py": "import typing\n\nfrom {{ module_name }}.actor import Actor\n",
+            "index.ts": "{% for s in services %}\nexport { {{ s.name }} } from './x'\n"
+            "{% endfor %}\n",
+            # Broken source whose only braces are in a string stays broken.
+            "broken.py": 'print(f"{{x}}")\ndef broken(:\n',
+            "ok.py": "def ok():\n    return 1\n",
+        }
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        for name, text in files.items():
+            (root / name).write_text(text)
+        result = analyze_repository(root, repository_id="r")
+        after, noted = settled(result, root)
+        self.assertEqual(
+            sorted((d.code, d.file) for d in noted if d.code == TEMPLATE_SOURCE),
+            [(TEMPLATE_SOURCE, "client.py"), (TEMPLATE_SOURCE, "index.ts")],
+        )
+        self.assertEqual({d.file for d in after.diagnostics}, {"broken.py"})
+        self.assertNotIn("client.py", {c.file for c in after.coverage})
+
 
 if __name__ == "__main__":
     unittest.main()
