@@ -974,6 +974,9 @@ func main() {
 		decodedConfig[k] = true
 	}
 	for _, c := range units {
+		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
+	}
+	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
 		for _, file := range c.files {
 			f, _, _ := where(file.Pos())
@@ -2679,6 +2682,218 @@ func packageValues(files []*ast.File, info *types.Info, pkg *types.Package) map[
 	return found
 }
 
+// fixedFields maps each struct field fieldValues fixes to its string.
+var fixedFields = map[*types.Var]string{}
+
+// fieldValues adds to fixedFields each unexported struct field of a package
+// (any field in package main, which nothing imports) that every write in
+// the package sets to one constant string: keyed and positional elements
+// of the struct's composite literals and assignments to x.field. A value is
+// a constant expression, a package variable packageValues fixes, or a local
+// variable assigned once from such a value (exchange := names.Orders;
+// &Producer{exchange: exchange}). A field whose address is taken, that is
+// incremented or a range variable, or is written any other way, is not
+// fixed; nor is one never written.
+func fieldValues(files []*ast.File, info *types.Info, pkg *types.Package, fixed map[*types.Var]string) {
+	writes := map[*types.Var][]value{}
+	dropped := map[*types.Var]bool{}
+	field := func(e ast.Expr) *types.Var {
+		selector, ok := ast.Unparen(e).(*ast.SelectorExpr)
+		if !ok {
+			return nil
+		}
+		selection := info.Selections[selector]
+		if selection == nil || selection.Kind() != types.FieldVal {
+			return nil
+		}
+		v, _ := selection.Obj().(*types.Var)
+		return v
+	}
+	for _, file := range files {
+		locals := onceAssigned(file, info)
+		var variable func(*ast.Ident) (value, bool)
+		depth := 0
+		variable = func(id *ast.Ident) (value, bool) {
+			v, ok := info.Uses[id].(*types.Var)
+			if !ok {
+				return unknown, false
+			}
+			if text, ok := fixed[v]; ok {
+				return known(text), true
+			}
+			right, ok := locals[v]
+			if !ok || depth > 8 {
+				return unknown, false
+			}
+			depth++
+			val := valueOf(right, info, variable, 0)
+			depth--
+			return val, val.known
+		}
+		eval := func(e ast.Expr) value {
+			return valueOf(e, info, variable, 0)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.CompositeLit:
+				t := info.TypeOf(n)
+				if t == nil {
+					return true
+				}
+				st, ok := t.Underlying().(*types.Struct)
+				if !ok {
+					return true
+				}
+				for i, e := range n.Elts {
+					if kv, ok := e.(*ast.KeyValueExpr); ok {
+						if key, ok := kv.Key.(*ast.Ident); ok {
+							if v, ok := info.Uses[key].(*types.Var); ok && v.IsField() {
+								writes[v] = append(writes[v], eval(kv.Value))
+							}
+						}
+					} else if i < st.NumFields() {
+						writes[st.Field(i)] = append(writes[st.Field(i)], eval(e))
+					}
+				}
+			case *ast.AssignStmt:
+				for i, left := range n.Lhs {
+					v := field(left)
+					if v == nil {
+						continue
+					}
+					if n.Tok != token.ASSIGN || len(n.Lhs) != len(n.Rhs) {
+						dropped[v] = true
+						continue
+					}
+					writes[v] = append(writes[v], eval(n.Rhs[i]))
+				}
+			case *ast.IncDecStmt:
+				if v := field(n.X); v != nil {
+					dropped[v] = true
+				}
+			case *ast.RangeStmt:
+				for _, e := range []ast.Expr{n.Key, n.Value} {
+					if v := field(e); v != nil {
+						dropped[v] = true
+					}
+				}
+			case *ast.UnaryExpr:
+				if n.Op == token.AND {
+					if v := field(n.X); v != nil {
+						dropped[v] = true
+					}
+				}
+			}
+			return true
+		})
+	}
+	for v, values := range writes {
+		if dropped[v] || v.Pkg() != pkg || (v.Exported() && pkg.Name() != "main") {
+			continue
+		}
+		if b, ok := v.Type().Underlying().(*types.Basic); !ok || b.Info()&types.IsString == 0 {
+			continue
+		}
+		text, same := "", true
+		for i, val := range values {
+			if !val.known || len(val.texts) != 1 || strings.Contains(val.texts[0], Placeholder) {
+				same = false
+				break
+			}
+			if i == 0 {
+				text = val.texts[0]
+			} else if val.texts[0] != text {
+				same = false
+				break
+			}
+		}
+		if same && len(values) > 0 {
+			fixedFields[v] = text
+		}
+	}
+}
+
+// onceAssigned maps each local variable of a file that is written exactly
+// once, by its declaration or one plain assignment of one value, to that
+// value. A variable whose address is taken is left out.
+func onceAssigned(file *ast.File, info *types.Info) map[*types.Var]ast.Expr {
+	count := map[*types.Var]int{}
+	values := map[*types.Var]ast.Expr{}
+	local := func(id *ast.Ident) *types.Var {
+		obj := info.Defs[id]
+		if obj == nil {
+			obj = info.Uses[id]
+		}
+		v, ok := obj.(*types.Var)
+		if !ok || v.IsField() || v.Pkg() == nil || v.Parent() == nil || v.Parent() == v.Pkg().Scope() {
+			return nil
+		}
+		return v
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for i, left := range n.Lhs {
+				id, ok := left.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				v := local(id)
+				if v == nil {
+					continue
+				}
+				count[v]++
+				if len(n.Lhs) == len(n.Rhs) && (n.Tok == token.DEFINE || n.Tok == token.ASSIGN) {
+					values[v] = n.Rhs[i]
+				} else {
+					count[v]++
+				}
+			}
+		case *ast.ValueSpec:
+			for i, id := range n.Names {
+				v := local(id)
+				if v == nil {
+					continue
+				}
+				count[v]++
+				if len(n.Values) == len(n.Names) {
+					values[v] = n.Values[i]
+				} else if len(n.Values) != 0 {
+					count[v]++
+				}
+			}
+		case *ast.IncDecStmt, *ast.RangeStmt:
+			var exprs []ast.Expr
+			if inc, ok := n.(*ast.IncDecStmt); ok {
+				exprs = []ast.Expr{inc.X}
+			} else {
+				r := n.(*ast.RangeStmt)
+				exprs = []ast.Expr{r.Key, r.Value}
+			}
+			for _, e := range exprs {
+				if id, ok := e.(*ast.Ident); ok {
+					if v := local(id); v != nil {
+						count[v] += 2
+					}
+				}
+			}
+		case *ast.UnaryExpr:
+			if id, ok := ast.Unparen(n.X).(*ast.Ident); ok && n.Op == token.AND {
+				if v := local(id); v != nil {
+					count[v] += 2
+				}
+			}
+		}
+		return true
+	})
+	for v := range values {
+		if count[v] != 1 {
+			delete(values, v)
+		}
+	}
+	return values
+}
+
 // packageValue is the value of a package variable packageValues fixes.
 func (f *flow) packageValue(id *ast.Ident) (value, bool) {
 	if v, ok := f.info.Uses[id].(*types.Var); ok {
@@ -3156,6 +3371,16 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 			return unknown
 		}
 		return val
+	case *ast.SelectorExpr:
+		// A struct field every write sets to one string (fieldValues).
+		if selection := info.Selections[e]; selection != nil && selection.Kind() == types.FieldVal {
+			if v, ok := selection.Obj().(*types.Var); ok {
+				if text, ok := fixedFields[v]; ok {
+					return known(text)
+				}
+			}
+		}
+		return unknown
 	case *ast.BinaryExpr:
 		if e.Op != token.ADD {
 			return unknown
