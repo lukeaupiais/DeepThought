@@ -475,6 +475,10 @@ def _layers(drawn, roles, pairs, boxes):
     return out
 
 
+# How many parts a suggested area's name lists before it counts the rest.
+AREA_NAMED = 3
+
+
 def _area_keys(boxes, layers, pairs=None):
     """Area of each drawn box, and each area's name.
 
@@ -585,15 +589,16 @@ def _area_keys(boxes, layers, pairs=None):
         if lead == "area:~unlinked":
             names[key] = "Not linked to the rest"
         else:
-            # Named by the box in it with the most lines, which readers know
-            # by name, and how many more it holds; folder lists read as noise.
-            inside = [b for b in code if group[seed_of[b["id"]]] == lead]
-            lead_box = min(
-                inside,
+            # Named by the parts in it, which readers know by name, busiest
+            # first: all of them up to AREA_NAMED, else those and a count.
+            # Folder lists read as noise, and nothing declares a purpose.
+            inside = sorted(
+                (b for b in code if group[seed_of[b["id"]]] == lead),
                 key=lambda b: (-box_lines[b["id"]], -(b.get("files") or 0), b["id"]),
             )
-            rest = len(inside) - 1
-            names[key] = short_name(lead_box) + (f" and {rest} more" if rest else "")
+            named = [short_name(b) for b in inside[:AREA_NAMED]]
+            rest = len(inside) - len(named)
+            names[key] = ", ".join(named) + (f" and {rest} more" if rest else "")
         suggested.add(key)
         for box_id in code_ids:
             if group[seed_of[box_id]] == lead:

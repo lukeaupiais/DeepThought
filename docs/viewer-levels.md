@@ -37,7 +37,11 @@ switch to move between them:
 
 Going up keeps the box that holds the cursor highlighted. Clicking a box
 goes down into it. Under every picture two moves are always offered: up one
-level, and open the box that holds the cursor. A back button returns to the
+level, and open the box in the middle of the picture (the one that holds
+the cursor, else the busiest one that has code), named on the button, from
+the system down to a folder, a file and one declaration. A part with no
+code of its own (an image, a store declared only in deploy files) opens
+into the busiest part linked to it that has. A back button returns to the
 last picture, and the panel either follows the cursor or holds still.
 
 Every level draws the same kind of picture: the box in focus in the middle,
@@ -84,9 +88,10 @@ are left out and the box says how many use it. Only the lines of one box
 are drawn at a time, the one picked or else the one with most lines that
 is not shared by everything, and boxes with no line to it fade; positions
 come from all the lines, so nothing moves when another box is picked and
-lines never cross into a web. A line whose boxes share some width, with
-nothing between them, is drawn straight unless that would cross another
-line. Picking a box draws its lines and opens it in the panel.
+lines never cross into a web. Each of its lines is drawn as plainly as
+fits: straight where its boxes share some width, else with one bend, else
+two, and only along a route that passes through no other box and touches
+no other line; the layout's own route is the last resort. Picking a box draws its lines and opens it in the panel.
 
 ## What a line of code opens
 
@@ -143,8 +148,9 @@ map and the contract roles of the code inside each component:
    form one area, and the most strongly linked folders are merged, greatest
    gain in modularity first, until eight remain. Merged areas are marked
    suggested, since they come from the links rather than declared structure,
-   and named by their busiest box ("server and 6 more"); an area of one box
-   is named by that box.
+   and named by their parts, busiest first ("api, worker, mailer", or
+   "api, worker, mailer and 3 more"); an area of one box is named by that
+   box.
 4. **Lines**: one per pair of boxes and direction, with what flows along it
    in words (`calls · 3 HTTP routes`, `sends · order.created`; one method
    called reads as the method and how it is called, `PlaceOrder · gRPC`,
