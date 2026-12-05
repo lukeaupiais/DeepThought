@@ -78,12 +78,15 @@ function connect(room) {
     new NodeSocket('ws://chat:8080/echo');
     new WebSocket('ws://chat:8080/echo');
 }
+import { fetchEventSource } from '@microsoft/fetch-event-source';
+fetchEventSource('/app/echo', { onmessage() {} });
 """
 
 BROWSER = """
 function open(room) {
     const socket = new WebSocket('wss://' + location.host + '/rooms/' + room);
     const sock = new SockJS('app/ws');
+    const events = new EventSource('/app/rooms/lobby');
 }
 """
 
@@ -178,6 +181,15 @@ class WebSocketTests(unittest.TestCase):
                 ),
                 # A relative URL is read against the site root.
                 ("browser.js", 4, "sockjs", "/app/ws", "linked", "/app/ws"),
+                # Server-sent events: the browser's EventSource is a GET.
+                (
+                    "browser.js",
+                    5,
+                    "eventsource",
+                    "/app/rooms/lobby",
+                    "linked",
+                    "/app/rooms/{room}",
+                ),
                 ("client.js", 7, "sockjs", "/notifications", "unresolved", None),
                 (
                     "client.js",
@@ -187,6 +199,7 @@ class WebSocketTests(unittest.TestCase):
                     "unresolved",
                     None,
                 ),
+                ("client.js", 12, "fetch", "/app/echo", "linked", "/app/echo"),
             ],
         )
 
@@ -222,7 +235,14 @@ class WebSocketTests(unittest.TestCase):
             for r in self.output.relationships
             if r.type == "REQUESTS"
         ]
-        self.assertEqual(requests, [("sockjs", "service-contracts.http-path")])
+        self.assertEqual(
+            sorted(requests),
+            [
+                ("eventsource", "service-contracts.http-path"),
+                ("fetch", "service-contracts.http-path"),
+                ("sockjs", "service-contracts.http-path"),
+            ],
+        )
         self.assertEqual(
             get_rule("service-contracts.spring-websocket-endpoint").evidence_type,
             "pattern_matched",
