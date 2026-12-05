@@ -1145,5 +1145,19 @@ func (c *Client[TTx]) InsertMany(ctx context.Context, params []InsertManyParams)
 func (c *Client[TTx]) InsertTx(ctx context.Context, tx TTx, args JobArgs, opts *InsertOpts) (*JobInsertResult, error) {
 \treturn nil, nil
 }
+
+type PeriodicSchedule interface{ Next(int) int }
+
+type PeriodicJobConstructor func() (JobArgs, *InsertOpts)
+
+type PeriodicJobOpts struct{ RunOnStart bool }
+
+type PeriodicJob struct{}
+
+func PeriodicInterval(seconds int) PeriodicSchedule { return nil }
+
+func NewPeriodicJob(schedule PeriodicSchedule, constructorFunc PeriodicJobConstructor, opts *PeriodicJobOpts) *PeriodicJob {
+\treturn nil
+}
 """,
 }
