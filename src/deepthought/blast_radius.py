@@ -1701,6 +1701,7 @@ async def _walk(
     # message's getter, its callers, and what they pass the message to.
     whole = set()
     frontier = sorted(seeds)
+    invoked = set()
     level = 0
     cut = 0
     capped = False
@@ -1772,6 +1773,10 @@ async def _walk(
                 repo_url,
                 snapshot_id,
             )
+            # What code of the graph calls: its invoker is known (a
+            # dispatcher calling the handler it holds), so what passes it as
+            # a value (a route registration) only stores it.
+            invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
                 within = _in_process(
@@ -1915,6 +1920,18 @@ async def _walk(
                     and absorbs(row.get("handling"))
                 ):
                     held.append(dependent)
+                    continue
+                if (
+                    row["type"] == "REFERENCES_FUNCTION"
+                    and target in invoked
+                    and dependent not in seeds
+                ):
+                    # It passes the changed function on to code that calls
+                    # it, which the walk follows: the change does not run
+                    # through it, so its own callers (the startup code that
+                    # registers every handler) are not reached from here.
+                    # It is no entry point: it says where the value is passed.
+                    called.add(dependent)
                     continue
                 found.append(dependent)
             if capped or not seen:

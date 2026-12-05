@@ -465,6 +465,48 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
             "wraps SqlChannelStore.Get: implements the same method", wrapper[0]
         )
 
+    async def test_a_registration_passing_a_called_handler_is_where_it_stops(self):
+        # The dispatcher calls the handler it holds; the startup code that
+        # registers it only stores it, so its callers are not reached.
+        files = {
+            "go.mod": "module example.com/svc\n\ngo 1.22\n",
+            "web/web.go": (
+                "package web\n\n"
+                "type Handler struct{ Fn func(id string) }\n\n"
+                "func (h Handler) Serve(id string) { h.Fn(id) }\n\n"
+                "func Listen(routes map[string]Handler) "
+                '{ routes["patch"].Serve("x") }\n'
+            ),
+            "api/api.go": (
+                "package api\n\n"
+                'import "example.com/svc/web"\n\n'
+                "func Init(routes map[string]web.Handler) {\n"
+                '\troutes["patch"] = web.Handler{Fn: patch}\n'
+                "}\n\n"
+                "func patch(id string) {}\n"
+            ),
+            "main.go": (
+                "package main\n\n"
+                'import "example.com/svc/api"\n'
+                'import "example.com/svc/web"\n\n'
+                "func main() {\n"
+                "\troutes := map[string]web.Handler{}\n"
+                "\tapi.Init(routes)\n"
+                "}\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        radius = await self.service.get_blast_radius(
+            names["patch"], repo, snapshot_id=snapshot, view="places"
+        )
+        paste = radius["paste"]
+        init = [line for line in paste.splitlines() if ": Init (" in line]
+        self.assertEqual(len(init), 1, paste)
+        self.assertIn("passes patch as a value", init[0])
+        self.assertIn("Handler.Serve", paste)
+        # main only registers it.
+        self.assertNotIn("main.go", paste)
+
     async def test_a_changed_interface_method_changes_its_implementations(self):
         # Every method a call through the interface dispatches to declares
         # the same signature; a behaviour change leaves them alone.

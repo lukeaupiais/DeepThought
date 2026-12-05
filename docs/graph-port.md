@@ -2917,6 +2917,19 @@ also return the REFERENCES_FUNCTION edges of a function passed as a value
 (a handler given to a router, a callback, a middleware, a table entry), in
 every language, and each row's relationship type says which it is.
 
+In `getBlastRadius`, code that passes the changed function as a value is a
+place ("passes X as a value"), but when code of the graph calls that
+function (a dispatcher holding the handler, a job runner calling the job
+table's entry) the walk does not go on to the passer's own callers: the
+change runs through the caller, and the passer only stores it. Before, a
+handler's radius climbed from its route registration into server startup
+and from there to every table startup touches. On vikunja the 25 sampled
+functions with both kinds of user drop from 111 to 74 places
+(`GetConfigValueFromFile`), 74 to 11 (`GetLegalLinks`: forty unrelated
+`init` route registrars) and so on for 11 of them; on immich a job
+handler's radius drops from 97 places (every service that queues a job) to
+4 (the runner and the job service that calls it).
+
 ### Python versions
 
 The pytest fixture and FastAPI dependency rules read sources with Python's
