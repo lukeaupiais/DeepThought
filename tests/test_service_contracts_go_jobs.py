@@ -112,6 +112,11 @@ func (SortArgs) Kind() string { return "sort" }
 type MailArgs struct{}
 
 func (a MailArgs) Kind() string { return "mail" }
+
+// A constant method returning no text names nothing.
+type Blank struct{}
+
+func (Blank) Prefix() string { return "" }
 """
 
 RIVER_WORKER = """package jobs

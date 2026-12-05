@@ -1267,10 +1267,12 @@ def _read(text, directory, members, facts):
         elif kind == "constant_method":
             # Every module type's, whatever files were asked for: a library
             # calls it on a value of the type wherever the value is made.
-            facts.constant_methods.setdefault(
-                (item["type"]["package"], item["type"]["name"], item["method"]),
-                item["table"],
-            )
+            # An empty text (omitted from the fact) names nothing.
+            if item.get("table"):
+                facts.constant_methods.setdefault(
+                    (item["type"]["package"], item["type"]["name"], item["method"]),
+                    item["table"],
+                )
         elif kind == "grpc_wire_call":
             file = relative(item["file"])
             key = (file, item["line"], item["column"], "grpc_wire_call")
