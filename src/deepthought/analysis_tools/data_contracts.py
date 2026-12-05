@@ -80,6 +80,9 @@ from ..data_contracts import (
     go_sql_from_facts,
     go_query_builder_from_facts,
     GORM_MODULES,
+    XORM_MODULES,
+    XORM_READS,
+    XORM_WRITES,
     GoTableName,
     extract_gorm,
     gorm_column_naming,
@@ -1029,6 +1032,28 @@ GORM_TABLE_TYPES_RULE = register_rule(
         "type, with no parameters and one return of a constant string, in a "
         "module whose go.mod requires GORM: GORM's Tabler interface names "
         "the type's table.",
+    )
+)
+XORM_TABLE_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.xorm-table-name",
+        "resolved",
+        "The Go type checker (go/types) finds a TableName() method of the "
+        "type, with no parameters and one return of a constant string, in a "
+        "module whose go.mod requires xorm (xorm.io/xorm or go-xorm): xorm's "
+        "TableName interface names the type's table.",
+    )
+)
+XORM_CALL_RULE = register_rule(
+    EvidenceRule(
+        "data-contracts.xorm-call",
+        "resolved",
+        "The Go type checker resolves a call to a method xorm declares (a "
+        "Session, Engine or Interface method): Get, Find, FindAndCount, "
+        "Count, Exist, Iterate, Rows and the Sum methods read, Insert, "
+        "InsertOne, InsertMulti, Update and Delete write the table of each "
+        "of its first three arguments whose static type (through pointers "
+        "and slices) is a type xorm-table-name maps.",
     )
 )
 PRISMA_MODEL_RULE = register_rule(
@@ -3234,9 +3259,14 @@ class DataContractTool(AnalysisTool):
                 item.column,
             )
             for item in facts.table_names
-            if facts.requires_module(item.file, GORM_MODULES)
+            if facts.requires_module(item.file, GORM_MODULES + XORM_MODULES)
         ]
         named = {(n.file, n.line) for n in go_names}
+        xorm_named = {
+            (n.file, n.line)
+            for n in go_names
+            if not facts.requires_module(n.file, GORM_MODULES)
+        }
         # Document database collections the code opens by name.
         document_counts = Counter()
         store_calls = document_stores.go_calls(facts.calls)
@@ -3524,7 +3554,7 @@ class DataContractTool(AnalysisTool):
             return found[0] if len(found) == 1 else None
 
         gorm_counts = {"linked": 0, "type_not_found": 0}
-        gorm_targets = {}
+        gorm_targets, xorm_targets = {}, {}
         for item in go_names:
             declared = owner(item.file, item.type_name)
             if declared is None:
@@ -3532,12 +3562,18 @@ class DataContractTool(AnalysisTool):
                 continue
             gorm_counts["linked"] += 1
             target = table(item.file, item.table)
-            gorm_targets[(item.file.rpartition("/")[0], item.type_name)] = target
+            # xorm's models are not GORM's: GORM's call patterns, which do
+            # not check the receiver, leave them out.
+            (xorm_targets if (item.file, item.line) in xorm_named else gorm_targets)[
+                (item.file.rpartition("/")[0], item.type_name)
+            ] = target
             link(
                 "MAPS_TO",
                 symbol(declared.id),
                 target,
-                GORM_TABLE_TYPES_RULE
+                XORM_TABLE_RULE
+                if (item.file, item.line) in xorm_named
+                else GORM_TABLE_TYPES_RULE
                 if (item.file, item.line) in named
                 else GORM_TABLE_RULE,
                 {"line": item.line, "column": item.column},
@@ -3709,6 +3745,41 @@ class DataContractTool(AnalysisTool):
                             "column": use.column,
                         },
                     )
+        # xorm: a method xorm declares, passed a model.
+        xorm_access = {"linked": 0, "not_a_model": 0}
+        for call in facts.calls:
+            if re.sub(r"/v\d+$", "", call.declared) not in XORM_MODULES:
+                continue
+            reads, writes = call.method in XORM_READS, call.method in XORM_WRITES
+            if not (reads or writes):
+                continue
+            targets = []
+            for kind in call.types[:3]:
+                directory = package_directory(kind[0]) if kind else None
+                target = xorm_targets.get((directory, kind[1])) if directory else None
+                if target is not None and target not in dict(targets):
+                    targets.append((target, kind[1]))
+            if not targets:
+                xorm_access["not_a_model"] += 1
+                continue
+            xorm_access["linked"] += 1
+            source = code(
+                call.file,
+                _owner_at(result.definitions, call.file, call.line, call.column),
+            )
+            for target, model in targets:
+                link(
+                    "READS" if reads else "WRITES",
+                    source,
+                    target,
+                    XORM_CALL_RULE,
+                    {
+                        "model": model,
+                        "method": call.method,
+                        "line": call.line,
+                        "column": call.column,
+                    },
+                )
         # Bind each generic lookup's parameter where the declaration is
         # instantiated, following parameters passed on to other generics.
         if gorm_generic:
@@ -6241,6 +6312,7 @@ class DataContractTool(AnalysisTool):
                     "gorm_default_table_names": gorm_defaults,
                     "gorm_naming_unread": len(gorm_naming_unread),
                     "gorm_access_resolution": gorm_access,
+                    "xorm_access_resolution": xorm_access,
                     "sqlc_models": sqlc_counts,
                     "prisma_models": len(prisma),
                     "foreign_keys": {
