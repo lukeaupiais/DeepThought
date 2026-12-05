@@ -336,6 +336,40 @@ class IndexersTest(unittest.TestCase):
         self.assertTrue(argv[-1].endswith("tsconfig.json"), argv)
         self.assertFalse(Path(argv[-1]).is_relative_to(self.root.resolve()))
 
+    def test_a_root_tsconfig_selecting_no_file_lends_only_its_options(self):
+        # "files": [] with no include or references: the compiler stops with
+        # TS18002, so every file is indexed with the config's options.
+        (self.root / "tsconfig.json").write_text(
+            '{\n  // options only\n  "compilerOptions": {"strict": true},\n'
+            '  "files": [],\n}\n'
+        )
+        (self.root / "server.js").write_text("module.exports = 1;\n")
+        self.fake("scip-typescript")
+        indexers.index_workspace(
+            self.root,
+            self.out,
+            languages=("typescript", "javascript"),
+            environ=self.environ(
+                FAKE_NAME="scip-typescript",
+                FAKE_VERSION="0.6.2",
+                FAKE_DOCUMENTS="",
+            ),
+        )
+        argv = self.args_log.read_text().split("\n")[0].split(" ")
+        # The project written outside the workspace, not the root config.
+        self.assertTrue(argv[-1].endswith("tsconfig.json"), argv)
+        self.assertFalse(Path(argv[-1]).is_relative_to(self.root.resolve()))
+        # A config naming its files, or another's, is the project.
+        for config in (
+            {"files": ["a.ts"]},
+            {"files": [], "references": [{"path": "web"}]},
+            {"files": [], "extends": "./base.json"},
+        ):
+            (self.root / "tsconfig.json").write_text(json.dumps(config))
+            self.assertFalse(
+                indexers._selects_nothing(self.root / "tsconfig.json"), config
+            )
+
     def test_the_pnpm_release_engines_names_lists_the_workspaces(self):
         # scip-typescript runs `pnpm ls`, which a pnpm release that
         # engines.pnpm does not name refuses.

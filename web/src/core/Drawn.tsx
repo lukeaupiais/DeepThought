@@ -100,9 +100,11 @@ export function Drawn({ elk, boxes, lines, focus, toward, onOpen, onSelectLine, 
       {lines.map((line) => {
         const route = placed.routes.get(line.id);
         if (!route) return null;
-        const hot =
-          (!!focus && (line.from === focus || line.to === focus) && (!toward || line.from === toward || line.to === toward)) ||
-          !!line.crosses_areas;
+        // The hop the cursor's line takes is drawn hot; with no such hop,
+        // lines that leave the area are.
+        const hot = toward
+          ? !!focus && (line.from === focus || line.to === focus) && (line.from === toward || line.to === toward)
+          : !placed.wide && !!line.crosses_areas;
         return (
           <g
             key={line.id}

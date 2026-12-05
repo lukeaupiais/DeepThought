@@ -168,7 +168,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
         </button>
       </div>
       {spot.reason && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
-      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go }} />}
+      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} />}
       {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} />
@@ -227,7 +227,7 @@ function More<B extends Box>({ more, onExpand }: { more: B[]; onExpand(id: strin
   );
 }
 
-function SystemLevel({ client, elk, repo, snapshot, spot, go }: LevelProps) {
+function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge }: LevelProps & { bridge: HostBridge }) {
   const { value: view, error } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const folded = useMemo(
@@ -237,6 +237,20 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go }: LevelProps) {
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view || !folded) return <p className="dt-muted dt-small">Loading…</p>;
   const one = view.level === 'area';
+  const only = one && view.boxes.length === 1 && view.boxes[0].open ? view.boxes[0] : null;
+  if (only) {
+    // A system that runs as one part has nothing to draw between parts:
+    // its picture is the inside of that part.
+    const inside: Spot = { ...spot, level: 'service', component: only.open!.component, drawn: only.id };
+    return (
+      <>
+        <p className="dt-muted dt-small">
+          The whole system runs as one part, {only.name}; showing what is inside it.
+        </p>
+        <InsideLevel {...{ client, elk, repo, snapshot, go, bridge }} spot={inside} />
+      </>
+    );
+  }
   return (
     <>
       <h2 className="dt-panel-title">{one ? 'Whole system' : 'System'}</h2>

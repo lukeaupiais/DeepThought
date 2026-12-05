@@ -177,6 +177,25 @@ def _engines_release(directory, manager):
     return found.group(1) if found else None
 
 
+def pnpm_release(directory):
+    """The pnpm release to run in a workspace whose package.json demands one
+    through engines.pnpm: the exact release named there, else (a range) the
+    release its packageManager pins, which the project runs; None when
+    engines does not name pnpm or no release is fixed."""
+    exact = _engines_release(directory, "pnpm")
+    if exact is not None:
+        return exact
+    package = _package(directory) or {}
+    engines = package.get("engines")
+    if not isinstance(engines, dict) or not isinstance(engines.get("pnpm"), str):
+        return None
+    pinned = package.get("packageManager")
+    if isinstance(pinned, str) and pinned.startswith("pnpm@"):
+        found = _EXACT_RELEASE.match(pinned[5:].split("+", 1)[0])
+        return found.group(1) if found else None
+    return None
+
+
 def _corepack_environment(environ):
     """Settings for corepack: no prompt, and the package managers'
     releases fetched from the configured npm registry (corepack fetches
