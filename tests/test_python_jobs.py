@@ -333,5 +333,130 @@ class HueyTests(unittest.TestCase):
         self.assertEqual(unread, [])
 
 
+ARQ_WORKER = b"""from arq.connections import RedisSettings
+from arq.worker import Worker, func
+
+async def send_mail(ctx, to):
+    pass
+
+async def resize(ctx, image):
+    pass
+
+async def nightly(ctx):
+    pass
+
+async def helper(ctx):
+    pass
+
+class WorkerSettings:
+    functions = [send_mail, func(resize, name="images.resize")]
+    redis_settings = RedisSettings()
+
+class NotArq:
+    functions = [helper]
+
+def build():
+    return Worker(functions=[nightly])
+"""
+
+ARQ_API = b"""from arq.connections import ArqRedis
+
+async def signup(redis: ArqRedis, to):
+    await redis.enqueue_job("send_mail", to)
+    await redis.enqueue_job(function="images.resize")
+
+async def enqueue(redis: ArqRedis, name, *args):
+    await redis.enqueue_job(name, *args)
+"""
+
+ARQ = "scip-python python arq 0.26.3 `arq.{}`/{}"
+ARQ_OWN = "scip-python python workspace 0 worker/{}()."
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class ArqJobTests(unittest.TestCase):
+    def setUp(self):
+        from deepthought.syntax import make_parser
+
+        self.sources = {"worker.py": ARQ_WORKER, "api.py": ARQ_API}
+        self.trees = {
+            f: make_parser("python", ".py").parse(c) for f, c in self.sources.items()
+        }
+        own = {
+            n: ARQ_OWN.format(n) for n in ("send_mail", "resize", "nightly", "helper")
+        }
+        references = {
+            ("worker.py", "func(resize", 0, 0): ARQ.format("worker", "func()."),
+            ("worker.py", "(resize", 0, 1): own["resize"],
+            ("worker.py", "[send_mail", 0, 1): own["send_mail"],
+            ("worker.py", "[helper", 0, 1): own["helper"],
+            ("worker.py", "[nightly", 0, 1): own["nightly"],
+            ("worker.py", "RedisSettings()", 0, 0): ARQ.format(
+                "connections", "RedisSettings#"
+            ),
+            ("worker.py", "functions=", 0, 0): ARQ.format(
+                "worker", "Worker#__init__().(functions)"
+            ),
+        }
+        for nth in range(3):
+            references[("api.py", "enqueue_job", nth, 0)] = ARQ.format(
+                "connections", "ArqRedis#enqueue_job()."
+            )
+        definitions = {
+            ("worker.py", f"def {name}(", 0, 4): symbol for name, symbol in own.items()
+        }
+        self.index = _Index(self.sources, references, definitions)
+
+    def jobs(self):
+        found = {}
+        for file in ("worker.py", "api.py"):
+            found.update(
+                python_jobs.declared_jobs(
+                    file, self.trees[file], self.sources[file], self.index
+                )
+            )
+        return found
+
+    def test_the_functions_a_worker_is_given_are_jobs(self):
+        self.assertEqual(
+            self.jobs(),
+            {
+                ARQ_OWN.format("send_mail"): ("arq", "send_mail"),
+                ARQ_OWN.format("resize"): ("arq", "images.resize"),
+                ARQ_OWN.format("nightly"): ("arq", "nightly"),
+                # A functions list of a class that does not reference arq
+                # is not a worker's.
+            },
+        )
+
+    def test_enqueue_job_names_the_job_and_follows_callers(self):
+        calls = []
+
+        def calls_of(function):
+            calls.append(function)
+            return [({1: "send_mail"}, "svc.py:4"), ({1: "other"}, "svc.py:9")]
+
+        found, unread = python_jobs.endpoints(
+            "api.py",
+            self.trees["api.py"],
+            ARQ_API,
+            self.index,
+            self.jobs(),
+            "r",
+            (),
+            calls_of=calls_of,
+        )
+        self.assertEqual(
+            [(e.role, e.broker, e.destination, e.line, e.argument_from) for e in found],
+            [
+                ("publish", "arq", "send_mail", 4, ()),
+                ("publish", "arq", "images.resize", 5, ()),
+                ("publish", "arq", "other", 8, ("svc.py:9",)),
+                ("publish", "arq", "send_mail", 8, ("svc.py:4",)),
+            ],
+        )
+        self.assertEqual(unread, [])
+
+
 if __name__ == "__main__":
     unittest.main()

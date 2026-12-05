@@ -1499,6 +1499,7 @@ MESSAGE_RULES = {
             ("celery", "delay, apply_async, s, si, signature, send_task"),
             ("rq", "delay, Queue.enqueue, enqueue_call, enqueue_in, enqueue_at"),
             ("dramatiq", "send, send_with_options"),
+            ("arq", "ArqRedis.enqueue_job"),
             ("huey", "calling the task, schedule, s"),
         )
     },
@@ -1518,6 +1519,12 @@ MESSAGE_RULES = {
             ),
             ("rq", "@job, or Queue.enqueue(f)", "<module>.<function>"),
             ("dramatiq", "@actor", "the actor_name keyword, else the function's name"),
+            (
+                "arq",
+                "func(f), or the functions list of a Worker or of a worker "
+                "settings class that references arq",
+                "func's name keyword, else the function's name",
+            ),
             (
                 "huey",
                 "@huey.task, @huey.periodic_task, @huey.context_task, djhuey's",
@@ -5457,6 +5464,12 @@ class ServiceContractTool(AnalysisTool):
 
         environment_found += python_modules.settings_reads(deployed_spelling)
 
+        python_constants = {
+            content: python_modules
+            for c, content, tree in [*sources, *test_sources]
+            if c.language == "python"
+        }
+
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
             the values the deployments running it give, and (Python) the
@@ -5466,7 +5479,9 @@ class ServiceContractTool(AnalysisTool):
                 return contextlib.nullcontext()
             scope = contextlib.ExitStack()
             if language == "python":
-                scope.enter_context(module_constants({content: python_modules}))
+                # Every Python file's: a value folded through the calls of
+                # a function (indexed_calls) is read in the calling file.
+                scope.enter_context(module_constants(python_constants))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
@@ -6192,6 +6207,9 @@ class ServiceContractTool(AnalysisTool):
                         jobs,
                         repo_url,
                         result.definitions,
+                        calls_of=functools.partial(
+                            indexed_calls["python"].calls, c.file
+                        ),
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

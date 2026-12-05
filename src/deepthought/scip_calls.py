@@ -502,6 +502,30 @@ class ScipReferences:
             )
         )
 
+    def definition_places(self, file, line, column):
+        """(file, line, UTF-8 byte column) of where the symbols referenced
+        at ``line`` and UTF-8 byte ``column`` of ``file`` are defined, a
+        variable's included: None when no index covers the file, else a
+        tuple (empty for a symbol defined outside the repository)."""
+        view = self.covering.get(file)
+        if view is None:
+            return None
+        return tuple(
+            sorted(
+                {
+                    (
+                        d.file,
+                        d.line,
+                        _to_utf8(
+                            self.lines.get(d.file, d.line), d.column, view.encoding(d)
+                        ),
+                    )
+                    for native in self.symbols(file, line, column)
+                    for d in view.definitions.get(_key(file, native), ())
+                }
+            )
+        )
+
     def value_classes(self, file, line, column):
         """The parsed classes of the inferred types (``value_type``) of the
         local variables referenced at ``line`` and UTF-8 byte ``column`` of
