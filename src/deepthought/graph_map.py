@@ -180,8 +180,12 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
     )
     services = await _rows(
         tx,
-        "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[:NAMES_SERVICE]"
+        "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[n:NAMES_SERVICE]"
         "->(v:Component) "
+        # A bare word names a service only for a client built from it.
+        "WHERE NOT n.rule_id ENDS WITH '-bare-service-name' "
+        "OR EXISTS { (:Datastore)-[:ADDRESSED_BY]->(k) } "
+        "WITH DISTINCT k, v "
         "RETURN v.qualified_name AS name, count(DISTINCT k) AS keys, "
         # Infrastructure: a service a datastore client's address names.
         "EXISTS { (:Datastore)-[:ADDRESSED_BY]->(:GraphNode)-[:NAMES_SERVICE]->(v) } "
