@@ -7,7 +7,8 @@ named ``using`` after ``await``. The file still parses around the error, but
 the analysis would count it as broken source and stop the run from being
 published. The language's own parser decides instead: ``gofmt -e`` (the Go
 toolchain's parser) for Go, the pinned TypeScript compiler for JavaScript and
-TypeScript, and ``ruby -c`` for Ruby where a ruby is on PATH
+TypeScript (a Vue or Svelte component's script blocks, as the engine reads
+them), and ``ruby -c`` for Ruby where a ruby is on PATH
 (tree-sitter-ruby 0.23 rejects Ruby 3.1's anonymous block argument ``&``).
 A file it accepts counts as analyzed, and its diagnostic becomes a
 ``grammar_gap`` warning for the run. A file it rejects, or a language with no
@@ -70,10 +71,25 @@ def _script_rejected(root, files, environ, timeout):
         node, typescript = locate_typescript(environ)
     except TypeScriptUnavailable:
         return None
+    from .syntax import component_reader, script_source
+
+    # A component (Vue, Svelte) is read as its script blocks, and so is
+    # what the compiler parses of it.
+    sources = {}
+    for file in files:
+        if component_reader(file) is None:
+            continue
+        try:
+            suffix, text = script_source(file, (Path(root) / file).read_bytes())
+        except Exception:
+            continue
+        sources[file] = {"suffix": suffix, "text": text.decode("utf-8", "replace")}
     try:
         completed = subprocess.run(
             [node, str(_HELPER), typescript],
-            input=json.dumps({"root": str(Path(root).resolve()), "files": files}),
+            input=json.dumps(
+                {"root": str(Path(root).resolve()), "files": files, "sources": sources}
+            ),
             capture_output=True,
             text=True,
             timeout=timeout,

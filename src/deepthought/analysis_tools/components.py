@@ -116,6 +116,15 @@ DEPLOYS_RULES = {
             "The Compose service's build context is this component's root directory.",
         )
     ),
+    deployments.DOCKERFILE_COPIES: register_rule(
+        EvidenceRule(
+            "components." + deployments.DOCKERFILE_COPIES,
+            "resolved",
+            "The Compose service's Dockerfile copies files of this component "
+            "into the image it runs (its final stage, or a stage that stage "
+            "copies from).",
+        )
+    ),
 }
 
 DEPLOYS_RULES[deployments.SKAFFOLD_CONTEXT] = register_rule(
@@ -996,7 +1005,9 @@ class ComponentsTool(AnalysisTool):
                     },
                 )
             )
-        for service, target, rule in deployments.resolve_deployments(scan.components):
+        for service, target, rule in deployments.resolve_deployments(
+            scan.components, self.repo_path
+        ):
             relationships.append(
                 RelationshipData(
                     "DEPLOYS",
