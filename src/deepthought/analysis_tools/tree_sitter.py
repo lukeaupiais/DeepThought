@@ -7,6 +7,7 @@ It does not port the legacy confidence-scored CALLS output, CFG/data-flow
 output or claim additional languages.
 """
 
+import dataclasses
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
@@ -1184,6 +1185,23 @@ def _produced(producer):
     return {"producer": producer[0], "receipt": producer[1]}
 
 
+# An import resolved only to files the run left out of its facts.
+TARGET_LEFT_OUT = "target_left_out"
+
+
+def _within(resolution, analysed):
+    """``resolution`` with its links to files outside ``analysed`` dropped;
+    unresolved (``TARGET_LEFT_OUT``) when none is left."""
+    links = tuple(link for link in resolution.links if link.target_file in analysed)
+    if len(links) == len(resolution.links):
+        return resolution
+    if links:
+        return dataclasses.replace(resolution, links=links)
+    return dataclasses.replace(
+        resolution, status="unresolved", links=(), reason=TARGET_LEFT_OUT
+    )
+
+
 @register_tool
 class TreeSitterTool(AnalysisTool):
     def __init__(self, repo_path):
@@ -1353,6 +1371,9 @@ class TreeSitterTool(AnalysisTool):
             scip_bound[r.import_id][0] if r.import_id in scip_bound else r
             for r in resolutions
         )
+        # A file the run left out (a template source, an oversized generated
+        # file) has no File node: an import of it is not a link.
+        resolutions = tuple(_within(r, languages_by_file) for r in resolutions)
         undisclosed = {}
         for resolution in resolutions:
             if resolution.status != "linked":
