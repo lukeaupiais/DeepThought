@@ -120,6 +120,47 @@ class ProtocolPyrightTests(unittest.TestCase):
         )
         self.assertNotIn("`app.impl`/Wrong#", relationships)
 
+    def test_pyright_links_an_installed_class_the_index_references(self):
+        client = "scip-python python broker 1.0 `broker.client`/Client#"
+        other = "scip-python python broker 1.0 `broker.client`/Admin#"
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as installed,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            root = Path(directory)
+            for path, text in SOURCES.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            package = Path(installed) / "broker"
+            package.mkdir()
+            (package / "__init__.py").write_text("")
+            (package / "client.py").write_text(
+                "class Client:\n"
+                "    def send(self, topic: str) -> None: ...\n\n"
+                "class Admin:\n"
+                "    def create(self, topic: str) -> None: ...\n"
+            )
+            index = _index()
+            uses = index.documents.add(relative_path="app/main.py", language="python")
+            for symbol in (client, other):
+                uses.occurrences.add(symbol=symbol, range=[0, 0, 6])
+            link_protocols(
+                index,
+                [str(_pyright())],
+                root,
+                {**os.environ, "PYTHONPATH": f"{root}{os.pathsep}{installed}"},
+                Path(scratch),
+                120,
+            )
+        installed_relationships = {
+            info.symbol: [r.symbol for r in info.relationships]
+            for info in index.external_symbols
+        }
+        self.assertEqual(
+            installed_relationships, {client: [PREFIX + "`app.ports`/Sender#"]}
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

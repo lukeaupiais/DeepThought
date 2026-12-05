@@ -447,8 +447,12 @@ class ScipReferences:
     ``indexes`` are pairs of an ingested SCIP index and its receipt digest,
     as ``bind_calls`` takes them, and ``root`` holds the sources."""
 
-    def __init__(self, result: AnalysisResult, indexes, root: str | Path):
+    def __init__(self, result: AnalysisResult, indexes, root: str | Path, tests=()):
         self.lines = _Lines(Path(root))
+        # Test files: their classes implementing a Protocol do not keep a
+        # call through it from the one installed class it has.
+        self.tests = frozenset(tests)
+        self._sole_installed = None
         self.in_file = defaultdict(list)
         for d in result.definitions:
             self.in_file[d.file].append(d)
@@ -489,18 +493,44 @@ class ScipReferences:
         if view is None:
             return None
         text = self.lines.get(file, line)
-        return tuple(
-            sorted(
-                {
-                    r.native_id
-                    for encoding in sorted(view.encodings.get(file, ()))
-                    for r in view.references.get(
-                        (file, line, _to_index(text, column, encoding)), ()
-                    )
-                    if view.encoding(r) == encoding
-                }
+        found = {
+            r.native_id
+            for encoding in sorted(view.encodings.get(file, ()))
+            for r in view.references.get(
+                (file, line, _to_index(text, column, encoding)), ()
             )
-        )
+            if view.encoding(r) == encoding
+        }
+        return tuple(sorted(found | self._installed(found)))
+
+    def _installed(self, symbols):
+        """For a Protocol of the repository (or one of its methods) whose
+        one implementation outside ``tests`` is an installed class, as
+        ``deepthought.python_protocols`` records it: that class (or its
+        method of the same name), which is what a call through the Protocol
+        runs."""
+        if self._sole_installed is None:
+            implemented, installed = defaultdict(set), {}
+            for view in set(self.covering.values()):
+                for found in view.definitions.values():
+                    for d in found:
+                        if d.file not in self.tests:
+                            for name in d.implements or ():
+                                implemented[name].add(d.native_id)
+                        if d.implemented_by:
+                            installed[d.native_id] = d.implemented_by
+            self._sole_installed = {
+                symbol: classes[0]
+                for symbol, classes in installed.items()
+                if len(classes) == 1 and not implemented.get(symbol)
+            }
+        added = set()
+        for symbol in symbols:
+            owner, hash_, member = symbol.rpartition("#")
+            installed = self._sole_installed.get(owner + hash_) if hash_ else None
+            if installed is not None:
+                added.add(installed + member)
+        return added
 
     def definition_places(self, file, line, column):
         """(file, line, UTF-8 byte column) of where the symbols referenced

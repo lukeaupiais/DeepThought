@@ -3390,6 +3390,11 @@ def _gateways(root, config, sources):
     return routes, unread
 
 
+def _symbols_at(indexed, file, node):
+    """The SCIP symbols ``indexed`` records at ``node``'s start in ``file``."""
+    return indexed.symbols(file, node.start_point.row + 1, node.start_point.column)
+
+
 def _is_test_source(path):
     """A file of a Maven or Gradle test source set (``src/test/``), or a test
     file by its language's naming convention."""
@@ -5687,7 +5692,9 @@ class ServiceContractTool(AnalysisTool):
             return lists[0]
 
         nest = _nest_applications(root, sources)
-        indexed = ScipReferences(result, scip_indexes, root)
+        indexed = ScipReferences(
+            result, scip_indexes, root, tests=[c.file for c, _, _ in test_sources]
+        )
         typed_routers = _typed_python_routers(indexed, sources)
         script_route_of = _script_route_resolver(indexed)
         fastify = FastifyPlugins(sources, indexed, resolve_script_module)
@@ -6320,8 +6327,18 @@ class ServiceContractTool(AnalysisTool):
                         calls_of=(
                             functools.partial(indexed_calls["go"].calls, coverage.file)
                             if coverage.language == "go"
+                            else functools.partial(
+                                indexed_calls["python"].calls, coverage.file
+                            )
+                            if coverage.language == "python"
+                            and "python" in indexed_calls
                             else functools.partial(calls.calls, coverage.file)
                             if calls is not None and coverage.file in scripts.sources
+                            else None
+                        ),
+                        symbols_at=(
+                            functools.partial(_symbols_at, indexed, coverage.file)
+                            if coverage.language == "python"
                             else None
                         ),
                         go_facts=go_messaging.get(coverage.file),
