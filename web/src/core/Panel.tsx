@@ -136,6 +136,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
   const [back, setBack] = useState<Spot[]>([]);
   const [held, setHeld] = useState(false);
   const [names, setNames] = useState<Map<string, string>>(new Map());
+  // The box in the middle of a System or Area picture: where Open goes.
+  const [middle, setMiddle] = useState<{ from: Spot; to: Spot | null; name: string } | null>(null);
   const learn = (pairs: [string, string][]) =>
     setNames((now) => (pairs.every(([id, n]) => now.get(id) === n) ? now : new Map([...now, ...pairs])));
   // The path of the box holding the cursor in the picture shown: one step down.
@@ -186,7 +188,9 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
   const inPicture = shown === 'service' || shown === 'folder';
   const scopePath = shown === 'folder' ? spot.folder : undefined;
   const downSpot: Spot | null =
-    inPicture && focusPath && focusPath !== scopePath
+    middle && middle.from.level === spot.level && middle.from.area === spot.area && (shown === 'system' || shown === 'area')
+      ? middle.to
+      : inPicture && focusPath && focusPath !== scopePath
       ? { ...spot, level: 'folder', folder: focusPath, toward: null, reason: undefined }
       : (() => {
           const id = order.slice(at + 1).find((l) => can[l] && l !== 'folder');
@@ -229,8 +233,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
         </div>
       </div>
       {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
-      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onNames={learn} />}
-      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} onNames={learn} />}
+      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onNames={learn} onMiddle={(to, name) => setMiddle({ from: spot, to, name })} />}
+      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go }} onNames={learn} onMiddle={(to, name) => setMiddle({ from: spot, to, name })} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge }} onFocus={setFocusPath} />
       )}
@@ -254,7 +258,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start }: Pa
           )}
           {downSpot && (
             <button type="button" className="dt-panel-up" onClick={() => go(downSpot)}>
-              ↓ Open {downWords(downSpot.level, downSpot, names)}
+              ↓ Open {middle && middle.to === downSpot ? middle.name : downWords(downSpot.level, downSpot, names)}
             </button>
           )}
         </div>
@@ -290,7 +294,7 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
 }
 
 
-function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void }) {
+function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle(to: Spot | null, name: string): void }) {
   const { value: view, error } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
   useEffect(() => {
     if (view) onNames(viewNames(view));
@@ -312,6 +316,14 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames }:
       </>
     );
   }
+  // A part with no code of its own here (an image or a store declared only
+  // in deploy files) has no inside to open.
+  const openOf = (b: Box): Spot | null =>
+    one
+      ? b.open?.component
+        ? { ...spot, level: 'service', component: b.open.component, drawn: b.id, area: (b as DrawnBox).area, toward: null, reason: undefined }
+        : null
+      : { ...spot, level: 'area', area: b.id, toward: null, reason: undefined };
   return (
     <>
       <h2 className="dt-panel-title">{one ? 'Whole system' : 'System'}</h2>
@@ -325,17 +337,14 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames }:
         here={one ? spot.drawn : spot.area}
         label={`The system in ${view.summary.areas} areas`}
         saveKey={`${repo}|system`}
-        onOpen={(b) =>
-          one
-            ? go({ ...spot, level: 'service', component: b.open?.component ?? b.id, drawn: b.id, area: (b as DrawnBox).area })
-            : go({ ...spot, level: 'area', area: b.id, toward: null })
-        }
+        onCentre={(b) => onMiddle(openOf(b), b.name)}
+        onOpen={(b) => { const to = openOf(b); if (to) go(to); }}
       />
     </>
   );
 }
 
-function AreaLevel({ client, repo, snapshot, spot, go, onNames }: LevelProps & { onNames(pairs: [string, string][]): void }) {
+function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle(to: Spot | null, name: string): void }) {
   const { value: view, error } = useLoad<ArchitectureView>(
     () => client.architecture(repo, snapshot, spot.area ?? undefined),
     [client, repo, snapshot, spot.area],
@@ -346,6 +355,12 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames }: LevelProps & {
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <p className="dt-muted dt-small">Loading…</p>;
   const inner = view.boxes.filter((b) => !b.outside).length;
+  const openOf = (b: Box): Spot | null =>
+    (b as DrawnBox).outside
+      ? { ...spot, level: 'area', area: (b as DrawnBox).area, drawn: b.id, toward: null, reason: undefined }
+      : b.open?.component
+        ? { ...spot, level: 'service', component: b.open.component, drawn: b.id, toward: null, reason: undefined }
+        : null;
   return (
     <>
       <h2 className="dt-panel-title">{view.area?.name ?? 'Area'}</h2>
@@ -360,11 +375,8 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames }: LevelProps & {
         saveKey={`${repo}|area|${view.area?.id ?? ''}`}
         frame={view.area?.name}
         label={`The area ${view.area?.name ?? ''}`}
-        onOpen={(b) =>
-          b.outside
-            ? go({ ...spot, level: 'area', area: (b as DrawnBox).area, drawn: b.id, toward: null })
-            : go({ ...spot, level: 'service', component: b.open?.component ?? b.id, drawn: b.id, toward: null })
-        }
+        onCentre={(b) => onMiddle(openOf(b), b.name)}
+        onOpen={(b) => { const to = openOf(b); if (to) go(to); }}
       />
     </>
   );

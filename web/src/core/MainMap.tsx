@@ -80,6 +80,23 @@ export function frameRects(placed: DrawnPlaced, frames: MapPicture['frames']): {
   return out;
 }
 
+/**
+ * The box a map with nothing picked starts on: most lines, highest layer
+ * first. A box shared by everything is never the start: its lines are not
+ * routed on the map, so the map would open with none drawn.
+ */
+export function busiestBox(picture: Pick<MapPicture, 'boxes' | 'lines'>, shared: Map<string, number> = new Map()): string | null {
+  const order = ['clients', 'entry', 'services', 'background', 'data'];
+  const count = new Map<string, number>();
+  for (const l of picture.lines) {
+    if (shared.has(l.to)) continue;
+    count.set(l.from, (count.get(l.from) ?? 0) + 1);
+    count.set(l.to, (count.get(l.to) ?? 0) + 1);
+  }
+  const rank = (b: DrawnBox) => (b.layer ? order.indexOf(b.layer) : order.length);
+  return [...picture.boxes].filter((b) => !shared.has(b.id)).sort((a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0) || rank(a) - rank(b) || a.name.localeCompare(b.name))[0]?.id ?? null;
+}
+
 export interface MainMapProps {
   client: GraphClient;
   elk: ELK;
@@ -114,26 +131,23 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
       live = false;
     };
   }, [client, repo, snapshot]);
-  // Every line is drawn while the picture is small enough to read; above
-  // that, only the lines of the box picked.
+  // Progressive disclosure: every box is placed in its layer, but only the
+  // lines of one box are drawn, the box picked or else the busiest one, so
+  // lines never cross into a web. Positions come from all the lines, so a
+  // box stays where it is whichever one is picked.
   const shared = useMemo(() => sharedBoxes(picture?.lines ?? []), [picture]);
-  const lines = useMemo(() => {
-    if (!picture) return [];
-    if (selected && (picture.boxes.length > MAP_BOXES || shared.has(selected)))
-      return picture.lines.filter((l) => l.from === selected || l.to === selected);
-    if (picture.boxes.length > MAP_BOXES) return [];
-    return picture.lines.filter((l) => !shared.has(l.to));
-  }, [picture, selected, shared]);
+  const centre = useMemo(() => (picture ? selected && picture.boxes.some((b) => b.id === selected) ? selected : busiestBox(picture, shared) : null), [picture, selected, shared]);
+  const lines = useMemo(() => (picture && centre ? picture.lines.filter((l) => l.from === centre || l.to === centre) : []), [picture, centre]);
   useEffect(() => {
     if (!picture) return;
     let live = true;
-    layoutDrawn(elk, picture.boxes, lines, null)
+    layoutDrawn(elk, picture.boxes, picture.lines.filter((l) => !shared.has(l.to)), null)
       .then((p) => live && setPlaced(p))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
-  }, [elk, picture, lines]);
+  }, [elk, picture, shared]);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!picture || !placed) return <p className="dt-muted dt-small">Drawing…</p>;
   const frames = frameRects(placed, picture.frames);
@@ -195,10 +209,11 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
             const at = placed.boxes.get(box.id);
             if (!at) return null;
             const store = box.layer === 'data' && !box.files;
+            const linked = box.id === centre || lines.some((l) => l.from === box.id || l.to === box.id);
             return (
               <g
                 key={box.id}
-                className={`dt-drawn-box can-open${box.id === selected ? ' is-focus' : ''}`}
+                className={`dt-drawn-box can-open${box.id === centre ? ' is-focus' : ''}${linked ? '' : ' is-faded'}`}
                 transform={`translate(${at.x} ${at.y})`}
                 onClick={() => onPick(box)}
                 role="button"
@@ -211,7 +226,7 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
                   {clip(box.name, NAME_MAX)}
                 </text>
                 <text className="dt-drawn-meta" x={at.width / 2} y={34} textAnchor="middle">
-                  {clip(shared.has(box.id) && !lines.some((l) => l.to === box.id) ? `${shared.get(box.id)} use it · not drawn` : drawnMeta(box), META_MAX)}
+                  {clip(shared.has(box.id) ? `used by ${shared.get(box.id)} parts` : drawnMeta(box), META_MAX)}
                 </text>
               </g>
             );
@@ -219,9 +234,7 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
         </g>
       </svg>
       <figcaption className="dt-muted dt-small">
-        {picture.boxes.length > MAP_BOXES
-          ? 'Too many boxes to draw every line: pick a box to see its lines and open it beside the map.'
-          : 'Clients at the top, data at the bottom. Pick a box to open it beside the map.'}
+        Clients at the top, data at the bottom. The lines of the highlighted box are drawn; pick another box to see its lines and open it beside the map.
       </figcaption>
     </figure>
   );

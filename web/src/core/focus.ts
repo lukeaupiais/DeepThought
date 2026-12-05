@@ -150,9 +150,9 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
 
 /**
  * A dashed frame around the boxes of the picture's own part (an area's
- * services): one outline that steps in and out row by row to hold exactly
- * those boxes. None when an outside box would fall inside it, or when the
- * part's boxes skip a row.
+ * services): one plain rectangle holding exactly those boxes. None when an
+ * outside box would fall inside it, when a line would cross its edge more
+ * often than it must, or when the part's boxes skip a row.
  */
 export function framePath(
   placed: FocusPlaced,
@@ -180,12 +180,22 @@ export function framePath(
     const bottom = i === ys.length - 1 ? y + H + 8 : Math.round((y + H + ys[i + 1]) / 2);
     return { ...row, l: Math.max(1, row.l), r: Math.min(placed.width - 1, row.r), top: Math.max(1, top), bottom };
   });
+  const outline = (ks: typeof bands) => {
+    const right = ks.flatMap((k) => [{ x: k.r, y: k.top }, { x: k.r, y: k.bottom }]);
+    const left = [...ks].reverse().flatMap((k) => [{ x: k.l, y: k.bottom }, { x: k.l, y: k.top }]);
+    return [...right, ...left];
+  };
+  // A frame is only drawn if it adds no crossing: it holds no outside box,
+  // and each line crosses its edge only as often as it must (once from a box
+  // inside to one outside, never between two inside or two outside).
   const clashes = (ks: typeof bands) =>
-    [...placed.boxes].some(([id, b]) => theirs.has(id) && ks.some((k) => b.x < k.r && b.x + b.width > k.l && b.y < k.bottom && b.y + H > k.top));
-  // One rectangle when it holds no outside box, else steps row by row.
+    [...placed.boxes].some(([id, b]) => theirs.has(id) && ks.some((k) => b.x < k.r && b.x + b.width > k.l && b.y < k.bottom && b.y + H > k.top)) ||
+    placed.lines.some((l) => edgeCrossings(l.points, outline(ks)) > (mine.has(l.from) !== mine.has(l.to) ? 1 : 0));
+  // Only ever one plain rectangle: a frame stepped around rows reads as
+  // more lines, so with no clean rectangle the title alone names the area.
   const wide = bands.map((k) => ({ ...k, l: Math.min(...bands.map((x) => x.l)), r: Math.max(...bands.map((x) => x.r)) }));
-  if (!clashes(wide)) bands.splice(0, bands.length, ...wide);
-  else if (clashes(bands)) return null;
+  if (clashes(wide)) return null;
+  bands.splice(0, bands.length, ...wide);
   const right = bands.flatMap((k) => [`${k.r} ${k.top}`, `${k.r} ${k.bottom}`]);
   const left = [...bands].reverse().flatMap((k) => [`${k.l} ${k.bottom}`, `${k.l} ${k.top}`]);
   // The name sits in the top left corner, up to the first line crossing the top edge.
@@ -197,4 +207,22 @@ export function framePath(
     .map(([a]) => a.x);
   const room = Math.max(0, Math.min(top.r - 8, ...crossing) - x - 6);
   return { d: `M${[...right, ...left].join(' L')} Z`, label: { x, y: top.top + 14, room } };
+}
+
+type P = { x: number; y: number };
+
+/** How many times a drawn line crosses the edge of a closed outline. */
+function edgeCrossings(points: P[], ring: P[]): number {
+  const side = (a: P, b: P, c: P) => Math.sign((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+  let n = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    for (let j = 0; j < ring.length; j++) {
+      const c = ring[j];
+      const d = ring[(j + 1) % ring.length];
+      if (side(a, b, c) * side(a, b, d) < 0 && side(c, d, a) * side(c, d, b) < 0) n++;
+    }
+  }
+  return n;
 }

@@ -17,6 +17,8 @@ export interface FocusedProps {
   hereWords?: string;
   /** Open a box one level down. */
   onOpen?(box: Shown): void;
+  /** Told which box is in the middle, so a move can open it. */
+  onCentre?(box: Shown): void;
   /** Keep renames, hidden boxes and a pinned centre for this picture under this key. */
   saveKey?: string;
   /** Draw a dashed frame named this around the boxes not outside. */
@@ -68,7 +70,7 @@ function fit(text: string, room: number): string {
   return text.length <= chars ? text : chars > 3 ? `${text.slice(0, chars - 1)}…` : '';
 }
 
-export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, tapOpens, frame, label, saveKey }: FocusedProps) {
+export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -83,6 +85,10 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
   const pinned = pins.centre && boxes.some((b) => b.id === pins.centre) ? pins.centre : null;
   const centre = picked ?? (here && boxes.some((b) => b.id === here) ? here : pinned ?? busiest(boxes, lines));
   const placed = useMemo(() => (centre ? layoutFocus(boxes, lines, centre) : null), [boxes, lines, centre]);
+  const centreBox = boxes.find((b) => b.id === centre);
+  useEffect(() => {
+    if (centreBox) onCentre?.(centreBox);
+  }, [centreBox?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!placed || !centre) return <p className="dt-muted dt-small">Nothing to draw here.</p>;
   const byId = new Map(boxes.map((b) => [b.id, b]));
   const left = placed.left.map((id) => byId.get(id)!).filter(Boolean);

@@ -46,8 +46,9 @@ one more step down from those, at most three boxes to a row. Boxes with no
 line to the focus, or past a full row, are listed under the picture ("N
 more not drawn"); picking one makes it the focus. Boxes outside the part in
 view are dashed and marked ↗; at the area level the area's own boxes sit in
-a dashed frame named after the area, which steps in and out row by row so
-it holds exactly those boxes.
+a dashed rectangle named after the area. The frame is drawn only when it
+adds no crossing: no outside box inside it, and no line crossing its edge
+except once on its way out. Otherwise the title alone names the area.
 
 At the service level a request, route or message the component shares with
 another part is drawn as a line to (or from) that part, named by the
@@ -76,8 +77,12 @@ the whole system in its layer bands, clients at the top and data at the
 bottom. When every area's services fit one picture (fifteen boxes) they are
 drawn with each area as a named frame; otherwise the areas are the boxes.
 Lines into a box more than five others use (a collector, a shared store)
-are left out and the box says how many use it; picking a box draws its
-lines and opens it in the panel.
+are left out and the box says how many use it. Only the lines of one box
+are drawn at a time, the one picked or else the one with most lines that
+is not shared by everything, and boxes with no line to it fade; positions
+come from all the lines, so nothing moves when another box is picked and
+lines never cross into a web. Picking a box draws its lines and opens it
+in the panel.
 
 ## What a line of code opens
 

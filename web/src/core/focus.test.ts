@@ -17,14 +17,20 @@ describe('layoutFocus', () => {
     expect(placed.left).toEqual(['d']);
   });
 
-  it('puts the part’s own boxes first in a row, so a frame holds them in one shape', () => {
+  it('puts the part’s own boxes first in a row', () => {
     const boxes = [box('api'), box('x', true), box('own')];
     const lines = [line('api', 'x'), line('api', 'own')];
     const placed = layoutFocus(boxes, lines, 'api');
     expect(placed.boxes.get('own')!.x).toBeLessThan(placed.boxes.get('x')!.x);
-    const frame = framePath(placed, new Set(['api', 'own']), new Set(['x']));
+  });
+
+  it('frames the part’s own boxes in one plain rectangle', () => {
+    const placed = layoutFocus([box('api'), box('own')], [line('api', 'own')], 'api');
+    const frame = framePath(placed, new Set(['api', 'own']), new Set());
     expect(frame).not.toBeNull();
-    expect(frame!.d.startsWith('M')).toBe(true);
+    // Every corner sits on one of two left and right edges.
+    const xs = new Set([...frame!.d.matchAll(/(-?[\d.]+) -?[\d.]+/g)].map((m) => m[1]));
+    expect(xs.size).toBe(2);
   });
 
   it('draws no frame when an outside box would fall inside it', () => {
@@ -33,6 +39,16 @@ describe('layoutFocus', () => {
     // Pretend the outside box sits in the focus row.
     placed.boxes.set('x', { ...placed.boxes.get('api')! });
     expect(framePath(placed, new Set(['api']), new Set(['x']))).toBeNull();
+  });
+
+  it('draws no frame that a line between two of its own boxes would cross', () => {
+    const boxes = [box('api'), box('own')];
+    const placed = layoutFocus(boxes, [line('api', 'own')], 'api');
+    expect(framePath(placed, new Set(['api', 'own']), new Set())).not.toBeNull();
+    // A line that leaves the frame and comes back crosses its edge twice.
+    const a = placed.boxes.get('api')!;
+    placed.lines[0].points = [{ x: a.x, y: a.y }, { x: -50, y: a.y }, { x: -50, y: a.y + 200 }, { x: a.x, y: a.y + 200 }];
+    expect(framePath(placed, new Set(['api', 'own']), new Set())).toBeNull();
   });
 });
 
