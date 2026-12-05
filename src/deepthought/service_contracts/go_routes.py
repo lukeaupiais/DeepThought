@@ -138,7 +138,22 @@ _HTTPROUTER = _Framework(
     roots=frozenset({"Router"}),
 )
 
+# gorilla/mux: Handle/HandleFunc(path, handler) return a Route, whose
+# Methods(...) call names the methods (any method without one);
+# PathPrefix/Path(prefix).Subrouter() is a router under the prefix.
+_GORILLA = _Framework(
+    "gorilla-mux",
+    {},
+    {"Handle": (0, 1), "HandleFunc": (0, 1)},
+    {},
+    0,
+    frozenset({"PathPrefix", "Path"}),
+    frozenset({"Subrouter", "Methods", "Name", "Schemes", "Host", "Headers"}),
+    types=frozenset({"Router", "Route"}),
+)
+
 ROUTER_PACKAGES = {
+    "github.com/gorilla/mux": _GORILLA,
     "github.com/gin-gonic/gin": _GIN,
     "github.com/labstack/echo/v4": _ECHO,
     "github.com/labstack/echo": _ECHO,
@@ -235,6 +250,12 @@ class GoRouters:
                 self.constructed.add(new.reference)
                 if new.assigned is not None:
                     self.assigned.setdefault(new.assigned, []).append(("new", None))
+        # Calls made on a call's result, by the call (gorilla/mux's
+        # Handle(...).Methods("PUT")).
+        self.chained = {}
+        for call in facts.calls:
+            if call.operand is not None and call.operand[0] == "c":
+                self.chained.setdefault(call.operand, []).append(call)
         # Use calls by the router they are made on.
         self.uses = {}
         for call in facts.calls:
@@ -427,6 +448,13 @@ class GoRouters:
                 return "method_not_literal"
         else:
             return None
+        if framework is _GORILLA:
+            chained = self._chained_methods(call)
+            if isinstance(chained, str):
+                return chained
+            if chained:
+                methods = chained
+            count = min(count, 2)
         handlers = list(range(first, count))
         if not handlers:
             return None
@@ -477,9 +505,42 @@ class GoRouters:
             tuple(sorted(middleware, key=repr)),
         )
 
-    @staticmethod
-    def _handler(call, index):
-        return call.functions[index] if index < len(call.functions) else None
+    def _chained_methods(self, call, seen=frozenset()):
+        """The methods a Methods(...) call on the Route a gorilla/mux
+        Handle/HandleFunc call returns names, through calls returning the
+        same Route (Name, Schemes); [] without one, or the reason the
+        methods cannot be read."""
+        if call.reference is None or call.reference in seen:
+            return []
+        seen = seen | {call.reference}
+        found = []
+        for chained in self.chained.get(call.reference, ()):
+            if self._framework(chained) is not _GORILLA:
+                continue
+            if chained.method == "Methods":
+                for index in range(len(chained.texts)):
+                    method = self._text(chained, index).upper()
+                    if method not in HTTP_METHODS:
+                        return "method_not_literal"
+                    found.append(method)
+            elif chained.method in _GORILLA.same:
+                found += self._chained_methods(chained, seen)
+        return sorted(set(found))
+
+    def _handler(self, call, index):
+        """The function the handler argument names or calls; for a call
+        that names no function of the module but is given exactly one
+        (auth(patchChannel), a wrapper adding checks around it), that
+        one."""
+        found = call.functions[index] if index < len(call.functions) else None
+        if found is not None:
+            return found
+        ref = call.refs[index] if index < len(call.refs) else None
+        wrapper = self.calls.get(ref) if ref is not None and ref[0] == "c" else None
+        if wrapper is None or self._framework(wrapper) is not None:
+            return None
+        given = {f for f in wrapper.functions if f is not None}
+        return given.pop() if len(given) == 1 else None
 
     @staticmethod
     def _literal(call, index):
