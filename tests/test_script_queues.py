@@ -227,5 +227,59 @@ class EventEmitterTests(unittest.TestCase):
         )
 
 
+SOCKETS = b"""import { Server } from 'socket.io';
+import { io as connect } from 'socket.io-client';
+const io = new Server();
+io.on('connection', (socket) => {
+  socket.on('chat.send', () => {});
+  io.to('room').emit('chat.message', {});
+  socket.on('disconnect', () => {});
+});
+const client = connect();
+client.emit('chat.send', 'hi');
+client.on('chat.message', () => {});
+client.on('connect', () => {});
+"""
+SIO_SERVER = "scip-typescript npm socket.io 4.8.1 dist/"
+SIO_CLIENT = "scip-typescript npm socket.io-client 4.8.1 build/esm/"
+SIO_EMITTER = "scip-typescript npm @socket.io/component-emitter 3.1.2 lib/esm/"
+
+
+class SocketIoTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_emits_meet_listeners_across_server_and_client(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(SOCKETS)
+        on = SIO_SERVER + "`typed-events.d.ts`/StrictEventEmitter#on()."
+        references = {
+            ("s.ts", "on('connection'", 0, 0): on,
+            ("s.ts", "on('chat.send'", 0, 0): on,
+            ("s.ts", "emit('chat.message'", 0, 0): SIO_SERVER
+            + "`broadcast-operator.d.ts`/BroadcastOperator#emit().",
+            ("s.ts", "on('disconnect'", 0, 0): on,
+            ("s.ts", "emit('chat.send'", 0, 0): SIO_CLIENT
+            + "`socket.d.ts`/Socket#emit().",
+            ("s.ts", "on('chat.message'", 0, 0): SIO_EMITTER
+            + "`index.d.ts`/Emitter#on().",
+            ("s.ts", "on('connect'", 0, 0): SIO_EMITTER + "`index.d.ts`/Emitter#on().",
+        }
+        index = _Index({"s.ts": SOCKETS}, references, {})
+        found, unread = script_queues.endpoints(
+            "s.ts", tree, SOCKETS, index, "r", (), "typescript", None
+        )
+        self.assertEqual(
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [
+                ("consume", "socket.io", "chat.message", 11),
+                ("consume", "socket.io", "chat.send", 5),
+                ("publish", "socket.io", "chat.message", 6),
+                ("publish", "socket.io", "chat.send", 10),
+            ],
+        )
+        # Socket.IO's own lifecycle events are not messages.
+        self.assertEqual(unread, [])
+
+
 if __name__ == "__main__":
     unittest.main()

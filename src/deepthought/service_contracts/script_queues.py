@@ -31,6 +31,19 @@ injected parameter, a task's ``helpers``):
   the client's ``send(payload)`` and the handler's ``sendEvent(id,
   payload)`` publish each payload's ``name``.
 
+- Socket.IO (broker ``socket.io``, the destination is the event name): a
+  server's or a client's ``emit``, ``emitWithAck`` and ``serverSideEmit``
+  (``socket.io``'s ``Socket``, ``Namespace``, ``Server``,
+  ``BroadcastOperator``, ``RemoteSocket``; ``socket.io-client``'s ``Socket``)
+  publish the event of their first argument, and ``on``/``once`` (the
+  server's ``StrictEventEmitter``, the client's
+  ``@socket.io/component-emitter``) consume it, so a browser's ``emit``
+  meets the server's listener and the other way round. Socket.IO's own
+  events (``connect``, ``connection``, ``disconnect``, ``connect_error``,
+  ``disconnecting``, and the client manager's ``open``, ``close``,
+  ``error``, ``ping``, ``packet`` and ``reconnect*``) are the library's,
+  not a message, and are not read. Namespaces are not told apart.
+
 The broker is the library (``pg-boss``, ``graphile-worker``, ``agenda``):
 each stores its jobs its own way, so they never share a queue. The name is
 folded with the values of imported constants the TypeScript compiler gives;
@@ -49,7 +62,8 @@ from .python_jobs import _at, _text, _walk
 # member.
 _SYMBOL = re.compile(
     r"^scip-typescript npm (pg-boss|graphile-worker|agenda|@hokify/agenda|"
-    r"@whisthub/agenda|eventemitter2|@nestjs/event-emitter) \S+ "
+    r"@whisthub/agenda|eventemitter2|@nestjs/event-emitter|socket\.io|"
+    r"socket\.io-client|@socket\.io/component-emitter) \S+ "
     r"\S*?(?:(\w+)#)?(\w+)(?:\(\))?\.$"
 )
 _BROKERS = {
@@ -60,7 +74,32 @@ _BROKERS = {
     "@whisthub/agenda": "agenda",
     "eventemitter2": "eventemitter2",
     "@nestjs/event-emitter": "eventemitter2",
+    "socket.io": "socket.io",
+    "socket.io-client": "socket.io",
+    "@socket.io/component-emitter": "socket.io",
 }
+# Socket.IO's own events: a connection's lifecycle, not messages.
+_SOCKET_IO_RESERVED = frozenset(
+    {
+        "connect",
+        "connection",
+        "connect_error",
+        "disconnect",
+        "disconnecting",
+        "newListener",
+        "removeListener",
+        "new_namespace",
+        "open",
+        "close",
+        "error",
+        "ping",
+        "packet",
+        "reconnect",
+        "reconnect_attempt",
+        "reconnect_error",
+        "reconnect_failed",
+    }
+)
 # (broker, member) -> (role, position of the job's name).
 _CALLS = {
     ("pg-boss", "send"): ("publish", 0),
@@ -87,6 +126,11 @@ _CALLS = {
     ("eventemitter2", "prependListener"): ("consume", 0),
     ("eventemitter2", "prependOnceListener"): ("consume", 0),
     ("eventemitter2", "prependMany"): ("consume", 0),
+    ("socket.io", "emit"): ("publish", 0),
+    ("socket.io", "emitWithAck"): ("publish", 0),
+    ("socket.io", "serverSideEmit"): ("publish", 0),
+    ("socket.io", "on"): ("consume", 0),
+    ("socket.io", "once"): ("consume", 0),
     # @nestjs/event-emitter's method decorator: the method listens.
     ("eventemitter2", "OnEvent"): ("consume", 0),
 }
@@ -110,6 +154,17 @@ _TYPES = {
     "graphile-worker": frozenset({None, "Helpers", "WorkerUtils", "Runner"}),
     "agenda": frozenset({"Agenda"}),
     "eventemitter2": frozenset({"EventEmitter2", None}),
+    "socket.io": frozenset(
+        {
+            "StrictEventEmitter",
+            "Socket",
+            "Namespace",
+            "Server",
+            "BroadcastOperator",
+            "RemoteSocket",
+            "Emitter",
+        }
+    ),
 }
 
 
@@ -165,6 +220,8 @@ def endpoints(
                         file, node.start_point[0] + 1, role, "destination_not_literal"
                     )
                 )
+                continue
+            if broker == "socket.io" and name in _SOCKET_IO_RESERVED:
                 continue
             if broker == "eventemitter2" and "*" in name:
                 # A wildcard listener matches events by pattern.
