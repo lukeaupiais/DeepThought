@@ -215,6 +215,26 @@ class ContractTests(unittest.TestCase):
 
 @unittest.skipUnless(GRAMMARS, "Provision optional Python/TypeScript grammars")
 class TreeSitterTests(unittest.TestCase):
+    def test_an_import_of_a_left_out_template_is_not_a_link(self):
+        # reducer.ts is a code generator's template, left out of the facts;
+        # index.ts imports it, as generated code would.
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "reducer.ts").write_text(
+                "{% for s in services %}\nexport { {{ s.name }} } from './x'\n"
+                "{% endfor %}\nexport const reduce = 1;\n"
+            )
+            (Path(root) / "index.ts").write_text(
+                "import { reduce } from './reducer';\nexport function x() {\n  return reduce;\n}\n"
+            )
+            tool = TreeSitterTool(Path(root))
+            result = asyncio.run(tool.analyze("fixture", {"typescript"}))
+            self.assertEqual(
+                result.metadata.custom_metrics["analysis_status"], "succeeded"
+            )
+            files = {n.properties["path"] for n in result.nodes if "File" in n.labels}
+            self.assertEqual(files, {"index.ts"})
+            self.assertFalse([r for r in result.relationships if r.type == "IMPORTS"])
+
     def test_sdk_parity_and_occurrence_identity(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "sample.py").write_text(
