@@ -17,7 +17,11 @@ from deepthought.calls import (
     GO_CALL_TYPED_RECEIVER,
     resolve_calls,
 )
-from deepthought.imports import GO_MODULE_PACKAGE, resolve_imports
+from deepthought.imports import (
+    GO_MODULE_PACKAGE,
+    GO_REPOSITORY_MODULE_PACKAGE,
+    resolve_imports,
+)
 from deepthought.syntax import extract_go_module
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -667,6 +671,51 @@ class GoTests(unittest.TestCase):
         )
         self.assertEqual(AnalysisResult.from_json(result.to_json()), result)
 
+    def test_a_type_defined_as_an_interface_has_its_methods(self):
+        files = {
+            "go.mod": "module example.com/app\n",
+            "decorator/d.go": (
+                "package decorator\n"
+                "type Handler[C any] interface{ Handle(cmd C) error }\n"
+            ),
+            "cmd.go": (
+                "package app\n"
+                'import "example.com/app/decorator"\n'
+                "type Cmd struct{}\n"
+                "type CmdHandler decorator.Handler[Cmd]\n"
+                "type Again CmdHandler\n"
+                "type Base struct{}\n"
+                "func (Base) Run() {}\n"
+                "type Copy Base\n"
+                "type Commands struct {\n"
+                "\tdo CmdHandler\n"
+                "\tagain Again\n"
+                "\tcopy Copy\n"
+                "}\n"
+            ),
+            "use.go": (
+                "package app\n"
+                "func Use(c Commands) {\n"
+                "\tc.do.Handle(Cmd{})\n"  # 3: through a type definition
+                "\tc.again.Handle(Cmd{})\n"  # 4: through two
+                "\tc.copy.Run()\n"  # 5: a struct's methods are not the copy's
+                "}\n"
+            ),
+        }
+        result = analyze(files)
+        sites = {s.id: s for s in result.call_sites}
+        definitions = {d.id: d for d in result.definitions}
+        found = {
+            sites[r.call_id].line: (
+                definitions[r.target_id].symbol if r.target_id else r.status
+            )
+            for r in resolve_calls(result)
+            if sites[r.call_id].file == "use.go"
+        }
+        self.assertEqual(found[3], "Handler.Handle")
+        self.assertEqual(found[4], "Handler.Handle")
+        self.assertNotEqual(found[5], "Base.Run")
+
     def test_receivers_that_are_call_results_indexes_and_package_variables(self):
         files = {
             "go.mod": "module example.com/app\n",
@@ -924,10 +973,14 @@ class GoTests(unittest.TestCase):
                     (("nested/y/y.go", GO_MODULE_PACKAGE),),
                     None,
                 ),
+                # The outer module's copy in the repository.
                 ("nested/x/use.go", "example.com/app/lib"): (
-                    "unresolved",
-                    (),
-                    "other_repository_module",
+                    "linked",
+                    (
+                        ("lib/a.go", GO_REPOSITORY_MODULE_PACKAGE),
+                        ("lib/b.go", GO_REPOSITORY_MODULE_PACKAGE),
+                    ),
+                    None,
                 ),
             },
         )
@@ -969,6 +1022,18 @@ class GoTests(unittest.TestCase):
                 ("lib/a_test.go", "lib/b.go", GO_MODULE_PACKAGE, "resolved"),
                 ("main.go", "lib/a.go", GO_MODULE_PACKAGE, "resolved"),
                 ("main.go", "lib/b.go", GO_MODULE_PACKAGE, "resolved"),
+                (
+                    "nested/x/use.go",
+                    "lib/a.go",
+                    GO_REPOSITORY_MODULE_PACKAGE,
+                    "resolved",
+                ),
+                (
+                    "nested/x/use.go",
+                    "lib/b.go",
+                    GO_REPOSITORY_MODULE_PACKAGE,
+                    "resolved",
+                ),
                 ("nested/x/use.go", "nested/y/y.go", GO_MODULE_PACKAGE, "resolved"),
             ],
         )

@@ -77,6 +77,8 @@ _CALLABLE = {"Function", "Class"}
 # Go type declarations a conversion `T(x)` can name; an alias's methods are
 # its target's, so a conversion's result is followed only for the others.
 _GO_TYPES = {"Type", "Struct", "Interface"}
+# How many type definitions ``type A B`` deep a Go method set is followed.
+_GO_DEFINED_DEPTH = 4
 _GO_CONVERSIONS = _GO_TYPES | {"TypeAlias"}
 _METHOD = {"Method", "Function"}
 
@@ -1889,7 +1891,9 @@ def resolve_calls(result: AnalysisResult) -> tuple[CallResolution, ...]:
 
     def go_named(file, typed):
         """The files that may declare the Go type ``typed`` written in
-        ``file``, and its name there."""
+        ``file``, and its name there (type arguments left out)."""
+        if not typed.startswith("["):
+            typed = typed.partition("[")[0]
         *package, type_name = typed.split(".")
         if package:
             bound = modules.get((file, package[0]), [])
@@ -1897,13 +1901,39 @@ def resolve_calls(result: AnalysisResult) -> tuple[CallResolution, ...]:
         return peers.get(file, (file,)), type_name
 
     def go_methods(file, typed, name):
+        """The methods ``name`` of the Go type ``typed`` written in
+        ``file``. A type defined as an interface type (``type H
+        decorator.Handler[Cmd]``), directly or through other definitions,
+        has that interface's methods; one defined as a struct has none of
+        the struct's."""
         files, type_name = go_named(file, typed)
-        return [
+        found = [
             d
             for f in files
             for d in by_symbol.get((f, f"{type_name}.{name}"), ())
             if d.kind == "Method"
         ]
+        for _ in range(_GO_DEFINED_DEPTH):
+            named = [d for f in files for d in by_symbol.get((f, type_name), ())]
+            if found or len(named) != 1 or named[0].kind != "Type":
+                return found
+            if named[0].underlying_type is None:
+                return found
+            files, type_name = go_named(named[0].file, named[0].underlying_type)
+            interfaces = [
+                d
+                for f in files
+                for d in by_symbol.get((f, type_name), ())
+                if d.kind == "Interface"
+            ]
+            if interfaces:
+                return [
+                    d
+                    for f in files
+                    for d in by_symbol.get((f, f"{type_name}.{name}"), ())
+                    if d.kind == "Method"
+                ]
+        return found
 
     def go_variable(files, name):
         """(file, type) of the one package-level Go variable ``name``
@@ -1969,7 +1999,9 @@ def resolve_calls(result: AnalysisResult) -> tuple[CallResolution, ...]:
                     named = [
                         d for f in files for d in by_symbol.get((f, type_name), ())
                     ]
-                    if len(named) != 1 or named[0].underlying_type is None:
+                    if len(named) != 1 or not (
+                        named[0].underlying_type or ""
+                    ).startswith("[]"):
                         return None
                     file, typed = named[0].file, named[0].underlying_type
                 typed = typed[2:]

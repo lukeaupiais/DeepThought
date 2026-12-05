@@ -172,6 +172,7 @@ with the specifier, names, line, import ID and rule:
 | `tree-sitter.python-absolute-module-path` | name_matched | dotted name equals a file path under the repository root or `src/`; the runtime import path is not checked |
 | `tree-sitter.python-from-import-submodule` | name_matched | `from pkg import x` where `pkg/x.py` exists; the package may define `x` instead. When `pkg/__init__.py` neither declares nor imports `x`, calls and bases read `x` as that module (`x.f()`) |
 | `tree-sitter.go-module-package` | resolved | a Go import path inside the importing file's own module (nearest `go.mod`): the directory at that path below the module root, linked to every non-test file of its package; `main` packages are not importable, and `vendor/`, `replace` and `go.work` are not read |
+| `tree-sitter.go-repository-module-package` | resolved | a Go import path inside another module of the repository: the directory at that path below that module's root, as above |
 
 `tsconfig.json`, `jsconfig.json` and `package.json` files are read as
 configuration facts (File nodes with no IMPORTS of their own) when TypeScript
@@ -2714,12 +2715,20 @@ An import resolves by `tree-sitter.go-module-package` only inside the
 importing file's own module, the nearest enclosing `go.mod`: the path after
 the module path (whole path elements only) names a directory below that
 `go.mod`, and the import links to every non-test file of the package there.
+An import path under another module of the repository (the `go.mod` whose
+module path is the longest whole-element prefix of it) resolves the same way
+below that module by `tree-sitter.go-repository-module-package`: the copy the
+repository holds, which a `replace` directive or `go.work` points the import
+at (or the release it holds). On wild-workouts, navidrome, river and
+nebraska this links 124, 14, 3,898 and 5 more calls (none lost); navidrome's
+plugin modules add 278 ambiguous calls between build-tagged twins.
 Other outcomes stay unresolved or ambiguous, with a reason:
 
 | Reason | When |
 |---|---|
 | `outside_module` | the path is not under any module in the repository (standard library, third-party) |
-| `other_repository_module` | another `go.mod` in the repository owns the path, including a nested module below the importer's; reaching it needs `replace`, `go.work` or the module cache, which are not read |
+| `other_repository_module` | the directory the path names lies in a nested module whose own module path does not prefix it |
+| `multiple_repository_modules` (ambiguous) | more than one `go.mod` in the repository declares the module path |
 | `no_analyzed_file` | no analyzed Go file of an importable package is in that directory |
 | `main_package` | the directory holds only `package main`, which cannot be imported |
 | `multiple_packages` (ambiguous) | non-test files in the directory declare more than one importable package |
