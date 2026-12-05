@@ -155,12 +155,17 @@ def _unit_identity(box):
     return (box.get("kind"), None, name)
 
 
-def runnable(service_map):
+def runnable(service_map, role_rows=()):
     """Fold deploy units into what they deploy.
+
+    A unit that deploys several packages (an image that ships a server
+    beside the files it serves and the tools it bundles) runs the one of
+    them that serves requests, when exactly one does.
 
     Returns (boxes by id, fold: drawn id of every service-map box,
     runs_as: drawn id -> the deploy units drawn as it)."""
     boxes = {b["id"]: dict(b) for b in service_map["boxes"]}
+    serving = {r["component"] for r in role_rows if r["relation"] in SERVES}
     deploys = {}
     selects = {}
     for line in service_map["lines"]:
@@ -178,6 +183,8 @@ def runnable(service_map):
         deployed = deploys.get(unit, set())
         if len(deployed) == 1:
             return next(iter(deployed))
+        if len(deployed & serving) == 1:
+            return next(iter(deployed & serving))
         selected = selects.get(unit, set())
         if not deployed and len(selected) == 1:
             return target(next(iter(selected)), seen + (unit,))
@@ -195,9 +202,18 @@ def runnable(service_map):
     for ids in same.values():
         if len(ids) < 2:
             continue
-        targets = {fold[i] for i in ids if fold[i] != i}
+        targets = agreed = {fold[i] for i in ids if fold[i] != i}
         if len(targets) > 1:
-            continue
+            # One declaration runs a workspace, another a package inside
+            # it (a dev setup mounting the whole repository beside an image
+            # built for one package): the package inside says more.
+            deepest = max(targets, key=lambda t: (len(_folder(boxes[t])), t))
+            inner = _folder(boxes[deepest])
+            if any(
+                _folder(boxes[t]) != inner[: len(_folder(boxes[t]))] for t in targets
+            ):
+                continue
+            targets = {deepest}
         # With no package, the declaration naming a build context speaks
         # for the rest.
         into = (
@@ -206,7 +222,7 @@ def runnable(service_map):
             else min(ids, key=lambda i: (boxes[i].get("root") is None, i))
         )
         for i in ids:
-            if fold[i] == i:
+            if fold[i] == i or fold[i] in agreed:
                 fold[i] = into
     # A unit selecting a unit that was just folded follows it.
     for box_id in sorted(boxes):
@@ -557,7 +573,7 @@ def _area_keys(boxes, layers, pairs=None):
 
 def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=None):
     """The drawing at the system level, or of one ``area``."""
-    boxes, fold, runs_as = runnable(service_map)
+    boxes, fold, runs_as = runnable(service_map, role_rows)
     roles = _roles(role_rows, fold)
     pairs, inside = _runtime_lines(service_map, fold, boxes)
     drawn_ids = sorted(set(fold.values()))
@@ -744,7 +760,7 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
 
 def area_of(service_map, role_rows, component):
     """The drawn box and area a service-map component is drawn in."""
-    _, fold, _ = runnable(service_map)
+    _, fold, _ = runnable(service_map, role_rows)
     drawn = fold.get(component, component)
     view = assemble_architecture("", "", service_map, role_rows)
     for area in view["areas"]:
@@ -767,7 +783,7 @@ def toward_box(service_map, role_rows, contract, component, drawn):
     """The drawn box at the other end of a line's hop: the box serving a
     requested ``contract`` (or providing the one it uses), else the drawn
     box of ``component``; None when it is the line's own box."""
-    _, fold, _ = runnable(service_map)
+    _, fold, _ = runnable(service_map, role_rows)
     if contract:
         servers = sorted(
             {
