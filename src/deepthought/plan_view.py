@@ -26,6 +26,17 @@ compares it with what the diff did and what the graph says must change:
 
 Every view counts these on the box each place is drawn in, by the same rule
 it uses for links, so a plan reads the same at every level.
+
+Plans kept in the graph (``plan_loop``: refined in rounds, every change a
+commit) are read too, named ``graph:PLAN_ID``. Nothing is written: the
+viewer reads the plan's commits, replays its steps in memory and draws each
+place the plan reaches with the decision in force for it:
+
+- ``change``: the place needs its own work (a step's own target, or
+  decided so);
+- ``covered``: a step already handles it;
+- ``not_affected``: decided unaffected, with a reason;
+- ``open``: the plan reaches it and nothing has been decided yet.
 """
 
 import json
@@ -34,6 +45,8 @@ from pathlib import Path
 # Places listed per kind; the totals are always given.
 PLAN_PLACES = 500
 ROLES = ("edit", "gap", "covered")
+GRAPH_ROLES = ("change", "covered", "not_affected", "open")
+GRAPH_PREFIX = "graph:"
 REVIEW_ROLES = ("done", "not_done", "updated", "unplanned", "left")
 DIFF_SUFFIXES = (".diff", ".patch")
 
@@ -209,4 +222,83 @@ def review_summary(review):
             review.get(key, {}).get("truncated")
             for key in ("done_not_planned", "users_left_unchanged")
         ),
+    }
+
+
+def graph_plan_id(name):
+    """The plan id a ``graph:PLAN_ID`` name stands for, or None."""
+    if isinstance(name, str) and name.startswith(GRAPH_PREFIX):
+        plan_id = name[len(GRAPH_PREFIX) :]
+        if plan_id:
+            return plan_id
+    return None
+
+
+def graph_plan_entry(row):
+    """A plan kept in the graph, as the plan list shows it: the accepted
+    ``main`` branch when a person merged one, else the agent's ``draft``."""
+    branches = {b["branch"]: b for b in row.get("branches") or [] if b.get("branch")}
+    branch = "main" if "main" in branches else "draft"
+    head = branches.get(branch) or {}
+    return {
+        "name": GRAPH_PREFIX + row["plan_id"],
+        "title": row.get("title"),
+        "edits": None,
+        "error": None if head else "the plan has no commits",
+        "review": False,
+        "source": "graph",
+        "branch": branch,
+        "head": head.get("head"),
+        "commits": head.get("seq"),
+        "snapshot": row.get("snapshot"),
+    }
+
+
+def graph_plan_places(export):
+    """Each place a graph plan reaches, drawn with its decision."""
+    places = []
+    for place in export.get("places", []):
+        role = place.get("verdict") or "open"
+        if role not in GRAPH_ROLES:
+            role = "open"
+        places.append(
+            {
+                "role": role,
+                "name": place.get("name"),
+                "kind": place.get("kind"),
+                "file": place.get("file"),
+                "line": place.get("line"),
+                "edits": place.get("steps") or [],
+                "reason": place.get("reason") or "",
+                "evidence_type": None,
+                "endpoint": {
+                    "id": None,
+                    "file": place.get("file"),
+                    "name": place.get("name"),
+                    "line": place.get("line"),
+                    "is_file": place.get("name") is None and place.get("line") is None,
+                },
+            }
+        )
+    return places
+
+
+def graph_plan_summary(name, export, places, snapshot_id):
+    """What a view says about a graph plan drawn on it."""
+    counts = {role: 0 for role in GRAPH_ROLES}
+    for place in places:
+        counts[place["role"]] += 1
+    return {
+        "name": name,
+        "title": export.get("intent"),
+        "source": "graph",
+        "branch": export.get("branch"),
+        "steps": len(export.get("steps") or []),
+        "verdict": None,
+        "summary": None,
+        "places": counts,
+        "complete": True,
+        # A plan is pinned to the snapshot it was made on; drawn on another
+        # one, places that moved may land in other boxes.
+        "other_snapshot": export.get("snapshot") != snapshot_id,
     }

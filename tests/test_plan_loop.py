@@ -37,6 +37,41 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         return plan, names
 
+    async def test_the_viewer_reads_a_graph_plan_without_writing(self):
+        from deepthought.system_view import SystemViews
+
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service, plan=plan, decide=["app.py"], verdict="change"
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        repo, snapshot = exported["repo"], exported["snapshot"]
+        count = "MATCH (n) WHERE n.plan_id = $plan RETURN count(n) AS n"
+        before = await self.plan_nodes(plan, count)
+
+        views = SystemViews(self.manager.driver, database=self.manager.database)
+        listed = await views.graph_plans(repo)
+        self.assertEqual([p["name"] for p in listed], [f"graph:{plan}"])
+        self.assertEqual(listed[0]["branch"], "draft")
+        self.assertEqual(listed[0]["title"], "Make helper take a flag")
+        drawn = await views.plan(repo, snapshot, f"graph:{plan}")
+        roles = {(p["file"], p["role"]) for p in drawn["places"]}
+        self.assertIn(("app.py", "change"), roles)
+        self.assertEqual(len(drawn["places"]), len(exported["places"]), drawn["places"])
+        summary, _ = await views._plan_marks(repo, snapshot, f"graph:{plan}")
+        self.assertEqual(summary["source"], "graph")
+        self.assertEqual(sum(summary["places"].values()), len(drawn["places"]))
+        self.assertFalse(summary["other_snapshot"])
+        with self.assertRaises(ValueError):
+            await views.plan(repo, snapshot, "graph:plan-missing")
+        # Reading wrote nothing.
+        self.assertEqual(await self.plan_nodes(plan, count), before)
+
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(

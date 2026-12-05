@@ -7,7 +7,7 @@ import { Focused, Skeleton } from './Focused';
 import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
-import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt } from './view';
+import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, DECISIONS } from './view';
 
 /**
  * The side panel: one focused picture of where the cursor is, at one of five
@@ -309,6 +309,40 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   const learn = (pairs: [string, string][]) =>
     setNames((now) => (pairs.every(([id, n]) => now.get(id) === n) ? now : new Map([...now, ...pairs])));
   const [error, setError] = useState<string | null>(null);
+  // Plans kept in the graph (and plan files) for this repository; one may be drawn.
+  const [plans, setPlans] = useState<PlanFile[]>([]);
+  const [plan, setPlan] = useState<string | undefined>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('plan') ?? undefined;
+    } catch {
+      return undefined;
+    }
+  });
+  const [planView, setPlanView] = useState<PlanView | null>(null);
+  const [planError, setPlanError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    client
+      .plans(repo)
+      .then((p) => live && setPlans(p))
+      .catch(() => live && setPlans([]));
+    return () => {
+      live = false;
+    };
+  }, [client, repo]);
+  useEffect(() => {
+    let live = true;
+    setPlanView(null);
+    setPlanError(null);
+    if (plan)
+      client
+        .plan(repo, snapshot, plan)
+        .then((v) => live && setPlanView(v))
+        .catch((e: Error) => live && setPlanError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [client, repo, snapshot, plan]);
 
   useEffect(() => {
     if (!keyOpen) return;
@@ -428,10 +462,10 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   const level = (
     <>
       {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
-      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth }} onNames={learn} onMiddle={onMiddle} />}
-      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth }} onNames={learn} onMiddle={onMiddle} />}
+      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onNames={learn} onMiddle={onMiddle} />}
+      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth, plan }} onNames={learn} onMiddle={onMiddle} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
-        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth }} onMiddle={onMiddle} />
+        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onMiddle={onMiddle} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
       {spot.level === 'code' && spot.lens && (
@@ -443,6 +477,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           line={spot.lens.line}
           opening={loadingName}
           width={pictureWidth}
+          places={plan && planView ? planView.places : undefined}
           onName={(name) => learn([[codeKey(spot.lens!), name]])}
           goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)}
           onContract={(id, name) => {
@@ -501,6 +536,21 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
         </button>
       </nav>
       {keyOpen && spot.level === 'code' && <Key />}
+      {plans.length > 0 && (
+        <label className="dt-planpick">
+          <span>Plan</span>
+          <select value={plan ?? ''} onChange={(e) => setPlan(e.target.value || undefined)}>
+            <option value="">None drawn</option>
+            {plans.map((p) => (
+              <option key={p.name} value={p.name} disabled={p.error !== null}>
+                {p.title ?? p.name}
+                {p.source === 'graph' ? ` · ${p.branch}${p.commits ? `, ${p.commits} commits` : ''}` : p.edits ? ` (${p.edits} edits)` : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {plan && <PlanBar view={planView} error={planError} />}
       {wide ? (
         <div className="dt-wide">
           <div className="dt-wide-main" ref={mainRef}>
@@ -530,6 +580,36 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   );
 }
 
+/** What the plan drawn on every picture is, and what its colours mean. */
+function PlanBar({ view, error }: { view: PlanView | null; error: string | null }) {
+  if (error) return <p className="dt-error dt-small">{error}</p>;
+  if (!view) return <div className="dt-planbar dt-muted">Reading the plan…</div>;
+  const summary = (view.report as unknown as { summary?: { places: Record<string, number>; steps?: number; branch?: string; other_snapshot?: boolean } }).summary;
+  const counts: Record<string, number> = {};
+  for (const p of view.places) counts[p.role] = (counts[p.role] ?? 0) + 1;
+  const title = view.report.title ?? view.name;
+  return (
+    <div className="dt-planbar">
+      <div>
+        <b>{title}</b>
+        <span className="dt-muted">
+          {summary?.branch ? ` · ${summary.branch === 'main' ? 'accepted' : 'draft'}` : ''}
+          {summary?.steps != null ? ` · ${summary.steps} step${summary.steps === 1 ? '' : 's'}` : ''}
+          {` · ${view.places.length} place${view.places.length === 1 ? '' : 's'} reached`}
+        </span>
+      </div>
+      <div className="dt-planbar-counts">
+        {DECISIONS.filter((d) => counts[d.role]).map((d) => (
+          <span key={d.role} className={`is-${d.tone}`}>
+            {counts[d.role]} {d.words}
+          </span>
+        ))}
+      </div>
+      {summary?.other_snapshot && <div className="dt-muted dt-small">Made on an older snapshot of the code.</div>}
+    </div>
+  );
+}
+
 interface LevelProps {
   client: GraphClient;
   elk: ELK;
@@ -541,6 +621,8 @@ interface LevelProps {
   opening: string;
   /** The picture's width on a wide screen. */
   width?: number;
+  /** A plan drawn on the picture: its places counted on each box. */
+  plan?: string;
 }
 
 /** The next picture's outline while its answer comes: no blank page between pictures. */
@@ -572,8 +654,8 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
 }
 
 
-function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
-  const { value: view, error } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
+function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
+  const { value: view, error } = useLoad(() => client.architecture(repo, snapshot, undefined, plan), [client, repo, snapshot, plan]);
   useEffect(() => {
     if (view) onNames(viewNames(view));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -590,7 +672,7 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         <p className="dt-muted dt-small">
           The whole system runs as one part, {only.name}; showing what is inside it.
         </p>
-        <InsideLevel {...{ client, elk, repo, snapshot, go, bridge, opening: only.name, width }} spot={inside} onMiddle={onMiddle} />
+        <InsideLevel {...{ client, elk, repo, snapshot, go, bridge, opening: only.name, width, plan }} spot={inside} onMiddle={onMiddle} />
       </>
     );
   }
@@ -615,6 +697,7 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         here={one ? spot.drawn : spot.area}
         width={width}
         label={`The system in ${view.summary.areas} areas`}
+        marks={view.marks}
         saveKey={`${repo}|system`}
         note={view.summary.built_in ? `${view.summary.built_in} ${view.summary.built_in === 1 ? 'library' : 'libraries'} not drawn` : undefined}
         onCentre={(b) => {
@@ -628,10 +711,10 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
   );
 }
 
-function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, opening, width }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
+function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, opening, width, plan }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
   const { value: view, error } = useLoad<ArchitectureView>(
-    () => client.architecture(repo, snapshot, spot.area ?? undefined),
-    [client, repo, snapshot, spot.area],
+    () => client.architecture(repo, snapshot, spot.area ?? undefined, plan),
+    [client, repo, snapshot, spot.area, plan],
   );
   useEffect(() => {
     if (view) onNames(viewNames(view));
@@ -660,6 +743,7 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, openin
         saveKey={`${repo}|area|${view.area?.id ?? ''}`}
         frame={view.area?.name}
         label={`The area ${view.area?.name ?? ''}`}
+        marks={view.marks}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
           onMiddle(to, name, { details: centreDetails(b, view.boxes, view.lines) });
@@ -671,12 +755,12 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, openin
   );
 }
 
-function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle, opening, width }: LevelProps & { bridge: HostBridge; onMiddle?: OnMiddle }) {
+function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onMiddle?: OnMiddle }) {
   const at =
     spot.level === 'folder' ? { component: spot.component ?? '', path: spot.folder ?? '' } : { component: spot.component ?? '' };
   const { value: view, error } = useLoad<InsideView>(
-    () => client.inside(repo, snapshot, at),
-    [client, repo, snapshot, at.component, at.path],
+    () => client.inside(repo, snapshot, at, plan),
+    [client, repo, snapshot, at.component, at.path, plan],
   );
   // The box holding the cursor's file: the deepest whose path contains it.
   const focus = useMemo(() => {
@@ -755,6 +839,7 @@ function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle, openi
         width={width}
         note={testIds.size ? `${testIds.size} test ${testIds.size === 1 ? 'box' : 'boxes'} hidden` : undefined}
         label={`Inside ${view.scope.name}`}
+        marks={view.marks as never}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
         onCentre={(b) => setCentre(b.id)}
         prefer={(b) => b.group === 'inside' && !!b.open}

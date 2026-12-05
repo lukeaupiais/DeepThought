@@ -73,8 +73,16 @@ export interface PlanSummary {
   title: string | null;
   verdict: string;
   summary: string;
-  places: { edit: number; gap: number; covered: number };
+  places: Partial<Record<PlaceRole, number>>;
   complete: boolean;
+  /** A plan kept in the graph (refined in rounds, every change a commit). */
+  source?: 'graph';
+  /** Its branch: ``main`` once a person accepted it, else the agent's ``draft``. */
+  branch?: string;
+  /** How many steps it has. */
+  steps?: number;
+  /** Made on another snapshot than the one in view. */
+  other_snapshot?: boolean;
   /** When a diff sits beside the plan: that change reviewed against it. */
   review?: {
     verdict: string;
@@ -86,7 +94,9 @@ export interface PlanSummary {
 
 export type PlanRole = 'edit' | 'gap' | 'covered';
 export type ReviewRole = 'done' | 'not_done' | 'updated' | 'unplanned' | 'left';
-export type PlaceRole = PlanRole | ReviewRole;
+/** A graph plan's decision on a place it reaches (``open``: none yet). */
+export type DecisionRole = 'change' | 'covered' | 'not_affected' | 'open';
+export type PlaceRole = PlanRole | ReviewRole | DecisionRole;
 
 /** Places a plan names, counted on the box each is drawn in, by role. */
 export type Marks = Record<string, Partial<Record<PlaceRole, number>>>;
@@ -106,6 +116,14 @@ export const BADGES: { role: PlaceRole; words: string; tone: 'bad' | 'warn' | 'e
   { role: 'covered', words: 'covered', tone: 'ok' },
 ];
 
+/** How a graph plan's decisions read, in the order a planner works them. */
+export const DECISIONS: { role: DecisionRole; words: string; tone: 'bad' | 'edit' | 'ok' | 'quiet' }[] = [
+  { role: 'open', words: 'open', tone: 'bad' },
+  { role: 'change', words: 'change', tone: 'edit' },
+  { role: 'covered', words: 'covered', tone: 'ok' },
+  { role: 'not_affected', words: 'not affected', tone: 'quiet' },
+];
+
 export function badgeTexts(marks: Partial<Record<PlaceRole, number>>): { text: string; tone: string }[] {
   return BADGES.filter((b) => marks[b.role]).map((b) => ({ text: `${marks[b.role]} ${b.words}`, tone: b.tone }));
 }
@@ -117,6 +135,11 @@ export interface PlanFile {
   error: string | null;
   /** A diff sits beside the plan, so it is drawn as a review of that change. */
   review?: boolean;
+  /** Kept in the graph: its branch and how many commits it has. */
+  source?: 'graph';
+  branch?: string;
+  commits?: number | null;
+  snapshot?: string | null;
 }
 
 export interface PlanPlace {
@@ -127,6 +150,8 @@ export interface PlanPlace {
   line: number | null;
   edits: string[];
   evidence_type: EvidenceType | null;
+  /** A graph plan's reason for its decision. */
+  reason?: string;
 }
 
 export interface PlanEdit {
@@ -604,6 +629,9 @@ export interface ArchitectureView {
     links_inside_boxes: number;
   };
   reading: string;
+  /** With a plan: what it is and its places counted on each drawn box. */
+  plan?: PlanSummary;
+  marks?: Marks;
 }
 
 /** The view a line of code opens, and why. */

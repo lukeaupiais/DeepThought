@@ -35,10 +35,11 @@ export interface GraphClient {
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
   fieldPath(repo: string, snapshot: string, field: string): Promise<FieldView>;
   fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
-  plans(): Promise<PlanFile[]>;
+  /** With ``repo``, also the plans kept in the graph for it. */
+  plans(repo?: string): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string): Promise<InsideEvidence>;
-  architecture(repo: string, snapshot: string, area?: string): Promise<ArchitectureView>;
+  architecture(repo: string, snapshot: string, area?: string, plan?: string): Promise<ArchitectureView>;
   openAt(repo: string, snapshot: string, path: string, line: number): Promise<OpenAt>;
 }
 
@@ -133,8 +134,8 @@ export class HttpGraphClient implements GraphClient {
     return this.get<InsideEvidence>('/api/view/field', { repo, snapshot, field, line });
   }
 
-  async plans() {
-    return (await this.get<{ plans: PlanFile[] }>('/api/plans')).plans;
+  async plans(repo?: string) {
+    return (await this.get<{ plans: PlanFile[] }>('/api/plans', repo ? { repo } : {})).plans;
   }
 
   plan(repo: string, snapshot: string, name: string) {
@@ -158,8 +159,13 @@ export class HttpGraphClient implements GraphClient {
     return this.get<InsideEvidence>('/api/view/inside', { repo, snapshot, ...opening(at), line });
   }
 
-  architecture(repo: string, snapshot: string, area?: string) {
-    return this.get<ArchitectureView>('/api/view/architecture', { repo, snapshot, ...(area ? { area } : {}) });
+  architecture(repo: string, snapshot: string, area?: string, plan?: string) {
+    return this.get<ArchitectureView>('/api/view/architecture', {
+      repo,
+      snapshot,
+      ...(area ? { area } : {}),
+      ...(plan ? { plan } : {}),
+    });
   }
 
   openAt(repo: string, snapshot: string, path: string, line: number) {
