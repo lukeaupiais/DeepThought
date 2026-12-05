@@ -248,8 +248,10 @@ class IndexedCalls:
             if resolved and site in resolved:
                 seen.add((caller, call.id))
                 yield caller, call, True
-            elif resolved and self.language != "go" and self._only_implementation(
-                caller, callee, site
+            elif (
+                resolved
+                and self.language != "go"
+                and self._only_implementation(caller, callee, site)
             ):
                 seen.add((caller, call.id))
                 yield caller, call, True
