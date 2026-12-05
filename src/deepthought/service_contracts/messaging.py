@@ -1122,7 +1122,14 @@ def extract_go(sites, facts):
     nodes = {
         (node.start_point.row + 1, node.start_point.column): node
         for node in _walk(sites.root)
-        if node.type in ("call_expression", "composite_literal", "literal_value")
+        if node.type in ("call_expression", "composite_literal")
+    }
+    # Elements of a slice or map literal that leave their type out
+    # (``[]T{{...}}``): read only where a rule asks for them.
+    elided = {
+        (node.start_point.row + 1, node.start_point.column): node
+        for node in _walk(sites.root)
+        if node.type == "literal_value"
     }
     at = {(c.line, c.column): c for c in calls}
 
@@ -1393,8 +1400,9 @@ def extract_go(sites, facts):
                 sites.add(node, "consume", "kafka", name, "confluent-kafka-go")
     for literal in literals:
         node = nodes.get((literal.line, literal.column))
+        river = node or elided.get((literal.line, literal.column))
         if (
-            node is not None
+            river is not None
             and literal.type == (_RIVER, "InsertManyParams")
             and "Args" in dict(literal.element_types)
         ):
@@ -1408,7 +1416,7 @@ def extract_go(sites, facts):
                     )
                 )
             else:
-                sites.add(node, "publish", "river", kind, "river")
+                sites.add(river, "publish", "river", kind, "river")
             continue
         if (
             node is not None
