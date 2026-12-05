@@ -91,6 +91,9 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   }
   rowOf([focus], byId, y, out);
   const focusAt = out.boxes.get(focus)!;
+  // With more than one box above or below, the focus spans the row, so each
+  // of their lines drops straight into it with no bend.
+  if (above.length > 1 || first.length > 1) out.boxes.set(focus, { ...focusAt, x: GAP, width: FOCUS_WIDTH - 2 * GAP });
   y += FOCUS_BOX_HEIGHT + ROW_GAP;
   if (first.length) {
     rowOf(first, byId, y, out);
@@ -117,12 +120,23 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   const down = (fromId: string, toId: string, line: Line & { label?: string }, spreadFrom: boolean) => {
     const a = out.boxes.get(fromId)!;
     const b = out.boxes.get(toId)!;
-    const cx = b.x + b.width / 2;
-    const sx = spreadFrom ? Math.max(a.x + 14, Math.min(a.x + a.width - 14, cx)) : a.x + a.width / 2;
-    const ex = spreadFrom ? cx : Math.max(b.x + 14, Math.min(b.x + b.width - 14, sx));
+    // Straight down wherever the two boxes share some width: at the point
+    // of that shared width nearest the centre of the box that has many
+    // lines spread along it. A bend only when they share none.
+    const lo = Math.max(a.x, b.x) + 14;
+    const hi = Math.min(a.x + a.width, b.x + b.width) - 14;
+    const want = spreadFrom ? b.x + b.width / 2 : a.x + a.width / 2;
+    let sx: number;
+    let ex: number;
+    if (lo <= hi) {
+      sx = ex = Math.round(Math.max(lo, Math.min(hi, want)));
+    } else {
+      sx = spreadFrom ? Math.max(a.x + 14, Math.min(a.x + a.width - 14, want)) : want;
+      ex = spreadFrom ? want : Math.max(b.x + 14, Math.min(b.x + b.width - 14, want));
+    }
     const mid = Math.round(a.y + H + (b.y - a.y - H) / 2);
     const points =
-      Math.abs(sx - ex) < 1
+      sx === ex
         ? [{ x: sx, y: a.y + H }, { x: ex, y: b.y }]
         : [{ x: sx, y: a.y + H }, { x: sx, y: mid }, { x: ex, y: mid }, { x: ex, y: b.y }];
     out.lines.push({ id: line.id, from: line.from, to: line.to, points, words: words(line), at: { x: ex + 6, y: Math.round((mid + b.y) / 2) + 4 }, room: 0 });

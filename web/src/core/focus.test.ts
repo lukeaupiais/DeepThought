@@ -52,6 +52,32 @@ describe('layoutFocus', () => {
   });
 });
 
+describe('straight lines', () => {
+  it('drops every line straight into a focus with several boxes above and below', () => {
+    const boxes = [box('f'), box('a'), box('b'), box('c'), box('d')];
+    const lines = [line('a', 'f'), line('b', 'f'), line('f', 'c'), line('f', 'd')];
+    const placed = layoutFocus(boxes, lines, 'f');
+    for (const l of placed.lines) expect(l.points).toHaveLength(2);
+  });
+
+  it('draws a main map line straight when its boxes share width, and not through another box', () => {
+    const boxes = new Map([
+      ['a', { x: 0, y: 0, width: 100, height: 40 }],
+      ['b', { x: 50, y: 100, width: 100, height: 40 }],
+      ['c', { x: 300, y: 100, width: 100, height: 40 }],
+      ['d', { x: 40, y: 200, width: 60, height: 40 }],
+    ]);
+    const straight = straightLines({ boxes }, [
+      { id: 'ab', from: 'a', to: 'b' },
+      { id: 'ac', from: 'a', to: 'c' },
+      { id: 'ad', from: 'a', to: 'd' },
+    ], 'a');
+    expect(straight.get('ab')!.points).toEqual([{ x: 90, y: 40 }, { x: 90, y: 100 }]);
+    expect(straight.has('ac')).toBe(false);
+    expect(straight.has('ad')).toBe(false);
+  });
+});
+
 describe('applyPins', () => {
   it('renames and hides boxes', () => {
     const out = applyPins([box('a'), box('b')], { ...NO_PINS, names: { a: 'Orders' }, hidden: ['b'] });
@@ -59,7 +85,7 @@ describe('applyPins', () => {
   });
 });
 
-import { mapPicture, sharedBoxes } from './MainMap';
+import { mapPicture, sharedBoxes, straightLines } from './MainMap';
 
 describe('main map', () => {
   it('leaves out lines into a box most of the system uses', () => {

@@ -97,6 +97,64 @@ export function busiestBox(picture: Pick<MapPicture, 'boxes' | 'lines'>, shared:
   return [...picture.boxes].filter((b) => !shared.has(b.id)).sort((a, b) => (count.get(b.id) ?? 0) - (count.get(a.id) ?? 0) || rank(a) - rank(b) || a.name.localeCompare(b.name))[0]?.id ?? null;
 }
 
+/**
+ * A straight line for each drawn line whose two boxes share some width and
+ * have no other box between them; the others keep the route the layout gave
+ * them. Each straight line sits on the shared width nearest the centre of
+ * its far box, and its words go beside it half way down.
+ */
+export function straightLines(
+  placed: Pick<DrawnPlaced, 'boxes'> & { routes?: DrawnPlaced['routes'] },
+  lines: { id: string; from: string; to: string }[],
+  centre: string | null,
+): Map<string, { points: { x: number; y: number }[]; words: { x: number; y: number } }> {
+  const out = new Map<string, { points: { x: number; y: number }[]; words: { x: number; y: number } }>();
+  const used: number[] = [];
+  const routeOf = (id: string) => out.get(id)?.points ?? placed.routes?.get(id) ?? [];
+  for (const line of lines) {
+    const a = placed.boxes.get(line.from);
+    const b = placed.boxes.get(line.to);
+    if (!a || !b || a.y === b.y) continue;
+    const lo = Math.max(a.x, b.x) + 10;
+    const hi = Math.min(a.x + a.width, b.x + b.width) - 10;
+    if (lo > hi) continue;
+    const far = line.from === centre ? b : a;
+    let x = Math.round(Math.max(lo, Math.min(hi, far.x + far.width / 2)));
+    // Keep apart from another straight line leaving the same box.
+    while (used.includes(x) && x + 12 <= hi) x += 12;
+    const [top, bottom] = a.y < b.y ? [a, b] : [b, a];
+    const y1 = top.y + top.height;
+    const y2 = bottom.y;
+    const blocked = [...placed.boxes.entries()].some(
+      ([id, o]) => id !== line.from && id !== line.to && o.x - 4 < x && x < o.x + o.width + 4 && o.y < y2 && o.y + o.height > y1,
+    );
+    if (blocked) continue;
+    const points = a.y < b.y ? [{ x, y: y1 }, { x, y: y2 }] : [{ x, y: y2 }, { x, y: y1 }];
+    // Never trade a bend for a crossing: keep the laid-out route if the
+    // straight one would cross or run along another drawn line.
+    if (lines.some((o) => o.id !== line.id && meets(points, routeOf(o.id)))) continue;
+    used.push(x);
+    out.set(line.id, { points, words: { x: x + 6, y: Math.round((y1 + y2) / 2) + 4 } });
+  }
+  return out;
+}
+
+type Pt = { x: number; y: number };
+
+/** Whether a vertical straight line crosses, touches mid-way or runs along a route. */
+function meets(straight: Pt[], route: Pt[]): boolean {
+  const x = straight[0].x;
+  const [y1, y2] = [Math.min(straight[0].y, straight[1].y), Math.max(straight[0].y, straight[1].y)];
+  for (let i = 1; i < route.length; i++) {
+    const p = route[i - 1];
+    const q = route[i];
+    if (p.y === q.y) {
+      if (p.y > y1 + 1 && p.y < y2 - 1 && Math.min(p.x, q.x) <= x + 3 && Math.max(p.x, q.x) >= x - 3) return true;
+    } else if (Math.abs(p.x - x) < 4 && Math.min(Math.max(p.y, q.y), y2) - Math.max(Math.min(p.y, q.y), y1) > 2) return true;
+  }
+  return false;
+}
+
 export interface MainMapProps {
   client: GraphClient;
   elk: ELK;
@@ -151,6 +209,7 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!picture || !placed) return <p className="dt-muted dt-small">Drawing…</p>;
   const frames = frameRects(placed, picture.frames);
+  const straight = straightLines(placed, lines, centre);
   const left = GUTTER + 96;
   const W = placed.width + left - GUTTER;
   return (
@@ -182,7 +241,7 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
             </g>
           ))}
           {lines.map((line) => {
-            const route = placed.routes.get(line.id);
+            const route = straight.get(line.id)?.points ?? placed.routes.get(line.id);
             if (!route) return null;
             // A line between areas is where something crosses: drawn hot.
             const hot = picture.frames.length > 0 && line.crosses_areas;
@@ -193,7 +252,11 @@ export function MainMap({ client, elk, repo, snapshot, selected, onPick }: MainM
             );
           })}
           {lines.map((line) => {
-            const at = placed.labels.get(line.id);
+            const laid = placed.labels.get(line.id);
+            const beside = straight.get(line.id)?.words;
+            const at = beside
+              ? { x: beside.x, y: beside.y, anchor: 'start' as const, rows: laid?.rows ?? (line.reads_as ? [line.reads_as] : []) }
+              : laid;
             if (!at) return null;
             return (
               <text key={line.id} className="dt-drawn-words" x={at.x} y={at.y} textAnchor={at.anchor}>

@@ -44,7 +44,10 @@ Every level draws the same kind of picture: the box in focus in the middle,
 what leads into it in one row above, what it leads to in a row below and
 one more step down from those, at most three boxes to a row. Boxes with no
 line to the focus, or past a full row, are listed under the picture ("N
-more not drawn"); picking one makes it the focus. Boxes outside the part in
+more not drawn"); picking one makes it the focus. A line runs straight down
+wherever its two boxes share some width, and bends only where they share
+none; with more than one box above or below, the focus spans the picture so
+every line drops straight into it. Boxes outside the part in
 view are dashed and marked ↗; at the area level the area's own boxes sit in
 a dashed rectangle named after the area. The frame is drawn only when it
 adds no crossing: no outside box inside it, and no line crossing its edge
@@ -81,8 +84,9 @@ are left out and the box says how many use it. Only the lines of one box
 are drawn at a time, the one picked or else the one with most lines that
 is not shared by everything, and boxes with no line to it fade; positions
 come from all the lines, so nothing moves when another box is picked and
-lines never cross into a web. Picking a box draws its lines and opens it
-in the panel.
+lines never cross into a web. A line whose boxes share some width, with
+nothing between them, is drawn straight unless that would cross another
+line. Picking a box draws its lines and opens it in the panel.
 
 ## What a line of code opens
 
