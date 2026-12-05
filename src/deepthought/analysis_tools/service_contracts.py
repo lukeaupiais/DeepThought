@@ -3406,7 +3406,7 @@ _SCRIPT_ROUTE_METHODS = (
     (
         re.compile(
             r"^scip-typescript npm (?:@types/koa-router|@types/koa__router|"
-            r"koa-router|@koa/router) \S+ \S*Router#"
+            r"koa-router|@koa/router) \S+ \S*Router(?:Implementation)?#"
             r"(get|post|put|patch|delete|del|options|head|all)\(\)\.$"
         ),
         "koa-router",
@@ -3419,9 +3419,13 @@ _SCRIPT_ROUTE_METHODS = (
         "hono",
     ),
 )
+# @koa/router 13 and later ship their own types: ``Router`` is a constant
+# typed by a construct signature (the index names the constant) over the
+# class ``RouterImplementation``, which holds the methods.
 _SCRIPT_ROUTER_CONSTRUCTORS = re.compile(
-    r"^scip-typescript npm (?:(?:@types/koa-router|@types/koa__router|koa-router|"
-    r"@koa/router) \S+ \S*Router|hono \S+ \S*Hono)#`<constructor>`\(\)\.$"
+    r"^scip-typescript npm (?:(?:(?:@types/koa-router|@types/koa__router|koa-router|"
+    r"@koa/router) \S+ \S*Router|hono \S+ \S*Hono)#`<constructor>`\(\)\."
+    r"|@koa/router \S+ \S*/Router\.)$"
 )
 # Methods that mount one router under a path in another, besides ``use``:
 # Hono's ``app.route(path, subApp)``.
