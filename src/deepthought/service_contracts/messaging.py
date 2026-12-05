@@ -37,7 +37,7 @@ import re
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import identifier
-from .folding import Folder, text
+from .folding import ITEMS, Folder, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
@@ -143,6 +143,23 @@ class _Sites:
         payloads_unread=0,
         types=(),
     ):
+        if ITEMS in destination:
+            # A list of destinations (topics split from one setting): a
+            # site for each.
+            for item in dict.fromkeys(destination.split(ITEMS)):
+                self.add(
+                    node,
+                    role,
+                    broker,
+                    item,
+                    client,
+                    declaration_id,
+                    argument_from,
+                    payloads,
+                    payloads_unread,
+                    types,
+                )
+            return
         line = node.start_point.row + 1
         if broker == "redis" and PLACEHOLDER in destination:
             # A channel named from a fixed prefix and a variable rest
@@ -1518,12 +1535,24 @@ def extract_go(sites, facts):
             elif method == "Consume" and call.receiver is not None:
                 if call.receiver[1] != "ConsumerGroup":
                     continue
-                for item in strings(argument(call, 1)):
+                listed = argument(call, 1)
+                if listed is None or listed.strings is None:
+                    add_argument(node, call, 1, "consume", "kafka", "sarama")
+                    continue
+                for item in strings(listed):
                     sites.add(node, "consume", "kafka", text_of(item), "sarama")
         elif client == "confluent-kafka-go" and method in (
             "Subscribe",
             "SubscribeTopics",
         ):
+            listed = argument(call, 0)
+            if method == "SubscribeTopics" and (
+                listed is None or listed.strings is None
+            ):
+                # A list the type checker does not fix (a field, a
+                # wrapper's parameter): the values its callers give.
+                add_argument(node, call, 0, "consume", "kafka", "confluent-kafka-go")
+                continue
             names = (
                 [value(argument(call, 0))]
                 if method == "Subscribe"
