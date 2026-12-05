@@ -3761,11 +3761,11 @@ def _script_route_resolver(references):
                     found.add(
                         (
                             framework,
-                            (
-                                ANY_METHOD
-                                if verb == "all"
-                                else "DELETE" if verb == "del" else verb.upper()
-                            ),
+                            ANY_METHOD
+                            if verb == "all"
+                            else "DELETE"
+                            if verb == "del"
+                            else verb.upper(),
                         )
                     )
         return found.pop() if len(found) == 1 else None
@@ -4053,7 +4053,9 @@ def _composer_framework(root, file, cache):
             framework = (
                 "lumen"
                 if "laravel/lumen-framework" in required
-                else "laravel" if "laravel/framework" in required else None
+                else "laravel"
+                if "laravel/framework" in required
+                else None
             )
             directory = "" if key == "." else key
             cache[key] = (framework, directory)
@@ -4090,7 +4092,9 @@ def _symfony_scoped_clients(root, project, cache):
             found[symfony_argument_name(str(name))] = (
                 re.sub(r"%[^%\s]+%", PLACEHOLDER, base)
                 if isinstance(base, str)
-                else PLACEHOLDER if base is not None else ""
+                else PLACEHOLDER
+                if base is not None
+                else ""
             )
     return found
 
@@ -4981,16 +4985,12 @@ def _express_mounts(sources, references=None, scripts=None):
         coverage.file: express_routers(
             tree,
             content,
-            (
-                None
-                if references is None
-                else _script_router_constructor(references, coverage.file)
-            ),
-            (
-                None
-                if references is None
-                else _script_mount_method(references, coverage.file)
-            ),
+            None
+            if references is None
+            else _script_router_constructor(references, coverage.file),
+            None
+            if references is None
+            else _script_mount_method(references, coverage.file),
             None if scripts is None else scripts.externals(coverage.file),
         )
         for coverage, content, tree in sources
@@ -5085,11 +5085,9 @@ def _nest_applications(root, sources):
                 next(iter(versionings), None),
                 routed,
                 # Unread exclusions (None) leave every route prefixed.
-                (
-                    None
-                    if any(e is None for e in exclusions)
-                    else tuple(p for e in exclusions for p in e)
-                ),
+                None
+                if any(e is None for e in exclusions)
+                else tuple(p for e in exclusions for p in e),
             )
     return found
 
@@ -6099,14 +6097,12 @@ class ServiceContractTool(AnalysisTool):
                     else None
                 ),
                 argument_methods=(
-                    (
-                        lambda file, line, column: go_argument_methods.get(
-                            (file, line, column)
-                        )
+                    lambda file, line, column: go_argument_methods.get(
+                        (file, line, column)
                     )
-                    if language == "go"
-                    else None
-                ),
+                )
+                if language == "go"
+                else None,
             )
             for language in ("python", "go")
         }
@@ -6153,9 +6149,9 @@ class ServiceContractTool(AnalysisTool):
                         if calls is not None and known_script
                         else None
                     ),
-                    externals=(
-                        scripts.externals(coverage.file) if known_script else None
-                    ),
+                    externals=scripts.externals(coverage.file)
+                    if known_script
+                    else None,
                 )
         tests = {coverage.file for coverage, _, _ in test_sources}
         for coverage, content, tree in sources + test_sources:
@@ -6266,11 +6262,9 @@ class ServiceContractTool(AnalysisTool):
                             indexed_calls[coverage.language].calls, coverage.file
                         )
                         if coverage.language in indexed_calls
-                        else (
-                            script_calls_of(coverage.file)
-                            if coverage.language in ("javascript", "typescript")
-                            else None
-                        )
+                        else script_calls_of(coverage.file)
+                        if coverage.language in ("javascript", "typescript")
+                        else None
                     ),
                     axios_imported=(
                         axios_imported(coverage.file)
@@ -6398,19 +6392,14 @@ class ServiceContractTool(AnalysisTool):
                                 function_files,
                             )
                             if coverage.language == "go"
-                            else (
-                                functools.partial(
-                                    indexed_calls["python"].calls, coverage.file
-                                )
-                                if coverage.language == "python"
-                                and "python" in indexed_calls
-                                else (
-                                    functools.partial(calls.calls, coverage.file)
-                                    if calls is not None
-                                    and coverage.file in scripts.sources
-                                    else None
-                                )
+                            else functools.partial(
+                                indexed_calls["python"].calls, coverage.file
                             )
+                            if coverage.language == "python"
+                            and "python" in indexed_calls
+                            else functools.partial(calls.calls, coverage.file)
+                            if calls is not None and coverage.file in scripts.sources
+                            else None
                         ),
                         symbols_at=(
                             functools.partial(_symbols_at, indexed, coverage.file)
@@ -6433,11 +6422,9 @@ class ServiceContractTool(AnalysisTool):
                     coverage.file,
                     result.definitions,
                     coverage.language,
-                    (
-                        scripts.externals(coverage.file)
-                        if scripts is not None and coverage.file in scripts.sources
-                        else None
-                    ),
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -6454,11 +6441,9 @@ class ServiceContractTool(AnalysisTool):
                     repo_url,
                     result.definitions,
                     coverage.language,
-                    (
-                        scripts.externals(coverage.file)
-                        if scripts is not None and coverage.file in scripts.sources
-                        else None
-                    ),
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                     calls_of=script_calls_of(coverage.file),
                 )
                 endpoints.extend(found[0])
@@ -6476,11 +6461,9 @@ class ServiceContractTool(AnalysisTool):
                     repo_url,
                     result.definitions,
                     coverage.language,
-                    (
-                        scripts.externals(coverage.file)
-                        if scripts is not None and coverage.file in scripts.sources
-                        else None
-                    ),
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -7191,9 +7174,9 @@ class ServiceContractTool(AnalysisTool):
                     file=item.file,
                     line=item.line,
                     column=0,
-                    caller_id=(
-                        max(enclosing, key=lambda d: d.line).id if enclosing else None
-                    ),
+                    caller_id=max(enclosing, key=lambda d: d.line).id
+                    if enclosing
+                    else None,
                     method=item.http_method,
                     url=PLACEHOLDER + item.path,
                     client="oapi-codegen",
@@ -8652,11 +8635,9 @@ class ServiceContractTool(AnalysisTool):
         ]
         for address in datastore_addresses:
             ident = (
-                (
-                    "EnvironmentVariable"
-                    if address.source.endswith("env")
-                    else "ConfigKey"
-                ),
+                "EnvironmentVariable"
+                if address.source.endswith("env")
+                else "ConfigKey",
                 address.key,
             )
             address_keys[address.store].add(ident)
