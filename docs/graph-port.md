@@ -70,6 +70,11 @@ and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
 run, since declarations and calls inside the unparsed part are missing. A file
 they reject, or one with no such parser here, keeps its `syntax_error`. On
 hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
+A Vue or Svelte component is checked as the engine reads it: its script
+blocks with the markup blanked, not the component file. Why: on immich
+four Svelte components declaring `import('svelte').Snippet<[{ ... }]>`
+props, which tree-sitter-typescript cannot parse, stopped the run from
+publishing because the compiler was given the whole `.svelte` file.
 The service-contracts and data-contracts tools parse the source themselves and
 apply the same rule. They also leave out a file over `max_file_bytes` that the
 repository's `linguist-generated` attributes or linguist's rules mark
@@ -7603,11 +7608,16 @@ consumes. Agenda (broker `agenda`; also its forks `@hokify/agenda` and
 `@whisthub/agenda`, which keep its API): `define` consumes, `now` and
 `create` publish the job of their first argument, `every` and `schedule` of
 their second (each name of an array). Names fold with the compiler's values
-of imported constants; any other name is `destination_not_literal`. Not
-read: `taskDirectory` task files, task objects spread in from elsewhere, and
-graphile-worker's SQL `add_job`. Rules `service-contracts.pg-boss-send`/`-work`,
+of imported constants; any other name is `destination_not_literal`. A SQL
+string calling `graphile_worker.add_job(identifier, ...)` also publishes: the
+identifier written as a quoted literal, or the value the enclosing call binds
+to its `$N` or `?` parameter (`query(sql, [name, payload])`), folded. Not
+read: `taskDirectory` task files (no untuned repository to check them on
+gave a run with one), task objects spread in from elsewhere, and `add_job`
+in `.sql` files. Rules `service-contracts.pg-boss-send`/`-work`,
 `graphile-worker-add-job`/`-task` and `agenda-schedule`/`-define`. Untuned:
-Spoke (graphile-worker) reads 25 tasks and 7 of 7 `addJob` sites, each
+Spoke (graphile-worker) reads 25 tasks, 7 of 7 `addJob` sites and 3 SQL
+`add_job` strings (one name bound through a parameter), each
 linked to its task; elmo (pg-boss 12) links 7 workers and 7 sends, its
 names imported from a workspace package stay unread; vincent-starter-app
 (`@whisthub/agenda`) links its job's `define` and `create`.
@@ -7648,7 +7658,11 @@ known wherever go/types sees the type. `river.AddWorker[T]` and
 kind of their arguments' static type, and an `InsertManyParams{Args: ...}`
 literal publishes the kind of its `Args` value (`service-contracts.river-insert`),
 broker `river`. An arguments type without a constant `Kind()` is left as
-`destination_not_literal`. Periodic jobs (`NewPeriodicJob`) are not read.
+`destination_not_literal`. `NewPeriodicJob(schedule, constructor, opts)`
+publishes the kind of each job its constructor returns: gofacts gives the
+static type of every `return`'s first result in a function-literal
+constructor (a named constructor function is unread). goalert links all 9 of
+its periodic jobs.
 Validated on three untuned repos: google-maps-scraper (6 workers, 4 inserts
 linked), goalert (14/14 workers, all 4 non-periodic insert sites linked) and
 bcda-app (4 kinds, 7 consume and 3 publish sites).
@@ -7829,8 +7843,9 @@ in declarations too. Untuned repositories: vorarbeiter (Procrastinate) reads
 its 18 tasks, 7 of them named by another module's constants, and links 15 of
 them to the enqueues through its `defer_job(task, ...)` helper and
 `configure_task(TASK_NAME)` calls; the other 3 are periodic. phaze (saq)
-reads 21 worker functions and 4 enqueues by name; its enqueues through a
-`Queue` subclass that overrides `enqueue` stay unread. crossbill-web (saq)
+reads 21 worker functions and 4 enqueues by name; its other enqueues go
+through queues typed `Any` or taken from the worker's `ctx` dictionary, so
+the index resolves no `enqueue` there and they are not read. crossbill-web (saq)
 reads its 3 worker functions and links the one enqueue written by name.
 
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
