@@ -1514,6 +1514,48 @@ def plan_status(service, session_id, *, max_items=50, group=None):
     return json.loads(json.dumps(out))
 
 
+def _whole_plan(session, places):
+    """Every place in the plan, as a review lists it to report: what each
+    edit changes (its target, and the members a remove, move or replace
+    takes with it), every place the edits force, open or covered, and the
+    places each edit leaves to re-test. A plan that covers its places has
+    no open list left, and the places its edits named one by one fall out
+    of a long answer; the review keeps them all in one block."""
+    sites = {**places}
+    for state in session["edits"].values():
+        sites.update(state["retest"])
+        for users in (state.get("retest_parts") or {}).values():
+            sites.update(users)
+    out = _places(sites.values())
+    for state in session["edits"].values():
+        root = state["root"]
+        if not root.get("file"):
+            continue
+        name = root.get("name") or root["file"]
+        out.append(
+            fmt.Place(
+                file=root["file"],
+                line=root.get("start_line"),
+                name=name,
+                mechanism="",
+                test=_is_test(root["file"]),
+            )
+        )
+        if state["edit"]["op"] in ("remove", "move", "replace") and not state[
+            "edit"
+        ].get("parts"):
+            out.extend(
+                fmt.Place(file=root["file"], line=None, name=member, mechanism="")
+                for member in state.get("members") or ()
+            )
+    return out
+
+
+def _whole_paste(session, places):
+    whole = _whole_plan(session, places)
+    return fmt.paste_by_file(whole) if whole else None
+
+
 def _status(service, session_id):
     """The plan as data, for reviewPlan: edits as resolved, coverage, layers,
     gap items and the next step."""
@@ -1549,7 +1591,7 @@ def _status(service, session_id):
                     _places(gap), ask=_ask(session["id"]), per_group=10**6
                 ),
                 "complete": _complete(session),
-                "paste": fmt.paste_by_file(_places(gap)) if gap else None,
+                "paste": _whole_paste(session, places),
             }
         )
     )

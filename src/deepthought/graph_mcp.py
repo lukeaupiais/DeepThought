@@ -596,7 +596,9 @@ def create_server(instructions=None):
         Pass an open plan's ``session_id``, or ``edits`` with
         ``repository_id`` and ``snapshot_id``. The report: its scope in
         words, the edits, every place they force (``places`` by component,
-        and ``paste``: every place, one line per file, to report as is),
+        and ``paste``: every place in the plan, one line per file, to report
+        as is: what each edit changes, every place the edits force, open or
+        covered, and the places they leave to re-test),
         coverage per layer (contracts and services, components,
         declarations), blind spots, each edit's re-test scope, the plan by
         component with owners from CODEOWNERS

@@ -1432,8 +1432,13 @@ the chat model. The port answers from stored edges only:
   With `group`, getPlan's and checkPlan's `paste` holds that group's
   places, every one; without it, every place, one per line up to 300 and
   one line per file past that (`answer_format.paste_by_file`). reviewPlan's
-  markdown puts the same per-file block first whenever its per-component
-  lists are cut, so the review a run ends with holds every place. Why: the paste ignored `group`, so an
+  `paste` is the whole plan, one line per file: each edit's target and the
+  members a remove, move or replace takes, every forced place whether
+  covered or open, and every place an edit leaves to re-test; its markdown
+  puts that block first. Why the whole plan: the paste used to hold only
+  open places, so a plan that covered them ended with no list, and runs
+  dropped 42 to 59 places the tools had shown (mattermost, 139 edits).
+  Why the first per-file block: the paste ignored `group`, so an
   agent asking for each component got the same first 300 places every
   time, called getPlan 13 times and wrote its own summary.
   reviewPlan's JSON answer reads like the rest: `scope` and `says` in

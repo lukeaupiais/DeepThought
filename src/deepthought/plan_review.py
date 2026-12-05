@@ -472,11 +472,12 @@ def _markdown(review, status, cap):
             f"{part['open_places']} more place(s) to change"
         )
     groups = status["open"].get("by_component", [])
-    if status.get("paste") and any(len(g["places"]) > cap for g in groups):
-        # The lists below are cut: every place, one line per file, first.
+    if status.get("paste"):
+        # Every place in the plan, one line per file, first: what the edits
+        # name, what they force, open or covered, and what to re-test.
         lines += [
             "",
-            "## Every place to change, one line per file",
+            "## Every place in the plan, one line per file",
             "",
             status["paste"],
         ]
