@@ -337,7 +337,13 @@ class WriteCoordinator:
         return await self.write_outputs([output], repo_url)
 
     async def write_outputs(
-        self, outputs, repo_url, *, snapshot_id=None, failed_tools=()
+        self,
+        outputs,
+        repo_url,
+        *,
+        snapshot_id=None,
+        failed_tools=(),
+        distinct_on_conflict=False,
     ):
         """Atomically publish ordered primary/supplemental outputs as one graph.
 
@@ -345,7 +351,8 @@ class WriteCoordinator:
         remain metadata, not separate graphs. Any failed/partial contribution or
         unresolved endpoint rejects the whole publication. ``failed_tools``
         ([{"tool", "error"}]) names tools that crashed before giving an
-        output; the snapshot records them.
+        output; the snapshot records them. ``distinct_on_conflict``: see
+        ``GraphWriter.write``; the result names the identity published.
         """
         outputs = list(outputs)
         revision = snapshot_id
@@ -355,8 +362,12 @@ class WriteCoordinator:
                 outputs, repo_url, snapshot_id, self.config, failed_tools
             )
             stats = await self.graph_writer.write(
-                merged, repo_url=repo_url, snapshot_id=revision
+                merged,
+                repo_url=repo_url,
+                snapshot_id=revision,
+                distinct_on_conflict=distinct_on_conflict,
             )
+            revision = stats.snapshot_id or revision
         except (ValueError, TypeError, KeyError) as exc:
             stats = WriteStats(errors=[str(exc)], snapshot_id=revision)
         result = WriteResult(

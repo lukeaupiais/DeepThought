@@ -83,8 +83,11 @@ def _canonical(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False)
 
 
-def _prepare(output, repo_url, snapshot_id):
-    """Validate the complete import before any writes; never guess missing edges."""
+def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
+    """Validate the complete import before any writes; never guess missing edges.
+
+    ``source_snapshot`` is the identity the output's nodes were made under
+    when they are published under another (see ``GraphWriter.write``)."""
     if not isinstance(repo_url, str) or not repo_url.strip():
         raise ValueError("Repository identity is required")
     if not isinstance(snapshot_id, str) or not snapshot_id.strip():
@@ -99,7 +102,7 @@ def _prepare(output, repo_url, snapshot_id):
         props = dict(node.properties)
         if props.get("repo_url", repo_url) != repo_url:
             raise ValueError("Node repository differs from selected import")
-        if props.get("snapshot_id", snapshot_id) != snapshot_id:
+        if props.get("snapshot_id", snapshot_id) not in (snapshot_id, source_snapshot):
             raise ValueError("Node snapshot differs from selected import")
         props.update(repo_url=repo_url, snapshot_id=snapshot_id)
         qname = props["qualified_name"]
@@ -213,15 +216,28 @@ _CLAIM = (
 )
 
 
+class SnapshotConflict(ValueError):
+    """A complete snapshot holds different facts under the same identity."""
+
+
 class GraphWriter:
     def __init__(self, driver, config=None, *, database="neo4j"):
         self.driver = driver
         self.config = config or BatchConfig()
         self.database = database
 
-    async def write(self, output, *, repo_url=None, snapshot_id=None):
+    async def write(
+        self, output, *, repo_url=None, snapshot_id=None, distinct_on_conflict=False
+    ):
         """Publish one snapshot completely or not at all; recorded errors always
         mean failure.
+
+        A complete snapshot is immutable: publishing different facts under its
+        identity fails. With ``distinct_on_conflict`` (an identity the caller
+        derived from the source, not one it chose) the facts are published
+        under an identity of their own instead, derived from the source's and
+        the facts' fingerprint: the same source read by a changed analysis
+        (a newer engine) is a new snapshot, published next to the old one.
 
         The caller should use WriteCoordinator for repository/tool admission.
         Schema must be installed first with setup_schema().
@@ -242,9 +258,23 @@ class GraphWriter:
                 repo_url = repos.pop()
             data, fingerprint = _prepare(output, repo_url, snapshot_id)
             async with self.driver.session(database=self.database) as session:
-                stats = await self._publish(
-                    session, output, data, fingerprint, repo_url, snapshot_id
-                )
+                try:
+                    stats = await self._publish(
+                        session, output, data, fingerprint, repo_url, snapshot_id
+                    )
+                except SnapshotConflict:
+                    if not distinct_on_conflict:
+                        raise
+                    source, snapshot_id = (
+                        snapshot_id,
+                        sha256(f"{snapshot_id}\n{fingerprint}".encode()).hexdigest(),
+                    )
+                    data, fingerprint = _prepare(
+                        output, repo_url, snapshot_id, source_snapshot=source
+                    )
+                    stats = await self._publish(
+                        session, output, data, fingerprint, repo_url, snapshot_id
+                    )
         except Exception as exc:  # noqa: BLE001 -- legacy WriteStats is the explicit failure result
             stats = WriteStats(snapshot_id=snapshot_id, errors=[str(exc)])
         stats.total_time_seconds = time.monotonic() - started
@@ -312,7 +342,7 @@ class GraphWriter:
             marker = await result.single(strict=True)
             if marker["status"] == "complete":
                 if marker["content_hash"] != fingerprint:
-                    raise ValueError(
+                    raise SnapshotConflict(
                         "Snapshot identity already contains different analysis facts"
                     )
                 return "complete"

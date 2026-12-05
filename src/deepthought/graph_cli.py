@@ -708,6 +708,9 @@ async def _execute(args, scip_report, scip_indexes):
                     args.repository_id,
                     snapshot_id=snapshot,
                     failed_tools=failed_tools,
+                    # A revision read from the source names the source, not
+                    # the facts: a changed engine publishes beside it.
+                    distinct_on_conflict=args.snapshot is None,
                 )
             if not result.success:
                 raise ValueError(
