@@ -1953,6 +1953,7 @@ class TreeSitterTool(AnalysisTool):
                         "column": use.column,
                         "sites": use.sites,
                         **({"lines": list(use.lines)} if use.sites > 1 else {}),
+                        **({"returned": True} if use.returned else {}),
                         **_produced(use.producer),
                         **_evidence(USE_RULES[use.kind]),
                     },

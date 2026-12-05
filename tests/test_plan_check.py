@@ -507,6 +507,43 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         # main only registers it.
         self.assertNotIn("main.go", paste)
 
+    async def test_code_returning_a_called_handler_hands_it_to_its_callers(self):
+        # Patch returns a handler built from patch: its callers receive the
+        # function, so the walk goes on to them.
+        files = {
+            "go.mod": "module example.com/svc\n\ngo 1.22\n",
+            "web/web.go": (
+                "package web\n\n"
+                "type Handler struct{ Fn func(id string) }\n\n"
+                "func (h Handler) Serve(id string) { h.Fn(id) }\n"
+            ),
+            "api/api.go": (
+                "package api\n\n"
+                'import "example.com/svc/web"\n\n'
+                "func Patch() web.Handler {\n"
+                "\treturn web.Handler{Fn: patch}\n"
+                "}\n\n"
+                "func patch(id string) {}\n"
+            ),
+            "main.go": (
+                "package main\n\n"
+                'import "example.com/svc/api"\n'
+                'import "example.com/svc/web"\n\n'
+                "var handlers []web.Handler\n\n"
+                "func main() {\n"
+                "\thandlers = append(handlers, api.Patch())\n"
+                "}\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files)
+        radius = await self.service.get_blast_radius(
+            names["patch"], repo, snapshot_id=snapshot, view="places"
+        )
+        paste = radius["paste"]
+        self.assertIn("Handler.Serve", paste)
+        self.assertIn(": Patch (", paste)
+        self.assertIn("main.go", paste)
+
     async def test_a_changed_interface_method_changes_its_implementations(self):
         # Every method a call through the interface dispatches to declares
         # the same signature; a behaviour change leaves them alone.
