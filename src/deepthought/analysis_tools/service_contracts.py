@@ -7237,6 +7237,12 @@ class ServiceContractTool(AnalysisTool):
             ]
             known = set()
             script_files = {c.file for c, _, _ in redux_sources}
+            # Where the TypeScript compiler resolves each import (tsconfig
+            # paths and baseUrl included); a relative path otherwise.
+            redux_module = store_actions.module_resolver(
+                result,
+                lambda f, m: resolve_script_module(f, m, script_files),
+            )
             for c, content, tree in redux_sources:
                 if b"Store" in content or b"Reducers" in content:
                     known |= store_actions.reducers(
@@ -7244,7 +7250,7 @@ class ServiceContractTool(AnalysisTool):
                         tree,
                         content,
                         indexed,
-                        lambda f, m: resolve_script_module(f, m, script_files),
+                        redux_module,
                     )
             for c, content, tree in redux_sources if known else ():
                 if b"type" not in content:
@@ -7262,9 +7268,7 @@ class ServiceContractTool(AnalysisTool):
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
             # Redux Toolkit's generated action types.
-            toolkit = store_actions.Toolkit(
-                lambda f, m: resolve_script_module(f, m, script_files)
-            )
+            toolkit = store_actions.Toolkit(redux_module)
             # Every file of the package: one importing createSlice through
             # a module of its own still calls Redux Toolkit's, as SCIP
             # resolves it.
@@ -7293,7 +7297,7 @@ class ServiceContractTool(AnalysisTool):
                     tree,
                     content,
                     indexed,
-                    lambda f, m: resolve_script_module(f, m, script_files),
+                    redux_module,
                 )
             if facts.finish():
                 package_dirs = {}
