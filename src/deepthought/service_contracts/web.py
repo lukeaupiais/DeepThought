@@ -1268,13 +1268,26 @@ def _js_object(node, content):
 _WEBSOCKET_CLIENTS = {
     "WebSocket": ("websocket", ("ws", "ws.WebSocket", "isomorphic-ws")),
     "SockJS": ("sockjs", ("sockjs-client",)),
+    # Server-sent events: the browser's EventSource (a GET of the stream),
+    # also from the eventsource package for Node and event-source-polyfill.
+    "EventSource": (
+        "eventsource",
+        (
+            "eventsource",
+            "eventsource.EventSource",
+            "event-source-polyfill.EventSourcePolyfill",
+            "event-source-polyfill.NativeEventSource",
+        ),
+    ),
 }
+# fetchEventSource(url, init): a fetch whose init may set the method.
+_FETCH_EVENT_SOURCE = "@microsoft/fetch-event-source.fetchEventSource"
 
 
 def _websocket_client(node, modules, content):
-    """The client a ``new WebSocket(url)`` or ``new SockJS(url)`` (or
-    ``SockJS(url)``, which SockJS allows) opens, or None: the constructor is
-    the global or imported from its module."""
+    """The client a ``new WebSocket(url)``, ``new SockJS(url)`` (or
+    ``SockJS(url)``, which SockJS allows) or ``new EventSource(url)`` opens,
+    or None: the constructor is the global or imported from its module."""
     if node.type == "call_expression":
         constructor = node.child_by_field_name("function")
         if constructor is None or text(constructor, content) not in (
@@ -2602,7 +2615,10 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 "angularjs-http",
             )
             continue
-        if written == "fetch" and positional:
+        if (
+            written == "fetch"
+            or (written in modules and modules[written] == _FETCH_EVENT_SOURCE)
+        ) and positional:
             init = positional[1] if len(positional) > 1 else None
             if init is not None and init.type == "identifier":
                 # fetch(url, opts) with opts an object literal bound once

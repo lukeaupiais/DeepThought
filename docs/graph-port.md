@@ -6072,6 +6072,12 @@ linked by the usual HTTP resolution:
   destinations below.
   `ws://` and `wss://` URLs are read like `http://` ones. A relative URL is
   read against the site root.
+- **Server-sent events.** `new EventSource(url)` (the browser's global, or
+  from `eventsource` or `event-source-polyfill`) is a GET request of its
+  URL (client `eventsource`), and `fetchEventSource(url, init)` from
+  `@microsoft/fetch-event-source` a fetch whose `init` may set the method.
+  Untuned: libratory links its 3 `EventSource` streams to the server's
+  routes.
 
 A path that is not literal is `route:path_not_literal`. Scripts inside HTML
 pages are not parsed, so clients written there are not found; the script
