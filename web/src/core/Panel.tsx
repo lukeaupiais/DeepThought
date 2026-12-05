@@ -4,6 +4,7 @@ import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
 import { PANEL_MAX, foldAround } from './drawn';
+import { shortName } from './names';
 import { Lens } from './Lens';
 import type { ArchitectureView, Box, DrawnBox, DrawnLine, InsideView, LensView, Line, OpenAt } from './view';
 
@@ -362,13 +363,22 @@ function DataLevel({ client, elk, repo, snapshot, spot }: Omit<LevelProps, 'go'>
   return (
     <>
       <h2 className="dt-panel-title">{picture.name}</h2>
-      <p className="dt-muted dt-small">{picture.kind} · used in {picture.boxes.length - 1} component{picture.boxes.length === 2 ? '' : 's'}</p>
-      <Drawn elk={elk} boxes={picture.boxes} lines={picture.lines} focus={picture.here} label={`Who uses ${picture.name}`} />
+      <p className="dt-muted dt-small">
+        {picture.kind} · used in {picture.boxes.length - 1} component{picture.boxes.length === 2 ? '' : 's'} · yours is marked
+      </p>
+      <Drawn
+        elk={elk}
+        boxes={picture.boxes}
+        lines={picture.lines}
+        focus={picture.contract}
+        toward={picture.here}
+        label={`Who uses ${picture.name}`}
+      />
     </>
   );
 }
 
-const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'maps to', 'handles']);
+const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'declares', 'maps to', 'handles']);
 
 /** The contract in the data layer, the components touching it above, arrows the way the data goes. */
 export function dataPicture(lens: LensView, contract?: string) {
@@ -382,10 +392,10 @@ export function dataPicture(lens: LensView, contract?: string) {
   const lines: (Line & { label: string })[] = [];
   const here = lens.here.component?.id ?? 'here';
   const touch = new Map<string, { name: string; roles: Set<string> }>();
-  touch.set(here, { name: lens.here.component?.name ?? 'this code', roles: new Set(entry.here) });
+  touch.set(here, { name: shortName(lens.here.component?.name ?? 'this code'), roles: new Set(entry.here) });
   for (const o of entry.others) {
     const id = o.component?.id ?? `${o.file}`;
-    const t = touch.get(id) ?? { name: o.component?.name ?? o.file ?? '?', roles: new Set<string>() };
+    const t = touch.get(id) ?? { name: shortName(o.component?.name ?? o.file ?? '?'), roles: new Set<string>() };
     t.roles.add(o.role);
     touch.set(id, t);
   }
@@ -399,5 +409,5 @@ export function dataPicture(lens: LensView, contract?: string) {
     if (reads.length)
       lines.push({ id: `r:${id}`, from: k.id, to: id, kind: 'DATA', reads_as: reads.join(', '), label: `${reads.join(', ')}`, links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] });
   }
-  return { name: k.name ?? k.id, kind, boxes, lines, here };
+  return { name: k.name ?? k.id, kind, boxes, lines, here, contract: k.id };
 }

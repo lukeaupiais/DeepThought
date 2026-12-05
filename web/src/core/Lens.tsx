@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Evidence, FileLink } from './Inspector';
+import { shortName } from './names';
 import {
   contractKindWords,
   kindWords,
@@ -33,7 +34,11 @@ const roleWords = (role: string, n: number) => {
 
 function Where({ component }: { component: LensComponent | null }) {
   if (!component) return <span className="dt-muted">in no component</span>;
-  return <span className="dt-lens-component">{component.name}</span>;
+  return (
+    <span className="dt-lens-component" title={component.name}>
+      {shortName(component.name)}
+    </span>
+  );
 }
 
 function FlowList({
