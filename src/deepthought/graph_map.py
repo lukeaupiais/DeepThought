@@ -634,8 +634,9 @@ def guidance(*, query_tool=False):
             "the change is thought about, read what it reaches, then add the "
             "preparations and consumer work that impact needs and decide the "
             "rest (change, covered by a step, or not_affected with a reason). "
-            "checkPlan lists what is still open; stop when the wider impact "
-            "is covered. The plan and its history are kept in the graph."
+            "checkPlan shows what is new since the last check; stop when the "
+            "wider impact is covered, then checkPlan(report=true) lists the "
+            "whole plan. The plan and its history are kept in the graph."
         )
     if query_tool:
         text += " queryGraph runs read-only Cypher; its description holds the schema."
