@@ -7724,7 +7724,10 @@ written as another module's constant (`name=settings.TASK_NAME`) now folds
 in declarations too. Untuned repositories: vorarbeiter (Procrastinate) reads
 its 18 tasks, 7 of them named by another module's constants, and links 15 of
 them to the enqueues through its `defer_job(task, ...)` helper and
-`configure_task(TASK_NAME)` calls; the other 3 are periodic.
+`configure_task(TASK_NAME)` calls; the other 3 are periodic. phaze (saq)
+reads 21 worker functions and 4 enqueues by name; its enqueues through a
+`Queue` subclass that overrides `enqueue` stay unread. crossbill-web (saq)
+reads its 3 worker functions and links the one enqueue written by name.
 
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
 `service-contracts.faststream-subscriber` and `faststream-publish`) has the
