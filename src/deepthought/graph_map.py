@@ -14,6 +14,7 @@ few hundred tokens of text, which the MCP server sends as its instructions.
 from collections import Counter
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import PurePosixPath
 import subprocess
 
@@ -616,13 +617,26 @@ def guidance(*, query_tool=False):
         "names the shared resources it uses under shared_resources. getImpact, "
         "getContractImpact and getFileImpact list direct dependents and what "
         "each must do. describeSnapshot has the full coverage record."
-        "\n\nTo plan a change, open a plan (openPlan) and add one edit at a "
-        "time (addPlanEdit); each answer says what the edit forces, what is "
-        "still uncovered and what to do next. Go down the layers: first the "
-        "contracts and services that change (routes, RPCs, topics, tables), "
-        "then the files and components, then the declarations, closing each "
-        "layer's open items before the next. Finish with reviewPlan."
     )
+    if os.environ.get("DEEPTHOUGHT_PLAN_TOOLS") == "legacy":
+        text += (
+            "\n\nTo plan a change, open a plan (openPlan) and add one edit at a "
+            "time (addPlanEdit); each answer says what the edit forces, what is "
+            "still uncovered and what to do next. Go down the layers: first the "
+            "contracts and services that change (routes, RPCs, topics, tables), "
+            "then the files and components, then the declarations, closing each "
+            "layer's open items before the next. Finish with reviewPlan."
+        )
+    else:
+        text += (
+            "\n\nTo plan a change of any size, refine a plan in rounds with "
+            "editPlan: open it with the intent, add a first step at the level "
+            "the change is thought about, read what it reaches, then add the "
+            "preparations and consumer work that impact needs and decide the "
+            "rest (change, covered by a step, or not_affected with a reason). "
+            "checkPlan lists what is still open; stop when the wider impact "
+            "is covered. The plan and its history are kept in the graph."
+        )
     if query_tool:
         text += " queryGraph runs read-only Cypher; its description holds the schema."
     return text

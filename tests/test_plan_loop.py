@@ -1,0 +1,152 @@
+"""Plans refined in rounds and kept in the graph like commits."""
+
+import os
+import unittest
+
+import test_plan_check
+from test_plan_check import READY, SOURCES
+from deepthought import plan_loop, plan_session
+
+
+@unittest.skipUnless(
+    READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j and the python extra",
+)
+class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = test_plan_check.PlanCheckTests.asyncSetUp
+    remove = test_plan_check.PlanCheckTests.remove
+    write = test_plan_check.PlanCheckTests.write
+
+    async def plan_nodes(self, plan, query):
+        async with self.manager.driver.session(database=self.manager.database) as s:
+            return await (await s.run(query, plan=plan)).data()
+
+    async def open(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make helper take a flag",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n",
+        )
+        return plan, names
+
+    async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
+        plan, names = await self.open()
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        self.assertIn("commit", answer)
+        # Its callers must change and have no decision yet.
+        self.assertIn("app.py", answer["newly_reached"])
+        self.assertIn("use", answer["newly_reached"])
+        self.assertGreater(answer["open_count"], 0)
+
+        with self.assertRaisesRegex(ValueError, "needs a reason"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, decide=["app.py"], verdict="not_affected"
+            )
+        # Marking a place the step breaks as not affected is contradicted.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="only reads the result",
+        )
+        self.assertTrue(
+            any("app.py" in c and "breaks" in c for c in answer["contradicted"]),
+            answer,
+        )
+        bad = answer["commit"]
+        # Undo it with a revert: a new commit, nothing erased.
+        answer = await plan_loop.edit_plan(self.service, plan=plan, revert=bad)
+        self.assertNotIn("contradicted", answer)
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, decide=["app.py"], verdict="change"
+        )
+        report = await plan_loop.check_plan(self.service, plan)
+        self.assertIn("app.py", report["plan_places"])
+        self.assertNotIn("contradicted", report)
+
+        log = await plan_loop.log_plan(self.service, plan)
+        self.assertEqual([c["seq"] for c in log], [1, 2, 3, 4, 5])
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (c:PlanCommit {plan_id: $plan})-[:PARENT]->(p:PlanCommit) "
+            "RETURN count(*) AS n",
+        )
+        self.assertEqual(rows[0]["n"], 4)
+        # The current decisions are graph nodes linked to the code.
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:PlanDecision {plan_id: $plan})-[:ABOUT]->(n) "
+            "RETURN d.verdict AS verdict, n.name AS name",
+        )
+        self.assertIn({"verdict": "change", "name": "use"}, rows)
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (s:PlanStep {plan_id: $plan})-[:TARGETS]->(n) RETURN n.name AS name",
+        )
+        self.assertEqual(rows, [{"name": "helper"}])
+
+    async def test_a_plan_is_read_back_from_the_graph_and_merged_by_a_person(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["tests/test_base.py"],
+            verdict="change",
+        )
+        before = await plan_loop.export_plan(self.service, plan)
+        # A restarted server holds nothing in memory: the plan is replayed
+        # from its commits.
+        self.service._plan_loops.clear()
+        plan_session._sessions(self.service).clear()
+        after = await plan_loop.export_plan(self.service, plan)
+        self.assertEqual(before["places"], after["places"])
+        self.assertTrue(any(p["verdict"] == "open" for p in after["places"]))
+
+        diff = await plan_loop.diff_plan(self.service, plan)
+        self.assertEqual(len(diff["steps_added"]), 1)
+        merged = await plan_loop.merge_plan(self.service, plan, "reviewer")
+        self.assertEqual(merged["merged_by"], "reviewer")
+        diff = await plan_loop.diff_plan(self.service, plan)
+        self.assertEqual(diff["steps_added"], [])
+        self.assertEqual(diff["decisions"], [])
+
+    async def test_removing_a_step_leaves_its_decisions_stale(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="change",
+        )
+        step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
+        await plan_loop.edit_plan(self.service, plan=plan, remove_step=step)
+        report = await plan_loop.check_plan(self.service, plan)
+        self.assertTrue(report["stale"], report)
+        self.assertNotIn("open", report)
+
+
+if __name__ == "__main__":
+    unittest.main()
