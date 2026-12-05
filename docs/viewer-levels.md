@@ -92,7 +92,8 @@ map and the contract roles of the code inside each component:
    services serve requests of other servers; background work consumes
    messages and serves no requests; data and infrastructure are deploy units
    running outside images. A box with runtime links but no role is drawn with
-   the services and says so.
+   the services and says so. At the system level an area sits in the layer
+   of its busiest box, the one with the most lines.
 3. **Areas** from folders: the boxes' folders, split while an area holds more
    than twelve boxes and a deeper folder still tells them apart. Units
    running outside images form their own area. A system of at most fifteen
