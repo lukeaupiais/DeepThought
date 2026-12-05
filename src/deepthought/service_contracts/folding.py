@@ -188,6 +188,28 @@ def _returned(body):
     return values[0] if len(values) == 1 else None
 
 
+def _python_returned(body):
+    """The expression a Python function body returns on every path: the
+    value of its last statement when that is the body's only ``return``
+    (nested functions, lambdas and classes aside)."""
+    if body is None:
+        return None
+    statements = [c for c in body.named_children if c.type != "comment"]
+    if not statements or statements[-1].type != "return_statement":
+        return None
+    returns, stack = 0, list(statements)
+    while stack:
+        node = stack.pop()
+        if node.type == "return_statement":
+            returns += 1
+        elif node.type not in ("function_definition", "lambda", "class_definition"):
+            stack.extend(node.named_children)
+    if returns != 1:
+        return None
+    values = [c for c in statements[-1].named_children if c.type != "comment"]
+    return values[0] if len(values) == 1 else None
+
+
 class Fields(dict):
     """The folded properties of an object literal passed as an argument,
     {key: text}; only literals without spreads or computed keys."""
@@ -1044,6 +1066,85 @@ class Folder:
         value = inner.evaluate(returned, depth + 1)
         return value if isinstance(value, str) else None
 
+    def _self_call(self, node, depth):
+        """``self.name(...)`` of a method the enclosing Python class defines
+        once, undecorated, whose body returns one expression: that
+        expression, with the call's arguments for the method's parameters
+        (``self`` is index 0); None otherwise. A method another class of the
+        file defines too (an override), or a ``self.name`` code assigns, is
+        not fixed."""
+        function = node.child_by_field_name("function")
+        if function is None or function.type != "attribute" or depth > _CALL_FOLD_DEPTH:
+            return None
+        owner = function.child_by_field_name("object")
+        if owner.type != "identifier" or text(owner, self.content) != "self":
+            return None
+        name = text(function.child_by_field_name("attribute"), self.content)
+        cls = node.parent
+        while cls is not None and cls.type != "class_definition":
+            cls = cls.parent
+        if cls is None:
+            return None
+        defined = {}
+        assigned = False
+        for found in _python_nodes(self.root):
+            if found.type == "function_definition":
+                if text(found.child_by_field_name("name"), self.content) != name:
+                    continue
+                around = found.parent
+                while around is not None and around.type not in (
+                    "class_definition",
+                    "function_definition",
+                ):
+                    around = around.parent
+                if around is not None and around.type == "class_definition":
+                    defined.setdefault(around.id, []).append(found)
+            elif found.type in ("assignment", "augmented_assignment"):
+                left = found.child_by_field_name("left")
+                if (
+                    left is not None
+                    and left.type == "attribute"
+                    and text(left.child_by_field_name("attribute"), self.content)
+                    == name
+                ):
+                    assigned = True
+        methods = defined.get(cls.id, [])
+        if assigned or len(defined) != 1 or len(methods) != 1:
+            return None
+        method = methods[0]
+        if method.parent is not None and method.parent.type == "decorated_definition":
+            return None
+        returned = _python_returned(method.child_by_field_name("body"))
+        if returned is None:
+            return None
+        parameters = python_parameters(method, self.content)
+        if any(p is None for p in parameters):
+            return None
+        index_of = {p[0]: i for i, p in enumerate(parameters)}
+        arguments = node.child_by_field_name("arguments")
+        values = {}
+        position = 1
+        for argument in arguments.named_children if arguments is not None else ():
+            if argument.type == "comment":
+                continue
+            if argument.type in ("list_splat", "dictionary_splat"):
+                return None
+            if argument.type == "keyword_argument":
+                index = index_of.get(
+                    text(argument.child_by_field_name("name"), self.content)
+                )
+                if index is None:
+                    return None
+                values[index] = self.argument(
+                    argument.child_by_field_name("value"), depth + 1
+                )
+                continue
+            values[position] = self.argument(argument, depth + 1)
+            position += 1
+        inner = self.with_arguments(method, values)
+        value = inner.evaluate(returned, depth + 1)
+        return value if isinstance(value, str) else None
+
     def _methods_below(self, cls, name):
         """A class of this file extending ``cls`` declares the method
         ``name`` again."""
@@ -1305,6 +1406,9 @@ class Folder:
             if kind == "attribute":
                 return self._class_attribute(node, depth)
             if kind == "call":
+                value = self._self_call(node, depth)
+                if value is not None:
+                    return value
                 function = node.child_by_field_name("function")
                 if (
                     function.type == "attribute"

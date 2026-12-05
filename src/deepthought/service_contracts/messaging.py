@@ -163,10 +163,13 @@ class _Sites:
         if broker == "mqtt" and PLACEHOLDER in destination:
             # A topic whose variable parts are whole levels (room/<id>/cmd)
             # is the family with + there, which a wildcard subscription of
-            # that text receives.
+            # that text receives. Its first level must be fixed: a variable
+            # root (<root>/status) may span any number of levels.
             levels = destination.split("/")
-            if all(v == PLACEHOLDER or PLACEHOLDER not in v for v in levels) and any(
-                v not in (PLACEHOLDER, "") for v in levels
+            first = next((v for v in levels if v), PLACEHOLDER)
+            if (
+                all(v == PLACEHOLDER or PLACEHOLDER not in v for v in levels)
+                and first != PLACEHOLDER
             ):
                 destination = "/".join("+" if v == PLACEHOLDER else v for v in levels)
         if PLACEHOLDER in destination:
