@@ -1,0 +1,280 @@
+"""Job queues of JavaScript and TypeScript read through scip-typescript:
+pg-boss, graphile-worker and Agenda.
+
+A job is put on a queue by its name and run by the worker registered for
+that name, often in another service. Each library's documented API names
+the job in a fixed argument, so a call is a site when scip-typescript (run
+with the project's dependencies installed) resolves the called method or
+function to the library's own declaration, whatever the receiver is called
+and however it reached the call (an instance another module exports, an
+injected parameter, a task's ``helpers``):
+
+- pg-boss: ``PgBoss#send``/``sendAfter``/``sendThrottled``/``sendDebounced``
+  and ``schedule`` publish to the queue of their first argument, as does
+  ``insert(name, jobs)`` (pg-boss 10 and later) or, given only the jobs, the
+  ``name`` of each; ``work`` and ``fetch`` consume it.
+- graphile-worker: ``addJob`` (of the worker utilities and of a task's
+  helpers) publishes the task of its first argument and ``quickAddJob`` the
+  task of its second; each key of the ``taskList`` object a runner is given
+  (written there, or the object a ``const`` in scope is initialised with) is
+  a task it consumes. Tasks loaded from a ``taskDirectory``, spread in from
+  another object, or added through SQL are not read.
+- Agenda (``agenda`` and its published forks ``@hokify/agenda`` and
+  ``@whisthub/agenda``, which keep its API): ``define`` consumes the job of its first argument; ``now`` and
+  ``create`` publish the job of their first argument, ``every`` and
+  ``schedule`` the job (or each job of an array) of their second.
+
+The broker is the library (``pg-boss``, ``graphile-worker``, ``agenda``):
+each stores its jobs its own way, so they never share a queue. The name is
+folded with the values of imported constants the TypeScript compiler gives;
+a name not fixed that way is unread (``destination_not_literal``).
+"""
+
+import re
+
+from .folding import PLACEHOLDER, Folder
+from .python_jobs import _at, _text, _walk
+
+# A queue library's method or function as scip-typescript names it:
+# "scip-typescript npm pg-boss 10.1.5 `types.d.ts`/PgBoss#send()." and
+# "scip-typescript npm graphile-worker 0.16.6 dist/`workerUtils.d.ts`/quickAddJob().".
+# Group 1 is the package, 2 the declaring type (None for a function), 3 the
+# member.
+_SYMBOL = re.compile(
+    r"^scip-typescript npm (pg-boss|graphile-worker|agenda|@hokify/agenda|@whisthub/agenda) \S+ "
+    r"\S*?(?:(\w+)#)?(\w+)(?:\(\))?\.$"
+)
+_BROKERS = {
+    "pg-boss": "pg-boss",
+    "graphile-worker": "graphile-worker",
+    "agenda": "agenda",
+    "@hokify/agenda": "agenda",
+    "@whisthub/agenda": "agenda",
+}
+# (broker, member) -> (role, position of the job's name).
+_CALLS = {
+    ("pg-boss", "send"): ("publish", 0),
+    ("pg-boss", "sendAfter"): ("publish", 0),
+    ("pg-boss", "sendThrottled"): ("publish", 0),
+    ("pg-boss", "sendDebounced"): ("publish", 0),
+    ("pg-boss", "schedule"): ("publish", 0),
+    ("pg-boss", "insert"): ("publish", 0),
+    ("pg-boss", "work"): ("consume", 0),
+    ("pg-boss", "fetch"): ("consume", 0),
+    ("graphile-worker", "addJob"): ("publish", 0),
+    ("graphile-worker", "quickAddJob"): ("publish", 1),
+    ("agenda", "define"): ("consume", 0),
+    ("agenda", "now"): ("publish", 0),
+    ("agenda", "create"): ("publish", 0),
+    ("agenda", "every"): ("publish", 1),
+    ("agenda", "schedule"): ("publish", 1),
+}
+# Object properties whose value names jobs: (broker, type, property) -> role.
+# pg-boss's JobInsert#name is one job's name; graphile-worker's
+# RunnerOptions#taskList holds the tasks as its keys.
+_PROPERTIES = {
+    ("pg-boss", "JobInsert", "name"): "publish",
+    ("graphile-worker", "RunnerOptions", "taskList"): "consume",
+}
+# The receiver types each broker's calls must be declared on: a member of
+# another type of the package (an option's field) is not a call of the API.
+_TYPES = {
+    "pg-boss": frozenset({"PgBoss"}),
+    "graphile-worker": frozenset({None, "Helpers", "WorkerUtils", "Runner"}),
+    "agenda": frozenset({"Agenda"}),
+}
+
+
+def _library(file, node, indexed):
+    """(broker, declaring type, member) of the queue library declaration
+    scip-typescript resolves ``node`` to, else None."""
+    for symbol in _at(indexed.symbols, file, node):
+        match = _SYMBOL.match(symbol)
+        if match:
+            return _BROKERS[match.group(1)], match.group(2), match.group(3)
+    return None
+
+
+def _arguments(call):
+    arguments = call.child_by_field_name("arguments")
+    if arguments is None:
+        return []
+    return [c for c in arguments.named_children if c.type != "comment"]
+
+
+def endpoints(
+    file, tree, content, indexed, repository_id, definitions, language, externals
+):
+    """(MessageEndpoints, MessageUnreads) of one JavaScript or TypeScript
+    file's pg-boss, graphile-worker and Agenda sites."""
+    from .messaging import MessageUnread, _Sites
+
+    sites = _Sites(tree, content, repository_id, file, definitions)
+    folder = Folder(language, tree.root_node, content, externals)
+
+    def add(node, role, broker, value):
+        names = (
+            [v for v in value.named_children if v.type != "comment"]
+            if value is not None and value.type == "array"
+            else [value]
+        )
+        for item in names:
+            name = None if item is None else folder.evaluate(item)
+            if not isinstance(name, str) or not name or PLACEHOLDER in name:
+                sites.unread.append(
+                    MessageUnread(
+                        file, node.start_point[0] + 1, role, "destination_not_literal"
+                    )
+                )
+                continue
+            sites.add(node, role, broker, name, broker)
+
+    for node in _walk(tree.root_node):
+        if node.type == "call_expression":
+            function = node.child_by_field_name("function")
+            if function is not None and function.type == "await_expression":
+                # tree-sitter reads ``await a.b<T>(x)`` as a call of the
+                # awaited ``a.b``.
+                function = next(iter(function.named_children), None)
+            if function is not None and function.type == "member_expression":
+                function = function.child_by_field_name("property")
+            if function is None or function.type not in (
+                "identifier",
+                "property_identifier",
+            ):
+                continue
+            found = _library(file, function, indexed)
+            if found is None or found[1] not in _TYPES[found[0]]:
+                continue
+            broker, _, member = found
+            entry = _CALLS.get((broker, member))
+            if entry is None:
+                continue
+            role, position = entry
+            arguments = _arguments(node)
+            if (broker, member) == ("pg-boss", "insert"):
+                # insert(name, jobs) names the queue (pg-boss 10 and later);
+                # insert(jobs) names each job's, read at its name property.
+                if not arguments or arguments[0].type == "array":
+                    continue
+                role, position = "publish", 0
+            if (
+                broker == "pg-boss"
+                and member in ("send", "fetch", "work")
+                and (arguments and arguments[0].type == "object")
+            ):
+                # send({ name, data }) and the like: the request's name.
+                arguments = [_pair(arguments[0], "name", content)] + arguments[1:]
+            add(
+                node,
+                role,
+                broker,
+                arguments[position] if len(arguments) > position else None,
+            )
+        elif node.type in ("pair", "shorthand_property_identifier"):
+            key = node.child_by_field_name("key") if node.type == "pair" else node
+            if key is None:
+                continue
+            found = _library(file, key, indexed)
+            if found is None:
+                continue
+            role = _PROPERTIES.get(found)
+            if role is None:
+                continue
+            broker = found[0]
+            value = node.child_by_field_name("value") if node.type == "pair" else node
+            if found[2] == "taskList":
+                if value is not None and value.type in (
+                    "identifier",
+                    "shorthand_property_identifier",
+                ):
+                    value = _declared_object(tree.root_node, value, content)
+                if value is None or value.type != "object":
+                    sites.unread.append(
+                        MessageUnread(
+                            file,
+                            node.start_point[0] + 1,
+                            role,
+                            "destination_not_literal",
+                        )
+                    )
+                    continue
+                for task in value.named_children:
+                    if task.type in ("spread_element", "comment"):
+                        # Tasks another object holds are not read.
+                        continue
+                    task_key = (
+                        task.child_by_field_name("key")
+                        if task.type in ("pair", "method_definition")
+                        else task
+                        if task.type == "shorthand_property_identifier"
+                        else None
+                    )
+                    if task_key is None:
+                        continue
+                    name = _text(task_key, content).strip("'\"`")
+                    if task_key.type == "computed_property_name":
+                        inner = task_key.named_children
+                        name = folder.evaluate(inner[0]) if inner else None
+                    if isinstance(name, str) and name and PLACEHOLDER not in name:
+                        sites.add(task, role, broker, name, broker)
+                    else:
+                        sites.unread.append(
+                            MessageUnread(
+                                file,
+                                task.start_point[0] + 1,
+                                role,
+                                "destination_not_literal",
+                            )
+                        )
+            else:
+                add(node, role, broker, value)
+    return sites.endpoints, sites.unread
+
+
+def _pair(record, key, content):
+    """The value of ``key`` in an object literal, else None."""
+    for item in record.named_children:
+        if (
+            item.type == "pair"
+            and _text(item.child_by_field_name("key"), content).strip("'\"") == key
+        ):
+            return item.child_by_field_name("value")
+        if item.type == "shorthand_property_identifier" and _text(item, content) == key:
+            return item
+    return None
+
+
+def _declared_object(root, name, content):
+    """The object literal a ``const``/``let`` of ``name``'s text is
+    initialised with, declared before ``name`` in a scope enclosing it (the
+    nearest such declaration), else None."""
+    written = _text(name, content)
+    best = None
+    for node in _walk(root):
+        if node.type != "variable_declarator" or node.start_byte > name.start_byte:
+            continue
+        target = node.child_by_field_name("name")
+        value = node.child_by_field_name("value")
+        if target is None or value is None or _text(target, content) != written:
+            continue
+        scope = node.parent
+        while scope is not None and scope.type not in (
+            "statement_block",
+            "program",
+        ):
+            scope = scope.parent
+        if scope is None or not (scope.start_byte <= name.start_byte < scope.end_byte):
+            continue
+        if best is None or node.start_byte > best.start_byte:
+            best = node
+    if best is None:
+        return None
+    value = best.child_by_field_name("value")
+    while value is not None and value.type in (
+        "as_expression",
+        "satisfies_expression",
+        "parenthesized_expression",
+    ):
+        value = next(iter(value.named_children), None)
+    return value

@@ -68,6 +68,7 @@ from ..service_contracts import (
     redis_lists,
     redis_pubsub,
     script_jobs,
+    script_queues,
     temporal_queues,
 )
 from ..service_contracts.redis_pubsub import REDIS_PACKAGES
@@ -1408,6 +1409,41 @@ MESSAGE_RULES = {
         "resolves a taskQueue property to @temporalio/worker's WorkerOptions, "
         "and the task queue folds to this text: the worker polls this task "
         "queue." + _SAME_NAME,
+    ),
+    ("pg-boss", "publish"): _message_rule(
+        "service-contracts.pg-boss-send",
+        "scip-typescript resolves the call to pg-boss's send, sendAfter, "
+        "sendThrottled, sendDebounced or schedule (or a property to the name "
+        "of a job given to insert), and the queue name folds to this text: "
+        "jobs are put on this queue." + _SAME_NAME,
+    ),
+    ("pg-boss", "consume"): _message_rule(
+        "service-contracts.pg-boss-work",
+        "scip-typescript resolves the call to pg-boss's work or fetch, and the "
+        "queue name folds to this text: this code runs the queue's jobs." + _SAME_NAME,
+    ),
+    ("graphile-worker", "publish"): _message_rule(
+        "service-contracts.graphile-worker-add-job",
+        "scip-typescript resolves the call to graphile-worker's addJob or "
+        "quickAddJob, and the task identifier folds to this text: a job of "
+        "this task is added." + _SAME_NAME,
+    ),
+    ("graphile-worker", "consume"): _message_rule(
+        "service-contracts.graphile-worker-task",
+        "scip-typescript resolves a property to graphile-worker's "
+        "RunnerOptions taskList, and this text is one of its keys: the "
+        "runner runs this task." + _SAME_NAME,
+    ),
+    ("agenda", "publish"): _message_rule(
+        "service-contracts.agenda-schedule",
+        "scip-typescript resolves the call to Agenda's now, create, every or "
+        "schedule, and the job name folds to this text: a job of this name "
+        "is scheduled." + _SAME_NAME,
+    ),
+    ("agenda", "consume"): _message_rule(
+        "service-contracts.agenda-define",
+        "scip-typescript resolves the call to Agenda's define, and the job "
+        "name folds to this text: this code runs the jobs of this name." + _SAME_NAME,
     ),
     ("asynq", "publish"): _message_rule(
         "service-contracts.asynq-new-task",
@@ -5806,6 +5842,25 @@ class ServiceContractTool(AnalysisTool):
                     content,
                     repo_url,
                     coverage.file,
+                    result.definitions,
+                    coverage.language,
+                    scripts.externals(coverage.file)
+                    if scripts is not None and coverage.file in scripts.sources
+                    else None,
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+            if (
+                coverage.language in ("javascript", "typescript")
+                and coverage.file not in tests
+                and indexed is not None
+            ):
+                found = script_queues.endpoints(
+                    coverage.file,
+                    tree,
+                    content,
+                    indexed,
+                    repo_url,
                     result.definitions,
                     coverage.language,
                     scripts.externals(coverage.file)

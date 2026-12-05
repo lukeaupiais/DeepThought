@@ -1,0 +1,85 @@
+"""pg-boss, graphile-worker and Agenda jobs in TypeScript, as scip-typescript
+resolves their calls and option properties to the libraries' declarations."""
+
+import importlib.util
+import unittest
+
+from deepthought.service_contracts import script_queues
+from test_python_jobs import READY, _Index
+
+SOURCE = b"""import { boss } from './boss';
+import { run, quickAddJob } from 'graphile-worker';
+import { agenda } from './agenda';
+const QUEUE = 'email-send';
+export async function go(name: string) {
+  await boss.send(QUEUE, {});
+  await boss.work(QUEUE, async () => {});
+  await boss.insert([{ name: 'bulk' }]);
+  await boss.send(name, {});
+  await run({ taskList: { hello, ['follow' + 'up']: async () => {} } });
+  await quickAddJob({}, 'hello', {});
+  agenda.define('report', async () => {});
+  await agenda.every('1 hour', ['report', 'cleanup']);
+  await other.send('not-a-queue');
+  await boss.work<Job>('typed', async () => {});
+  await boss.insert('bulk-v10', []);
+}
+"""
+BOSS = "scip-typescript npm pg-boss 10.1.5 `types.d.ts`/PgBoss"
+WORKER = "scip-typescript npm graphile-worker 0.16.6 dist/"
+AGENDA = "scip-typescript npm agenda 5.0.0 dist/agenda/`index.d.ts`/Agenda#"
+SCRIPT_READY = READY and importlib.util.find_spec("tree_sitter_typescript")
+
+
+class ScriptQueueTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_library_calls_and_properties_name_their_jobs(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(SOURCE)
+        references = {
+            ("q.ts", "send(", 0, 0): BOSS + "#send().",
+            ("q.ts", "work(", 0, 0): BOSS + "#work().",
+            ("q.ts", "insert(", 0, 0): BOSS + "#insert().",
+            ("q.ts", "name: 'bulk'", 0, 0): BOSS + "/JobInsert#name.",
+            ("q.ts", "send(", 1, 0): BOSS + "#send().",
+            ("q.ts", "taskList", 0, 0): WORKER
+            + "`interfaces.d.ts`/RunnerOptions#taskList.",
+            ("q.ts", "quickAddJob(", 0, 0): WORKER
+            + "`workerUtils.d.ts`/quickAddJob().",
+            ("q.ts", "define(", 0, 0): AGENDA + "define.",
+            ("q.ts", "every(", 0, 0): AGENDA + "every.",
+            # A method of a type the library does not use for jobs.
+            ("q.ts", "send(", 2, 0): BOSS + "/SendOptions#send.",
+            ("q.ts", "work<", 0, 0): BOSS + "#work().",
+            ("q.ts", "insert(", 1, 0): BOSS + "#insert().",
+        }
+        index = _Index({"q.ts": SOURCE}, references, {})
+        found, unread = script_queues.endpoints(
+            "q.ts", tree, SOURCE, index, "r", (), "typescript", None
+        )
+        self.assertEqual(
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [
+                ("consume", "agenda", "report", 12),
+                ("consume", "graphile-worker", "followup", 10),
+                ("consume", "graphile-worker", "hello", 10),
+                ("consume", "pg-boss", "email-send", 7),
+                ("consume", "pg-boss", "typed", 15),
+                ("publish", "agenda", "cleanup", 13),
+                ("publish", "agenda", "report", 13),
+                ("publish", "graphile-worker", "hello", 11),
+                ("publish", "pg-boss", "bulk", 8),
+                ("publish", "pg-boss", "bulk-v10", 16),
+                ("publish", "pg-boss", "email-send", 6),
+            ],
+        )
+        # A queue name passed in by the caller is not read.
+        self.assertEqual(
+            [(u.line, u.role, u.reason) for u in unread],
+            [(9, "publish", "destination_not_literal")],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
