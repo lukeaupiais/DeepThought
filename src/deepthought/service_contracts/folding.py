@@ -125,8 +125,42 @@ _THIS_FUNCTIONS = (
 )
 _JS_CLASSES = ("class_declaration", "class", "abstract_class_declaration")
 _JS_FIELDS = ("public_field_definition", "field_definition")
+_JS_FUNCTION_VALUES = ("arrow_function", "function_expression", "function")
 _MAX_DEPTH = 8
 _MISSING = object()
+# How many method calls deep ``this.name(...)`` is folded.
+_CALL_FOLD_DEPTH = 8
+
+
+def _returned(body):
+    """The expression a function body returns on every path: an arrow
+    function's expression body, or the value of a block's last statement
+    when it is the body's only ``return`` (nested functions aside)."""
+    if body is None:
+        return None
+    if body.type != "statement_block":
+        return body
+    statements = [c for c in body.named_children if c.type != "comment"]
+    if not statements or statements[-1].type != "return_statement":
+        return None
+    returns, stack = 0, list(statements)
+    while stack:
+        node = stack.pop()
+        if node.type == "return_statement":
+            returns += 1
+        elif node.type not in _JS_FUNCTION_VALUES + (
+            "arrow_function",
+            "method_definition",
+            "function_declaration",
+            "generator_function_declaration",
+            "class_declaration",
+            "class",
+        ):
+            stack.extend(node.named_children)
+    if returns != 1:
+        return None
+    values = [c for c in statements[-1].named_children if c.type != "comment"]
+    return values[0] if len(values) == 1 else None
 
 
 class Fields(dict):
@@ -837,6 +871,106 @@ class Folder:
             return None
         return member, member.child_by_field_name("value")
 
+    def _methods(self, cls, name):
+        """The instance methods named ``name`` in a class body: method
+        definitions (not static, get or set) and fields whose value is a
+        function."""
+        body = cls.child_by_field_name("body")
+        found = []
+        for member in body.named_children if body is not None else ():
+            if any(c.type == "static" for c in member.children):
+                continue
+            if member.type == "method_definition":
+                if any(c.type in ("get", "set") for c in member.children):
+                    continue
+                if text(member.child_by_field_name("name"), self.content) == name:
+                    found.append(member)
+            elif member.type in _JS_FIELDS:
+                key = member.child_by_field_name("name") or member.child_by_field_name(
+                    "property"
+                )
+                value = member.child_by_field_name("value")
+                if (
+                    key is not None
+                    and text(key, self.content) == name
+                    and value is not None
+                    and value.type in _JS_FUNCTION_VALUES
+                ):
+                    found.append(value)
+        return found
+
+    def _this_call(self, node, depth):
+        """``this.name(...)`` of a method of the enclosing class (or a
+        same-file base) that returns one expression: that expression, with
+        the call's arguments for the method's parameters; None otherwise.
+        A method another class of the file declares again, or code assigns
+        through ``this.name``, is not fixed."""
+        function = node.child_by_field_name("function")
+        if (
+            function is None
+            or function.type != "member_expression"
+            or function.child_by_field_name("object").type != "this"
+            or depth > _CALL_FOLD_DEPTH
+        ):
+            return None
+        name = text(function.child_by_field_name("property"), self.content)
+        cls = self.enclosing_class(function)
+        if cls is None or self._this_assigned(name):
+            return None
+        if self._redeclared_below(cls, name) or self._methods_below(cls, name):
+            return None
+        method = None
+        while cls is not None and method is None:
+            found = self._methods(cls, name)
+            fields, parameter = self._fields(cls, name)
+            # A field holding a function is one of the methods found.
+            fields = [
+                f
+                for f in fields
+                if getattr(f.child_by_field_name("value"), "type", None)
+                not in _JS_FUNCTION_VALUES
+            ]
+            if len(found) + len(fields) + (parameter is not None) > 1:
+                return None
+            if fields or parameter is not None:
+                return None
+            method = found[0] if found else None
+            cls = self._base_class(cls)
+        if method is None:
+            return None
+        returned = _returned(method.child_by_field_name("body"))
+        if returned is None:
+            return None
+        arguments = node.child_by_field_name("arguments")
+        values = {}
+        for index, argument in enumerate(
+            c
+            for c in (arguments.named_children if arguments else ())
+            if c.type != "comment"
+        ):
+            if argument.type == "spread_element":
+                return None
+            values[index] = self.argument(argument, depth + 1)
+        inner = self.with_arguments(method, values)
+        value = inner.evaluate(returned, depth + 1)
+        return value if isinstance(value, str) else None
+
+    def _methods_below(self, cls, name):
+        """A class of this file extending ``cls`` declares the method
+        ``name`` again."""
+        classes = [c for found in self._top_classes().values() for c in found]
+        below, frontier = set(), {cls.id}
+        while frontier:
+            frontier = {
+                c.id
+                for c in classes
+                if c.id not in below
+                and (base := self._base_class(c)) is not None
+                and base.id in frontier
+            }
+            below |= frontier
+        return any(c.id in below and self._methods(c, name) for c in classes)
+
     def _this_field(self, node, depth):
         found = self.instance_field(node)
         if found is None or found[1] is None:
@@ -1092,6 +1226,10 @@ class Folder:
                 and node.child_by_field_name("property").type == "property_identifier"
             ):
                 return self._this_field(node, depth)
+            if kind == "call_expression":
+                value = self._this_call(node, depth)
+                if value is not None:
+                    return value
             return PLACEHOLDER
         if self.language == "go":
             if kind == "interpreted_string_literal":

@@ -5593,6 +5593,16 @@ a constant another module exports (`deepthought.service_contracts.web`,
   that extends the enclosing class declares NAME again, or inside a
   `function` or a static member (where `this` is something else). A
   subclass in another file is not seen.
+- **`this.name(args)`.** An instance method (or a field holding an arrow
+  function) of the enclosing class or a same-file base, whose body returns
+  one expression on every path (an expression body, or a last `return`
+  that is the body's only one): that expression, with the call's arguments
+  for the method's parameters, up to eight calls deep. It is unknown text
+  under the same conditions as `this.NAME`, or when a same-file subclass
+  declares the method again. Focalboard's client reads five more request
+  URLs this way (`this.teamPath() + '/boards'` is
+  `/api/v2/teams/{?}/boards`); umami, documenso, owncast, outline and
+  immich read the same requests as before.
 - **Constants across modules.** The TypeScript compiler resolves them
   (`deepthought.ts_facts`, `src/deepthought/tsfacts/main.js`). The engine
   builds one program per `tsconfig.json`/`jsconfig.json` (the compiler parses
