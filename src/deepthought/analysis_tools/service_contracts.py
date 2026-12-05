@@ -3503,6 +3503,14 @@ _CLIENT_METHODS = (
         ),
         "axios",
     ),
+    (
+        # openapi-fetch's client: one method per HTTP method, in upper case.
+        re.compile(
+            r"^scip-typescript npm openapi-fetch \S+ \S*Client#"
+            r"(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|TRACE)\.$"
+        ),
+        "openapi-fetch",
+    ),
 )
 
 
