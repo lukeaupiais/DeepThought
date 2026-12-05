@@ -802,6 +802,7 @@ class IndexRun:
     tags: tuple = ()
     dependencies: dict | None = None
     fixture_probes: dict | None = None
+    protocols: dict | None = None
 
     def to_dict(self):
         return {
@@ -829,6 +830,7 @@ class IndexRun:
                 if self.fixture_probes is not None
                 else {}
             ),
+            **({"protocols": self.protocols} if self.protocols is not None else {}),
         }
 
 
@@ -1178,6 +1180,9 @@ def run_indexer(
                 parsed,
                 before,
             )
+            run.protocols = _link_protocols(
+                parsed, cwd, env, environ, Path(scratch), timeout
+            )
         # The indexers record the workspace's absolute URI; documents are
         # relative to it, and nothing reads it, so it is fixed to keep the
         # index the same wherever the workspace lives.
@@ -1232,6 +1237,7 @@ def run_indexer(
                     if run.fixture_probes is not None
                     else {}
                 ),
+                **({"protocols": run.protocols} if run.protocols is not None else {}),
                 **(
                     {
                         "platform": platform or GO_PLATFORM,
@@ -1341,6 +1347,23 @@ def _probe_fixtures(
         "status": "indexed",
         "occurrences": merge(parsed, rewritten, rewrite, directory),
     }
+
+
+def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
+    """Record in ``parsed`` the classes that satisfy a Protocol of it
+    structurally, as the pinned pyright checks them in the environment the
+    index was made in (``deepthought.python_protocols``). Pyright is
+    required here as wherever Python calls are bound."""
+    from .pyright_calls import PYRIGHT_VERSION, locate_pyright
+    from .python_protocols import candidates, link_protocols
+
+    if not candidates(parsed):
+        return None
+    pyright = locate_pyright(environ).with_name("pyright")
+    outcome = link_protocols(parsed, [str(pyright)], cwd, env, scratch, timeout)
+    if outcome is not None:
+        outcome["pyright"] = PYRIGHT_VERSION
+    return outcome
 
 
 # Indexers whose last index of a run is kept in the engine's cache, one per

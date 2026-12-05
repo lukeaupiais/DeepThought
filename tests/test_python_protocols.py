@@ -1,0 +1,125 @@
+"""Classes satisfying a typing.Protocol structurally get the
+is_implementation relationships a nominal subclass has, as pyright checks
+them: a matching class does, one with a wrong signature or a missing
+method does not, and an unresolved type never counts as satisfying."""
+
+from pathlib import Path
+import os
+import tempfile
+import unittest
+
+from deepthought._scip import scip_pb2
+from deepthought.python_protocols import (
+    candidates,
+    check_source,
+    link_protocols,
+    satisfied,
+)
+from deepthought.pyright_calls import PyrightUnavailable, locate_pyright
+
+PREFIX = "scip-python python app 0 "
+PROTOCOL = "scip-python python python-stdlib 3.11 typing/Protocol#"
+SOURCES = {
+    "app/__init__.py": "",
+    "app/ports.py": (
+        "from typing import Protocol\n\n"
+        "class Sender(Protocol):\n"
+        "    def send(self, topic: str) -> None: ...\n"
+    ),
+    "app/impl.py": (
+        "class Mqtt:\n"
+        "    def send(self, topic: str) -> None:\n"
+        "        pass\n\n"
+        "class Wrong:\n"
+        "    def send(self) -> None:\n"
+        "        pass\n\n"
+        "class Missing:\n"
+        "    def close(self) -> None:\n"
+        "        pass\n"
+    ),
+}
+
+
+def _index():
+    index = scip_pb2.Index()
+    index.metadata.tool_info.name = "scip-python"
+    ports = index.documents.add(relative_path="app/ports.py", language="python")
+    sender = ports.symbols.add(symbol=PREFIX + "`app.ports`/Sender#")
+    sender.relationships.add(symbol=PROTOCOL, is_implementation=True)
+    ports.symbols.add(symbol=PREFIX + "`app.ports`/Sender#send().")
+    impl = index.documents.add(relative_path="app/impl.py", language="python")
+    for name, method in (("Mqtt", "send"), ("Wrong", "send"), ("Missing", "close")):
+        impl.symbols.add(symbol=PREFIX + f"`app.impl`/{name}#")
+        impl.symbols.add(symbol=PREFIX + f"`app.impl`/{name}#{method}().")
+    return index
+
+
+def _relationships(index):
+    return {
+        info.symbol.split(" ", 4)[-1]: [
+            r.symbol.split(" ", 4)[-1] for r in info.relationships
+        ]
+        for document in index.documents
+        for info in document.symbols
+        if info.relationships
+    }
+
+
+def _pyright():
+    try:
+        return locate_pyright().with_name("pyright")
+    except PyrightUnavailable:
+        return None
+
+
+class ProtocolCandidateTests(unittest.TestCase):
+    def test_classes_defining_every_protocol_method_are_candidates(self):
+        pairs = candidates(_index())
+        self.assertEqual(
+            [(p.path, c.path) for p, c, _ in pairs],
+            [(("Sender",), ("Mqtt",)), (("Sender",), ("Wrong",))],
+        )
+
+    def test_a_pair_counts_only_when_both_types_are_known(self):
+        pairs = candidates(_index())
+        _, questions = check_source(pairs)
+        lines = {v: k for k, v in questions.items()}
+        resolved = {lines[(0, "class known")], lines[(0, "protocol known")]}
+        self.assertEqual(satisfied(pairs, resolved, questions), {0})
+        # An unknown class is assignable everywhere, int included.
+        self.assertEqual(
+            satisfied(pairs, {lines[(0, "protocol known")]}, questions), set()
+        )
+
+
+@unittest.skipIf(_pyright() is None, "pinned pyright is not installed")
+class ProtocolPyrightTests(unittest.TestCase):
+    def test_pyright_links_the_matching_class_only(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            root = Path(directory)
+            for path, text in SOURCES.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            index = _index()
+            outcome = link_protocols(
+                index,
+                [str(_pyright())],
+                root,
+                {**os.environ, "PYTHONPATH": str(root)},
+                Path(scratch),
+                120,
+            )
+        self.assertEqual(outcome["satisfied"], 1)
+        relationships = _relationships(index)
+        self.assertEqual(relationships["`app.impl`/Mqtt#"], ["`app.ports`/Sender#"])
+        self.assertEqual(
+            relationships["`app.impl`/Mqtt#send()."], ["`app.ports`/Sender#send()."]
+        )
+        self.assertNotIn("`app.impl`/Wrong#", relationships)
+
+
+if __name__ == "__main__":
+    unittest.main()
