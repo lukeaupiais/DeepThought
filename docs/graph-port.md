@@ -7818,6 +7818,23 @@ Huey, untuned: Hawkeye links 3 of its 5 tasks (2 are periodic, which nothing
 enqueues) through 3 calls and a `schedule`; filewizard links 8 tasks through
 19 calls; brightsky links its `process` task.
 
+Celery beat, the scheduler Celery ships, enqueues the tasks of its schedule
+by name, so each entry of the `beat_schedule` setting publishes, broker
+`celery`, the task its `task` names (client `celery-beat`, rule
+`service-contracts.celery-beat-schedule`). The setting is read under the
+names Celery reads it by: `beat_schedule`, the old `CELERYBEAT_SCHEDULE`, and
+`<NAMESPACE>_BEAT_SCHEDULE` for each literal `namespace` a call scip-python
+resolves to the app's `config_from_object` or `config_from_envvar` gives
+(Django's `CELERY_BEAT_SCHEDULE`); a module or class body assigns it, whole
+or one entry at a time (`SCHEDULE["key"] = {...}`), or the code sets the
+app's `conf.beat_schedule` or calls `conf.update(beat_schedule=...)`. A
+schedule built at run time, or an entry whose task is not a constant, is
+unread (`destination_not_literal`). `add_periodic_task(schedule, task.s())`
+needs nothing new: the signature already enqueues. Untuned: froide (a
+django-configurations class attribute) links all 10 entries to their tasks,
+squest its 2 conditional entries; paperless-ngx builds its schedule in a
+function, unread.
+
 arq (broker `arq`) has no decorator: a worker runs the functions it is
 given. `func(f, name=...)` names one by its `name` keyword, else by the
 function's name, and so does a bare function in a worker's `functions` list:

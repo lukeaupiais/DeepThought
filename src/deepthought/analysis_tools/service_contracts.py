@@ -1614,6 +1614,14 @@ MESSAGE_RULES = {
             ("saq", "Queue.enqueue, Queue.apply"),
         )
     },
+    ("celery-beat", "publish"): _message_rule(
+        "service-contracts.celery-beat-schedule",
+        "An entry of Celery's beat_schedule setting (beat_schedule, "
+        "CELERYBEAT_SCHEDULE or <NAMESPACE>_BEAT_SCHEDULE for the namespace "
+        "given to config_from_object, or the app's conf.beat_schedule) names "
+        "this text as its task: Celery beat enqueues this background job on "
+        "its schedule." + _SAME_NAME,
+    ),
     **{
         (library, "consume"): _message_rule(
             f"service-contracts.{library}-job",
@@ -6344,6 +6352,7 @@ class ServiceContractTool(AnalysisTool):
         ):
             job_sources = []
         jobs = {}
+        beat = set(python_jobs.BEAT_SETTINGS)
         from ..indexers import python_source_roots
 
         job_roots = python_source_roots(Path(root)) if job_sources else ()
@@ -6354,6 +6363,7 @@ class ServiceContractTool(AnalysisTool):
                 jobs.update(
                     python_jobs.declared_jobs(c.file, tree, content, indexed, job_roots)
                 )
+            beat |= python_jobs.beat_settings(c.file, tree, content, indexed)
         if jobs or job_sources:
             for c, content, tree in sources:
                 if c.language != "python" or c.file in tests:
@@ -6370,6 +6380,7 @@ class ServiceContractTool(AnalysisTool):
                         calls_of=functools.partial(
                             indexed_calls["python"].calls, c.file
                         ),
+                        beat=beat,
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

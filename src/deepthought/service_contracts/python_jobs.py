@@ -47,6 +47,17 @@ default, and which calls enqueue it:
   (``f(...)``) enqueues it, as do ``f.schedule(...)`` and the signature
   ``f.s(...)``.
 
+Celery beat, the scheduler Celery ships, enqueues the tasks of its
+schedule by name: each entry (``{"task": name, "schedule": ...}``) of the
+``beat_schedule`` setting publishes the task its ``task`` names. Celery reads
+the setting as ``beat_schedule``, by its old name ``CELERYBEAT_SCHEDULE``,
+or, from an object given to ``config_from_object``/``config_from_envvar``
+with a ``namespace``, as ``<NAMESPACE>_BEAT_SCHEDULE``; it is assigned to that
+name (also as a class attribute or one entry at a time,
+``SCHEDULE["key"] = {...}``), to the app's ``conf.beat_schedule``, or given
+as ``conf.update(beat_schedule=...)``. A schedule built at run time is
+unread.
+
 An enqueue whose name is a parameter of the function around it (a helper
 every caller passes the job's name to) takes the name each call passes, as
 the scip-python index resolves the calls (``indexed_calls``).
@@ -183,6 +194,14 @@ _SAQ = re.compile(r"^scip-python python saq ")
 _ARQ_FUNC = re.compile(r"^scip-python python arq \S+ `arq\.worker`/func\(\)\.$")
 _ARQ_FUNCTIONS = re.compile(r"^scip-python python arq \S+ .*\(functions\)$")
 _ARQ = re.compile(r"^scip-python python arq ")
+# Celery's configuration calls, whose namespace prefixes setting names, and
+# the app's conf.
+_CELERY_CONFIG = re.compile(
+    r"^scip-python python celery \S+ .*Celery#config_from_(?:object|envvar)\(\)\.$"
+)
+_CELERY_CONF = re.compile(r"^scip-python python celery \S+ .*Celery#conf(?:\(\))?\.$")
+# The beat schedule setting's names without a namespace (new and old).
+BEAT_SETTINGS = frozenset({"beat_schedule", "CELERYBEAT_SCHEDULE"})
 # A module-level function's symbol: "scip-python python <package> <version>
 # `pkg.module`/name()." (the module unquoted when it has no dot).
 _FUNCTION = re.compile(r"^scip-python python \S+ \S+ (`[^`]+`|[^/` ]+)/(\w+)\(\)\.$")
@@ -519,7 +538,15 @@ def _module_value(tree, content, name):
 
 
 def endpoints(
-    file, tree, content, indexed, jobs, repository_id, definitions, calls_of=None
+    file,
+    tree,
+    content,
+    indexed,
+    jobs,
+    repository_id,
+    definitions,
+    calls_of=None,
+    beat=BEAT_SETTINGS,
 ):
     """(MessageEndpoints, MessageUnreads) of one Python file: a consume site
     at each job it declares, and a publish site at each call enqueueing a job
@@ -531,6 +558,7 @@ def endpoints(
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
     folder = Folder("python", tree.root_node, content)
+    beat_endpoints(file, tree, content, indexed, beat, sites, folder)
     for node in _walk(tree.root_node):
         if node.type == "function_definition":
             name = node.child_by_field_name("name")
@@ -671,3 +699,127 @@ def _enqueued(file, call, method, method_node, symbols, jobs, folder):
             return library, value
         return library, None, given
     return None
+
+
+def beat_settings(file, tree, content, indexed):
+    """The names under which Celery reads the beat schedule setting from the
+    objects this file configures an app with: ``<NAMESPACE>_BEAT_SCHEDULE``
+    (and lower case) for each literal ``namespace`` given to
+    ``config_from_object``/``config_from_envvar``."""
+    names = set()
+    for node in _walk(tree.root_node):
+        if node.type != "call":
+            continue
+        callee = node.child_by_field_name("function")
+        if callee is None or callee.type != "attribute":
+            continue
+        method = callee.child_by_field_name("attribute")
+        if not any(_CELERY_CONFIG.match(s) for s in _at(indexed.symbols, file, method)):
+            continue
+        namespace = _arguments(node)[1].get("namespace")
+        if namespace is not None:
+            value = Folder("python", tree.root_node, content).evaluate(namespace)
+            if isinstance(value, str) and value and PLACEHOLDER not in value:
+                names.add(f"{value}_BEAT_SCHEDULE")
+                names.add(f"{value}_beat_schedule")
+    return names
+
+
+def _beat_schedules(file, tree, content, indexed, settings):
+    """(node, value) of each beat schedule (a whole schedule, or one entry
+    when ``entry``) the file sets: (value node, whether it is one entry)."""
+    for node in _walk(tree.root_node):
+        if node.type == "assignment":
+            left = node.child_by_field_name("left")
+            right = node.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            entry = False
+            if left.type == "subscript":
+                entry, left = True, left.child_by_field_name("value")
+                if left is None:
+                    continue
+            if left.type == "identifier":
+                # A setting: a module or class body binds it, not a function.
+                if _text(left, content) in settings and not _in_function(node):
+                    yield right, entry
+            elif left.type == "attribute":
+                name = left.child_by_field_name("attribute")
+                owner = _named(left.child_by_field_name("object"))
+                if (
+                    _text(name, content) == "beat_schedule"
+                    and owner is not None
+                    and any(
+                        _CELERY_CONF.match(s) for s in _at(indexed.symbols, file, owner)
+                    )
+                ):
+                    yield right, entry
+        elif node.type == "call":
+            callee = node.child_by_field_name("function")
+            if callee is None or callee.type != "attribute":
+                continue
+            if _text(callee.child_by_field_name("attribute"), content) != "update":
+                continue
+            owner = _named(callee.child_by_field_name("object"))
+            if owner is None or not any(
+                _CELERY_CONF.match(s) for s in _at(indexed.symbols, file, owner)
+            ):
+                continue
+            given = _arguments(node)[1].get("beat_schedule")
+            if given is not None:
+                yield given, False
+
+
+def _in_function(node):
+    node = node.parent
+    while node is not None:
+        if node.type in ("function_definition", "lambda"):
+            return True
+        node = node.parent
+    return False
+
+
+def _dictionary_entries(node, content):
+    """{key text: value node} of a dict literal's literal-keyed pairs; None
+    when ``node`` is not a dict literal or holds a ``**`` spread."""
+    if node is None or node.type != "dictionary":
+        return None
+    entries = {}
+    for pair in node.named_children:
+        if pair.type == "comment":
+            continue
+        if pair.type != "pair":
+            return None
+        key = pair.child_by_field_name("key")
+        if key is None or key.type != "string":
+            return None
+        entries[_text(key, content)[1:-1]] = pair.child_by_field_name("value")
+    return entries
+
+
+def beat_endpoints(file, tree, content, indexed, settings, sites, folder):
+    """Add a publish site of broker ``celery`` (client ``celery-beat``) at each
+    entry of a beat schedule the file sets, naming the task its ``task``
+    names; a schedule or entry that is not a literal is unread."""
+    from .messaging import MessageUnread
+
+    def unread(node):
+        sites.unread.append(
+            MessageUnread(
+                file, node.start_point[0] + 1, "publish", "destination_not_literal"
+            )
+        )
+
+    for value, entry in _beat_schedules(file, tree, content, indexed, settings):
+        schedule = [value] if entry else _dictionary_entries(value, content)
+        if schedule is None:
+            unread(value)
+            continue
+        for item in schedule if entry else schedule.values():
+            fields = _dictionary_entries(item, content)
+            task = None if fields is None else fields.get("task")
+            name = None if task is None else folder.evaluate(task)
+            if not isinstance(name, str) or not name or PLACEHOLDER in name:
+                unread(item)
+                continue
+            sites.add(item, "publish", "celery", name, "celery-beat")
