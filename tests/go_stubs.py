@@ -1215,3 +1215,21 @@ func (d *Database) Insert(table interface{}) *InsertDataset { return &InsertData
 func (s *SelectDataset) Where(expressions ...interface{}) *SelectDataset { return s }
 """,
 }
+
+
+STUBS["github.com/jackc/pgxlisten"] = {
+    "listen.go": """package pgxlisten
+
+import "context"
+
+type Handler interface {
+\tHandleNotification(ctx context.Context, payload string) error
+}
+
+type Listener struct{}
+
+func (l *Listener) Handle(channel string, handler Handler) {}
+
+func (l *Listener) Listen(ctx context.Context) error { return nil }
+""",
+}

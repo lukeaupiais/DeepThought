@@ -34,7 +34,7 @@ RedisPubSub's is the Redis channel.
 from dataclasses import dataclass
 import re
 
-from . import nats, redis_lists, redis_streams
+from . import nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import identifier
 from .folding import Folder, text
@@ -1062,6 +1062,7 @@ GO_BROKER_IMPORTS = (
     "redis/go-redis",
     "go-redis/redis",
     "nats-io/nats.go",
+    pg_notify.GO_LISTENER,
     # Amazon SQS and SNS (aws_messaging reads their request literals).
     "github.com/aws/aws-sdk-go/service/sqs",
     "github.com/aws/aws-sdk-go/service/sns",
@@ -1224,6 +1225,35 @@ def extract_go(sites, facts):
     def text_of(item):
         return PLACEHOLDER if item is None else item
 
+    def add_argument(node, call, index, role, broker, client):
+        """A site whose destination is the call's argument ``index``; one
+        built from parameters of the function around the call (a wrapper)
+        takes each value the function's callers pass (``sites.calls_of``)."""
+        item = argument(call, index)
+        text = value(item)
+        arguments = node.child_by_field_name("arguments")
+        nodes = (
+            [c for c in arguments.named_children if c.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        if (
+            text == PLACEHOLDER
+            and sites.calls_of is not None
+            and (item is None or (item.env is None and item.result is None))
+            and index < len(nodes)
+        ):
+            sites.add_folded(
+                node,
+                role,
+                broker,
+                lambda f, n=nodes[index]: f.evaluate(n),
+                client,
+                Folder("go", sites.root, sites.content),
+            )
+            return
+        sites.add(node, role, broker, text, client)
+
     sited = []
     for call in calls:
         node = nodes.get((call.line, call.column))
@@ -1245,15 +1275,11 @@ def extract_go(sites, facts):
             # Publish(ctx, channel, message); Subscribe(ctx, channels...),
             # of which go_facts reads the first.
             if method in ("Publish", "SPublish"):
-                sites.add(
-                    node, "publish", "redis", value(argument(call, 1)), "go-redis"
-                )
+                add_argument(node, call, 1, "publish", "redis", "go-redis")
             elif method in ("Subscribe", "SSubscribe", "PSubscribe"):
                 # A pattern (chan:*) is the destination as written: the
                 # channel family publishers with a variable suffix meet.
-                sites.add(
-                    node, "consume", "redis", value(argument(call, 1)), "go-redis"
-                )
+                add_argument(node, call, 1, "consume", "redis", "go-redis")
             else:
                 # A list or a stream used as a queue: the commands taking its
                 # key after the context (stream arguments structs below).
@@ -1269,8 +1295,13 @@ def extract_go(sites, facts):
                         continue
                     sites.add(node, role, broker, key, client)
             continue
+        if call.declared == pg_notify.GO_LISTENER and method == "Handle":
+            add_argument(
+                node, call, 0, "consume", pg_notify.BROKER, pg_notify.CLIENT_PGXLISTEN
+            )
+            continue
         if call.declared == _TEMPORAL_WORKER and method == "New":
-            sites.add(node, "consume", "temporal", value(argument(call, 1)), "temporal")
+            add_argument(node, call, 1, "consume", "temporal", "temporal")
             continue
         if call.declared == _RIVER:
             if method in ("AddWorker", "AddWorkerSafely") and call.type_arguments:
@@ -1298,12 +1329,10 @@ def extract_go(sites, facts):
             continue
         if call.declared == _ASYNQ:
             if method in ("NewTask", "NewTaskWithHeaders"):
-                sites.add(node, "publish", "asynq", value(argument(call, 0)), "asynq")
+                add_argument(node, call, 0, "publish", "asynq", "asynq")
             elif method in ("HandleFunc", "Handle") and call.receiver is not None:
                 if call.receiver[1] == "ServeMux":
-                    sites.add(
-                        node, "consume", "asynq", value(argument(call, 0)), "asynq"
-                    )
+                    add_argument(node, call, 0, "consume", "asynq", "asynq")
             continue
         if call.declared and _WATERMILL.fullmatch(call.declared):
             receiver = call.receiver[1] if call.receiver is not None else None
@@ -1320,21 +1349,9 @@ def extract_go(sites, facts):
                 # Publish(topic, messages...) and Subscribe(ctx, topic) of
                 # any Pub/Sub, by its interface or its own type.
                 if method == "Publish":
-                    sites.add(
-                        node,
-                        "publish",
-                        "watermill",
-                        value(argument(call, 0)),
-                        "watermill",
-                    )
+                    add_argument(node, call, 0, "publish", "watermill", "watermill")
                 elif method == "Subscribe":
-                    sites.add(
-                        node,
-                        "consume",
-                        "watermill",
-                        value(argument(call, 1)),
-                        "watermill",
-                    )
+                    add_argument(node, call, 1, "consume", "watermill", "watermill")
             continue
         if call.declared == _DAPR_GO_CLIENT:
             if method in _DAPR_GO_PUBLISH:
@@ -1349,9 +1366,7 @@ def extract_go(sites, facts):
             continue
         if call.declared and _MACHINERY.fullmatch(call.declared):
             if method == "RegisterTask":
-                sites.add(
-                    node, "consume", "machinery", value(argument(call, 0)), "machinery"
-                )
+                add_argument(node, call, 0, "consume", "machinery", "machinery")
             continue
         subject = nats.go_argument(call.declared, method)
         if subject is not None:

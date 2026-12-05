@@ -25,6 +25,9 @@ import time
 
 from .._version import __version__
 from ..data_contracts import (
+    GO_SQL_PACKAGES,
+    PYTHON_SQL_MODULES,
+    SCRIPT_SQL_MODULES,
     resolve_script_module,
 )
 from .. import ts_modules
@@ -66,6 +69,7 @@ from ..service_contracts import (
     error_codes,
     faststream_brokers,
     faust_streams,
+    pg_notify,
     python_jobs,
     redis_lists,
     redis_pubsub,
@@ -966,6 +970,24 @@ ROUTE_RULES = {
 }
 
 
+def _imports_sql_client(language, content):
+    """Whether a source file imports a SQL client or driver."""
+    if language == "python":
+        return any(
+            re.search(
+                rb"^\s*(?:from|import)\s+" + re.escape(m.encode()) + rb"\b",
+                content,
+                re.MULTILINE,
+            )
+            for m in PYTHON_SQL_MODULES
+        )
+    if language == "go":
+        return any(f'"{p}'.encode() in content for p in GO_SQL_PACKAGES)
+    return any(
+        f"{q}{m}{q}".encode() in content for m in SCRIPT_SQL_MODULES for q in "'\""
+    )
+
+
 def _message_rule(rule_id, description):
     return register_rule(EvidenceRule(rule_id, "pattern_matched", description))
 
@@ -1670,6 +1692,44 @@ MESSAGE_RULES = {
             ),
         )
     },
+    ("postgres-sql", "publish"): _message_rule(
+        "service-contracts.postgres-notify",
+        "SQL text the code passes to a call (folded from literals, constants, "
+        "templates and the function's callers) is a NOTIFY statement on this "
+        "channel, or calls pg_notify with it as a literal or as the value "
+        "bound to its parameter: PostgreSQL delivers the notification to "
+        "every session listening on the channel. Unquoted channel names "
+        "fold to lower case." + _SAME_NAME,
+    ),
+    ("postgres-sql", "consume"): _message_rule(
+        "service-contracts.postgres-listen",
+        "SQL text the code passes to a call (folded from literals, constants, "
+        "templates and the function's callers) is a LISTEN statement on this "
+        "channel: the session receives its notifications. Unquoted channel "
+        "names fold to lower case." + _SAME_NAME,
+    ),
+    ("postgres-sql-file", "publish"): _message_rule(
+        "service-contracts.postgres-file-notify",
+        "A statement of this SQL file (a trigger or function body, a "
+        "migration) is NOTIFY on this channel or calls pg_notify with it as "
+        "a literal." + _SAME_NAME,
+    ),
+    ("postgres-sql-file", "consume"): _message_rule(
+        "service-contracts.postgres-file-listen",
+        "A statement of this SQL file is LISTEN on this channel." + _SAME_NAME,
+    ),
+    ("pgxlisten", "consume"): _message_rule(
+        "service-contracts.pgxlisten-handler",
+        "go/types resolves the call to pgxlisten's Listener.Handle, whose "
+        "first argument is this channel: the listener LISTENs on it and runs "
+        "the handler for each notification." + _SAME_NAME,
+    ),
+    ("asyncpg", "consume"): _message_rule(
+        "service-contracts.asyncpg-listener",
+        "scip-python resolves the call to asyncpg's Connection.add_listener, "
+        "whose first argument is this channel: asyncpg LISTENs on it and runs "
+        "the callback for each notification." + _SAME_NAME,
+    ),
     ("celery-beat", "publish"): _message_rule(
         "service-contracts.celery-beat-schedule",
         "An entry of Celery's beat_schedule setting (beat_schedule, "
@@ -2298,6 +2358,13 @@ GRAPHQL_DOCUMENT_RULE = register_rule(
         "The repository has this GraphQL document (*.graphql, *.gql) at this path.",
     )
 )
+SQL_FILE_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.repository-contains-sql",
+        "resolved",
+        "The repository has this SQL file (*.sql) at this path.",
+    )
+)
 GRAPHQL_CLIENT_RULE = register_rule(
     EvidenceRule(
         "service-contracts.graphql-client-operation",
@@ -2829,6 +2896,9 @@ NON_SITE_RULES = frozenset(
     {
         CARRIES_MESSAGE_RULE.rule_id,
         PROTO_FILE_RULE.rule_id,
+        # The repository holds an SQL file whose sites are read; the sites
+        # themselves carry their own rules.
+        SQL_FILE_RULE.rule_id,
         PROTO_TYPE_RULE.rule_id,
         PROTO_FIELD_TYPE_RULE.rule_id,
         PROTO_RPC_MESSAGE_RULE.rule_id,
@@ -5348,6 +5418,7 @@ class ServiceContractTool(AnalysisTool):
         partial_scripts = []
         graphql_requests = []
         graphql_documents = {}
+        sql_documents = {}
         client_packages = {}
         server_packages = {}
         changed = []
@@ -6042,7 +6113,9 @@ class ServiceContractTool(AnalysisTool):
                             else None
                         ),
                         calls_of=(
-                            functools.partial(calls.calls, coverage.file)
+                            functools.partial(indexed_calls["go"].calls, coverage.file)
+                            if coverage.language == "go"
+                            else functools.partial(calls.calls, coverage.file)
                             if calls is not None and coverage.file in scripts.sources
                             else None
                         ),
@@ -6516,6 +6589,58 @@ class ServiceContractTool(AnalysisTool):
                     )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
+        # PostgreSQL LISTEN/NOTIFY: the SQL text code runs, asyncpg
+        # listeners, and the statements of the repository's SQL files.
+        for c, content, tree in sources:
+            if (
+                c.language not in ("python", "go", "javascript", "typescript")
+                or c.file in tests
+                or not pg_notify.may_hold(content)
+            ):
+                continue
+            if c.language in indexed_calls:
+                pg_calls_of = functools.partial(indexed_calls[c.language].calls, c.file)
+            elif calls is not None and c.file in scripts.sources:
+                pg_calls_of = functools.partial(calls.calls, c.file)
+            else:
+                pg_calls_of = None
+            with environment_scope(c.file, c.language, tree, content):
+                found = pg_notify.endpoints(
+                    c.file,
+                    c.language,
+                    tree,
+                    content,
+                    repo_url,
+                    result.definitions,
+                    indexed=indexed,
+                    calls_of=pg_calls_of,
+                    sql_client=_imports_sql_client(c.language, content),
+                )
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
+        for path in sorted(root.rglob("*.sql")):
+            relative = path.relative_to(root)
+            if (
+                any(
+                    part.startswith(".") or part in ("node_modules", "vendor")
+                    for part in relative.parts
+                )
+                or not path.is_file()
+            ):
+                continue
+            raw = path.read_bytes()
+            if not pg_notify.may_hold(raw):
+                continue
+            found = pg_notify.sql_file_endpoints(
+                relative.as_posix(),
+                raw.decode("utf-8", errors="replace"),
+                repo_url,
+                result.definitions,
+            )
+            if found[0]:
+                sql_documents[relative.as_posix()] = sha256(raw).hexdigest()
+            endpoints.extend(found[0])
+            messaging_unread.extend(found[1])
         # Django and blinker signals (scip-python resolves the Signal
         # methods; the signal is the name the receiver is bound to).
         if any(
@@ -6808,6 +6933,35 @@ class ServiceContractTool(AnalysisTool):
                         ["File"],
                         {"qualified_name": qualified, "repo_url": repo_url},
                         _evidence(GRAPHQL_DOCUMENT_RULE),
+                    )
+                )
+            if path not in files and path in sql_documents:
+                # An SQL file no language tool reads that holds a
+                # LISTEN/NOTIFY site: the repository contains it.
+                qualified = f"{repo_url}::{path}::file"
+                files[path] = NodeData(
+                    ["File"],
+                    {
+                        "qualified_name": qualified,
+                        "repo_url": repo_url,
+                        "path": path,
+                        "file_path": path,
+                        "name": path,
+                        "language": "sql",
+                        "file_sha256": sql_documents[path],
+                    },
+                )
+                relationships.append(
+                    RelationshipData(
+                        "CONTAINS",
+                        ["Repository"],
+                        {
+                            "qualified_name": f"{repo_url}::repository",
+                            "repo_url": repo_url,
+                        },
+                        ["File"],
+                        {"qualified_name": qualified, "repo_url": repo_url},
+                        _evidence(SQL_FILE_RULE),
                     )
                 )
             if path not in files and grpc.proto_readers.get(path) == "protoc":
