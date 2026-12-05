@@ -1286,9 +1286,7 @@ def extract_go(sites, facts):
             else:
                 continue
             for args in dict.fromkeys(jobs):
-                kind = (
-                    None if args is None else constant_methods.get((*args, "Kind"))
-                )
+                kind = None if args is None else constant_methods.get((*args, "Kind"))
                 if kind is None:
                     sites.unread.append(
                         MessageUnread(
