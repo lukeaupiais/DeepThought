@@ -60,7 +60,9 @@ def bind(result, facts) -> GoTypesImplementations:
         implements.add((type_id, interface_id))
         for interface_method, method in item.dispatches:
             pair = declared.get(interface_method), declared.get(method)
-            if None not in pair:
+            # A method a type gets from an embedded interface is that
+            # interface's own method: no dispatch to itself.
+            if None not in pair and pair[0] != pair[1]:
                 dispatches.add(pair)
     return GoTypesImplementations(
         tuple(sorted(implements)), tuple(sorted(dispatches)), frozenset(facts.checked)

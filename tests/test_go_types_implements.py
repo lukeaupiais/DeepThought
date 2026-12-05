@@ -118,5 +118,37 @@ class UnjoinedModulesTest(GoTypesImplementationTest):
     }
 
 
+class EmbeddedInterfaceTest(GoTypesImplementationTest):
+    """A type embedding an interface gets its methods: each is the
+    interface's own method, which dispatches to the implementations, not
+    to itself."""
+
+    files = {
+        "go.mod": "module example.com/app\n\ngo 1.22\n",
+        "store/store.go": (
+            "package store\n\n"
+            "type Store interface {\n\tGet() string\n\tSave()\n}\n\n"
+            "type DB struct{}\n\n"
+            'func (DB) Get() string { return "" }\n\n'
+            "func (DB) Save() {}\n\n"
+            "// Overrides Get, gets Save from the store it wraps.\n"
+            "type Cache struct{ Store }\n\n"
+            "func (c Cache) Get() string { return c.Store.Get() }\n"
+        ),
+    }
+
+    def test_a_consumer_interface_is_implemented_from_another_module(self):
+        self.assertEqual(
+            self.edges,
+            [
+                ("DISPATCHES_TO", "Store.Get", "Cache.Get", GO_TYPES_IMPLEMENTATION),
+                ("DISPATCHES_TO", "Store.Get", "DB.Get", GO_TYPES_IMPLEMENTATION),
+                ("DISPATCHES_TO", "Store.Save", "DB.Save", GO_TYPES_IMPLEMENTATION),
+                ("IMPLEMENTS", "Cache", "Store", GO_TYPES_IMPLEMENTATION),
+                ("IMPLEMENTS", "DB", "Store", GO_TYPES_IMPLEMENTATION),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
