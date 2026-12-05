@@ -295,6 +295,28 @@ class ManagerTest(unittest.TestCase):
             ["pnpm@12.3.4", "http://mirror.example/"],
         )
 
+    def test_a_pnpm_range_lists_workspaces_with_the_pinned_release(self):
+        # immich: engines.pnpm ">=10.0.0" and packageManager pnpm@12.23.0;
+        # pnpm 9 refuses `pnpm ls` there, so the pinned release runs it.
+        scratch = self.scratch_with({"pnpm": ">=10.0.0"})
+        package = Path(scratch) / "package.json"
+        package.write_text(
+            json.dumps(
+                {
+                    "engines": {"pnpm": ">=10.0.0"},
+                    "packageManager": "pnpm@12.23.0+sha512.abc",
+                }
+            )
+        )
+        self.assertEqual(js_dependencies.pnpm_release(scratch), "12.23.0")
+        self.assertEqual(
+            js_dependencies.pnpm_release(self.scratch_with({"pnpm": "12.3.4"})),
+            "12.3.4",
+        )
+        # No engines.pnpm: the pnpm on PATH lists them as before.
+        package.write_text(json.dumps({"packageManager": "pnpm@12.23.0"}))
+        self.assertIsNone(js_dependencies.pnpm_release(scratch))
+
     def scratch_with(self, engines):
         scratch = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, scratch, True)
