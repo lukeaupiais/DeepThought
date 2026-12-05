@@ -2488,6 +2488,16 @@ own parameter does (`field_param` facts; needs the SCIP index of the
 callers). Every Go broker's destination argument folds through wrapper
 callers this way, NATS subjects included.
 
+A list of strings folds to its items: a list literal (`[]string{a, b}`,
+`["a", b]`) and text split on a fixed separator (`strings.Split(s, ",")`,
+`s.split(",")` in Python and JavaScript/TypeScript, Python's `s.split()` on
+whitespace) when the text and separator fold. A destination given a list
+is a site for each item, so `topics := strings.Split(cfg.KafkaTopics, ",")`
+passed to a consumer's constructor gives each topic the variable's value
+or default lists. confluent-kafka-go's `SubscribeTopics` and sarama's
+`Consume` take a list the type checker does not fix from the callers of
+the function around them.
+
 A file runs where the units building its nearest directory run it. Where
 some of those containers run a language's test runner (`go test`,
 `pytest`, `python -m unittest`, `jest`, `vitest`, `mocha`, `npm|yarn|pnpm|bun
