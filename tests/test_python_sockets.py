@@ -88,6 +88,30 @@ class PythonSocketTests(unittest.TestCase):
             [(31, "publish", "destination_not_literal")],
         )
 
+    def test_a_helper_takes_the_events_its_callers_pass(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("python", ".py").parse(SOURCE)
+        references = {
+            ("s.py", "sio.emit", 1, 4): SIO.format(
+                "async_server", "AsyncServer#emit()."
+            ),
+        }
+        index = _Index({"s.py": SOURCE}, references, {})
+
+        def calls_of(function):
+            name = function.child_by_field_name("name").text.decode()
+            return [({0: "alert"}, "s.py:40")] if name == "notify" else []
+
+        found, unread = python_sockets.endpoints(
+            "s.py", tree, SOURCE, index, "r", (), calls_of=calls_of
+        )
+        self.assertEqual(
+            [(e.destination, e.line, e.argument_from) for e in found],
+            [("alert", 31, ("s.py:40",))],
+        )
+        self.assertEqual(unread, [])
+
 
 if __name__ == "__main__":
     unittest.main()
