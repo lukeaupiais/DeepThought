@@ -75,6 +75,9 @@ class Component:
     context: str | None = None
     # Compose services: the image the service names, as written.
     image: str | None = None
+    # Compose services: the repository-relative Dockerfile the service
+    # builds with, when it is in the repository.
+    dockerfile: str | None = None
     # Kubernetes objects: metadata.namespace as written (None when absent),
     # the pod template's labels (workloads) or the selector (Services), and
     # the container images (workloads), as sorted tuples.
@@ -108,8 +111,10 @@ class Component:
             self.context is not None
         ):
             raise ValueError("Only Compose services and workloads have a context")
-        if self.kind != "compose_service" and self.image is not None:
-            raise ValueError("Only Compose services have an image")
+        if self.kind != "compose_service" and (
+            self.image is not None or self.dockerfile is not None
+        ):
+            raise ValueError("Only Compose services have an image or Dockerfile")
         if self.kind not in {"k8s_workload", "k8s_service"} and (
             self.namespace,
             self.labels,
