@@ -294,9 +294,47 @@ def _reducer(node, file, indexed, known):
             name = node.parent.child_by_field_name("key")
     if name is None:
         return False
+    if (file, "default") in known and name.text in _default_names(node):
+        return True
     return bool(
         known.intersection((*_at(indexed.defined, file, name), *_exported(name, file)))
     )
+
+
+def _default_names(function):
+    """The names a module's default export gives as a reducer, read from
+    the file of ``function``: ``export default reducer``, or the arguments
+    of a higher-order reducer ``export default wrap(reducer)`` (nested
+    calls too) when ``function`` takes a reducer's (state, action)."""
+    root = function
+    while root.parent is not None:
+        root = root.parent
+    parameters = function.child_by_field_name("parameters")
+    takes_action = parameters is not None and (
+        len([c for c in parameters.named_children if c.type != "comment"]) >= 2
+    )
+    found = set()
+    for statement in root.named_children:
+        if statement.type != "export_statement" or not any(
+            c.type == "default" for c in statement.children
+        ):
+            continue
+        value = statement.child_by_field_name("value")
+        if value is None:
+            continue
+        if value.type == "identifier":
+            found.add(value.text)
+            continue
+        calls = [value] if value.type == "call_expression" and takes_action else []
+        while calls:
+            call = calls.pop()
+            arguments = call.child_by_field_name("arguments")
+            for argument in arguments.named_children if arguments else ():
+                if argument.type == "identifier":
+                    found.add(argument.text)
+                elif argument.type == "call_expression":
+                    calls.append(argument)
+    return found
 
 
 def endpoints(

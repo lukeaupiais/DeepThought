@@ -131,6 +131,42 @@ export default combineReducers({ collection });
             [("consume", "RENAME", 7), ("publish", "RENAME", 12)],
         )
 
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_a_default_export_wrapping_the_reducer_is_followed(self):
+        from deepthought.syntax import make_parser
+
+        ui = b"""import { decorate } from './plugins';
+const reducer = (state = {}, action) => {
+  switch (action.type) {
+    case 'OPEN':
+      return state;
+  }
+  return state;
+};
+const helper = (state, action) => {
+  switch (action.type) {
+    case 'CLOSE':
+      return state;
+  }
+};
+export default decorate(reducer);
+export const open = () => ({ type: 'OPEN' });
+export const close = () => ({ type: 'CLOSE' });
+"""
+        tree = make_parser("typescript", ".ts").parse(ui)
+        index = _Index({"ui.ts": ui}, {}, {})
+        found, _ = store_actions.endpoints(
+            "ui.ts", tree, ui, index, "r", (), "typescript", {("ui.ts", "default")}
+        )
+        # decorate(reducer) is the store's reducer, so reducer handles OPEN;
+        # helper is given to nothing.
+        self.assertEqual(
+            sorted(
+                (e.role, e.destination, e.line) for e in store_actions.matched(found)
+            ),
+            [("consume", "OPEN", 4), ("publish", "OPEN", 16)],
+        )
+
     def test_only_packages_depending_on_redux_are_read(self):
         with tempfile.TemporaryDirectory() as root:
             for folder, deps in (
