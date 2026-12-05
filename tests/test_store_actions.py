@@ -94,6 +94,43 @@ class StoreActionTests(unittest.TestCase):
         self.assertIn("button", {e.destination for e in found})
         self.assertEqual(unread, [])
 
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_a_test_of_the_state_type_is_no_consume(self):
+        from deepthought.syntax import make_parser
+
+        source = b"""import { combineReducers } from 'redux';
+export const show = (name) => ({ type: 'tag', name });
+export function collection(state = { type: 'all' }, action) {
+  if (state.type === 'tag') {
+    return { type: 'tag', name: action.name };
+  }
+  if (action.type === 'RENAME') {
+    return state;
+  }
+  return state;
+}
+export const rename = () => ({ type: 'RENAME' });
+export default combineReducers({ collection });
+"""
+        tree = make_parser("typescript", ".ts").parse(source)
+        references = {
+            ("a.ts", "combineReducers(", 0, 0): REDUX,
+            ("a.ts", "collection }", 0, 0): APP + "collection().",
+        }
+        definitions = {("a.ts", "collection(", 0, 0): APP + "collection()."}
+        index = _Index({"a.ts": source}, references, definitions)
+        known = store_actions.reducers("a.ts", tree, source, index, lambda f, m: None)
+        found, _ = store_actions.endpoints(
+            "a.ts", tree, source, index, "r", (), "typescript", known
+        )
+        # state.type is the state's own tag, not the action's type.
+        self.assertEqual(
+            sorted(
+                (e.role, e.destination, e.line) for e in store_actions.matched(found)
+            ),
+            [("consume", "RENAME", 7), ("publish", "RENAME", 12)],
+        )
+
     def test_only_packages_depending_on_redux_are_read(self):
         with tempfile.TemporaryDirectory() as root:
             for folder, deps in (
