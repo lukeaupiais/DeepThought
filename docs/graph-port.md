@@ -7601,11 +7601,16 @@ consumes. Agenda (broker `agenda`; also its forks `@hokify/agenda` and
 `@whisthub/agenda`, which keep its API): `define` consumes, `now` and
 `create` publish the job of their first argument, `every` and `schedule` of
 their second (each name of an array). Names fold with the compiler's values
-of imported constants; any other name is `destination_not_literal`. Not
-read: `taskDirectory` task files, task objects spread in from elsewhere, and
-graphile-worker's SQL `add_job`. Rules `service-contracts.pg-boss-send`/`-work`,
+of imported constants; any other name is `destination_not_literal`. A SQL
+string calling `graphile_worker.add_job(identifier, ...)` also publishes: the
+identifier written as a quoted literal, or the value the enclosing call binds
+to its `$N` or `?` parameter (`query(sql, [name, payload])`), folded. Not
+read: `taskDirectory` task files (no untuned repository to check them on
+gave a run with one), task objects spread in from elsewhere, and `add_job`
+in `.sql` files. Rules `service-contracts.pg-boss-send`/`-work`,
 `graphile-worker-add-job`/`-task` and `agenda-schedule`/`-define`. Untuned:
-Spoke (graphile-worker) reads 25 tasks and 7 of 7 `addJob` sites, each
+Spoke (graphile-worker) reads 25 tasks, 7 of 7 `addJob` sites and 3 SQL
+`add_job` strings (one name bound through a parameter), each
 linked to its task; elmo (pg-boss 12) links 7 workers and 7 sends, its
 names imported from a workspace package stay unread; vincent-starter-app
 (`@whisthub/agenda`) links its job's `define` and `create`.
