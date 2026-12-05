@@ -556,10 +556,11 @@ async def _by_name(tx, scope):
     subject = scope["subject"]
     named = await _rows(
         tx,
-        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE (s:Component AND ($subject IN [s.name, s.display_name, s.root] "
-        "OR s.name ENDS WITH '/' + $subject)) "
-        "OR (s:Symbol AND s.name = $subject AND s.source_definition_id IS NULL) "
+        "CALL { MATCH (s:Component {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE $subject IN [s.name, s.display_name, s.root] "
+        "OR s.name ENDS WITH '/' + $subject RETURN s "
+        "UNION MATCH (s:Symbol {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "name: $subject}) WHERE s.source_definition_id IS NULL RETURN s } "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 50",
         **scope,
@@ -632,22 +633,29 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
     )
     found = await _rows(
         tx,
-        "MATCH (s {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE (s:Symbol AND s.qualified_name = $subject) "
-        "OR (s:Contract AND (s.qualified_name = $subject OR s.name = $subject)) "
-        "OR (s:Component AND s.qualified_name = $subject) "
-        "OR ((s:ConfigKey OR s:EnvironmentVariable OR s:MetadataKey) "
-        "AND (s.qualified_name = $subject OR s.name = $subject)) "
+        # Each kind by its own index or label, not every node of the
+        # snapshot.
+        "CALL { MATCH (s:GraphNode {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "qualified_name: $subject}) "
+        "WHERE s:Symbol OR s:Contract OR s:Component OR s:ConfigKey "
+        "OR s:EnvironmentVariable OR s:MetadataKey OR s:ExternalPackage RETURN s "
+        "UNION MATCH (s:Contract {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name = $subject RETURN s "
         # A configuration key is its lowercased key path (json, else yaml
         # tags): its name in a config file, any case, is it too.
-        "OR (s:ConfigKey AND s.name = toLower($subject)) "
+        "UNION MATCH (s:ConfigKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name IN [$subject, toLower($subject)] RETURN s "
+        "UNION MATCH (s:EnvironmentVariable {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.name = $subject RETURN s "
         # A Kubernetes key or condition type by a Go constant declared
         # with its value (pkg.Const or Const).
-        "OR (s:MetadataKey AND last(split($subject, '.')) IN "
-        "coalesce(s.constants, [])) "
-        "OR (s:File AND s.path = $subject) "
-        "OR (s:ExternalPackage AND (s.qualified_name = $subject "
-        "OR s.name = $subject)) "
+        "UNION MATCH (s:MetadataKey {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
+        "WHERE s.name = $subject "
+        "OR last(split($subject, '.')) IN coalesce(s.constants, []) RETURN s "
+        "UNION MATCH (s:File {repo_url: $repo_url, snapshot_id: $snapshot_id, "
+        "path: $subject}) RETURN s "
+        "UNION MATCH (s:ExternalPackage {repo_url: $repo_url, "
+        "snapshot_id: $snapshot_id}) WHERE s.name = $subject RETURN s } "
         "RETURN elementId(s) AS id, s " + _NODE + " AS node "
         "ORDER BY s.qualified_name LIMIT 20",
         **scope,
@@ -2214,30 +2222,29 @@ async def _completeness(
         }
     )
     qualified = sorted({nodes[n]["qualified_name"] for n in targets})
-    ambiguous = await _rows(
+    # One pass over the unresolved calls: those whose candidates name these
+    # declarations (ambiguous), and those named like one with no candidates.
+    counted = await _rows(
         tx,
         "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        "WHERE u.candidates IS NOT NULL "
-        "AND any(c IN u.candidates WHERE c IN $qualified) "
-        "RETURN count(u) AS n",
+        "WITH u, u.candidates IS NOT NULL "
+        "AND any(c IN u.candidates WHERE c IN $qualified) AS ambiguous, "
+        # A call the resolver placed outside the repository is decided: it
+        # runs a library, not one of these.
+        "CASE WHEN u.candidates IS NULL AND u.name IS NOT NULL "
+        "AND NOT coalesce(u.reason, '') IN $external "
+        "THEN last(split(u.name, '.')) END AS last "
+        "WHERE ambiguous OR last IN $names "
+        "RETURN ambiguous, CASE WHEN ambiguous THEN null ELSE last END AS name, "
+        "count(u) AS n ORDER BY n DESC, name",
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         qualified=qualified,
-    )
-    named = await _rows(
-        tx,
-        "MATCH (u:UnresolvedCall {repo_url: $repo_url, snapshot_id: $snapshot_id}) "
-        # A call the resolver placed outside the repository is decided: it
-        # runs a library, not one of these.
-        "WHERE u.candidates IS NULL AND u.name IS NOT NULL "
-        "AND NOT coalesce(u.reason, '') IN $external "
-        "WITH u, last(split(u.name, '.')) AS last WHERE last IN $names "
-        "RETURN last AS name, count(u) AS n ORDER BY n DESC, name",
-        repo_url=repo_url,
-        snapshot_id=snapshot_id,
         names=names,
         external=sorted(EXTERNAL_REASONS),
     )
+    ambiguous = [row for row in counted if row["ambiguous"]]
+    named = [row for row in counted if not row["ambiguous"]]
     coverage = await _rows(
         tx,
         "MATCH (c:EdgeCoverage {repo_url: $repo_url, snapshot_id: $snapshot_id}) "

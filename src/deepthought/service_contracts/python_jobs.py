@@ -19,6 +19,11 @@ default, and which calls enqueue it:
 - Dramatiq: ``@actor`` declares an actor named by its ``actor_name`` keyword,
   else by the function's name; ``f.send(...)`` and ``f.send_with_options``
   enqueue it.
+- Huey: ``@huey.task``, ``@huey.periodic_task``, ``@huey.context_task`` and
+  Django's ``huey.contrib.djhuey`` decorators declare a task named
+  ``<module>.<name keyword, else the function's name>``; calling the task
+  (``f(...)``) enqueues it, as do ``f.schedule(...)`` and the signature
+  ``f.s(...)``.
 
 Which call is a library's decorator or method, and which function a job
 reference names, is the scip-python index's answer (the symbol at the
@@ -33,7 +38,8 @@ import re
 from .folding import PLACEHOLDER, Folder
 
 # The decorators declaring a job: (library, symbol pattern, name keyword or
-# None, whether the default name is the function's dotted path).
+# None, whether the default name is the function's dotted path; "module"
+# when the module prefixes the name keyword too).
 _DECORATORS = (
     (
         "celery",
@@ -55,13 +61,25 @@ _DECORATORS = (
         "actor_name",
         False,
     ),
+    (
+        "huey",
+        re.compile(
+            r"scip-python python huey \S+ (?:.*Huey#(?:periodic_|context_)?task\(\)\."
+            r"|`huey\.contrib\.djhuey`/(?:db_|on_commit_)?(?:periodic_)?task(?:\(\))?\.)$"
+        ),
+        "name",
+        "module",
+    ),
 )
 # Methods of a declared job that enqueue it, by library.
 JOB_METHODS = {
     "celery": frozenset({"delay", "apply_async", "s", "si", "signature"}),
     "rq": frozenset({"delay"}),
     "dramatiq": frozenset({"send", "send_with_options"}),
+    "huey": frozenset({"schedule", "s"}),
 }
+# Libraries whose job, called, enqueues itself rather than running here.
+_CALL_ENQUEUES = frozenset({"huey"})
 # Library methods that enqueue the function (or dotted name) they are given:
 # library -> {method: (positional index, keyword)}.
 _ENQUEUE_METHODS = {
@@ -195,15 +213,15 @@ def declared_jobs(file, tree, content, indexed, roots=(".",)):
                 written = None
                 if call is not None and keyword is not None:
                     written = _arguments(call)[1].get(keyword)
+                module, function = function_name(own[0]) or (
+                    file_module(file, roots),
+                    _text(name, content),
+                )
                 if written is not None:
                     value = folder.evaluate(written)
                     if isinstance(value, str) and value and PLACEHOLDER not in value:
-                        job = value
+                        job = f"{module}.{value}" if dotted == "module" else value
                 else:
-                    module, function = function_name(own[0]) or (
-                        file_module(file, roots),
-                        _text(name, content),
-                    )
                     job = f"{module}.{function}" if dotted else function
                 found[own[0]] = (library, job)
                 break
@@ -269,22 +287,28 @@ def endpoints(file, tree, content, indexed, jobs, repository_id, definitions):
         if node.type != "call":
             continue
         callee = node.child_by_field_name("function")
-        if callee is None or callee.type != "attribute":
-            continue
-        method_node = callee.child_by_field_name("attribute")
-        method = _text(method_node, content)
-        owner = _named(callee.child_by_field_name("object"))
+        called = None if callee is None else _named(callee)
         published = None
-        if owner is not None and any(method in m for m in JOB_METHODS.values()):
-            for symbol in _at(indexed.symbols, file, owner):
-                library, job = jobs.get(symbol, (None, None))
-                if library is not None and method in JOB_METHODS[library]:
-                    published = (library, job)
-                    break
-        if published is None:
-            published = _enqueued(
-                file, node, method, method_node, indexed.symbols, jobs, folder
-            )
+        # A job of a library whose jobs enqueue themselves when called.
+        for symbol in () if called is None else _at(indexed.symbols, file, called):
+            library, job = jobs.get(symbol, (None, None))
+            if library in _CALL_ENQUEUES:
+                published = (library, job)
+                break
+        if published is None and callee is not None and callee.type == "attribute":
+            method_node = callee.child_by_field_name("attribute")
+            method = _text(method_node, content)
+            owner = _named(callee.child_by_field_name("object"))
+            if owner is not None and any(method in m for m in JOB_METHODS.values()):
+                for symbol in _at(indexed.symbols, file, owner):
+                    library, job = jobs.get(symbol, (None, None))
+                    if library is not None and method in JOB_METHODS[library]:
+                        published = (library, job)
+                        break
+            if published is None:
+                published = _enqueued(
+                    file, node, method, method_node, indexed.symbols, jobs, folder
+                )
         if published is None:
             continue
         library, job = published
