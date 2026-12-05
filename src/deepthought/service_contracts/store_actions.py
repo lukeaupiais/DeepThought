@@ -228,6 +228,13 @@ def reducers(file, tree, content, indexed, resolve):
                 target = resolve(file, specifier) if specifier else None
                 if target is not None:
                     found.add((target, "default"))
+                # An import renamed with `as`: the module's export.
+                module, exported = _named_imports(tree.root_node, content).get(
+                    content[named.start_byte : named.end_byte].decode(), (None, None)
+                )
+                target = resolve(file, module) if module else None
+                if target is not None:
+                    found.add((target, exported))
     return found
 
 
@@ -254,7 +261,9 @@ def _reducer(node, file, indexed, known):
             name = node.parent.child_by_field_name("key")
     if name is None:
         return False
-    return bool(known.intersection(_at(indexed.defined, file, name)))
+    return bool(
+        known.intersection((*_at(indexed.defined, file, name), *_exported(name, file)))
+    )
 
 
 def endpoints(
