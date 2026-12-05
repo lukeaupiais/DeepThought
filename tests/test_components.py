@@ -847,6 +847,18 @@ class ComposeTests(unittest.TestCase):
         output = self.analyze({"compose.yaml": "services: [\n"})
         self.assertEqual(output.metadata.custom_metrics["analysis_status"], "partial")
 
+    @needs_deploy_tools
+    def test_a_compose_file_declaring_no_services_is_valid(self):
+        # An extension point kept empty on purpose, and one of networks only.
+        output = self.analyze(
+            {
+                "compose.yaml": "services:\n  api:\n    image: api\n",
+                "compose.extras.yaml": "# Add services here; loaded last.\n",
+                "docker-compose.net.yml": "networks:\n  shared: {}\n",
+            }
+        )
+        self.assertEqual(output.metadata.custom_metrics["analysis_status"], "succeeded")
+
 
 RENDERED = {
     "api/go.mod": "module example.com/api\n",
