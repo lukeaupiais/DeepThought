@@ -125,6 +125,15 @@ DEPLOYS_RULES = {
             "copies from).",
         )
     ),
+    deployments.MOUNTED_RUN: register_rule(
+        EvidenceRule(
+            "components." + deployments.MOUNTED_RUN,
+            "resolved",
+            "The Compose service builds nothing; its command runs this "
+            "component's code (go run, python -m, node, a package manager "
+            "script) from a directory of the repository a bind mount holds.",
+        )
+    ),
 }
 
 DEPLOYS_RULES[deployments.SKAFFOLD_CONTEXT] = register_rule(
