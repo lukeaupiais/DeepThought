@@ -1360,6 +1360,18 @@ the chat model. The port answers from stored edges only:
   UsersRelationalRepository's and UserSeedService's constructors, the two
   that take UserEntity today; Go's NewX constructors are functions, not
   read yet.
+  A method that implements an interface method and calls through it to
+  the next implementation (a cache, decorator or authorization layer, an
+  override calling its base) is a wrapper. Every edit but a remove on
+  another implementation of that method lists the wrapper as a place:
+  "implements the same method as X and calls through to it". In
+  getBlastRadius places the wrapper reads "wraps X: implements it and
+  calls it" and sorts with the places where the change crosses in,
+  instead of being counted as a caller that only passes the change on.
+  Why: a Go plan changing a store method's behaviour never showed its
+  cache layer, which reached it only through the interface method (two
+  hops) and then counted as plumbing. Wrappers found by the rule: 53 on
+  gitpod, 10 on immich, 3 on vikunja, 1 on wild-workouts.
   A change_signature or rename edit on a method lists every method a call
   to it dispatches to (DISPATCHES_TO: an interface method's
   implementations, a method's overrides) as places: "implements
@@ -7684,6 +7696,29 @@ Huey, untuned: Hawkeye links 3 of its 5 tasks (2 are periodic, which nothing
 enqueues) through 3 calls and a `schedule`; filewizard links 8 tasks through
 19 calls; brightsky links its `process` task.
 
+arq (broker `arq`) has no decorator: a worker runs the functions it is
+given. `func(f, name=...)` names one by its `name` keyword, else by the
+function's name, and so does a bare function in a worker's `functions` list:
+the `functions` keyword of arq's `Worker` (the index resolves the keyword to
+arq's parameter), or the `functions` attribute of a worker settings class,
+arq's documented way to give the `arq` command its worker's keywords (a class
+whose body references arq; a list bound once at module level is followed).
+`ArqRedis.enqueue_job(name)` (or `function=`) enqueues by name. For every
+library, a job name built from parameters of the function around the
+enqueue (a helper each caller passes the job's name to) takes what each call
+of that function passes, as the scip-python index resolves the calls
+(`indexed_calls`), like request URLs. Python constant folding also reads a
+class attribute through a class with no base but `object` (`Names.SEND`),
+bound once in the class body to a fixed text and never assigned again
+there; an Enum member or an attribute read through an instance is not
+folded. Untuned repositories: dograh's 9 worker functions (a settings class
+mixing `func(...)` and bare functions) all link to the 9 job names its
+`enqueue_job(FunctionNames.X, ...)` helper is called with across 12 files;
+LongParser's 6 settings-class functions are read and the 2 job names its
+queue backend's `enqueue(task_name, ...)` method is called with through a
+typed receiver link, while the 2 calls through an abstract backend attribute
+and the enqueue on the worker's `ctx["redis"]` dict stay unread.
+
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
 `service-contracts.faststream-subscriber` and `faststream-publish`) has the
 same API on every broker it supports: `@broker.subscriber(...)` consumes,
@@ -8430,6 +8465,8 @@ component roll-up like HTTP routes and message destinations:
 | File -[:DECLARES]-> DbTable | `data-contracts.sqlalchemy-table` | pattern_matched | a call of SQLAlchemy's `Table` (imported from `sqlalchemy`, or through an imported SQLAlchemy module such as `sa.Table` or `db.Table`) with a literal name |
 | Symbol\|File -[:READS]-> DbTable | `data-contracts.sqlalchemy-session-query` | pattern_matched | `.query(Model)` or `.query(Model.column)`, `Model` being the one mapped class of the repository with that name; the receiver is not checked to be a session |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-statement` | pattern_matched | SQLAlchemy's `select` (READS) or `insert`, `update`, `delete` (WRITES) on a mapped class |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-scip-core-table` | resolved | SQLAlchemy Core: `select`, `query` or `select_from` (READS), `insert`, `update` or `delete` (WRITES) on a name, or that name's own `select()` (READS) or `insert()`, `update()`, `delete()` (WRITES) called without positional arguments, where a SCIP index resolves the name to the variable a `Table(...)` is assigned to (`users = Table("users", metadata)`); column references (`users.c.id`) name the variable too. Counted as `core_table_scip` in `sqlalchemy_access_resolution`, and a Table method on a name that is no Table as `core_not_a_table` |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-core-table` | pattern_matched | as `sqlalchemy-scip-core-table`, in a file no SCIP index covers: the name is the one Table variable of the repository with that name, imported into or assigned in the file, and no mapped class has that name (a parameter of the same name is not told apart). On opendatacube/datacube-core 51 statements link to the 5 tables of its Core schema, each through the variable that names it (PRODUCT is `dataset_type`) |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.sqlmodel-default-table` | pattern_matched | a class with the `table=True` class keyword and no `__tablename__` that inherits from `sqlmodel.SQLModel` (bases followed through a SCIP index, or by name in the same file): SQLModel's default name, the class name lowercased |
 | Symbol\|File -[:READS]-> DbTable | `data-contracts.flask-sqlalchemy-model-query` | pattern_matched | Flask-SQLAlchemy's `Model.query` (an attribute read, not a call) on the one mapped class of the repository with that name |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.sqlalchemy-generic-binding` | resolved | a generic repository's lookups on the model it holds (`select(self.model)` after `self.model = model` for an `__init__` parameter typed `type[M]`) give their table to each class binding `M` through its bases and each function constructing the repository with a model argument; every name resolved through the scip-python index |

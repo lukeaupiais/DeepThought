@@ -2014,6 +2014,7 @@ async def _walk(
             crossed,
             passed_on,
             code,
+            await _wrappers(tx, nodes, parent),
         )
         if left_out:
             answer["left_out"] = left_out
@@ -2053,6 +2054,7 @@ async def _walk(
             None,
             crossed,
             passed_on,
+            wrapped=await _wrappers(tx, nodes, parent),
         )["paste"]
     if left_out:
         answer["left_out"] = left_out
@@ -2510,6 +2512,7 @@ def _places(
     crossed=frozenset(),
     passed_on=frozenset(),
     code=None,
+    wrapped=frozenset(),
 ):
     """The answer in the shared format (``answer_format``): one line per
     place, by component, what happens there; what only passes the change on
@@ -2613,6 +2616,10 @@ def _places(
                     _hop_target(target),
                     1,
                 )
+        if node in wrapped:
+            # A wrapper implementing the method it calls: it changes with
+            # what it wraps (a cache to invalidate, a check to keep).
+            words = f"wraps {_hop_target(target)}: implements it and calls it"
         first = nearest(node)
         if first is not None and first not in (node, hop[0]):
             words += f" (through {_place_name(nodes[first])})"
@@ -2623,7 +2630,7 @@ def _places(
         hops = inside(node)
         if caught:
             tier = 0
-        elif guarded or hops == 0:
+        elif guarded or hops == 0 or node in wrapped:
             tier = 1
         elif entry is not None and entry[0] in _STRONG_ENTRIES:
             tier = 2
@@ -2661,6 +2668,7 @@ def _places(
             # failure, every caller sees the error or the stale data.
             passes_on=(
                 not failure
+                and node not in wrapped
                 and hop[1] in _PASS_ON
                 and not direct(hop[0])
                 and not guarded
@@ -2681,7 +2689,10 @@ def _places(
                 # A request to a contract further along whose response
                 # carries the value gets the whole response: it acts only
                 # where it reads the field (READS_FIELD), not by calling.
-                "acts": failure or depth.get(hop[0]) == 0 or hop[1] in _ACTING_HOPS,
+                "acts": failure
+                or depth.get(hop[0]) == 0
+                or hop[1] in _ACTING_HOPS
+                or node in wrapped,
                 # A module that loads or a method nothing calls, wherever
                 # the change enters it: a Go call checked with
                 # ``if err != nil`` is guarded, but only a caught failure
@@ -3017,6 +3028,31 @@ _CODE_LINES = (
     "WHERE i < size(lines) "
     "RETURN x.id AS id, lines[i] AS text"
 )
+
+
+async def _wrappers(tx, nodes, parent):
+    """The places that call a method and are themselves one of the methods
+    it dispatches to: a wrapper (a cache, decorator or authorization
+    layer) implementing the same interface method and delegating to the
+    next implementation. It is where the changed method's behaviour is
+    wrapped, not a caller that only passes it on."""
+    pairs = [
+        {"node": node, "target": hop[0]}
+        for node, hop in parent.items()
+        if hop[1] == "CALLS" and node in nodes and hop[0] in nodes
+    ]
+    found = set()
+    for start in range(0, len(pairs), 2000):
+        rows = await _rows(
+            tx,
+            "UNWIND $pairs AS pair "
+            "MATCH (t) WHERE elementId(t) = pair.target "
+            "MATCH (t)-[:DISPATCHES_TO]->(n) WHERE elementId(n) = pair.node "
+            "RETURN DISTINCT pair.node AS node",
+            pairs=pairs[start : start + 2000],
+        )
+        found.update(row["node"] for row in rows)
+    return found
 
 
 async def _code_lines(tx, nodes, depth, parent):
