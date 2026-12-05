@@ -565,6 +565,37 @@ class ScipReferences:
                 sites.add((d.file, d.line, _to_utf8(text, d.column, view.encoding(d))))
         return tuple(sorted(sites))
 
+    def implementation_sites(self, file, line, column):
+        """(file, line, UTF-8 byte column) of the definitions the index
+        records as implementing or overriding, directly or through others,
+        the symbols referenced at ``line`` and ``column`` of ``file``
+        (``is_implementation`` relationships: a class method implementing an
+        interface method or overriding a base class method): None when no
+        index covers the file, else a tuple."""
+        view = self.covering.get(file)
+        if view is None:
+            return None
+        by = getattr(view, "implemented_by", None)
+        if by is None:
+            by = view.implemented_by = defaultdict(list)
+            for found in view.definitions.values():
+                for d in found:
+                    for native in d.implements or ():
+                        by[_key(d.file, native)].append(d)
+        sites, seen = set(), set()
+        stack = [_key(file, n) for n in self.symbols(file, line, column)]
+        while stack:
+            key = stack.pop()
+            if key in seen:
+                continue
+            seen.add(key)
+            for d in by.get(key, ()):
+                text = self.lines.get(d.file, d.line)
+                sites.add((d.file, d.line, _to_utf8(text, d.column, view.encoding(d))))
+                if d.native_id is not None:
+                    stack.append(_key(d.file, d.native_id))
+        return tuple(sorted(sites))
+
     def defined(self, file, line, column):
         """The SCIP symbols the index defines at ``line`` and UTF-8 byte
         ``column`` of ``file``: None when no index covers the file, else a
