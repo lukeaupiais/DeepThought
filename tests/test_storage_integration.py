@@ -158,6 +158,12 @@ class StorageNeo4jIntegrationTests(unittest.IsolatedAsyncioTestCase):
         value = output(self.repos[0])
         self.assertTrue((await self.write(value)).success)
         value.nodes[1].properties["start_line"] = 99
+        # Tools name the snapshot on their nodes and edge endpoints too.
+        for node in value.nodes:
+            node.properties["snapshot_id"] = "source-v1"
+        for rel in value.relationships:
+            rel.source_match["snapshot_id"] = "source-v1"
+            rel.target_match["snapshot_id"] = "source-v1"
         result = await self.coordinator.write_outputs(
             [value], self.repos[0], distinct_on_conflict=True
         )

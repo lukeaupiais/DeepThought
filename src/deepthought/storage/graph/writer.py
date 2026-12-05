@@ -119,13 +119,14 @@ def _prepare(output, repo_url, snapshot_id, source_snapshot=None):
             (rel.target_match, rel.target_labels),
         ):
             qname = match["qualified_name"]
-            if (
-                match.get("repo_url", repo_url) != repo_url
-                or match.get("snapshot_id", snapshot_id) != snapshot_id
-            ):
+            if match.get("repo_url", repo_url) != repo_url or match.get(
+                "snapshot_id", snapshot_id
+            ) not in (snapshot_id, source_snapshot):
                 raise ValueError(
                     "Relationship endpoints must remain inside selected snapshot"
                 )
+            if "snapshot_id" in match:
+                match = {**match, "snapshot_id": snapshot_id}
             if qname not in nodes:
                 if not rel.create_missing_nodes:
                     raise ValueError("Relationship endpoint is absent: " + qname)
