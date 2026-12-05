@@ -23,6 +23,7 @@ the analysis tools write.
 
 import copy
 import hashlib
+import re
 from collections import OrderedDict
 
 from .graph_queries import GraphQueryService, _text
@@ -53,6 +54,31 @@ def line_id(kind, source, target):
     """A stable id for the line of ``kind`` from ``source`` to ``target``."""
     digest = hashlib.sha256("\0".join((kind, source, target)).encode())
     return "line:" + digest.hexdigest()[:24]
+
+
+_SCHEME = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://")
+_PORT = re.compile(r":(\d{1,5})$")
+
+
+def wire_words(value):
+    """How a configured address says it is reached, from the address alone:
+    its URL scheme and port (``HTTP :8080``), its scheme, or its port
+    (``port 4317``). None when it names neither. User names, passwords,
+    hosts and paths are never repeated."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    scheme = None
+    found = _SCHEME.match(text)
+    if found:
+        scheme = found.group(1).upper()
+        text = text[found.end():]
+    text = text.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
+    port = _PORT.search(text)
+    port = port.group(1) if port else None
+    if scheme and port:
+        return f"{scheme} :{port}"
+    return scheme or (f"port {port}" if port else None)
 
 
 def strongest(counts):
@@ -125,6 +151,11 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
                 "contracts": [],
             }
         line["links"] += 1
+        wire = wire_words(properties.get("value"))
+        if wire:
+            line.setdefault("wire", [])
+            if wire not in line["wire"]:
+                line["wire"].append(wire)
         evidence = properties.get("evidence_type") or "unknown"
         line["evidence_counts"][evidence] = line["evidence_counts"].get(evidence, 0) + 1
         rule = properties.get("rule_id")
@@ -145,6 +176,8 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
         line = lines[key]
         line["evidence_type"] = strongest(line["evidence_counts"])
         line["rules"].sort()
+        if "wire" in line:
+            line["wire"].sort()
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
     connected = {line["from"] for line in ordered} | {line["to"] for line in ordered}

@@ -11,6 +11,14 @@
   --dt-ok: #1f7a46;
   --dt-warn: #9a5d0c;
   --dt-error: #b3382a;
+  --dt-move: #1d2bd8;
+  --dt-move-soft: #eef0ff;
+  --dt-move-line: #d9ddfb;
+  --dt-trail: #f6f7f9;
+  --dt-here: #fdebe3;
+  --dt-here-line: #d9480f;
+  --dt-sk-a: #eceef2;
+  --dt-sk-b: #f6f7f9;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -27,6 +35,14 @@
     --dt-ok: #56c48d;
     --dt-warn: #e1aa50;
     --dt-error: #ef7b66;
+    --dt-move: #9aa6ff;
+    --dt-move-soft: #1e2440;
+    --dt-move-line: #2e3766;
+    --dt-trail: #131b22;
+    --dt-here: #3a2218;
+    --dt-here-line: #f07a45;
+    --dt-sk-a: #1f2a34;
+    --dt-sk-b: #26323d;
     color-scheme: dark;
   }
 }
@@ -155,12 +171,9 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 
 /* The side panel (Panel.tsx): one focused picture per level. */
 .dt-panel { padding: 10px 12px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.dt-panel-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .dt-levels { flex: 1; min-width: 0; }
 .dt-levels button { flex: 1; padding: 4px 6px; font-size: 12.5px; }
 .dt-levels button:disabled { opacity: 0.45; cursor: default; }
-.dt-panel-back, .dt-panel-hold { border: 1px solid var(--dt-line); background: var(--dt-surface); color: inherit; border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
-.dt-panel-back:disabled { opacity: 0.4; cursor: default; }
 .dt-panel-hold.is-held { background: var(--dt-accent-soft); color: var(--dt-accent); border-color: var(--dt-accent); }
 .dt-panel-why { font-size: 12px; margin: 0; }
 .dt-panel-title { font-size: 16px; margin: 6px 0 0; overflow-wrap: anywhere; }
@@ -196,70 +209,109 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-focused svg { width: 100%; height: auto; display: block; font-family: inherit; }
 .dt-f-box rect, .dt-f-box path, .dt-f-box ellipse { fill: var(--dt-surface); stroke: var(--dt-fg); stroke-width: 1.6; }
 .dt-f-box { cursor: pointer; }
-.dt-f-box.is-here rect { fill: #fdebe3; stroke: #d24a12; stroke-width: 2; }
+.dt-f-box.is-here rect, .dt-f-box.is-here path, .dt-f-box.is-here ellipse { fill: var(--dt-here); stroke: var(--dt-here-line); stroke-width: 2; }
 .dt-f-box.is-outside rect, .dt-f-box.is-outside path, .dt-f-box.is-outside ellipse { stroke-dasharray: 5 4; stroke: var(--dt-muted); }
 .dt-f-box:focus-visible rect { stroke: var(--dt-accent); }
 .dt-f-name { font-size: 13.5px; font-weight: 600; fill: var(--dt-fg); }
-.dt-f-meta { font-size: 11px; fill: var(--dt-muted); }
+.dt-f-meta { font-size: 12.5px; fill: var(--dt-muted); }
 .dt-f-line polyline { fill: none; stroke: var(--dt-fg); stroke-width: 1.5; }
 .dt-f-line.is-hot polyline { stroke: #d24a12; stroke-width: 2.2; }
 .dt-f-head { fill: var(--dt-fg); }
 .dt-f-head-hot { fill: #d24a12; }
-.dt-f-words { font-size: 11.5px; fill: var(--dt-fg); paint-order: stroke; stroke: var(--dt-surface); stroke-width: 3px; }
+.dt-f-words { font-size: 13px; fill: var(--dt-fg); paint-order: stroke; stroke: var(--dt-surface); stroke-width: 3px; }
 .dt-f-line.is-hot .dt-f-words { fill: #d24a12; }
-.dt-f-left { font-size: 12.5px; color: var(--dt-muted); margin-top: 6px; }
-.dt-f-left ul { margin: 4px 0; padding-left: 18px; }
-.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; }
 .dt-panel-head { display: flex; align-items: center; justify-content: space-between; }
 .dt-panel-name { font-weight: 600; }
 .dt-panel-head .dt-panel-hold { border: 0; background: none; color: var(--dt-muted); font-size: 12.5px; }
 .dt-panel-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #2fa84f; }
 .dt-panel-hold.is-held .dt-panel-dot { background: #d24a12; }
-.dt-tabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; flex: 1; }
-.dt-tabs button { border: 0; border-radius: 5px; background: var(--dt-deploy-soft, #f1efea); color: var(--dt-fg); padding: 6px 2px; font: inherit; font-size: 12.5px; cursor: pointer; }
-.dt-tabs button[aria-pressed='true'] { background: #1c2330; color: #fff; font-weight: 600; }
-.dt-tabs button:disabled { opacity: 0.45; cursor: default; }
-.dt-panel-up { margin-top: 10px; border: 0; border-radius: 6px; background: var(--dt-deploy-soft, #f1efea); padding: 10px; font: inherit; font-weight: 600; cursor: pointer; color: var(--dt-fg); }
 .dt-panel-title { font-size: 18px; }
-.dt-code-cap { font-size: 12px; font-weight: 600; margin: 8px 0 0; }
-.dt-code-more { text-align: right; }
 .dt-code-section h3 { font-size: 12.5px; color: var(--dt-muted); font-weight: 600; margin: 12px 0 6px; }
-.dt-chip { border: 1px solid var(--dt-line); border-radius: 18px; background: var(--dt-deploy-soft, #f6f4ef); padding: 7px 12px; font-size: 12.5px; margin-bottom: 6px; }
 .dt-f-frame rect, .dt-f-frame path { fill: none; stroke: var(--dt-muted); stroke-dasharray: 6 5; stroke-width: 1.2; }
 .dt-f-frame text { font-size: 11.5px; fill: var(--dt-muted); }
 
 /* Follow this request */
-.dt-path-follow { display: block; width: 100%; margin: 8px 0 4px; padding: 9px 12px; border: 1.5px solid #d24a12; border-radius: 8px; background: #fdf0e9; color: #9c3209; font-weight: 600; font-size: 13px; text-align: left; cursor: pointer; }
-.dt-path { margin-top: 12px; }
-.dt-path-row { display: flex; align-items: flex-start; gap: 12px; }
-.dt-path-box { flex: 0 0 46%; min-height: 44px; border: 1.5px solid var(--dt-fg); border-radius: 6px; background: var(--dt-surface); color: var(--dt-fg); font-weight: 600; font-size: 14px; padding: 8px 6px; overflow-wrap: anywhere; }
-.dt-path-box:disabled { opacity: 1; cursor: default; }
-.dt-path-store { border-style: dashed; border-radius: 50% / 14px; }
-.dt-path-arrow { width: 46%; height: 30px; position: relative; font-size: 11px; color: var(--dt-muted); }
-.dt-path-arrow::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 6px; border-left: 2px solid #d24a12; }
-.dt-path-arrow::after { content: ''; position: absolute; left: calc(50% - 6px); bottom: 0; border: 6px solid transparent; border-top: 7px solid #d24a12; border-bottom: 0; }
-.dt-path-back::before { border-left-style: dashed; border-color: var(--dt-edge); }
-.dt-path-back::after { border-top-color: var(--dt-edge); }
-.dt-path-back { padding-left: calc(50% + 8px); line-height: 30px; }
-.dt-path-legs { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; }
-.dt-path-leg { display: flex; gap: 8px; align-items: flex-start; background: none; border: 0; padding: 3px 0; text-align: left; font-size: 13px; color: var(--dt-fg); cursor: pointer; overflow-wrap: anywhere; }
-.dt-path-leg:disabled { cursor: default; color: var(--dt-fg); }
-.dt-path-n { flex: 0 0 22px; height: 22px; letter-spacing: -0.5px; border-radius: 50%; background: #d24a12; color: #fff; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
-.dt-panel-moves { display: flex; gap: 8px; margin-top: 10px; }
-.dt-panel-moves .dt-panel-up { flex: 1; margin-top: 0; }
 
 .dt-pins { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .dt-pins-edit { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
 .dt-pins-edit input { flex: 1 1 140px; min-width: 0; font: inherit; font-size: 13px; padding: 5px 8px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-surface); color: var(--dt-fg); }
 .dt-pins-edit button { font: inherit; font-size: 12.5px; padding: 5px 9px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-deploy-soft); color: var(--dt-fg); cursor: pointer; }
 
-/* The main map beside the panel, on a wide screen */
-.dt-home-wide { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 20px; align-items: start; }
-.dt-map { margin: 0; }
-.dt-map svg { width: 100%; height: auto; display: block; }
-.dt-map figcaption { margin-top: 6px; }
-.dt-map-layer { font-size: 11px; fill: var(--dt-muted); font-weight: 600; }
-.dt-home.is-wide { max-width: 1500px; }
-.dt-home-wide { padding: 12px; }
-.dt-path-backbtn { width: 100%; }
-.dt-map .dt-drawn-box.is-faded { opacity: 0.45; }
+
+/* The path trail (Panel.tsx): where you are, every step above it one tap away. */
+.dt-trail { display: flex; align-items: center; gap: 8px; margin: -10px -12px 4px; padding: 8px 12px; background: var(--dt-trail); border-bottom: 1px solid var(--dt-line); font-size: 13px; color: var(--dt-muted); }
+.dt-trail-path { flex: 1; min-width: 0; white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
+.dt-trail-path::-webkit-scrollbar { display: none; }
+.dt-crumb button { background: none; border: 0; padding: 2px 0; font: inherit; color: var(--dt-muted); cursor: pointer; }
+.dt-crumb button:hover { color: var(--dt-fg); text-decoration: underline; }
+.dt-crumb b { color: var(--dt-fg); font-weight: 600; }
+.dt-crumb-sep { margin: 0 6px; }
+.dt-trail-back { flex: none; border: 1px solid var(--dt-line); background: var(--dt-surface); color: var(--dt-fg); border-radius: 6px; padding: 1px 8px; font: inherit; cursor: pointer; }
+.dt-trail-back:disabled { opacity: 0.4; cursor: default; }
+.dt-trail-key { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--dt-line); background: var(--dt-surface); color: var(--dt-fg); font: inherit; font-size: 11.5px; padding: 0; cursor: pointer; }
+.dt-trail-key[aria-pressed='true'] { background: var(--dt-move-soft); border-color: var(--dt-move); color: var(--dt-move); }
+.dt-panel-title { font-size: 20px; letter-spacing: -0.01em; margin: 6px 0 0; }
+
+/* The slim Open bar: the one move down, at the foot of the panel. */
+.dt-home .dt-panel { min-height: calc(100dvh - 47px); }
+.dt-panel-page .dt-panel { min-height: 100vh; }
+.dt-openbar { position: sticky; bottom: 0; margin: auto -12px -16px; padding: 15px 12px; border: 0; border-top: 1px solid var(--dt-move-line); background: var(--dt-move-soft); color: var(--dt-move); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; z-index: 1; overflow-wrap: anywhere; }
+.dt-openbar small { font-weight: 500; font-size: 12px; opacity: 0.75; }
+.dt-panel > .dt-openbar ~ .dt-openbar { display: none; }
+
+/* One row under the picture: what is left out of it, and Edit. */
+.dt-f-row { display: flex; gap: 12px; align-items: center; margin-top: 8px; padding-top: 9px; border-top: 1px solid var(--dt-line); font-size: 13px; color: var(--dt-muted); }
+.dt-f-row .dt-linkbtn { font-size: 13px; }
+.dt-f-edit { margin-left: auto; }
+ul.dt-f-left { margin: 4px 0; padding-left: 18px; }
+.dt-f-mark { fill: var(--dt-move); font-weight: 700; }
+.dt-f-box .dt-f-tag rect { fill: var(--dt-move-soft); stroke: none; stroke-dasharray: none; }
+.dt-f-tag text { font-size: 11px; font-weight: 600; fill: var(--dt-move); }
+.dt-sk-line { stroke: var(--dt-line); stroke-width: 1.5; }
+
+/* The key to the marks. */
+.dt-key { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--dt-trail); font-size: 11.5px; color: var(--dt-muted); display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.dt-key b { color: var(--dt-move); margin-right: 2px; }
+.dt-key-dash { letter-spacing: 1px; }
+
+/* Rows you can tap (CodeLevel.tsx): what stops working, what shares data. */
+.dt-rowbtn { display: flex; width: 100%; align-items: center; gap: 10px; margin: 0 0 6px; padding: 10px 12px; border: 1px solid var(--dt-line); border-radius: 8px; background: var(--dt-surface); color: var(--dt-fg); font: inherit; text-align: left; cursor: pointer; }
+.dt-rowbtn:disabled { cursor: default; }
+.dt-rowbtn-i { flex: none; width: 26px; height: 26px; border-radius: 7px; background: var(--dt-move-soft); color: var(--dt-move); display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+.dt-rowbtn-t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dt-rowbtn-t b { display: block; font-size: 13.5px; }
+.dt-rowbtn-t span { color: var(--dt-muted); font-size: 12px; }
+.dt-rowbtn-c { color: var(--dt-move); font-size: 18px; }
+.dt-code-section h3 { font-size: 13px; color: var(--dt-muted); font-weight: 600; margin: 14px 0 8px; }
+
+/* Follow this request as a sequence (RequestPath.tsx). */
+.dt-seq { overflow-x: auto; margin-top: 6px; }
+.dt-seq svg { width: 100%; height: auto; display: block; }
+.dt-seq-life { stroke: var(--dt-edge); stroke-dasharray: 4 4; stroke-width: 1; }
+.dt-seq-call { stroke: var(--dt-fg); stroke-width: 1.6; }
+.dt-seq-reply { stroke: var(--dt-edge); stroke-dasharray: 5 4; stroke-width: 1.2; }
+.dt-seq-act { fill: var(--dt-move-soft); stroke: var(--dt-move); stroke-width: 1.2; }
+.dt-seq-n { fill: #d24a12; }
+.dt-seq-nt { fill: #fff; font-size: 11px; font-weight: 700; }
+.dt-seq-words { font-size: 12.5px; fill: var(--dt-fg); paint-order: stroke; stroke: var(--dt-surface); stroke-width: 3px; }
+.dt-seq-name { font-weight: 600; }
+.dt-seq-how { fill: var(--dt-muted); }
+.dt-seq-leg { cursor: pointer; }
+
+/* A wide screen: the large picture, and beside it where it sits and what it does. */
+.dt-home.is-wide { max-width: none; }
+.dt-panel.is-wide { padding: 10px 20px 20px; }
+.dt-panel.is-wide .dt-trail { margin: -10px -20px 4px; padding: 8px 20px; }
+.dt-wide { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; align-items: start; }
+.dt-wide-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.dt-wide-main .dt-focused svg { margin: 0 auto; }
+.dt-wide-side { border-left: 1px solid var(--dt-line); padding: 8px 0 0 22px; position: sticky; top: 8px; }
+.dt-side-sec h3 { font-size: 12.5px; font-weight: 600; color: var(--dt-muted); margin: 16px 0 6px; }
+.dt-side-sec:first-child h3 { margin-top: 4px; }
+.dt-side-list { list-style: none; margin: 0; padding: 0; font-size: 13.5px; line-height: 1.7; }
+.dt-overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.dt-overview button { border: 0; border-radius: 6px; background: var(--dt-deploy-soft); color: var(--dt-fg); font: inherit; font-size: 12px; padding: 9px 4px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dt-overview button.is-here { background: var(--dt-here-line); color: #fff; font-weight: 600; }
+.dt-cta { display: block; width: 100%; margin: 22px 0 0; border: 1px solid var(--dt-move-line); background: var(--dt-move-soft); color: var(--dt-move); border-radius: 8px; padding: 10px; font: inherit; font-weight: 600; font-size: 13.5px; cursor: pointer; }
+.dt-panel-hold { border: 1px solid var(--dt-line); background: var(--dt-surface); color: inherit; border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
+ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; font-size: 13px; }

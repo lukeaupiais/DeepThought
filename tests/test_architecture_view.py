@@ -132,6 +132,28 @@ class LayersAndLines(unittest.TestCase):
         self.assertEqual(by[("orders", "mailer")], "sends · order.created")
 
 
+class ConnectionWords(unittest.TestCase):
+    def test_address_says_scheme_and_port_and_nothing_else(self):
+        from deepthought.system_view import wire_words
+
+        self.assertEqual(wire_words("http://backend:8000"), "HTTP :8000")
+        self.assertEqual(wire_words("postgresql://u:secret@db:5432/app"), "POSTGRESQL :5432")
+        self.assertEqual(wire_words("collector:4317"), "port 4317")
+        self.assertEqual(wire_words("amqp://queue"), "AMQP")
+        self.assertIsNone(wire_words("db"))
+        self.assertIsNone(wire_words(None))
+
+    def test_connection_reads_as_its_address_or_nothing(self):
+        with_wire = {**line("CONNECTS_TO", "gateway-svc", "db"), "wire": ["HTTP :8080"]}
+        lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [with_wire]
+        view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
+        to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
+        self.assertEqual(to_db[0]["label"], "HTTP :8080")
+        plain = assemble_architecture("repo", "snap", SYSTEM, ROLES)
+        to_db = [ln for ln in plain["lines"] if ln["to"] == "r::db"]
+        self.assertEqual(to_db[0]["label"], "")
+
+
 class Areas(unittest.TestCase):
     def test_large_system_splits_by_folder(self):
         boxes, lines, roles = [], [], []
@@ -183,7 +205,7 @@ class Areas(unittest.TestCase):
             "accounts1-route",
         )
         self.assertEqual(
-            labels[("area:services/billing", INFRASTRUCTURE_AREA)], "connects to"
+            labels[("area:services/billing", INFRASTRUCTURE_AREA)], ""
         )
         area = assemble_architecture(
             "repo",

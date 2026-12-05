@@ -353,7 +353,9 @@ def _runtime_lines(service_map, fold, boxes):
             entry = pairs.setdefault(
                 (a, b), {"parts": {}, "links": 0, "members": [], "kinds": set()}
             )
-            entry["parts"].setdefault((verb, None), set())
+            # The words a configured connection carries come from its own
+            # address (scheme and port); with none it has no words.
+            entry["parts"].setdefault((verb, None), set()).update(line.get("wire") or ())
             entry["links"] += line["links"]
             entry["members"].append(line["id"])
             entry["kinds"].add(kind)
@@ -376,9 +378,11 @@ def _contract_short(kind, name):
 def _label(parts):
     """``calls · 3 HTTP routes``, or the one contract's name.
 
-    A configured connection (``connects to``) between boxes that already
-    call, send or share through a contract says the same thing again, so
-    it is left out of the words (the line's members still hold it)."""
+    A configured connection reads as what its address says (``HTTP :8080``)
+    and as nothing when its address says nothing. Between boxes that
+    already call, send or share through a contract it says the same thing
+    again, so it is left out of the words (the line's members still hold
+    it)."""
     words = []
     if any(kind is not None for _, kind in parts):
         parts = {p: n for p, n in parts.items() if p[1] is not None}
@@ -386,7 +390,9 @@ def _label(parts):
         parts.items(), key=lambda p: (p[0][0], p[0][1] or "")
     ):
         if kind is None:
-            words.append(verb)
+            if names:
+                shown = sorted(names)
+                words.append(shown[0] + (f" +{len(shown) - 1}" if len(shown) > 1 else ""))
         elif len(names) == 1 and verb == "calls" and kind in PROTOCOL_WORDS:
             # One method called: the method and how it is called
             # (``PlaceOrder · gRPC``); a route is its written name.

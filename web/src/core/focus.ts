@@ -14,7 +14,7 @@ export type FocusBox = Box & { layer?: Layer; outside?: boolean };
 export interface FocusPlaced {
   width: number;
   height: number;
-  boxes: Map<string, { x: number; y: number; width: number }>;
+  boxes: Map<string, { x: number; y: number; width: number; height: number }>;
   /** Each drawn line: its points, and its words beside its last leg. */
   lines: { id: string; from: string; to: string; points: { x: number; y: number }[]; words: string; at: { x: number; y: number }; room: number }[];
   /** Boxes in the view not drawn: no line to the focus, or a row was full. */
@@ -22,8 +22,20 @@ export interface FocusPlaced {
 }
 
 export const FOCUS_WIDTH = 440;
-export const FOCUS_BOX_HEIGHT = 46;
-const ROW_GAP = 64;
+/** The least height of a box; a box whose name needs more lines is taller. */
+export const FOCUS_BOX_HEIGHT = 52;
+
+/** How tall a box of ``width`` must be to hold its words in full. */
+export type HeightOf = (box: FocusBox, width: number, focus: boolean) => number;
+
+export interface FocusOptions {
+  /** The picture's width: wider screens spread the same picture out. */
+  width?: number;
+  heightOf?: HeightOf;
+  /** How wide a box would like to be to show its words on one line. */
+  widthOf?: (box: FocusBox) => number;
+}
+const ROW_GAP = 80;
 const PER_ROW = 3;
 const SECOND_PER_PARENT = 1;
 const GAP = 12;
@@ -33,16 +45,27 @@ function strength(lines: Line[], a: string, b: string): number {
   return lines.filter((l) => (l.from === a && l.to === b) || (l.from === b && l.to === a)).reduce((n, l) => n + (l.links || 1), 0);
 }
 
-function rowOf(ids: string[], byId: Map<string, FocusBox>, y: number, out: FocusPlaced) {
+/** Every box of a row as tall as the tallest, so the row reads as one. */
+function evenRow(ids: string[], out: FocusPlaced, heightOf: HeightOf | undefined, byId: Map<string, FocusBox>, focus: string): number {
+  let h = FOCUS_BOX_HEIGHT;
+  for (const id of ids) {
+    const at = out.boxes.get(id)!;
+    if (heightOf) h = Math.max(h, Math.ceil(heightOf(byId.get(id)!, at.width, id === focus)));
+  }
+  for (const id of ids) out.boxes.set(id, { ...out.boxes.get(id)!, height: h });
+  return h;
+}
+
+function rowOf(ids: string[], byId: Map<string, FocusBox>, y: number, out: FocusPlaced, W: number, widthOf?: (box: FocusBox) => number) {
   const n = ids.length;
   if (!n) return;
-  const slot = (FOCUS_WIDTH - GAP * (n + 1)) / n;
+  const slot = (W - GAP * (n + 1)) / n;
   ids.forEach((id, i) => {
     const b = byId.get(id)!;
-    const want = Math.max(b.name.length * CHAR + 28, 104);
-    const width = Math.round(Math.min(slot, n === 1 ? Math.max(want, 220) : want, 300));
+    const want = Math.max(widthOf ? widthOf(b) : b.name.length * CHAR + 28, 104);
+    const width = Math.round(Math.min(slot, n === 1 ? Math.max(want, 220) : want, W > FOCUS_WIDTH ? 340 : 300));
     const centre = GAP + slot / 2 + i * (slot + GAP);
-    out.boxes.set(id, { x: Math.round(centre - width / 2), y, width });
+    out.boxes.set(id, { x: Math.round(centre - width / 2), y, width, height: FOCUS_BOX_HEIGHT });
   });
 }
 
@@ -50,9 +73,11 @@ function words(line: Line & { label?: string }): string {
   return line.label ?? line.reads_as ?? '';
 }
 
-export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string })[], focus: string): FocusPlaced {
+export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string })[], focus: string, options: FocusOptions = {}): FocusPlaced {
+  const W = options.width ?? FOCUS_WIDTH;
+  const heightOf = options.heightOf;
   const byId = new Map(boxes.map((b) => [b.id, b]));
-  const out: FocusPlaced = { width: FOCUS_WIDTH, height: 0, boxes: new Map(), lines: [], left: [] };
+  const out: FocusPlaced = { width: W, height: 0, boxes: new Map(), lines: [], left: [] };
   if (!byId.has(focus)) {
     out.left = boxes.map((b) => b.id);
     return out;
@@ -86,40 +111,40 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   }
   let y = 24;
   if (above.length) {
-    rowOf(above, byId, y, out);
-    y += FOCUS_BOX_HEIGHT + ROW_GAP;
+    rowOf(above, byId, y, out, W, options.widthOf);
+    y += evenRow(above, out, heightOf, byId, focus) + ROW_GAP;
   }
-  rowOf([focus], byId, y, out);
+  rowOf([focus], byId, y, out, W, options.widthOf);
   const focusAt = out.boxes.get(focus)!;
   // With more than one box above or below, the focus spans the row, so each
   // of their lines drops straight into it with no bend.
-  if (above.length > 1 || first.length > 1) out.boxes.set(focus, { ...focusAt, x: GAP, width: FOCUS_WIDTH - 2 * GAP });
-  y += FOCUS_BOX_HEIGHT + ROW_GAP;
+  if (above.length > 1 || first.length > 1) out.boxes.set(focus, { ...focusAt, x: GAP, width: W - 2 * GAP });
+  y += evenRow([focus], out, heightOf, byId, focus) + ROW_GAP;
   if (first.length) {
-    rowOf(first, byId, y, out);
-    y += FOCUS_BOX_HEIGHT + ROW_GAP;
+    rowOf(first, byId, y, out, W, options.widthOf);
+    y += evenRow(first, out, heightOf, byId, focus) + ROW_GAP;
   }
   if (second.length) {
     // Each one sits under its parent where there is room.
     second.forEach((s, i) => {
       const p = out.boxes.get(s.parent)!;
       const b = byId.get(s.id)!;
-      const width = Math.round(Math.min(Math.max(b.name.length * CHAR + 28, 104), (FOCUS_WIDTH - GAP * 4) / 3));
+      const width = Math.round(Math.min(Math.max(options.widthOf ? options.widthOf(b) : b.name.length * CHAR + 28, 104), (W - GAP * 4) / 3));
       let x = p.x + p.width / 2 - width / 2;
-      x = Math.max(GAP, Math.min(FOCUS_WIDTH - GAP - width, x));
+      x = Math.max(GAP, Math.min(W - GAP - width, x));
       const prev = second[i - 1] && out.boxes.get(second[i - 1].id);
       if (prev && x < prev.x + prev.width + GAP) x = prev.x + prev.width + GAP;
-      out.boxes.set(s.id, { x: Math.round(x), y, width });
+      out.boxes.set(s.id, { x: Math.round(x), y, width, height: FOCUS_BOX_HEIGHT });
     });
-    y += FOCUS_BOX_HEIGHT + 8;
+    y += evenRow(second.map((s) => s.id), out, heightOf, byId, focus) + 8;
   } else {
     y -= ROW_GAP - 8;
   }
   out.height = y;
-  const H = FOCUS_BOX_HEIGHT;
   const down = (fromId: string, toId: string, line: Line & { label?: string }, spreadFrom: boolean) => {
     const a = out.boxes.get(fromId)!;
     const b = out.boxes.get(toId)!;
+    const H = a.height;
     // Straight down wherever the two boxes share some width: at the point
     // of that shared width nearest the centre of the box that has many
     // lines spread along it. A bend only when they share none.
@@ -154,7 +179,7 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   for (const l of out.lines) {
     const next = out.lines
       .filter((o) => o !== l && Math.abs(o.at.y - l.at.y) < 14 && o.at.x > l.at.x)
-      .reduce((m, o) => Math.min(m, o.at.x - 6), FOCUS_WIDTH);
+      .reduce((m, o) => Math.min(m, o.at.x - 6), W);
     l.room = Math.max(0, next - l.at.x - 6);
   }
   out.left = boxes.map((b) => b.id).filter((id) => !out.boxes.has(id));
@@ -173,11 +198,12 @@ export function framePath(
   mine: Set<string>,
   theirs: Set<string>,
 ): { d: string; label: { x: number; y: number; room: number } } | null {
-  const H = FOCUS_BOX_HEIGHT;
-  const rows = new Map<number, { l: number; r: number }>();
+  const rows = new Map<number, { l: number; r: number; h: number }>();
+  const heightAt = new Map<number, number>();
+  for (const b of placed.boxes.values()) heightAt.set(b.y, Math.max(heightAt.get(b.y) ?? 0, b.height));
   for (const [id, b] of placed.boxes) {
     if (!mine.has(id)) continue;
-    const row = rows.get(b.y) ?? { l: Infinity, r: -Infinity };
+    const row = rows.get(b.y) ?? { l: Infinity, r: -Infinity, h: b.height };
     row.l = Math.min(row.l, b.x - 8);
     row.r = Math.max(row.r, b.x + b.width + 8);
     rows.set(b.y, row);
@@ -190,8 +216,8 @@ export function framePath(
   // Each row's band: from half way up the gap above to half way down the gap below.
   const bands = ys.map((y, i) => {
     const row = rows.get(y)!;
-    const top = i === 0 ? y - 22 : Math.round((ys[i - 1] + H + y) / 2);
-    const bottom = i === ys.length - 1 ? y + H + 8 : Math.round((y + H + ys[i + 1]) / 2);
+    const top = i === 0 ? y - 22 : Math.round((ys[i - 1] + heightAt.get(ys[i - 1])! + y) / 2);
+    const bottom = i === ys.length - 1 ? y + row.h + 8 : Math.round((y + row.h + ys[i + 1]) / 2);
     return { ...row, l: Math.max(1, row.l), r: Math.min(placed.width - 1, row.r), top: Math.max(1, top), bottom };
   });
   const outline = (ks: typeof bands) => {
@@ -203,7 +229,7 @@ export function framePath(
   // and each line crosses its edge only as often as it must (once from a box
   // inside to one outside, never between two inside or two outside).
   const clashes = (ks: typeof bands) =>
-    [...placed.boxes].some(([id, b]) => theirs.has(id) && ks.some((k) => b.x < k.r && b.x + b.width > k.l && b.y < k.bottom && b.y + H > k.top)) ||
+    [...placed.boxes].some(([id, b]) => theirs.has(id) && ks.some((k) => b.x < k.r && b.x + b.width > k.l && b.y < k.bottom && b.y + b.height > k.top)) ||
     placed.lines.some((l) => edgeCrossings(l.points, outline(ks)) > (mine.has(l.from) !== mine.has(l.to) ? 1 : 0));
   // Only ever one plain rectangle: a frame stepped around rows reads as
   // more lines, so with no clean rectangle the title alone names the area.
