@@ -72,6 +72,29 @@ class GrammarGapTests(unittest.TestCase):
         )
         self.assertEqual({g.file for g in gaps}, {"deadline.go", "sandbox.test.mjs"})
 
+    def test_a_components_script_is_checked_as_the_engine_reads_it(self):
+        # tree-sitter-typescript 0.23 cannot parse a tuple type argument of
+        # an import type; the compiler parses the component's script blocks
+        # (its markup blanked), not the component file.
+        script = (
+            "  type P = { children?: import('svelte').Snippet<[{ n: number }]> };\n"
+            "  let { children }: P = $props();\n"
+        )
+        files = {
+            "Row.svelte": f'<script lang="ts">\n{script}</script>\n<p>{{1}}</p>\n',
+            "Row.vue": f'<script setup lang="ts">\n{script}</script>\n'
+            "<template><p>{{ 1 }}</p></template>\n",
+            "Broken.vue": '<script setup lang="ts">\nlet x = ;\n</script>\n'
+            "<template><p /></template>\n",
+        }
+        before, (after, gaps) = self.analyze(files)
+        self.assertEqual(
+            {d.file for d in before.diagnostics if d.code == "syntax_error"},
+            {"Row.svelte", "Row.vue", "Broken.vue"},
+        )
+        self.assertEqual({g.file for g in gaps}, {"Row.svelte", "Row.vue"})
+        self.assertEqual({d.file for d in after.diagnostics}, {"Broken.vue"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -70,6 +70,11 @@ and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
 run, since declarations and calls inside the unparsed part are missing. A file
 they reject, or one with no such parser here, keeps its `syntax_error`. On
 hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
+A Vue or Svelte component is checked as the engine reads it: its script
+blocks with the markup blanked, not the component file. Why: on immich
+four Svelte components declaring `import('svelte').Snippet<[{ ... }]>`
+props, which tree-sitter-typescript cannot parse, stopped the run from
+publishing because the compiler was given the whole `.svelte` file.
 The service-contracts and data-contracts tools parse the source themselves and
 apply the same rule. They also leave out a file over `max_file_bytes` that the
 repository's `linguist-generated` attributes or linguist's rules mark
