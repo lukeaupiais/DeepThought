@@ -72,7 +72,7 @@ def wire_words(value):
     found = _SCHEME.match(text)
     if found:
         scheme = found.group(1).upper()
-        text = text[found.end():]
+        text = text[found.end() :]
     text = text.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
     port = _PORT.search(text)
     port = port.group(1) if port else None

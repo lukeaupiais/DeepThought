@@ -137,7 +137,9 @@ class ConnectionWords(unittest.TestCase):
         from deepthought.system_view import wire_words
 
         self.assertEqual(wire_words("http://backend:8000"), "HTTP :8000")
-        self.assertEqual(wire_words("postgresql://u:secret@db:5432/app"), "POSTGRESQL :5432")
+        self.assertEqual(
+            wire_words("postgresql://u:secret@db:5432/app"), "POSTGRESQL :5432"
+        )
         self.assertEqual(wire_words("collector:4317"), "port 4317")
         self.assertEqual(wire_words("amqp://queue"), "AMQP")
         self.assertIsNone(wire_words("db"))
@@ -145,7 +147,9 @@ class ConnectionWords(unittest.TestCase):
 
     def test_connection_reads_as_its_address_or_nothing(self):
         with_wire = {**line("CONNECTS_TO", "gateway-svc", "db"), "wire": ["HTTP :8080"]}
-        lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [with_wire]
+        lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [
+            with_wire
+        ]
         view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
         to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
         self.assertEqual(to_db[0]["label"], "HTTP :8080")
@@ -204,9 +208,7 @@ class Areas(unittest.TestCase):
             labels[("area:services/billing", "area:services/accounts")],
             "accounts1-route",
         )
-        self.assertEqual(
-            labels[("area:services/billing", INFRASTRUCTURE_AREA)], ""
-        )
+        self.assertEqual(labels[("area:services/billing", INFRASTRUCTURE_AREA)], "")
         area = assemble_architecture(
             "repo",
             "snap",

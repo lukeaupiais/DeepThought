@@ -355,7 +355,9 @@ def _runtime_lines(service_map, fold, boxes):
             )
             # The words a configured connection carries come from its own
             # address (scheme and port); with none it has no words.
-            entry["parts"].setdefault((verb, None), set()).update(line.get("wire") or ())
+            entry["parts"].setdefault((verb, None), set()).update(
+                line.get("wire") or ()
+            )
             entry["links"] += line["links"]
             entry["members"].append(line["id"])
             entry["kinds"].add(kind)
@@ -392,7 +394,9 @@ def _label(parts):
         if kind is None:
             if names:
                 shown = sorted(names)
-                words.append(shown[0] + (f" +{len(shown) - 1}" if len(shown) > 1 else ""))
+                words.append(
+                    shown[0] + (f" +{len(shown) - 1}" if len(shown) > 1 else "")
+                )
         elif len(names) == 1 and verb == "calls" and kind in PROTOCOL_WORDS:
             # One method called: the method and how it is called
             # (``PlaceOrder · gRPC``); a route is its written name.
