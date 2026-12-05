@@ -1336,6 +1336,17 @@ def extract_go(sites, facts):
         text = value(item)
         found = element(node, field)
         if (
+            found is not None
+            and found.type == "unary_expression"
+            and found.child_by_field_name("operator") is not None
+            and found.child_by_field_name("operator").type == "&"
+            and found.child_by_field_name("operand") is not None
+            and found.child_by_field_name("operand").type == "identifier"
+        ):
+            # A pointer field (confluent-kafka-go's Topic *string) given the
+            # address of a name holds that name's value.
+            found = found.child_by_field_name("operand")
+        if (
             text == PLACEHOLDER
             and sites.calls_of is not None
             and (item is None or (item.env is None and item.result is None))
