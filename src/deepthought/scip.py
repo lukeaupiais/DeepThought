@@ -283,13 +283,13 @@ def _fields(record):
 
 
 def _implements(tool, info):
-    """For scip-go and scip-typescript, the symbols ``info`` records an
-    ``is_implementation`` relationship to, sorted; else None (other
-    indexers' ingestion output keeps its identity). scip-typescript records
-    one from a class to each class it extends and interface it implements,
-    and from a method to the base or interface method it overrides or
-    implements."""
-    if tool not in ("scip-go", "scip-typescript") or info is None:
+    """For scip-go, scip-typescript and scip-python, the symbols ``info``
+    records an ``is_implementation`` relationship to, sorted; else None
+    (other indexers' ingestion output keeps its identity). scip-typescript
+    and scip-python record one from a class to each class it extends (and,
+    for TypeScript, interface it implements), and from a method to the base
+    or interface method it overrides or implements."""
+    if tool not in ("scip-go", "scip-typescript", "scip-python") or info is None:
         return None
     found = sorted(
         {r.symbol for r in info.relationships if r.is_implementation and r.symbol}
