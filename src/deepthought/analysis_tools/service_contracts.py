@@ -82,6 +82,7 @@ from ..service_contracts import (
     redis_pubsub,
     script_jobs,
     script_queues,
+    store_actions,
     python_signals,
     python_sockets,
     temporal_queues,
@@ -1538,6 +1539,21 @@ MESSAGE_RULES = {
         "createFunction and a trigger's event folds to this text, or it is "
         "a waitForEvent of the step tools that function's handler is given: "
         "the function runs on, or waits for, this event." + _SAME_NAME,
+    ),
+    ("redux", "publish"): _message_rule(
+        "service-contracts.redux-action",
+        "An object literal's type property, in a package that depends on "
+        "redux or @reduxjs/toolkit, folds to this text or scip-typescript "
+        "resolves it to this declaration, and a reducer's case or === on an "
+        "action's type names the same: an action of this type is created "
+        "for the store's reducers." + _SAME_NAME,
+    ),
+    ("redux", "consume"): _message_rule(
+        "service-contracts.redux-reducer-case",
+        "A case under switch (<x>.type), or <x>.type === K, in a package that "
+        "depends on redux or @reduxjs/toolkit, names this type (folded text "
+        "or the declaration scip-typescript resolves it to), and an action "
+        "object literal names the same: this code handles the action." + _SAME_NAME,
     ),
     ("eventemitter2", "publish"): _message_rule(
         "service-contracts.eventemitter2-emit",
@@ -7191,6 +7207,43 @@ class ServiceContractTool(AnalysisTool):
         endpoints = nats_subjects.expand_wildcards(endpoints)
         # So does an MQTT subscription with + or # in its filter.
         endpoints = mqtt_topics.expand_wildcards(endpoints)
+        # Redux actions: a store's reducers first, then the action sites.
+        if indexed is not None:
+            redux_packages = {}
+            redux_sources = [
+                (c, content, tree)
+                for c, content, tree in sources
+                if c.language in ("javascript", "typescript")
+                and c.file not in tests
+                and store_actions.uses_redux(root, c.file, redux_packages)
+            ]
+            known = set()
+            script_files = {c.file for c, _, _ in redux_sources}
+            for c, content, tree in redux_sources:
+                if b"Store" in content or b"Reducers" in content:
+                    known |= store_actions.reducers(
+                        c.file,
+                        tree,
+                        content,
+                        indexed,
+                        lambda f, m: resolve_script_module(f, m, script_files),
+                    )
+            for c, content, tree in redux_sources if known else ():
+                if b"type" not in content:
+                    continue
+                found = store_actions.endpoints(
+                    c.file,
+                    tree,
+                    content,
+                    indexed,
+                    repo_url,
+                    result.definitions,
+                    c.language,
+                    known,
+                )
+                endpoints.extend(found[0])
+                messaging_unread.extend(found[1])
+        endpoints = store_actions.matched(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
         self.last_messages = (endpoints, messaging_unread)
