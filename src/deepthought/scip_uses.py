@@ -120,6 +120,8 @@ class Use:
     producer: tuple
     # The lines of its sites, at most _LINES of them.
     lines: tuple = ()
+    # REFERENCES_FUNCTION: a site returns the function's value (``_Returns``).
+    returned: bool = False
 
     @property
     def rule_id(self):
@@ -500,6 +502,76 @@ class _Holders(_Writes):
         return found
 
 
+class _Returns(_Holders):
+    """Whether the value of a function named at a position is returned by
+    the code naming it: the name, or an expression built from it (a call it
+    is passed to, a literal holding it, a method chained on that call), is
+    the value of a return statement or of an arrow function's expression
+    body (``return wrap(f)``, ``() => bind({run: f})``). The callers of such
+    code receive the function, so they depend on it; code that only hands
+    it to a call whose value it drops (a registration) does not pass it on
+    to its own callers."""
+
+    _WRAPPERS = {
+        "parenthesized_expression",
+        "await_expression",
+        "await",
+        "non_null_expression",
+        "as_expression",
+        "satisfies_expression",
+        "type_assertion",
+        "expression_list",
+    }
+    _CALLS = {"call_expression", "call"}
+
+    def __call__(self, file, line, column):
+        language, tree = self._tree(file)
+        if tree is None:
+            return False
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        if node is None:
+            return False
+        # Whether ``node`` is a member chained on a call holding the name.
+        chained = False
+        while node.parent is not None:
+            parent = node.parent
+            member = self._MEMBER.get(parent.type)
+            if member is not None:
+                # `pkg.f`, or a method chained on a call holding it.
+                if parent.child_by_field_name(member[1]) == node:
+                    node, chained = parent, False
+                    continue
+                if (
+                    node.type in self._CALLS
+                    and parent.child_by_field_name(member[0]) == node
+                ):
+                    node, chained = parent, True
+                    continue
+                return False
+            if parent.type in self._LITERALS or parent.type in self._WRAPPERS:
+                node, chained = parent, False
+                continue
+            if parent.type in self._ARGUMENTS and parent.parent is not None:
+                node, chained = parent.parent, False
+                continue
+            if (
+                parent.type in self._CALLS
+                and parent.child_by_field_name("function") == node
+            ):
+                if not chained:
+                    # The name is called there, not passed.
+                    return False
+                node, chained = parent, False
+                continue
+            if parent.type in {"return_statement", "return"}:
+                return True
+            if parent.type == "arrow_function":
+                return parent.child_by_field_name("body") == node
+            return False
+        return False
+
+
 def bind_uses(result: AnalysisResult, indexes, root):
     """The uses (``Use``), fields (``Field``) and module-level values
     (``Value``) that ``indexes`` (pairs of
@@ -647,6 +719,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     writes = _Writes(root)
     copies = _Copies(root, writes)
     holders = _Holders(root, writes)
+    returns = _Returns(root, writes)
     # Field reads by position, and field writes with the position their
     # value is read from: a write whose value is a read of a field copies
     # that field (COPIES_FIELD).
@@ -654,7 +727,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     copied = []
     grouped = {}
 
-    def record(kind, source, file, target, site, view):
+    def record(kind, source, file, target, site, view, returned=False):
         key = (kind, source.id if source else file, target)
         earlier = grouped.get(key)
         if earlier is None:
@@ -665,11 +738,13 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 1,
                 (view.tool, view.receipt),
                 {site[0]},
+                returned,
             ]
         else:
             earlier[2] = min(earlier[2], site)
             earlier[3] += 1
             earlier[5].add(site[0])
+            earlier[6] = earlier[6] or returned
 
     def references_at(file, at, view):
         line, column = at
@@ -774,7 +849,16 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 # class in its own annotations) adds no coupling.
                 continue
             site = (reference.line, column)
-            record(target_kind, source, reference.file, target, site, view)
+            record(
+                target_kind,
+                source,
+                reference.file,
+                target,
+                site,
+                view,
+                target_kind == REFERENCES_FUNCTION
+                and returns(reference.file, reference.line, column),
+            )
             if target_kind == READS_FIELD:
                 field_reads[(reference.file, reference.line, column)] = found
             elif target_kind == WRITES_FIELD:
@@ -804,6 +888,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             count,
             producer,
             tuple(sorted(lines)[:_LINES]),
+            returned,
         )
         for (kind, _, target), (
             file,
@@ -812,6 +897,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
             count,
             producer,
             lines,
+            returned,
         ) in grouped.items()
     ]
     uses.sort(key=lambda u: (u.file, u.line, u.column, u.kind, u.target_id))

@@ -2939,6 +2939,19 @@ functions with both kinds of user drop from 111 to 74 places
 handler's radius drops from 97 places (every service that queues a job) to
 4 (the runner and the job service that calls it).
 
+The walk does go on to the callers of code that returns a value built from
+the changed function: the function is named inside a return statement or an
+arrow function's expression body, directly or inside a call, literal or
+chained method there (`return bindClientFunc({clientFunc: Client.patch})`,
+`return partial(handler, 1)`, `return web.Handler{Fn: patch}`). Those callers
+receive the function, so the change runs through them. The SCIP use binder
+reads this from the syntax around each site and sets `returned: true` on the
+REFERENCES_FUNCTION edge; a site where the name is called, or handed to a
+call whose value is dropped (a route registration), does not count. On
+immich 180 of 408 function references are returned (query helpers passed to
+`.select()` in returned queries), on vikunja 84 of 4,332, on wild-workouts
+none after excluding calls.
+
 ### Python versions
 
 The pytest fixture and FastAPI dependency rules read sources with Python's

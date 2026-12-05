@@ -340,6 +340,7 @@ _STEP = (
     "RETURN elementId(t) AS target, elementId(d) AS dependent, kind AS type, "
     "r.line AS line, r.evidence_type AS evidence, r.caught AS caught, "
     "r.catch_handling AS handling, r.result_use AS result_use, "
+    "r.returned AS returned, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -1925,12 +1926,15 @@ async def _walk(
                     row["type"] == "REFERENCES_FUNCTION"
                     and target in invoked
                     and dependent not in seeds
+                    and not row.get("returned")
                 ):
                     # It passes the changed function on to code that calls
                     # it, which the walk follows: the change does not run
                     # through it, so its own callers (the startup code that
                     # registers every handler) are not reached from here.
-                    # It is no entry point: it says where the value is passed.
+                    # It is no entry point: it says where the value is passed. Code
+                    # returning a value built from it (``return bind(f)``) hands
+                    # the function to its callers, which the walk follows.
                     called.add(dependent)
                     continue
                 found.append(dependent)
