@@ -1342,6 +1342,24 @@ the chat model. The port answers from stored edges only:
   total". Other edits don't, since the copy site already reads the field.
   Why: a copy holds the same datum, so its declared type changes with the
   source's, in any language the copy rule parses.
+  A replace edit whose replacement is already in the snapshot, and taken
+  by at least one constructor (`constructor`, Python's `__init__`: how
+  dependency injection hands a class what it uses, Nest and Angular
+  providers, a Python class built with its dependencies), also lists the
+  constructor of each class whose code uses the target: its own, else the
+  nearest one it inherits (INHERITS_FROM, up to 3 levels), unless that
+  constructor already takes the replacement. It reads "its class uses
+  Task: inject the replacement here, as its users do (through
+  TaskRecord)". A class whose constructor takes nothing (a static helper,
+  a mapper) is left out, and so is a replacement no constructor takes or
+  one the plan adds. Why: in traced runs that replaced an ORM entity with
+  one of another layer, the methods using the old entity were found but
+  the about 18 constructors that had to inject the new one were not; the
+  graph reached the methods, never the constructors. On the untuned
+  nestjs-boilerplate, replacing UserEntity with UserSchemaClass lists
+  UsersRelationalRepository's and UserSeedService's constructors, the two
+  that take UserEntity today; Go's NewX constructors are functions, not
+  read yet.
   A change_signature or change_behaviour edit on a field that holds a copy
   of another field's value (a converter's `dto.Name = row.Name`) also
   answers `copied_from`: the other readers of the copied-from field, by

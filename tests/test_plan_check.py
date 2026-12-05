@@ -272,6 +272,54 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("TaskService.find", moved)
         self.assertNotIn("TaskService.__init__", moved)
 
+    async def test_a_replacement_others_inject_is_injected_where_used(self):
+        # TaskRecord is taken by a constructor, so a class whose code uses
+        # Task must inject it there: its own constructor, else the one it
+        # inherits. A helper whose constructor takes nothing is left out.
+        files = {
+            "models.py": "class Session:\n    pass\n"
+            "class Task:\n    pass\n"
+            "class TaskRecord:\n    pass\n",
+            "records.py": "from models import TaskRecord\n"
+            "class RecordReader:\n"
+            "    def __init__(self, record: TaskRecord):\n"
+            "        self.record = record\n",
+            "service.py": "from models import Session, Task\n"
+            "class TaskService:\n"
+            "    def __init__(self, session: Session):\n"
+            "        self.session = session\n"
+            "    def find(self) -> Task:\n"
+            "        return Task()\n"
+            "class BaseService:\n"
+            "    def __init__(self, session: Session):\n"
+            "        self.session = session\n"
+            "class Child(BaseService):\n"
+            "    def load(self) -> Task:\n"
+            "        return Task()\n"
+            "class Mapper:\n"
+            "    def to(self) -> Task:\n"
+            "        return Task()\n",
+        }
+        repo, snapshot, names = await self.write(files)
+
+        async def gap(replacement):
+            edit = {"op": "replace", "target": names["Task"]}
+            edit["replacement"] = replacement
+            report = await self.service.check_plan(
+                {"edits": [edit]}, repo, snapshot_id=snapshot
+            )
+            return {i["name"]: i for i in report["scope_gap"]["items"]}
+
+        found = await gap(names["TaskRecord"])
+        injected = sorted(n for n, i in found.items() if "INJECTS" in i["relations"])
+        self.assertEqual(injected, ["BaseService.__init__", "TaskService.__init__"])
+        self.assertEqual(found["TaskService.__init__"]["via"], ["TaskRecord"])
+        self.assertIn("Mapper.to", found)
+        # A replacement nothing injects, or a new one, adds no constructor.
+        for replacement in (names["Mapper"], "TaskEntity"):
+            found = await gap(replacement)
+            self.assertNotIn("TaskService.__init__", found)
+
     async def test_a_table_no_class_maps_to_moves_no_class_by_its_name(self):
         # A class named like a table is not taken to be its store: without
         # a link from the code, no entity class moves with the table.
