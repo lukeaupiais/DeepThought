@@ -52,6 +52,12 @@ describe('foldAround', () => {
     expect(folded.lines.map((l) => l.id).sort()).toEqual(['f->a', 'f->b']);
     expect(folded.more).toHaveLength(7);
   });
+  it('shows a focus with no lines among the busiest boxes, with all their lines', () => {
+    const folded = foldAround(boxes, lines, 'j');
+    expect(folded.boxes).toHaveLength(9);
+    expect(folded.boxes.map((b) => b.id)).toContain('j');
+    expect(folded.lines.map((l) => l.id)).toContain('a->b');
+  });
   it('keeps a pinned box without drawing its own lines', () => {
     const folded = foldAround(boxes, lines, 'f', new Set(), 9, new Set(['c']));
     expect(folded.boxes.map((b) => b.id)).toContain('c');

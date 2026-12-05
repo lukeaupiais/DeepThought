@@ -271,6 +271,7 @@ class Fold(unittest.TestCase):
         self.assertEqual(short_name({"name": "Deployment/default/cart"}), "cart")
         self.assertEqual(short_name({"name": "@acme/cart"}), "@acme/cart")
         self.assertEqual(short_name({"name": "cart"}), "cart")
+        self.assertEqual(short_name({"name": "github.com/acme/shop/v2"}), "shop/v2")
 
 
 class ManyFolders(unittest.TestCase):
