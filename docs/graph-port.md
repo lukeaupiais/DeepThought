@@ -5232,7 +5232,12 @@ which only client requests are read:
   with no handler argument (`app.get("port")`) is none. koa-router routers
   join their `prefix` option and the paths they are mounted at with `use`,
   including `router.routes()` mounts and exports; the index decides what
-  is a koa-router `Router`. Plain JavaScript gets these symbols through
+  is a koa-router `Router` (`@koa/router` 13 and later ship their own
+  types: the constant `Router` and the class `RouterImplementation`). A
+  route path written without a leading slash joins its mount path as
+  `/path`. An app that mounts routers with `use` (a Koa or Express app)
+  holds them, so the path it is mounted at, with `use` or koa-mount's
+  `mount(path, app)`, prefixes their routes. Plain JavaScript gets these symbols through
   the DefinitelyTyped packages acquired before indexing. Hono routes (rule
   `hono-route`) are `get`/`post`/.../`all` calls the index resolves to
   Hono's methods, under the app's `basePath` and the paths it is mounted
