@@ -323,13 +323,108 @@ def without_outside_focus_errors(result):
     )
 
 
+TEMPLATE_SOURCE = "template_source"
+# A template engine's tags: Jinja, Django, Nunjucks and Twig statements and
+# comments, Handlebars, Mustache and Go template expressions, and ERB and
+# EJS tags.
+_TEMPLATE_TAG = re.compile(rb"\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}|<%.*?%>")
+
+
+def _template_tag_in_code(root, file, language):
+    """Whether ``file`` has a template engine's tag where its language
+    would have code: outside every string and comment of its parse tree."""
+    from .syntax import LANGUAGES, make_parser, parse_source, script_source
+
+    if language not in LANGUAGES:
+        return False
+    try:
+        suffix, source = script_source(file, (Path(root) / file).read_bytes())
+        tree = parse_source(make_parser(language, suffix), language, suffix, source)
+    except Exception:
+        return False
+    tags = [m.start() for m in _TEMPLATE_TAG.finditer(source)]
+    if not tags:
+        return False
+    literals = []
+    pending = [tree.root_node]
+    while pending:
+        node = pending.pop()
+        if "string" in node.type or "comment" in node.type:
+            literals.append((node.start_byte, node.end_byte))
+        else:
+            pending.extend(node.children)
+    return any(not any(a <= t < b for a, b in literals) for t in tags)
+
+
+def without_template_sources(result, root):
+    """(``result`` without the files with a syntax error that are a template
+    engine's source, not the language's: a code generator's or scaffold's
+    template, named for the file it renders (``client.py`` holding ``from
+    {{ module_name }} import ...``). A file counts as one when a template
+    tag (``{{ }}``, ``{% %}``, ``{# #}``, ``<% %>``) stands where its
+    language would have code, outside any string or comment. The status is
+    recomputed; one ``template_source`` Diagnostic per file, for the run's
+    warnings)."""
+    if result.status != "partial":
+        return result, ()
+    languages = {c.file: c.language for c in result.coverage}
+    errored = {
+        d.file
+        for d in result.diagnostics
+        if d.code == SYNTAX_ERROR and d.file in languages
+    }
+    templates = {
+        file for file in errored if _template_tag_in_code(root, file, languages[file])
+    }
+    if not templates:
+        return result, ()
+    noted = tuple(
+        Diagnostic(
+            TEMPLATE_SOURCE,
+            "a template engine's source (a template tag stands where code "
+            "would), not the language's, so it is not read",
+            file,
+        )
+        for file in sorted(templates)
+    )
+    diagnostics = tuple(
+        d
+        for d in result.diagnostics
+        if not (d.code == SYNTAX_ERROR and d.file in templates)
+    )
+    # The file and the facts read from what parsed of it go.
+    kept = {
+        field: tuple(
+            item for item in getattr(result, field) if item.file not in templates
+        )
+        for field in (
+            "coverage",
+            "definitions",
+            "references",
+            "imports",
+            "call_sites",
+            "supertypes",
+            "packages",
+            "impls",
+        )
+    }
+    status = result.status
+    if not diagnostics and all(c.status == "analyzed" for c in kept["coverage"]):
+        status = "succeeded"
+    return (
+        dataclasses.replace(result, status=status, diagnostics=diagnostics, **kept),
+        noted,
+    )
+
+
 def settled(result, root):
-    """``result`` with grammar gaps, oversized generated files and syntax
-    errors outside the focus languages no longer counted against it
-    (``with_grammar_gaps``, ``without_generated_oversize``,
-    ``without_outside_focus_errors``), and the Diagnostics of all three, for
-    the run's warnings."""
+    """``result`` with grammar gaps, oversized generated files, syntax
+    errors outside the focus languages and templates no longer counted
+    against it (``with_grammar_gaps``, ``without_generated_oversize``,
+    ``without_outside_focus_errors``, ``without_template_sources``), and the
+    Diagnostics of all four, for the run's warnings."""
     result, gaps = with_grammar_gaps(result, root)
     result, skipped = without_generated_oversize(result, root)
     result, outside = without_outside_focus_errors(result)
-    return result, gaps + skipped + outside
+    result, templates = without_template_sources(result, root)
+    return result, gaps + skipped + outside + templates

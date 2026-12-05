@@ -49,6 +49,9 @@ def compose_declarations(facts):
                     service.name,
                     context=service.context,
                     image=_image(service.image),
+                    dockerfile=service.dockerfile
+                    if service.context is not None
+                    else None,
                 )
             )
             for target in service.depends_on:
@@ -71,11 +74,78 @@ def image_name(image):
 
 
 BUILD_CONTEXT = "compose-build-context"
+DOCKERFILE_COPIES = "compose-dockerfile-copies"
 
 
-def resolve_deployments(components):
+def dockerfile_sources(root, context, dockerfile):
+    """The repository paths the image a Dockerfile builds holds from its
+    build context: what its final stage copies (``COPY`` or ``ADD``) from the
+    context, and what the stages it copies from (``COPY --from=stage``)
+    copy, in turn. None when the Dockerfile cannot be read, or copies a
+    path written with a pattern or a variable (what it holds is not known
+    then)."""
+    from .service_contracts.deployed import _instructions, _words
+
+    try:
+        text = (Path(root) / dockerfile).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    stages = []  # (name, [context sources], [stages copied from])
+    for instruction, arguments in _instructions(text):
+        words = _words(arguments)
+        if instruction == "FROM":
+            name = (
+                words[2].lower()
+                if len(words) >= 3 and words[1].upper() == "AS"
+                else None
+            )
+            base = words[0].lower() if words else ""
+            stages.append((name, [], [base]))
+            continue
+        if instruction not in ("COPY", "ADD") or not stages:
+            continue
+        given = [w for w in words if w.startswith("--from=")]
+        plain = [w for w in words if not w.startswith("--")]
+        if given:
+            stages[-1][2].append(given[0].split("=", 1)[1].lower())
+            continue
+        for source in plain[:-1]:
+            if any(c in source for c in "*?[$") or "://" in source:
+                return None
+            source = source.strip("/").removeprefix("./")
+            if source in ("", "."):
+                source = ""
+            if ".." in source.split("/"):
+                return None
+            stages[-1][1].append(source)
+    if not stages:
+        return None
+    by_name = {}
+    for index, (name, _, _) in enumerate(stages):
+        by_name[str(index)] = index
+        if name:
+            by_name[name] = index
+    found, seen, pending = [], set(), [len(stages) - 1]
+    while pending:
+        index = pending.pop()
+        if index in seen:
+            continue
+        seen.add(index)
+        _, sources, origins = stages[index]
+        found.extend(sources)
+        pending.extend(by_name[o] for o in origins if o in by_name)
+    return ["/".join(p for p in (context, source) if p) for source in found]
+
+
+def resolve_deployments(components, root=None):
     """(service, component, rule) for each package component a Compose
-    service builds: its build context is the component's root."""
+    service builds. When the service's Dockerfile copies parts of its build
+    context into the image (``dockerfile_sources``), it builds the packages
+    holding those parts: the nearest package root above each, within the
+    context. A context shared by several packages (the repository root,
+    with the Dockerfile under one package) then names the one the image
+    runs. Otherwise, or with nothing read, its build context is the
+    component's root."""
     from .components import PACKAGE_KINDS
 
     by_root = {}
@@ -84,11 +154,34 @@ def resolve_deployments(components):
             by_root.setdefault(component.root, []).append(component)
     found = []
     for service in components:
-        if service.kind != "compose_service":
+        if service.kind != "compose_service" or service.context is None:
             continue
-        if service.context is not None and service.context in by_root:
-            for target in sorted(by_root[service.context], key=lambda c: c.manifest):
-                found.append((service, target, BUILD_CONTEXT))
+        context = service.context
+        roots, rule = set(), BUILD_CONTEXT
+        sources = (
+            dockerfile_sources(root, context, service.dockerfile)
+            if root is not None and service.dockerfile is not None
+            else None
+        )
+        for source in sources or ():
+            parts = source.split("/") if source else []
+            for end in range(len(parts), -1, -1):
+                directory = "/".join(parts[:end])
+                inside = directory == context or (
+                    not context or directory.startswith(context + "/")
+                )
+                if not inside:
+                    break
+                if directory in by_root:
+                    roots.add(directory)
+                    break
+        if roots and roots != {context}:
+            rule = DOCKERFILE_COPIES
+        else:
+            roots = {context}
+        for directory in sorted(roots):
+            for target in sorted(by_root.get(directory, ()), key=lambda c: c.manifest):
+                found.append((service, target, rule))
     return found
 
 

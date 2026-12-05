@@ -96,6 +96,13 @@ JavaScript, Python, TypeScript), such as Ruby or Java, never makes a run
 `partial`: the file counts as analyzed and the run warns
 `outside_focus_syntax_error` on it, since what is inside the unparsed part is
 missing. A focus language's syntax error that no parser settles still does.
+A file with a syntax error where a template engine's tag (`{{ }}`, `{% %}`,
+`{# #}`, `<% %>`) stands in place of code, outside every string and
+comment, is a template, not source: a code generator's or scaffold's
+template named for the file it renders (`from {{ module_name }} import`).
+It is left out with its facts, and the run warns `template_source` on it.
+Why: polar's SDK generator keeps 49 such `.py` and `.ts` templates, and
+they stopped the whole repository from publishing.
 
 Neo4j internal IDs and global caches no longer define portable identity. Original
 qualified names remain primary identities within repository/revision. Nested
@@ -1936,6 +1943,7 @@ PART_OF every service built from it.
 |------|------|----------|
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.
