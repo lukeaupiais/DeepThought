@@ -99,16 +99,29 @@ def _is_type_access(node, content):
     return name is not None and content[name.start_byte : name.end_byte] == b"type"
 
 
-def _store_call(symbols):
-    """The Redux store function a call's callee resolves to, or None."""
+def _library_call(symbols):
+    """(package, function) of the library function a callee resolves to."""
     for symbol in symbols:
         match = _SYMBOL.match(symbol)
-        if match is None or match.group(1) not in _PACKAGES:
+        if match is None:
             continue
         name = match.group(2).rstrip(".").rsplit("/", 1)[-1].removesuffix("()")
-        if name in _STORE_CALLS:
-            return name
+        package = match.group(1)
+        if package.startswith("@types/"):
+            # DefinitelyTyped declarations of a package: @types/a__b is @a/b.
+            package = package.removeprefix("@types/")
+            if "__" in package:
+                package = "@" + package.replace("__", "/", 1)
+        return package, name
     return None
+
+
+def _store_call(symbols):
+    """The Redux store function a call's callee resolves to, or None."""
+    call = _library_call(symbols)
+    if call is None or call[0] not in _PACKAGES or call[1] not in _STORE_CALLS:
+        return None
+    return call[1]
 
 
 def _key(pair, content):
@@ -261,6 +274,21 @@ def endpoints(
             name = _symbol_name(symbol)
             if name is not None:
                 return name
+        # A property no declaration names (an object built at run time,
+        # APP.INIT of createTypes('APP', ['INIT'])): the same property of
+        # the same declared object holds the same value.
+        target = (
+            value.child_by_field_name("object")
+            if value.type == "member_expression"
+            else None
+        )
+        if target is not None and target.type == "identifier":
+            for symbol in _at(indexed.symbols, file, target):
+                name = _symbol_name(symbol)
+                if name is not None:
+                    return (
+                        f"{name}.{content[named.start_byte : named.end_byte].decode()}"
+                    )
         return None
 
     def add(node, role, value):
@@ -312,12 +340,14 @@ def endpoints(
 def matched(endpoints):
     """The Redux endpoints whose destination both a publisher and a consumer
     name; every other endpoint as it is."""
+    brokers = (BROKER, "redux-state")
     roles = {}
     for e in endpoints:
-        if e.broker == BROKER:
-            roles.setdefault(e.destination, set()).add(e.role)
+        if e.broker in brokers:
+            roles.setdefault((e.broker, e.destination), set()).add(e.role)
     return [
         e
         for e in endpoints
-        if e.broker != BROKER or roles[e.destination] >= {"publish", "consume"}
+        if e.broker not in brokers
+        or roles[(e.broker, e.destination)] >= {"publish", "consume"}
     ]

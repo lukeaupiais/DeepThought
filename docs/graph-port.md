@@ -7917,7 +7917,34 @@ slice name), and reducers a custom registry combines. Rules
 RealWorld React/Redux example links 33 action types from its components
 and middleware to the reducers handling them, goalert's web app its
 `AUTH_LOGOUT`; `type` tests outside reducers (form fields, a service
-worker's messages) add nothing.
+worker's messages) add nothing. A type that is a property no declaration
+names (`APP.INIT` of an object a helper builds from strings at run time) is
+the declared object's symbol plus the property: the same property of the
+same object holds the same value. Rocket.Chat's React Native app links 84
+action types this way (3 without it).
+
+The state those reducers build is read through slices (broker
+`redux-state`, `service_contracts/store_slices.py`). `combineReducers({a: f,
+b: combineReducers({c: g})})` gives `f` the slice `a` and `g` the slice
+`b.c`; a reducers map (an object literal of names, bound or exported) nests
+the same way when it holds a combined reducer, so a map merged into the
+store at run time still names its keys. Values follow the declaration
+scip-typescript resolves them to (an anonymous default export through its
+module); a map no other holds is a root. A selector is a function given to
+react-redux's `useSelector` or `connect`, or reselect's or Redux Toolkit's
+`createSelector` inputs, resolved by SCIP (DefinitelyTyped `@types/`
+declarations count as their package) or, for a library without types, by
+its named import; in TypeScript also any function whose first parameter has
+the type such a function annotates its state with. A property chain on a
+selector's state parameter consumes the longest slice its path starts with;
+the reducer publishes its slice. Destinations are `<package dir>:<path>`,
+since each package builds its own store, and only slices both written and
+read are kept. Untuned: the RealWorld example links its 8 slices to 20
+reads in `mapStateToProps`; Rocket.Chat's app 13 slices to 100 reads (its
+`useAppSelector` alias of `useSelector` is not followed, so slices read only
+through it stay unlinked); goalert's one selector is never used, and adds
+nothing. Not read: Redux Toolkit `createSlice` reducers and custom reducer
+registries.
 
 Socket.IO (broker `socket.io`, the same module) carries events between a
 browser and a server, or between servers: a call scip-typescript resolves
