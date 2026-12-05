@@ -11,7 +11,7 @@ import re
 from pathlib import Path
 import stat
 
-from dataclasses import fields as _dataclass_fields
+from dataclasses import fields as _dataclass_fields, replace
 
 from .canonical_json import Records, json_sha256
 from .models import (
@@ -234,6 +234,7 @@ def ingest_scip(
                     digest,
                 )
             )
+        definitions = _implemented_by(index, definitions)
     except (OSError, ValueError, DecodeError) as exc:
         diagnostics.append(Diagnostic("invalid_index", str(exc)))
     status = (
@@ -280,6 +281,24 @@ def _fields(record):
     """The record's fields as vars() gives them for a dataclass without
     slots, in declaration order."""
     return {f.name: getattr(record, f.name) for f in _dataclass_fields(record)}
+
+
+def _implemented_by(index, definitions):
+    """``definitions`` with ``implemented_by`` set from the index's external
+    symbols that record an ``is_implementation`` relationship to them."""
+    by = {}
+    for info in index.external_symbols:
+        for relationship in info.relationships:
+            if relationship.is_implementation and relationship.symbol:
+                by.setdefault(relationship.symbol, set()).add(info.symbol)
+    if not by:
+        return definitions
+    return [
+        replace(d, implemented_by=tuple(sorted(by[d.native_id])))
+        if d.native_id in by
+        else d
+        for d in definitions
+    ]
 
 
 def _implements(tool, info):

@@ -112,6 +112,9 @@ class _Sites:
         self.endpoints, self.unread = [], []
         self._ordinals = {}
         self.calls_of = None
+        # symbols_at(node): the SCIP symbols the index records at a node's
+        # start (``ScipReferences.symbols``), or None without an index.
+        self.symbols_at = None
         # environment(name, fallback): the text a read of the environment
         # variable holds where the file runs (environment_reads.
         # environment_value), None when not known.
@@ -697,14 +700,22 @@ def extract_python(sites, imports):
             elif pika and method == "basic_consume":
                 queue = value(_argument(keywords, positional, "queue", 0))
                 sites.consume_queue(node, queue, bindings, "pika")
-            elif kafka and method == "send" and owner.type == "identifier":
-                found = folder.binding(owner)
-                if found is None or found[1].type != "call":
+            elif method == "send" and (kafka or sites.symbols_at is not None):
+                found = folder.binding(owner) if owner.type == "identifier" else None
+                if found is not None and found[1].type == "call":
+                    origin = _origin(found[1], imports, content)
+                else:
+                    origin = _indexed_client(
+                        sites,
+                        function.child_by_field_name("attribute"),
+                        {"kafka.KafkaProducer": "kafka.KafkaProducer"},
+                    )
+                if origin != "kafka.KafkaProducer":
                     continue
-                if _origin(found[1], imports, content) != "kafka.KafkaProducer":
-                    continue
-                topic = value(_argument(keywords, positional, "topic", 0))
-                sites.add(node, "publish", "kafka", topic, "kafka-python")
+                topic = _argument(keywords, positional, "topic", 0)
+                sites.add_folded(
+                    node, "publish", "kafka", _evaluate(topic), "kafka-python", folder
+                )
         elif kafka and _origin(node, imports, content) == "kafka.KafkaConsumer":
             if not positional:
                 sites.unread.append(
@@ -729,6 +740,12 @@ _PYTHON_KAFKA = {
 }
 
 
+def _evaluate(node):
+    """``compute`` for ``_Sites.add_folded``: the folded text of ``node``,
+    unknown text for a missing argument."""
+    return lambda folder: PLACEHOLDER if node is None else folder.evaluate(node)
+
+
 def _unawaited(node):
     while node is not None and node.type in ("await", "parenthesized_expression"):
         node = node.named_children[0] if node.named_children else None
@@ -742,6 +759,45 @@ def _bound_call(folder, node):
     found = folder.binding(node)
     value = _unawaited(found[1]) if found is not None else None
     return value if value is not None and value.type == "call" else None
+
+
+def _class_key(symbol):
+    """``package.Class`` for the class of a scip-python class or method
+    symbol: the first segment of its module and its type's name, the form a
+    library's public import of the class takes
+    (`aiokafka.producer.producer`/AIOKafkaProducer#send() gives
+    ``aiokafka.AIOKafkaProducer``); None for a local or another symbol."""
+    parts = symbol.split(" ", 4)
+    if len(parts) != 5 or parts[0] == "local":
+        return None
+    descriptor = parts[4]
+    if descriptor.startswith("`"):
+        end = descriptor.find("`", 1)
+        if end < 0:
+            return None
+        module, rest = descriptor[1:end], descriptor[end + 2 :]
+    else:
+        module, _, rest = descriptor.partition("/")
+    owner = rest.partition("#")[0] if "#" in rest else None
+    if not module or not owner or not owner.isidentifier():
+        return None
+    return f"{module.split('.')[0]}.{owner}"
+
+
+def _indexed_client(sites, method, table):
+    """The entry of ``table`` (``package.Class`` keyed) for the class whose
+    method the index resolves the called name ``method`` to: a receiver the
+    code declares with the library's class, or with a Protocol whose one
+    implementation is that class (``ScipReferences.symbols``)."""
+    if sites.symbols_at is None:
+        return None
+    name = text(method, sites.content)
+    found = {
+        table[key]
+        for symbol in sites.symbols_at(method) or ()
+        if symbol.endswith(f"#{name}().") and (key := _class_key(symbol)) in table
+    }
+    return next(iter(found)) if len(found) == 1 else None
 
 
 def extract_python_clients(sites, imports):
@@ -766,7 +822,9 @@ def extract_python_clients(sites, imports):
     modules = {origin.split(".")[0] for origin in imports.values()}
     kafka = bool(modules & {"confluent_kafka", "aiokafka"})
     pika = "aio_pika" in modules
-    if not kafka and not pika:
+    # A client declared by type need not be imported where it is used.
+    typed = sites.symbols_at is not None
+    if not kafka and not pika and not typed:
         return
     folder = Folder("python", root, content)
 
@@ -784,10 +842,15 @@ def extract_python_clients(sites, imports):
                 return topics(found[1])
         return [value(node)]
 
-    def client(owner):
+    def client(owner, method=None):
         call = _bound_call(folder, owner)
         if call is None:
-            return None
+            found = (
+                None
+                if method is None
+                else _indexed_client(sites, method, _PYTHON_KAFKA)
+            )
+            return None if found is None else (found, owner)
         return _PYTHON_KAFKA.get(_origin(call, imports, content)), call
 
     def declared(owner, methods):
@@ -865,14 +928,14 @@ def extract_python_clients(sites, imports):
             continue
         method = text(function.child_by_field_name("attribute"), content)
         owner = function.child_by_field_name("object")
-        if kafka and method in (
+        if (kafka or typed) and method in (
             "produce",
             "send",
             "send_and_wait",
             "send_batch",
             "subscribe",
         ):
-            found = client(owner)
+            found = client(owner, function.child_by_field_name("attribute"))
             if found is None or found[0] is None:
                 continue
             (name, role), _ = found
@@ -883,7 +946,11 @@ def extract_python_clients(sites, imports):
                 )
             ):
                 topic = _argument(keywords, positional, "topic", 0)
-                sites.add(node, "publish", "kafka", value(topic), name)
+                # A topic given by the callers of a wrapper takes each
+                # value they pass (``sites.calls_of``).
+                sites.add_folded(
+                    node, "publish", "kafka", _evaluate(topic), name, folder
+                )
             elif role == "consume" and method == "subscribe":
                 given = _argument(keywords, positional, "topics", 0)
                 if given is None:
@@ -2552,6 +2619,7 @@ def extract_messaging(
     template_exchange=None,
     application_prefixes=None,
     calls_of=None,
+    symbols_at=None,
     go_facts=None,
     environment=None,
     config=None,
@@ -2564,6 +2632,8 @@ def extract_messaging(
     ``name`` and their arguments (JavaScript/TypeScript), for destinations
     built from its parameters. ``go_facts`` is (calls, literals, reason) of
     a Go file that imports a broker client (``extract_go``).
+    ``symbols_at(node)`` gives the SCIP symbols the index records at a
+    node of a Python file, for a client the code declares by type.
     ``environment(name, fallback)`` is the text an environment variable
     read holds where the file runs, for a Go destination read from one.
     ``config`` (``config_documents.FileConfig``) gives the values the
@@ -2572,6 +2642,7 @@ def extract_messaging(
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.calls_of = calls_of
+    sites.symbols_at = symbols_at
     sites.environment = environment
     sites.config = config
     if config is not None:

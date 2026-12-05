@@ -15,7 +15,13 @@ everywhere) is never taken as satisfying it. A satisfied pair gets a
 relationship from the class to the Protocol and from each of the class's
 own methods to the Protocol method of its name. A class whose matching
 method is inherited is left out: the inherited method is shared with other
-subclasses, which need not satisfy the Protocol."""
+subclasses, which need not satisfy the Protocol.
+
+A class of an installed package the index references (a library client
+the repository types with a Protocol of its own) is asked about each
+Protocol too. It has no methods in the index to compare first, so pyright
+alone decides; a satisfied pair is recorded on the class's external symbol
+information, from the class to the Protocol."""
 
 from __future__ import annotations
 
@@ -114,12 +120,33 @@ def _members(protocol, classes, seen=None):
     return members
 
 
+def _referenced(index, classes):
+    """_Class (no information, no methods) for each class symbol of
+    another package the index's documents reference."""
+    found = {}
+    for document in index.documents:
+        for occurrence in document.occurrences:
+            symbol = occurrence.symbol
+            if (
+                symbol.endswith("#")
+                and symbol not in classes
+                and symbol not in found
+                and not symbol.startswith("local ")
+            ):
+                described = _descriptor(symbol)
+                if described is not None:
+                    found[symbol] = _Class(symbol, *described, None)
+    return [found[s] for s in sorted(found)]
+
+
 def candidates(index):
     """(Protocol, class, {method name: (Protocol method info, class method
     info)}) for each Protocol of the index with methods and each class of
     the index, not a Protocol and not already naming it as a base, that
-    defines every one of those methods itself."""
+    defines every one of those methods itself; and (Protocol, class, {}) for
+    each class of another package the index references."""
     classes = _classes(index)
+    referenced = _referenced(index, classes)
     protocols = [c for c in classes.values() if _is_protocol(c)]
     pairs = []
     for protocol in sorted(protocols, key=lambda c: c.symbol):
@@ -141,6 +168,7 @@ def candidates(index):
                     {n: (members[n], cls.methods[n]) for n in sorted(members)},
                 )
             )
+        pairs.extend((protocol, cls, {}) for cls in referenced)
     return pairs
 
 
@@ -186,12 +214,19 @@ def satisfied(pairs, errors, questions):
     }
 
 
-def record(pairs, chosen):
+def record(index, pairs, chosen):
     """Add the relationships of the chosen pairs to their SymbolInformation
     (see the module docstring); returns how many were added."""
     added = 0
+    external = {info.symbol: info for info in index.external_symbols}
     for number in sorted(chosen):
         protocol, cls, methods = pairs[number]
+        if cls.info is None:
+            cls.info = external.get(cls.symbol)
+            if cls.info is None:
+                cls.info = external[cls.symbol] = index.external_symbols.add(
+                    symbol=cls.symbol
+                )
         targets = [(cls.info, protocol.symbol)] + [
             (method, member.symbol) for member, method in methods.values()
         ]
@@ -247,5 +282,5 @@ def link_protocols(index, command, cwd, env, scratch, timeout):
         "candidates": len(pairs),
         "status": "checked",
         "satisfied": len(chosen),
-        "relationships": record(pairs, chosen),
+        "relationships": record(index, pairs, chosen),
     }

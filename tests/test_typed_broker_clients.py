@@ -1,0 +1,127 @@
+"""Broker clients a Python receiver is declared with: the index resolves
+the call to the library's class (an attribute holding the client, or a
+parameter annotated with it), or to a Protocol of the repository whose one
+implementation outside the tests is the library's class."""
+
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought._scip import scip_pb2
+from deepthought.scip import ingest_scip
+from deepthought.scip_calls import ScipReferences
+from deepthought.service_contracts.messaging import _class_key, extract_messaging
+
+PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_python"
+)
+PRODUCE = "scip-python python confluent-kafka 2.6.0 `confluent_kafka.cimpl`/Producer#"
+SINK = "scip-python python app 0 `app.sink`/Sink#"
+FAKE = "scip-python python app 0 `app.fake`/FakeSink#"
+
+
+class ClassKeyTests(unittest.TestCase):
+    def test_a_class_is_keyed_by_its_package_and_name(self):
+        self.assertEqual(_class_key(PRODUCE), "confluent_kafka.Producer")
+        self.assertEqual(_class_key(PRODUCE + "produce()."), "confluent_kafka.Producer")
+        self.assertEqual(_class_key(SINK), "app.Sink")
+
+    def test_other_symbols_have_no_key(self):
+        self.assertIsNone(_class_key("local 3"))
+        self.assertIsNone(_class_key("scip-python python app 0 `app.sink`/send()."))
+
+
+SOURCE = b"""class Publisher:
+    def __init__(self, producer):
+        self._producer = producer
+
+    def send(self, value):
+        self._producer.produce("orders", value=value)
+        self._other.produce("ignored", value=value)
+"""
+
+
+@unittest.skipUnless(PYTHON, "tree-sitter-python is not installed")
+class TypedClientTests(unittest.TestCase):
+    def endpoints(self, symbols):
+        import tree_sitter
+        import tree_sitter_python
+
+        parser = tree_sitter.Parser(tree_sitter.Language(tree_sitter_python.language()))
+        tree = parser.parse(SOURCE)
+
+        def symbols_at(node):
+            return symbols.get((node.start_point.row + 1, node.start_point.column))
+
+        endpoints, _ = extract_messaging(
+            tree,
+            SOURCE,
+            "repo",
+            "app/publisher.py",
+            (),
+            "python",
+            symbols_at=symbols_at,
+        )
+        return sorted((e.role, e.destination, e.client) for e in endpoints)
+
+    def test_a_call_resolved_to_the_library_class_is_a_client_call(self):
+        found = self.endpoints({(6, 23): (PRODUCE + "produce().",)})
+        self.assertEqual(found, [("publish", "orders", "confluent-kafka")])
+
+    def test_a_call_resolved_to_a_repository_class_is_not(self):
+        self.assertEqual(self.endpoints({(6, 23): (SINK + "produce().",)}), [])
+
+
+def _index(path, implementers):
+    index = scip_pb2.Index()
+    index.metadata.tool_info.name = "scip-python"
+    index.metadata.tool_info.version = "0.6.8"
+    sink = index.documents.add(relative_path="app/sink.py", language="python")
+    sink.occurrences.add(
+        symbol=SINK, range=[0, 6, 10], symbol_roles=scip_pb2.Definition
+    )
+    sink.symbols.add(symbol=SINK)
+    use = index.documents.add(relative_path="app/use.py", language="python")
+    use.occurrences.add(symbol=SINK + "produce().", range=[1, 9, 16])
+    for file, symbol in implementers:
+        document = index.documents.add(relative_path=file, language="python")
+        document.occurrences.add(
+            symbol=symbol, range=[0, 6, 14], symbol_roles=scip_pb2.Definition
+        )
+        info = document.symbols.add(symbol=symbol)
+        info.relationships.add(symbol=SINK, is_implementation=True)
+    external = index.external_symbols.add(symbol=PRODUCE)
+    external.relationships.add(symbol=SINK, is_implementation=True)
+    path.write_bytes(index.SerializeToString())
+
+
+class InstalledImplementationTests(unittest.TestCase):
+    def symbols(self, implementers, tests=()):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "app").mkdir()
+            (root / "app/sink.py").write_text("class Sink: ...\n")
+            (root / "app/use.py").write_text("def f(sink):\n    sink.produce('t')\n")
+            for file, _ in implementers:
+                (root / file).parent.mkdir(parents=True, exist_ok=True)
+                (root / file).write_text("class FakeSink: ...\n")
+            _index(root / "index.scip", implementers)
+            result = ingest_scip(root / "index.scip", repository_id="r")
+            references = ScipReferences(result, [(result, "r")], root, tests=tests)
+            return references.symbols("app/use.py", 2, 9)
+
+    def test_a_protocol_call_reaches_its_one_installed_implementation(self):
+        self.assertIn(PRODUCE + "produce().", self.symbols([]))
+
+    def test_a_repository_implementation_keeps_it_unresolved(self):
+        found = self.symbols([("app/fake.py", FAKE)])
+        self.assertNotIn(PRODUCE + "produce().", found)
+
+    def test_a_test_implementation_does_not(self):
+        found = self.symbols([("tests/fake.py", FAKE)], tests=["tests/fake.py"])
+        self.assertIn(PRODUCE + "produce().", found)
+
+
+if __name__ == "__main__":
+    unittest.main()

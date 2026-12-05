@@ -130,6 +130,12 @@ class Definition:
     # implements, the interface method a method implements). None elsewhere,
     # or when there is none.
     implements: tuple[str, ...] | None = None
+    # SCIP definitions: the symbols of other packages the index records as
+    # implementing this one (``is_implementation`` relationships of its
+    # external symbols: an installed class satisfying a Python Protocol of
+    # the repository, as ``deepthought.python_protocols`` records it). None
+    # elsewhere, or when there is none.
+    implemented_by: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if self.underlying_type is not None and (
@@ -179,6 +185,12 @@ class Definition:
             or not all(isinstance(name, str) and name for name in self.implements)
         ):
             raise ValueError("implements must be a tuple of nonempty strings")
+        if self.implemented_by is not None and (
+            type(self.implemented_by) is not tuple
+            or not self.implemented_by
+            or not all(isinstance(name, str) and name for name in self.implemented_by)
+        ):
+            raise ValueError("implemented_by must be a tuple of nonempty strings")
         if self.parameter_types is not None and (
             type(self.parameter_types) is not tuple
             or not all(isinstance(t, str) and t for t in self.parameter_types)
