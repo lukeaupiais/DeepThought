@@ -188,6 +188,77 @@ class _EnumIndex(_Index):
         return self.bases.get((file, line, column), ())
 
 
+NAMESPACES = b"""from enum import Enum
+
+
+class Jobs:
+    SEND = "send_mail"
+    TWICE = "a"
+    TWICE = "b"
+
+    @classmethod
+    def rename(cls):
+        cls.MOVED = "other"
+
+    MOVED = "moved"
+
+
+class Color(Enum):
+    RED = "red"
+"""
+
+READS = b"""from app.names import Jobs, Color
+
+
+def enqueue(pool, job):
+    pool.enqueue_job(Jobs.SEND)
+    pool.enqueue_job(Jobs.TWICE)
+    pool.enqueue_job(Jobs.MOVED)
+    pool.enqueue_job(Color.RED)
+    pool.enqueue_job(job.SEND)
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
+class ClassConstantTests(unittest.TestCase):
+    def test_constants_read_through_a_plain_class_fold(self):
+        names, reads = _parse(NAMESPACES), _parse(READS)
+        defined = {
+            ("app/main.py", *_at(READS, 5, "SEND")): ("app/names.py", 5, 4),
+            ("app/main.py", *_at(READS, 6, "TWICE")): ("app/names.py", 7, 4),
+            ("app/main.py", *_at(READS, 7, "MOVED")): ("app/names.py", 13, 4),
+            ("app/main.py", *_at(READS, 8, "RED")): ("app/names.py", 17, 4),
+            ("app/main.py", *_at(READS, 9, "SEND")): ("app/names.py", 5, 4),
+        }
+        symbols = {
+            ("app/main.py", *_at(READS, line, "Jobs")): ("w app/names/Jobs#",)
+            for line in (5, 6, 7)
+        }
+        symbols[("app/main.py", *_at(READS, 8, "Color"))] = ("w app/names/Color#",)
+        symbols[("app/names.py", *_at(NAMESPACES, 16, "Enum"))] = (
+            STDLIB + "enum/Enum#",
+        )
+        modules = ModuleConstants(
+            _EnumIndex(defined, symbols),
+            {"app/names.py": (names, NAMESPACES), "app/main.py": (reads, READS)},
+        )
+        with module_constants({READS: modules}):
+            folder = Folder("python", reads.root_node, READS)
+            sent = []
+            stack = [reads.root_node]
+            while stack:
+                node = stack.pop()
+                if node.type == "call":
+                    argument = node.child_by_field_name("arguments").named_children[0]
+                    sent.append(folder.evaluate(argument))
+                stack.extend(reversed(node.named_children))
+        # Bound twice, assigned again through cls, an Enum member, read
+        # through an instance: not folded.
+        self.assertEqual(
+            sent, ["send_mail", PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER]
+        )
+
+
 @unittest.skipUnless(READY, "tree-sitter Python grammar is not installed")
 class StringEnumTests(unittest.TestCase):
     def test_members_of_string_enums_fold_to_their_string(self):
