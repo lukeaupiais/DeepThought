@@ -151,6 +151,15 @@ func enqueue(ctx context.Context, c *river.Client[any], tx any) {
 \tc.InsertTx(ctx, tx, jobs.MailArgs{}, &river.InsertOpts{})
 \tc.InsertMany(ctx, []river.InsertManyParams{{Args: jobs.SortArgs{}}})
 }
+
+var periodic = []*river.PeriodicJob{
+\triver.NewPeriodicJob(river.PeriodicInterval(60), func() (river.JobArgs, *river.InsertOpts) {
+\t\treturn jobs.MailArgs{}, nil
+\t}, nil),
+\triver.NewPeriodicJob(river.PeriodicInterval(60), nextJob, nil),
+}
+
+func nextJob() (river.JobArgs, *river.InsertOpts) { return jobs.SortArgs{}, nil }
 """
 
 # Same names without the libraries mean nothing.
@@ -221,6 +230,7 @@ class GoJobTests(unittest.TestCase):
                 ("email:welcome", "CONSUMES", "asynq", "worker/mux.go", 13),
                 ("email:welcome", "PUBLISHES", "asynq", "api/signup.go", 8),
                 ("mail", "PUBLISHES", "river", "rivermod/api/enqueue.go", 13),
+                ("mail", "PUBLISHES", "river", "rivermod/api/enqueue.go", 18),
                 ("orders-queue", "CONSUMES", "temporal", "temporalworker/main.go", 11),
                 ("orders-queue", "PUBLISHES", "temporal", "starter/start.go", 15),
                 ("sort", "CONSUMES", "river", "rivermod/jobs/worker.go", 14),

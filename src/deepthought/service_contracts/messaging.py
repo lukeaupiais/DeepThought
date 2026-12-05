@@ -1019,7 +1019,8 @@ _TEMPORAL_QUEUED = frozenset(
 # interface); AddWorker[T](workers, worker) registers the worker of T's
 # jobs, and Client.Insert(ctx, args, opts) (InsertTx(ctx, tx, args, opts))
 # inserts one, as does each InsertManyParams{Args: args} literal given to
-# InsertMany.
+# InsertMany, and NewPeriodicJob(schedule, constructor, opts) each job its
+# constructor literal returns.
 _RIVER = "github.com/riverqueue/river"
 _RIVER_INSERT = {"Insert": 1, "InsertTx": 2}
 _MACHINERY = re.compile(r"github\.com/RichardKnop/machinery/v[12]")
@@ -1272,25 +1273,28 @@ def extract_go(sites, facts):
             sites.add(node, "consume", "temporal", value(argument(call, 1)), "temporal")
             continue
         if call.declared == _RIVER:
-            kind = None
             if method in ("AddWorker", "AddWorkerSafely") and call.type_arguments:
-                role, args = "consume", call.type_arguments[0]
+                role, jobs = "consume", call.type_arguments[:1]
+            elif method == "NewPeriodicJob":
+                # Each job its constructor literal returns (none when the
+                # constructor is not a literal: unread).
+                role, jobs = "publish", call.type_arguments or (None,)
             elif method in _RIVER_INSERT and call.receiver is not None:
                 index = _RIVER_INSERT[method]
                 role = "publish"
-                args = call.types[index] if index < len(call.types) else None
+                jobs = (call.types[index] if index < len(call.types) else None,)
             else:
                 continue
-            if args is not None:
-                kind = constant_methods.get((*args, "Kind"))
-            if kind is None:
-                sites.unread.append(
-                    MessageUnread(
-                        sites.file, call.line, role, "destination_not_literal"
+            for args in dict.fromkeys(jobs):
+                kind = None if args is None else constant_methods.get((*args, "Kind"))
+                if kind is None:
+                    sites.unread.append(
+                        MessageUnread(
+                            sites.file, call.line, role, "destination_not_literal"
+                        )
                     )
-                )
-            else:
-                sites.add(node, role, "river", kind, "river")
+                else:
+                    sites.add(node, role, "river", kind, "river")
             continue
         if call.declared == _ASYNQ:
             if method in ("NewTask", "NewTaskWithHeaders"):

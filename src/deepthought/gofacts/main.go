@@ -2278,14 +2278,14 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// Job queue constructors whose first argument names the job's
 		// type (asynq.NewTask(typename, payload)).
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
-			if pkg := function.Pkg(); pkg != nil && queueFunctions[pkg.Path()+"."+function.Name()] > 0 {
+			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name()) > 0 {
 				f, line, column := where(call.Pos())
 				out := fact{
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: pkg.Path(),
 				}
 				for i, arg := range call.Args {
-					if i >= queueFunctions[pkg.Path()+"."+function.Name()] {
+					if i >= describedFunction(pkg.Path(), function.Name()) {
 						break
 					}
 					out.Arguments = append(out.Arguments, describe(arg))
@@ -2295,6 +2295,28 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				if instance, ok := info.Instances[selector.Sel]; ok {
 					for i := 0; i < instance.TypeArgs.Len(); i++ {
 						out.TypeArguments = append(out.TypeArguments, typeArgument{Type: named(instance.TypeArgs.At(i))})
+					}
+				}
+				// A constructor argument's results (River's
+				// NewPeriodicJob(schedule, func() (JobArgs, *InsertOpts),
+				// opts) inserts what the function returns): the static type
+				// of each return statement's first result in a function
+				// literal, as type arguments.
+				if index, ok := returnedJobs[pkg.Path()+"."+function.Name()]; ok && index < len(call.Args) {
+					if literal, ok := ast.Unparen(call.Args[index]).(*ast.FuncLit); ok {
+						ast.Inspect(literal.Body, func(n ast.Node) bool {
+							switch n := n.(type) {
+							case *ast.FuncLit:
+								return false
+							case *ast.ReturnStmt:
+								if len(n.Results) > 0 {
+									if t := info.TypeOf(n.Results[0]); t != nil {
+										out.TypeArguments = append(out.TypeArguments, typeArgument{Type: named(t)})
+									}
+								}
+							}
+							return true
+						})
 					}
 				}
 				emit(out)
@@ -2387,6 +2409,36 @@ var queueFunctions = map[string]int{
 	// arguments T (their Kind names the job).
 	"github.com/riverqueue/river.AddWorker":       1,
 	"github.com/riverqueue/river.AddWorkerSafely": 1,
+	"github.com/riverqueue/river.NewPeriodicJob":  1,
+}
+
+// Queue functions given a function literal whose results are the jobs they
+// insert, by that argument's index (River's NewPeriodicJob calls its
+// constructor on each tick and inserts the job arguments it returns).
+var returnedJobs = map[string]int{
+	"github.com/riverqueue/river.NewPeriodicJob": 1,
+}
+
+// describedFunction is how many arguments of a package function call to
+// describe: a job queue function's (queueFunctions), or the first of a SQL
+// query builder's package function that names the table a statement reads
+// or writes (squirrel's Insert, Replace, Update and Delete; goqu's From,
+// Insert, Update and Delete); 0 for other functions.
+func describedFunction(path, name string) int {
+	if n := queueFunctions[path+"."+name]; n > 0 {
+		return n
+	}
+	switch {
+	case path == "github.com/Masterminds/squirrel":
+		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" {
+			return 1
+		}
+	case path == "github.com/doug-martin/goqu" || strings.HasPrefix(path, "github.com/doug-martin/goqu/"):
+		if name == "From" || name == "Insert" || name == "Update" || name == "Delete" {
+			return 1
+		}
+	}
+	return 0
 }
 
 // Methods whose arguments past the third name what they reach, with how

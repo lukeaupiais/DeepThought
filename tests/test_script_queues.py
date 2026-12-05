@@ -138,6 +138,40 @@ class InngestTests(unittest.TestCase):
         )
 
 
+GRAPHILE = b"""import path from 'path';
+import { run } from 'graphile-worker';
+export async function main(client, name) {
+  await client.query(`select graphile_worker.add_job('send_email', '{}')`);
+  await client.query('select graphile_worker.add_job($1, $2)', ['digest', {}]);
+  await client.query('select graphile_worker.add_job(?, ?)', [name, {}]);
+}
+"""
+
+
+class GraphileSqlTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_sql_add_job_names_its_task(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(GRAPHILE)
+        index = _Index({"worker.ts": GRAPHILE}, {}, {})
+        found, unread = script_queues.endpoints(
+            "worker.ts", tree, GRAPHILE, index, "r", (), "typescript", None
+        )
+        self.assertEqual(
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [
+                ("publish", "graphile-worker", "digest", 5),
+                ("publish", "graphile-worker", "send_email", 4),
+            ],
+        )
+        # A name bound from the caller's parameter is not read.
+        self.assertEqual(
+            [(u.line, u.role, u.reason) for u in unread],
+            [(6, "publish", "destination_not_literal")],
+        )
+
+
 EVENTS = b"""import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 export class Orders {
   constructor(private readonly events: EventEmitter2) {}

@@ -131,7 +131,14 @@ def _arguments(call):
 
 
 def endpoints(
-    file, tree, content, indexed, repository_id, definitions, language, externals
+    file,
+    tree,
+    content,
+    indexed,
+    repository_id,
+    definitions,
+    language,
+    externals,
 ):
     """(MessageEndpoints, MessageUnreads) of one JavaScript or TypeScript
     file's pg-boss, graphile-worker and Agenda sites."""
@@ -173,6 +180,9 @@ def endpoints(
                 sites.add(node, role, broker, name, broker)
 
     for node in _walk(tree.root_node):
+        if node.type in ("string", "template_string"):
+            _sql_jobs(file, node, content, folder, sites, MessageUnread)
+            continue
         if node.type == "call_expression":
             _inngest(file, node, content, indexed, add)
             function = node.child_by_field_name("function")
@@ -430,3 +440,53 @@ def _named_records(site, values, key, role, content, add, optional=False):
         if name is None and optional:
             continue
         add(site, role, "inngest", name)
+
+
+# graphile-worker's SQL API: graphile_worker.add_job(identifier, ...) (and
+# add_jobs' spec rows are not read). The identifier is a quoted literal or
+# a bound parameter: $N (PostgreSQL) or ? (a driver's placeholder).
+_ADD_JOB = re.compile(r"graphile_worker\.add_job\(\s*(?:'((?:[^']|'')*)'|\$(\d+)|(\?))")
+
+
+def _sql_jobs(file, node, content, folder, sites, unread):
+    """Jobs a SQL string adds through ``graphile_worker.add_job``: the
+    identifier written there, or the value the enclosing call binds to its
+    parameter (``query(sql, [name])``); any other is unread."""
+    written = _text(node, content)
+    for match in _ADD_JOB.finditer(written):
+        name = None
+        if match.group(1) is not None:
+            name = match.group(1).replace("''", "'")
+        else:
+            index = (
+                int(match.group(2)) - 1
+                if match.group(2)
+                else written[: match.start(3)].count("?")
+            )
+            bound = _bound(node, index)
+            if bound is not None:
+                value = folder.evaluate(bound)
+                if isinstance(value, str) and value and PLACEHOLDER not in value:
+                    name = value
+        if name is None:
+            sites.unread.append(
+                unread(
+                    file, node.start_point[0] + 1, "publish", "destination_not_literal"
+                )
+            )
+            continue
+        sites.add(node, "publish", "graphile-worker", name, "graphile-worker")
+
+
+def _bound(sql, index):
+    """The ``index``-th element of the array the call passing ``sql`` gives
+    as its next argument (``client.query(sql, [a, b])``), else None."""
+    arguments = sql.parent
+    if arguments is None or arguments.type != "arguments":
+        return None
+    given = [c for c in arguments.named_children if c.type != "comment"]
+    at = next((i for i, c in enumerate(given) if c.id == sql.id), None)
+    if at is None or at + 1 >= len(given) or given[at + 1].type != "array":
+        return None
+    values = [c for c in given[at + 1].named_children if c.type != "comment"]
+    return values[index] if 0 <= index < len(values) else None

@@ -70,6 +70,11 @@ and its `syntax_error` becomes a `grammar_gap` warning on the tree-sitter
 run, since declarations and calls inside the unparsed part are missing. A file
 they reject, or one with no such parser here, keeps its `syntax_error`. On
 hatchet (9d73472) four files were grammar gaps and the analysis was `partial`.
+A Vue or Svelte component is checked as the engine reads it: its script
+blocks with the markup blanked, not the component file. Why: on immich
+four Svelte components declaring `import('svelte').Snippet<[{ ... }]>`
+props, which tree-sitter-typescript cannot parse, stopped the run from
+publishing because the compiler was given the whole `.svelte` file.
 The service-contracts and data-contracts tools parse the source themselves and
 apply the same rule. They also leave out a file over `max_file_bytes` that the
 repository's `linguist-generated` attributes or linguist's rules mark
@@ -7596,11 +7601,16 @@ consumes. Agenda (broker `agenda`; also its forks `@hokify/agenda` and
 `@whisthub/agenda`, which keep its API): `define` consumes, `now` and
 `create` publish the job of their first argument, `every` and `schedule` of
 their second (each name of an array). Names fold with the compiler's values
-of imported constants; any other name is `destination_not_literal`. Not
-read: `taskDirectory` task files, task objects spread in from elsewhere, and
-graphile-worker's SQL `add_job`. Rules `service-contracts.pg-boss-send`/`-work`,
+of imported constants; any other name is `destination_not_literal`. A SQL
+string calling `graphile_worker.add_job(identifier, ...)` also publishes: the
+identifier written as a quoted literal, or the value the enclosing call binds
+to its `$N` or `?` parameter (`query(sql, [name, payload])`), folded. Not
+read: `taskDirectory` task files (no untuned repository to check them on
+gave a run with one), task objects spread in from elsewhere, and `add_job`
+in `.sql` files. Rules `service-contracts.pg-boss-send`/`-work`,
 `graphile-worker-add-job`/`-task` and `agenda-schedule`/`-define`. Untuned:
-Spoke (graphile-worker) reads 25 tasks and 7 of 7 `addJob` sites, each
+Spoke (graphile-worker) reads 25 tasks, 7 of 7 `addJob` sites and 3 SQL
+`add_job` strings (one name bound through a parameter), each
 linked to its task; elmo (pg-boss 12) links 7 workers and 7 sends, its
 names imported from a workspace package stay unread; vincent-starter-app
 (`@whisthub/agenda`) links its job's `define` and `create`.
@@ -7670,7 +7680,11 @@ known wherever go/types sees the type. `river.AddWorker[T]` and
 kind of their arguments' static type, and an `InsertManyParams{Args: ...}`
 literal publishes the kind of its `Args` value (`service-contracts.river-insert`),
 broker `river`. An arguments type without a constant `Kind()` is left as
-`destination_not_literal`. Periodic jobs (`NewPeriodicJob`) are not read.
+`destination_not_literal`. `NewPeriodicJob(schedule, constructor, opts)`
+publishes the kind of each job its constructor returns: gofacts gives the
+static type of every `return`'s first result in a function-literal
+constructor (a named constructor function is unread). goalert links all 9 of
+its periodic jobs.
 Validated on three untuned repos: google-maps-scraper (6 workers, 4 inserts
 linked), goalert (14/14 workers, all 4 non-periodic insert sites linked) and
 bcda-app (4 kinds, 7 consume and 3 publish sites).
@@ -7851,8 +7865,9 @@ in declarations too. Untuned repositories: vorarbeiter (Procrastinate) reads
 its 18 tasks, 7 of them named by another module's constants, and links 15 of
 them to the enqueues through its `defer_job(task, ...)` helper and
 `configure_task(TASK_NAME)` calls; the other 3 are periodic. phaze (saq)
-reads 21 worker functions and 4 enqueues by name; its enqueues through a
-`Queue` subclass that overrides `enqueue` stay unread. crossbill-web (saq)
+reads 21 worker functions and 4 enqueues by name; its other enqueues go
+through queues typed `Any` or taken from the worker's `ctx` dictionary, so
+the index resolves no `enqueue` there and they are not read. crossbill-web (saq)
 reads its 3 worker functions and links the one enqueue written by name.
 
 A FastStream service (`service_contracts/faststream_brokers.py`, rules
@@ -8630,6 +8645,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol\|File -[:READS_COLUMN]-> / -[:WRITES_COLUMN]-> DbColumn | `data-contracts.gorm-column-key` | pattern_matched | a column a `*gorm.DB` call (gofacts: the method GORM declares on `DB`) names in a string, in a chain whose model `gorm-call` gives (every call of a chain starts where the chain does; a chain with several models gives none). The SQL fragments of `Where`, `Or`, `Not`, `Having` (`SELECT 1 FROM t WHERE ...`), `Select`, `Pluck`, `Distinct` (`SELECT ... FROM t`), `Group` and `Order`, with the string values the Go type checker folds, are parsed by sqlglot and their columns resolved by its optimizer against the model table's columns: they read, and `Select` in a chain that writes names written columns. `Update` and `UpdateColumn`'s column and the string keys of a `map[string]...` literal passed to `Updates`, `UpdateColumns` or `Create` write; those of one passed to `Where`, `Not`, `Or`, `First`, `Last`, `Take` or `Find` read. A chain whose `Table` (and `Joins`) arguments read as SQL (string literals, `fmt.Sprintf` with `%s`, `(&T{}).TableName()` as T's table) resolves its fragments against those tables with their aliases (`wsi.phasePersisted` in `Table("t as wsi")`), without the join conditions, and its `Table` model is the chain's even when a finder's argument names another type; a chain continued on a same-file helper's result (`q(db).Where(...)`, `func q(db *gorm.DB) *gorm.DB { return db.Table(...).Joins(...) }`) is that helper's chain. Column names match case-insensitively (SQL folds unquoted names). Every call of a chain is read, told apart by where its name is. `Joins` fragments' own conditions, and chains whose variable is assigned chains of different models, are not read (`chain_model_unknown`) |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.gorm-table-name-types` | resolved | the Go type checker finds a `TableName()` method of the type with one return of a constant string (a literal, a named constant, a constant expression), in a module whose `go.mod` requires `gorm.io/gorm` or `github.com/jinzhu/gorm` |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql-types` | pattern_matched | the Go type checker resolves a call to a method of the `go-sql` list declared in a database/sql, sqlx, pgx, GORM or bun package (also when promoted from an embedded field), or to an interface method returning one of their types (sqlc's `DBTX`), and computes SQL text for one of its first three arguments: a constant, a local whose value is followed through the function's statements (`=`, `:=`, `+=`, `if`/`switch`/`select` branches; each path's text kept), `+` joins (other operands unfixed) or sqlx's `Rebind`; one of its texts starts with a reading or writing verb, and the call links the tables of every such text |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time, a subquery and an expression of the builder's own types (goqu's `T(...).As(...)`) give none. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql` | pattern_matched | SQL starting with a reading or writing verb in one of the first three arguments of a database/sql, sqlx, pgx, GORM (`Raw`, `Exec`) or bun query method (`Query*`, `Exec*`, `Prepare*`, `Select`, `Get`, `Named*`, `MustExec*`, `NewRaw`), in a file importing one of those packages or a SQL driver: string literals, `+` joins (other operands unfixed) and `x.Rebind(literal)` |
 | File -[:DECLARES]-> DbTable | `data-contracts.laravel-migration-table` | resolved | `Schema::create('name', ...)` or the target of `Schema::rename(..., 'name')` (`Illuminate\Support\Facades\Schema`) with a fixed string, in PHP outside `test/`, `tests/` and `spec/` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.eloquent-table-name` | pattern_matched | an Eloquent model (a class whose `extends` chain, resolved through `namespace` and `use` statements, reaches `Illuminate\Database\Eloquent\Model` or `Illuminate\Foundation\Auth\User`) with a fixed `protected $table`, its own or the nearest ancestor's in the repository |
