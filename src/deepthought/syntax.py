@@ -3066,6 +3066,78 @@ def _declaration_around(node, caller_line):
     return None
 
 
+# Left sides that take a list element by element.
+_VALUE_PATTERNS = frozenset(
+    {
+        "array_pattern",
+        "pattern_list",
+        "tuple_pattern",
+        "list_pattern",
+        "expression_list",
+    }
+)
+# Right sides listing one value per element.
+_VALUE_LISTS = frozenset({"array", "expression_list", "tuple", "list"})
+# Calls whose result lists what their arguments give, element by element:
+# JavaScript's Promise.all/allSettled over an array, Python's
+# asyncio.gather over its arguments (named through the module).
+_VALUE_GATHERS = {
+    "Promise.all": "array",
+    "Promise.allSettled": "array",
+    "asyncio.gather": "arguments",
+}
+
+
+def _value_pairs(left, right, content):
+    """[(left nodes, value node)] when an assignment unpacks a list written
+    out on its right side element by element (``[me, team] = await
+    Promise.all([getMe(), getTeam()])``, ``a, b = f(), g()``, Go's ``a, b
+    := f(), g()``): each name takes only its own element's value. None for
+    any other assignment."""
+    if len(left) != 1 or left[0].type not in _VALUE_PATTERNS:
+        return None
+    names = left[0].named_children
+    if any(n.type in ("rest_pattern", "list_splat_pattern", "comment") for n in names):
+        return None
+    if left[0].type == "array_pattern":
+        # A hole (``[, b]``) shifts the elements: only plain lists.
+        commas = [c for c in left[0].children if c.type == ","]
+        if len(commas) != max(len(names) - 1, 0) or any(
+            a.type == "," and b.type == ","
+            for a, b in zip(left[0].children, left[0].children[1:])
+        ):
+            return None
+    value = right
+    while value.type in ("await_expression", "await", "parenthesized_expression"):
+        inner = value.named_children
+        if len(inner) != 1:
+            return None
+        value = inner[0]
+    if value.type in ("call_expression", "call"):
+        callee = value.child_by_field_name("function")
+        arguments = value.child_by_field_name("arguments")
+        kind = _VALUE_GATHERS.get(_text(callee, content)) if callee else None
+        if kind is None or arguments is None:
+            return None
+        items = [c for c in arguments.named_children if c.type != "comment"]
+        if kind == "array":
+            if len(items) != 1 or items[0].type != "array":
+                return None
+            value = items[0]
+        else:
+            elements = items
+            value = None
+    if value is not None:
+        if value.type not in _VALUE_LISTS:
+            return None
+        elements = [c for c in value.named_children if c.type != "comment"]
+    if len(elements) != len(names) or any(
+        e.type in ("spread_element", "list_splat") for e in elements
+    ):
+        return None
+    return [([name], element) for name, element in zip(names, elements)]
+
+
 def _value_sources(function, content):
     """{local name: where its value comes from}: the lines whose values
     reach it, and ``pN`` when the function's own parameter N does, from its
@@ -3085,11 +3157,17 @@ def _value_sources(function, content):
             left = current.children_by_field_name(fields[0])
             right = current.child_by_field_name(fields[1])
             if left and right is not None:
-                targets = [n for item in left for n in _value_targets(item, content)]
-                if targets:
-                    assignments.append(
-                        (targets, _value_lines(right), _value_names(right, content))
-                    )
+                pairs = _value_pairs(left, right, content)
+                if pairs is None:
+                    pairs = [(left, right)]
+                for items, value in pairs:
+                    targets = [
+                        n for item in items for n in _value_targets(item, content)
+                    ]
+                    if targets:
+                        assignments.append(
+                            (targets, _value_lines(value), _value_names(value, content))
+                        )
         stack.extend(current.named_children)
     for _ in range(20):
         changed = False
