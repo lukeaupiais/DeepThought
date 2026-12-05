@@ -180,10 +180,12 @@ export function framePath(
     const bottom = i === ys.length - 1 ? y + H + 8 : Math.round((y + H + ys[i + 1]) / 2);
     return { ...row, l: Math.max(1, row.l), r: Math.min(placed.width - 1, row.r), top: Math.max(1, top), bottom };
   });
-  for (const [id, b] of placed.boxes) {
-    if (!theirs.has(id)) continue;
-    if (bands.some((k) => b.x < k.r && b.x + b.width > k.l && b.y < k.bottom && b.y + H > k.top)) return null;
-  }
+  const clashes = (ks: typeof bands) =>
+    [...placed.boxes].some(([id, b]) => theirs.has(id) && ks.some((k) => b.x < k.r && b.x + b.width > k.l && b.y < k.bottom && b.y + H > k.top));
+  // One rectangle when it holds no outside box, else steps row by row.
+  const wide = bands.map((k) => ({ ...k, l: Math.min(...bands.map((x) => x.l)), r: Math.max(...bands.map((x) => x.r)) }));
+  if (!clashes(wide)) bands.splice(0, bands.length, ...wide);
+  else if (clashes(bands)) return null;
   const right = bands.flatMap((k) => [`${k.r} ${k.top}`, `${k.r} ${k.bottom}`]);
   const left = [...bands].reverse().flatMap((k) => [`${k.l} ${k.bottom}`, `${k.l} ${k.top}`]);
   // The name sits in the top left corner, up to the first line crossing the top edge.
