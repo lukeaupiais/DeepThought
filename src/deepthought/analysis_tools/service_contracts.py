@@ -3626,17 +3626,24 @@ def _typed_python_routers(references, sources):
     return found
 
 
-def _python_mounts(sources, typed=None):
+def _python_mounts(sources, typed=None, scope=None):
     """{file: {router name: full prefixes}} of Python routers mounted in
     other routers (``include_router``, ``register_blueprint``), and
     {(file, router name): (framework, full prefixes)} of every Python
     router, for decorators whose receiver the index resolves to a router
     another module defines (``_python_router_resolver``)."""
-    found = {
-        coverage.file: python_routers(tree, content, (typed or {}).get(coverage.file))
-        for coverage, content, tree in sources
-        if coverage.language == "python"
-    }
+    found = {}
+    for coverage, content, tree in sources:
+        if coverage.language != "python":
+            continue
+        with (
+            scope(coverage.file, coverage.language, tree, content)
+            if scope is not None
+            else contextlib.nullcontext()
+        ):
+            found[coverage.file] = python_routers(
+                tree, content, (typed or {}).get(coverage.file)
+            )
     mounts = {}
     if any(m for _, m, _ in found.values()):
         for (file, name), prefixes in compose_python_prefixes(found).items():
@@ -5650,10 +5657,6 @@ class ServiceContractTool(AnalysisTool):
         nest = _nest_applications(root, sources)
         indexed = ScipReferences(result, scip_indexes, root)
         typed_routers = _typed_python_routers(indexed, sources)
-        python_mounts, python_routers_found, python_parameters = _python_mounts(
-            sources, typed_routers
-        )
-        python_router_of = _python_router_resolver(indexed, python_routers_found)
         script_route_of = _script_route_resolver(indexed)
         fastify = FastifyPlugins(sources, indexed, resolve_script_module)
         client_of = _client_resolver(indexed)
@@ -5685,11 +5688,20 @@ class ServiceContractTool(AnalysisTool):
         environment_tests = {c.file for c, _, _ in test_sources}
         environment_helpers = []
         python_trees = {}
+        environment_aliases = environment_reads.python_environment_aliases(
+            (c.file, tree, content)
+            for c, content, tree in [*sources, *test_sources]
+            if c.language == "python"
+        )
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language == "python":
                 python_trees[coverage.file] = (tree, content)
                 environment_found += environment_reads.python_reads(
-                    coverage.file, tree, content, environment_helpers
+                    coverage.file,
+                    tree,
+                    content,
+                    environment_helpers,
+                    environment_aliases,
                 )
         if environment_helpers:
             environment_found += environment_reads.python_helper_reads(
@@ -5921,7 +5933,12 @@ class ServiceContractTool(AnalysisTool):
                     environment_values(
                         {
                             content: environment_reads.EnvironmentValues(
-                                language, tree.root_node, content, environment_of(file)
+                                language,
+                                tree.root_node,
+                                content,
+                                environment_of(file),
+                                file,
+                                environment_aliases,
                             )
                         }
                     )
@@ -5943,6 +5960,12 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
+        # Mount prefixes fold where each file runs: a prefix the code reads
+        # from the environment takes the deployments' value or its default.
+        python_mounts, python_routers_found, python_parameters = _python_mounts(
+            sources, typed_routers, environment_scope
+        )
+        python_router_of = _python_router_resolver(indexed, python_routers_found)
         python_mounts.update(_express_mounts(sources, indexed, scripts))
         axios_exported = {}
 

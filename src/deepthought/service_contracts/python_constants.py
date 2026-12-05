@@ -88,7 +88,12 @@ class ModuleConstants:
         module = Folder("python", root, content)
         if folder.environment is not None:
             module.environment = EnvironmentValues(
-                "python", root, content, folder.environment.resolve
+                "python",
+                root,
+                content,
+                folder.environment.resolve,
+                defined,
+                getattr(folder.environment, "aliases", None),
             )
         if assignment.parent.parent != root:
             cls = self._class_of(defined, assignment)

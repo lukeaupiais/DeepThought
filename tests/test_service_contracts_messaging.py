@@ -208,6 +208,38 @@ func audit(ch *amqp.Channel) {
 	ch.Consume(other.Name, "", true, false, false, false, nil)
 	ch.PublishWithDeferredConfirmWithContext(nil, "audit", "audit.done", false, false, amqp.Publishing{})
 }
+
+// A field its constructor sets once, from a local holding a constant.
+type producer struct {
+	ch       *amqp.Channel
+	exchange string
+}
+
+func newProducer(ch *amqp.Channel) *producer {
+	exchange := "billing"
+	return &producer{ch: ch, exchange: exchange}
+}
+
+func (p *producer) send() {
+	p.ch.Publish(p.exchange, "invoice.sent", false, false, amqp.Publishing{})
+}
+
+// A field set to two different queues is no one queue.
+type worker struct {
+	ch    *amqp.Channel
+	queue string
+}
+
+func newWorker(ch *amqp.Channel, fast bool) *worker {
+	if fast {
+		return &worker{ch, "fast"}
+	}
+	return &worker{ch, "slow"}
+}
+
+func (w *worker) run() {
+	w.ch.Consume(w.queue, "", true, false, false, false, nil)
+}
 """
 
 
@@ -306,6 +338,7 @@ class MessagingContractTests(unittest.TestCase):
                 ("main.go", "consume", "amqp", "robot-shop/orders", "go-amqp"),
                 ("main.go", "publish", "amqp", "audit/audit.done", "go-amqp"),
                 ("main.go", "publish", "amqp", "audit/dispatch.done", "go-amqp"),
+                ("main.go", "publish", "amqp", "billing/invoice.sent", "go-amqp"),
                 ("publisher.py", "consume", "kafka", "order-shipped", "kafka-python"),
                 ("publisher.py", "publish", "amqp", "robot-shop/orders", "pika"),
                 ("publisher.py", "publish", "kafka", "audit-log", "kafka-python"),
@@ -318,6 +351,7 @@ class MessagingContractTests(unittest.TestCase):
                 ("OrderService.java", "publish", "destination_not_literal"),
                 ("Send.java", "publish", "template_exchange"),
                 # q.Name of the queues the broker names.
+                ("main.go", "consume", "destination_not_literal"),
                 ("main.go", "consume", "destination_not_literal"),
                 ("main.go", "consume", "destination_not_literal"),
                 ("main.go", "consume", "key_pattern"),
@@ -352,7 +386,7 @@ class MessagingContractTests(unittest.TestCase):
                 rule = get_rule(relationship.properties["rule_id"])
                 self.assertEqual(rule.evidence_type, "pattern_matched")
         metrics = self.output.metadata.custom_metrics
-        self.assertEqual(metrics["message_endpoints"], 18)
+        self.assertEqual(metrics["message_endpoints"], 19)
         self.assertEqual(metrics["unread"]["consume:key_pattern"], 1)
 
     def test_graph_joins_tree_sitter_declarations(self):
