@@ -18,6 +18,18 @@ other rule in this file.
 - Matching by naming convention (a string that looks like a class name, a
   suffix that marks a kind of class) is not general: it links unrelated
   code in other codebases.
+- No business or domain words decide anything. Extraction, grouping, area
+  and module naming, layer assignment, service detection, noise filters and
+  linking never key on words such as "checkout", "payment", "user",
+  "order", "auth", "api", "gateway" or "frontend", on name parts such as
+  "-service" or "Worker", or on folder names such as `services/` or
+  `controllers/`. A part is a service, an entry point, a data store,
+  background work or noise because configuration, a compiler or indexer
+  fact, or a declared contract says so. Names may be shown to people; they
+  never decide. A documented language, library, generator or protocol fact
+  (a framework's default table name, the type names a code generator
+  writes) is allowed when it is anchored on resolved symbols and the rule
+  says which documentation it follows.
 - Describe a change as one rule across every kind of target it covers,
   never as a fix for one task. Fixing one benchmark task is not a goal.
 - When code turns out to be tailored to one codebase, delete it and report
