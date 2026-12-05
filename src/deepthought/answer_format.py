@@ -34,6 +34,7 @@ _WORDING = {
     "IMPLEMENTS": ("implements {t}", 30),
     "INHERITS_FROM": ("extends {t}", 31),
     "DISPATCHES_TO": ("runs {t} through an interface", 32),
+    "WRAPS": ("implements the same method as {t} and calls through to it", 33),
     "CALLS": ("calls {t}", 40),
     "RUNS": ("runs {t}", 41),
     "REFERENCES_FUNCTION": ("passes {t} as a value", 42),

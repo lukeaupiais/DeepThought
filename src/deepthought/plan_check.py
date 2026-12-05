@@ -90,6 +90,14 @@ _DIRECT = (
     "RETURN d, 'HOLDS_COPY' AS type, d.start_line AS line, "
     "r.evidence_type AS evidence, r.rule_id AS rule, null AS via "
     "UNION WITH t "
+    # A wrapper of the same interface method (a cache, decorator or
+    # authorization layer) implements it and calls through it to the next
+    # implementation: it changes with what it wraps, unless that goes.
+    "MATCH (i)-[:DISPATCHES_TO]->(t) "
+    "MATCH (i)-[r:DISPATCHES_TO]->(d)-[:CALLS]->(i) WHERE NOT $removes "
+    "RETURN d, 'WRAPS' AS type, d.start_line AS line, "
+    "r.evidence_type AS evidence, r.rule_id AS rule, i.name AS via "
+    "UNION WITH t "
     # A method whose signature or name changes changes with every method
     # a call to it dispatches to (an interface method's implementations, a
     # method's overrides): they declare the same signature. With parts
