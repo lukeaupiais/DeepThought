@@ -2836,6 +2836,9 @@ NON_SITE_RULES = frozenset(
     {
         CARRIES_MESSAGE_RULE.rule_id,
         PROTO_FILE_RULE.rule_id,
+        # The repository holds an SQL file whose sites are read; the sites
+        # themselves carry their own rules.
+        SQL_FILE_RULE.rule_id,
         PROTO_TYPE_RULE.rule_id,
         PROTO_FIELD_TYPE_RULE.rule_id,
         PROTO_RPC_MESSAGE_RULE.rule_id,
