@@ -21,10 +21,12 @@ class Client {
   e() { return this.longer(); }
   f() { return this.loop(); }
   g() { return this.held(); }
+  h() { return this.early(); }
   loop() { return this.loop(); }
   overridden() { return '/a'; }
   longer() { const x = '/b'; return x; }
   held() { return '/d'; }
+  early() { if (this.url) { return '/x'; } return '/y'; }
   reset() { this.held = () => '/e'; }
 }
 class Sub extends Client { overridden() { return '/c'; } }
@@ -66,9 +68,10 @@ class ThisMethodTests(unittest.TestCase):
                 "c": "http://api/api/v4/channels/x/members",
                 # A same-file subclass declares the method again.
                 "d": PLACEHOLDER,
-                # Only a body that returns one expression is read.
-                "e": PLACEHOLDER,
+                # A body's last statement, when it is its only return.
+                "e": "/b",
                 "f": PLACEHOLDER,
+                "h": PLACEHOLDER,
                 # Code assigns this.held.
                 "g": PLACEHOLDER,
             },

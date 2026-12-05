@@ -133,17 +133,33 @@ _CALL_FOLD_DEPTH = 8
 
 
 def _returned(body):
-    """The expression a function body returns when it does nothing else:
-    an arrow function's expression body, or a block holding one
-    ``return`` statement."""
+    """The expression a function body returns on every path: an arrow
+    function's expression body, or the value of a block's last statement
+    when it is the body's only ``return`` (nested functions aside)."""
     if body is None:
         return None
     if body.type != "statement_block":
         return body
     statements = [c for c in body.named_children if c.type != "comment"]
-    if len(statements) != 1 or statements[0].type != "return_statement":
+    if not statements or statements[-1].type != "return_statement":
         return None
-    values = [c for c in statements[0].named_children if c.type != "comment"]
+    returns, stack = 0, list(statements)
+    while stack:
+        node = stack.pop()
+        if node.type == "return_statement":
+            returns += 1
+        elif node.type not in _JS_FUNCTION_VALUES + (
+            "arrow_function",
+            "method_definition",
+            "function_declaration",
+            "generator_function_declaration",
+            "class_declaration",
+            "class",
+        ):
+            stack.extend(node.named_children)
+    if returns != 1:
+        return None
+    values = [c for c in statements[-1].named_children if c.type != "comment"]
     return values[0] if len(values) == 1 else None
 
 
