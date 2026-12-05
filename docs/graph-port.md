@@ -1342,6 +1342,19 @@ the chat model. The port answers from stored edges only:
   total". Other edits don't, since the copy site already reads the field.
   Why: a copy holds the same datum, so its declared type changes with the
   source's, in any language the copy rule parses.
+  A change_signature or rename edit on a method lists every method a call
+  to it dispatches to (DISPATCHES_TO: an interface method's
+  implementations, a method's overrides) as places: "implements
+  Store.Get". A remove or a behaviour change doesn't. Why: they declare
+  the same signature, so a wrapper or second store implementing the
+  interface changes with it; before this only IMPLEMENTS links from an
+  implementation reached them, and Go's type checker and the TypeScript
+  checker record implementations as dispatch. On four untuned repositories
+  (two Go, two TypeScript) a changed interface method now lists the 2 to
+  196 implementations it left out before. In Go a type satisfies an
+  interface by its methods alone, so a one-method interface (Name()
+  string) lists every type with that method: a type assertion to the
+  interface stops matching any of them that keeps the old signature.
   A change_signature or change_behaviour edit on a field that holds a copy
   of another field's value (a converter's `dto.Name = row.Name`) also
   answers `copied_from`: the other readers of the copied-from field, by
