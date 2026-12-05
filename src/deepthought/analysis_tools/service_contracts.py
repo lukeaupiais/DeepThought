@@ -1425,8 +1425,9 @@ MESSAGE_RULES = {
     ("graphile-worker", "publish"): _message_rule(
         "service-contracts.graphile-worker-add-job",
         "scip-typescript resolves the call to graphile-worker's addJob or "
-        "quickAddJob, and the task identifier folds to this text: a job of "
-        "this task is added." + _SAME_NAME,
+        "quickAddJob, or a SQL string calls graphile_worker.add_job, and the "
+        "task identifier (written, or the value bound to its parameter) "
+        "folds to this text: a job of this task is added." + _SAME_NAME,
     ),
     ("graphile-worker", "consume"): _message_rule(
         "service-contracts.graphile-worker-task",
