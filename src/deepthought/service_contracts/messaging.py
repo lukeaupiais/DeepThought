@@ -1466,7 +1466,7 @@ def extract_go(sites, facts):
         subject = nats.go_argument(call.declared, method)
         if subject is not None:
             role, index = subject
-            sites.add(node, role, nats.BROKER, value(argument(call, index)), "nats.go")
+            add_argument(node, call, index, role, nats.BROKER, "nats.go")
             continue
         if call.declared in _GO_AMQP:
             if method in _GO_AMQP_PUBLISH:

@@ -219,7 +219,17 @@ class GoValueReads:
     (``environment_reads.environment_value``)."""
 
     def __init__(
-        self, documents, file, configs, constants, used, environment=None, resolve=None
+        self,
+        documents,
+        file,
+        configs,
+        constants,
+        used,
+        environment=None,
+        resolve=None,
+        parameters=None,
+        trees=None,
+        function_files=None,
     ):
         self.documents = documents
         self.file = file
@@ -228,11 +238,50 @@ class GoValueReads:
         self.used = used
         self.environment = environment or {}
         self.resolve = resolve
+        self.parameters = parameters or {}
+        self.trees = trees or {}
+        self.function_files = function_files if function_files is not None else {}
 
-    def value(self, node):
+    def _function(self, file, line, column):
+        """The Go function or method declaration of ``file`` whose name
+        starts at (line, 0-based column)."""
+        tree = self.trees.get(file)
+        if tree is None:
+            return None
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type in ("function_declaration", "method_declaration"):
+                name = node.child_by_field_name("name")
+                if name is not None and (
+                    name.start_point.row + 1,
+                    name.start_point.column,
+                ) == (line, column):
+                    return node
+                continue
+            stack.extend(node.named_children)
+        return None
+
+    def value(self, node, folder=None):
         if node.type not in ("identifier", "selector_expression", "call_expression"):
             return None
         place = (node.start_point.row + 1, node.start_point.column)
+        parameter = (
+            self.parameters.get(place) if node.type == "selector_expression" else None
+        )
+        if parameter is not None and folder is not None:
+            # A field its constructor sets from a parameter: the value the
+            # constructor's callers pass (fold_through_calls).
+            (file, line, column), index = parameter
+            function = self._function(file, line, column)
+            if function is not None:
+                self.function_files[function.id] = file
+                passed = folder.substitutions.get(function.id)
+                if passed is None:
+                    folder.parameters_seen[function.id] = function
+                    return PLACEHOLDER
+                found = passed.get(index)
+                return PLACEHOLDER if found is None else found
         if place in self.constants and node.type != "call_expression":
             return self.constants[place]
         read = self.environment.get((*place, node.type == "call_expression"))

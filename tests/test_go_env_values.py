@@ -1,7 +1,8 @@
 """Go destinations read from environment variables through configuration
 structs: fields an env library sets from the variable its tag names,
 fields the module writes once from a read (getEnv(name, fallback)
-helpers), and the elements of a topic list."""
+helpers), the elements of a topic list, and fields a constructor sets from
+its parameter (with a SCIP index of the constructor's callers)."""
 
 import asyncio
 import importlib.util
@@ -9,8 +10,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from deepthought import indexers
 from deepthought.analysis_tools import ServiceContractTool
 
+from deploy_tools_ready import needs_deploy_tools
 from go_stubs import go_mod, go_stub_files, needs_go
 
 READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
@@ -112,6 +115,7 @@ FILES = {
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @needs_go
+@needs_deploy_tools
 class GoEnvValueTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -158,6 +162,133 @@ class GoEnvValueTests(unittest.TestCase):
         self.assertEqual(
             self.output.metadata.custom_metrics["unread"],
             {"publish:destination_not_literal": 1},
+        )
+
+
+BUS_SERVER = """package bus
+
+import "github.com/nats-io/nats.go"
+
+type Server struct {
+\tconn    *nats.Conn
+\tsubject string
+}
+
+func New(conn *nats.Conn, subject string) *Server {
+\treturn &Server{conn: conn, subject: subject}
+}
+
+func (s *Server) Start() {
+\ts.conn.Subscribe(s.subject, func(m *nats.Msg) {})
+}
+
+func Publish(conn *nats.Conn, subject string) {
+\tconn.Publish(subject, nil)
+}
+"""
+
+BUS_MAIN = """package bus
+
+import (
+\t"github.com/caarlos0/env/v11"
+\t"github.com/nats-io/nats.go"
+)
+
+type Config struct {
+\tSubject string `env:"BUS_SUBJECT"`
+}
+
+func Run() {
+\tcfg := Config{}
+\tenv.Parse(&cfg)
+\tconn, _ := nats.Connect("nats://nats:4222")
+\tNew(conn, cfg.Subject).Start()
+\tPublish(conn, "bus.events")
+}
+"""
+
+# The integration-test container built from the same directory runs the
+# tests, not the service: its (empty) environment does not hide the
+# service's value.
+BUS_COMPOSE = """services:
+  bus:
+    build: ./bus
+    environment:
+      BUS_SUBJECT: bus.rpc
+  bus-tests:
+    build:
+      context: ./bus
+      dockerfile: Dockerfile.test
+"""
+
+BUS_FILES = {
+    **go_stub_files(),
+    "bus/go.mod": go_mod(
+        "example.com/bus", "github.com/caarlos0/env/v11", "github.com/nats-io/nats.go"
+    ),
+    "bus/server.go": BUS_SERVER,
+    "bus/main.go": BUS_MAIN,
+    "bus/Dockerfile": 'FROM scratch\nCMD ["/bus"]\n',
+    "bus/Dockerfile.test": 'FROM golang\nCMD ["go", "test", "-v", "./..."]\n',
+    "docker-compose.yml": BUS_COMPOSE,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+@needs_deploy_tools
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-go"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-go and the scip extra",
+)
+class GoConstructorFieldTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name) / "repo"
+        for name, text in BUS_FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _, index = indexers.index_for_analysis(
+            root,
+            Path(cls.directory.name) / "scip",
+            repository_id="r",
+            languages=("go",),
+            include=None,
+            exclude=None,
+        )
+        cls.output = asyncio.run(
+            ServiceContractTool(root).analyze(
+                "r", languages=("go",), scip_indexes=index
+            )
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_subjects(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.type,
+                r.properties["line"],
+                tuple(r.properties.get("argument_from") or ()),
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                # A wrapper's parameter: the literal its caller passes.
+                ("bus.events", "PUBLISHES", 19, ("bus/main.go:17",)),
+                # The field New sets from its parameter: the variable the
+                # caller passes, as the service's container sets it.
+                ("bus.rpc", "CONSUMES", 15, ("bus/main.go:16",)),
+            ],
         )
 
 

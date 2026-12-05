@@ -200,7 +200,13 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 				environment(n, name, fallback)
 			} else if s := info.Selections[n]; s != nil && s.Kind() == types.FieldVal {
 				if v, ok := written[ref(s.Obj())]; ok {
-					if v.env != "" {
+					if v.function != "" {
+						// Read as the constructor's parameter, folded
+						// through the constructor's callers.
+						out := fact{Kind: "field_param", Callee: v.function, Value: strconv.Itoa(v.index)}
+						out.File, out.Line, out.Column = where(n.Pos())
+						emit(out)
+					} else if v.env != "" {
 						environment(n, v.env, v.fallback)
 					} else if v.text != nil {
 						out := fact{Kind: "constant_value", Value: *v.text}
@@ -1869,6 +1875,10 @@ type fieldValue struct {
 	env      string
 	fallback *string
 	text     *string
+	// A parameter of the module's function (by function reference) and
+	// its index: a field a constructor sets from what it is given.
+	function string
+	index    int
 }
 
 // writtenFields are the struct fields the module's non-test code writes in
@@ -1891,7 +1901,73 @@ func writtenFields(sources []environmentSource, key func(*types.Func) string, he
 	known := map[string]fieldValue{}
 	for _, source := range sources {
 		info := source.info
+		// The parameters of the module's functions that their bodies do
+		// not write, by object: (function reference, index).
+		type parameter struct {
+			function string
+			index    int
+		}
+		parameters := map[*types.Var]parameter{}
+		for _, file := range source.files {
+			for _, decl := range file.Decls {
+				declaration, ok := decl.(*ast.FuncDecl)
+				if !ok || declaration.Body == nil {
+					continue
+				}
+				fn, _ := info.Defs[declaration.Name].(*types.Func)
+				k := key(fn)
+				if k == "" {
+					continue
+				}
+				signature := fn.Type().(*types.Signature)
+				own := map[*types.Var]parameter{}
+				for i := 0; i < signature.Params().Len(); i++ {
+					if signature.Variadic() && i == signature.Params().Len()-1 {
+						continue
+					}
+					own[signature.Params().At(i)] = parameter{k, i}
+				}
+				ast.Inspect(declaration.Body, func(node ast.Node) bool {
+					switch n := node.(type) {
+					case *ast.AssignStmt:
+						for _, left := range n.Lhs {
+							if id, ok := ast.Unparen(left).(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok {
+									delete(own, v)
+								}
+							}
+						}
+					case *ast.UnaryExpr:
+						if n.Op == token.AND {
+							if id, ok := ast.Unparen(n.X).(*ast.Ident); ok {
+								if v, ok := info.Uses[id].(*types.Var); ok {
+									delete(own, v)
+								}
+							}
+						}
+					}
+					return true
+				})
+				for v, p := range own {
+					parameters[v] = p
+				}
+			}
+		}
 		value := func(e ast.Expr) (fieldValue, bool) {
+			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+				if v, ok := info.Uses[id].(*types.Var); ok {
+					if p, ok := parameters[v]; ok {
+						if b, ok := v.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+							return fieldValue{function: p.function, index: p.index}, true
+						}
+						if s, ok := v.Type().Underlying().(*types.Slice); ok {
+							if b, ok := s.Elem().Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+								return fieldValue{function: p.function, index: p.index}, true
+							}
+						}
+					}
+				}
+			}
 			if c := info.Types[e].Value; c != nil && c.Kind() == constant.String {
 				s := constant.StringVal(c)
 				return fieldValue{text: &s}, true
@@ -2898,7 +2974,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			// A struct field the module writes once (writtenFields).
 			if sel, ok := ast.Unparen(arg).(*ast.SelectorExpr); ok {
 				if s := info.Selections[sel]; s != nil && s.Kind() == types.FieldVal {
-					if v, ok := written[objectRef(s.Obj())]; ok {
+					if v, ok := written[objectRef(s.Obj())]; ok && v.function == "" {
 						if v.env != "" {
 							a.Env, a.Default = v.env, v.fallback
 						} else if v.text != nil {

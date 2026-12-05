@@ -2480,6 +2480,23 @@ into. gofacts gives these as `env_value` (and `constant_value`) facts, so a
 caller's argument and each element of a topic list (`GroupTopics:
 []string{cfg.Paid, cfg.Failed}`) fold too.
 
+A field the module writes only from a parameter of the one function or
+method that sets it (a constructor, `New(conn, subject) *Server` storing
+`subject`) folds, where a method reads it (`s.conn.Subscribe(s.subject,
+...)`), to each value the callers of that constructor pass, as a wrapper's
+own parameter does (`field_param` facts; needs the SCIP index of the
+callers). Every Go broker's destination argument folds through wrapper
+callers this way, NATS subjects included.
+
+A file runs where the units building its nearest directory run it. Where
+some of those containers run a language's test runner (`go test`,
+`pytest`, `python -m unittest`, `jest`, `vitest`, `mocha`, `npm|yarn|pnpm|bun
+[run] test`, read from the Compose `entrypoint`/`command`, the service's
+own Dockerfile or a Kubernetes container's command) and others do not, a
+test file runs in the former and other code in the latter: an
+integration-test container built from the service's directory does not
+hide the service's environment or name.
+
 The key the code reads and the key the deployment sets are one node, so a
 key joins its readers to the workloads that set it. `getBlastRadius` walks
 READS_CONFIG back from a ConfigKey, and takes a ConfigKey or
