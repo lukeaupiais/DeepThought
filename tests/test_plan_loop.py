@@ -73,9 +73,14 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py"], verdict="change"
         )
-        report = await plan_loop.check_plan(self.service, plan)
+        report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertIn("app.py", report["plan_places"])
         self.assertNotIn("contradicted", report)
+        # A plain check lists only what changed since the last one.
+        again = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("plan_places", again)
+        self.assertNotIn("open", again)
+        self.assertTrue(again["since_last_check"].startswith("0 newly open"), again)
 
         log = await plan_loop.log_plan(self.service, plan)
         self.assertEqual([c["seq"] for c in log], [1, 2, 3, 4, 5])

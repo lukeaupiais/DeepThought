@@ -1318,8 +1318,10 @@ the chat model. The port answers from stored edges only:
   (`ABOUT` the place), on a `PlanBranch` (draft, main) with `HEAD`. Plan nodes
   carry `plan_id`, `plan_repo` and `plan_snapshot`, never `repo_url`, so the
   snapshot's facts are untouched. Each answer lists what the plan newly
-  reaches with no decision, coarse first; `checkPlan` lists everything still
-  open, decisions the graph contradicts (not affected on a place a step
+  reaches with no decision, coarse first; `checkPlan` lists what changed since
+  the last check (newly open places, newly contradicted or stale decisions,
+  one line of counts) and `checkPlan(report=true)` the whole plan with
+  `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
   longer reached). A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
