@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
-import { FOCUS_BOX_HEIGHT as H, framePath, layoutFocus, type FocusBox } from './focus';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
+import { FOCUS_WIDTH, framePath, layoutFocus, type FocusBox } from './focus';
 import { NO_PINS, applyPins, loadPins, savePins, type Pins } from './pins';
 import { drawnMeta } from './drawn';
+import { markOf, type Mark } from './marks';
+import { textWidth, wrap } from './text';
 import type { Line } from './view';
 
 type Shown = FocusBox & { role?: string; role_known?: boolean; area_name?: string; files?: number };
@@ -27,8 +29,19 @@ export interface FocusedProps {
   frame?: string;
   /** Every tap opens, instead of first moving the box to the middle. */
   tapOpens?: boolean;
+  /** Words in the row under the picture, such as what was left out of it. */
+  note?: string;
+  /** The picture's width: a wide screen spreads it out at the same text size. */
+  width?: number;
   label: string;
 }
+
+// Sizes in picture units: a phone shows the picture at about 0.85 of them.
+const NAME = 15.5;
+const FOCUS_NAME = 16.5;
+const META = 12.5;
+const NAME_LINE = 19;
+const META_LINE = 15;
 
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -48,34 +61,129 @@ function busiest(boxes: Shown[], lines: Line[]): string | null {
 
 /** A store or a ready-made image outside the code: drawn as a drum. */
 function isStore(b: Shown): boolean {
-  return b.layer === 'data' && !b.files;
+  return (b.layer === 'data' && !b.files) || markOf(b)?.icon === '⛁' || markOf(b)?.icon === '≡';
 }
 
-function Drum({ w }: { w: number }) {
+function Drum({ w, h }: { w: number; h: number }) {
   const r = 7;
   return (
     <>
-      <path d={`M0 ${r} V${H - r} A${w / 2} ${r} 0 0 0 ${w} ${H - r} V${r}`} />
+      <path d={`M0 ${r} V${h - r} A${w / 2} ${r} 0 0 0 ${w} ${h - r} V${r}`} />
       <ellipse cx={w / 2} cy={r} rx={w / 2} ry={r} />
     </>
   );
 }
 
-/**
- * One focused picture: the focus, what leads into it above, what it leads to
- * below and one step further, every line labelled. Tap a box to put it in the
- * middle; tap the middle box to open it.
- */
+/** The words a box shows: its mark, its name on as many lines as it needs, its second line. */
+export interface BoxWords {
+  mark: Mark | null;
+  name: string[];
+  meta: string[];
+  height: number;
+  size: number;
+}
+
+function markRoom(mark: Mark | null): number {
+  return mark ? 18 + (mark.tag ? textWidth(mark.tag, 11, 600) + 14 : 0) : 0;
+}
+
+export function boxWords(b: Shown, width: number, focus: boolean, meta: string): BoxWords {
+  let mark = markOf(b);
+  const size = focus ? FOCUS_NAME : NAME;
+  const room = width - 18;
+  const text = `${b.name}${b.outside ? '\u00a0↗' : ''}`;
+  let name = wrap(text, room - markRoom(mark), size, 600, 4);
+  // A language tag that would push the name onto more lines, or split a word, is left off.
+  if (mark?.tag) {
+    const bare = { ...mark, tag: undefined };
+    const without = wrap(text, room - markRoom(bare), size, 600, 4);
+    const split = name.some((l, i) => i < name.length - 1 && !/[\s/\-._]$/.test(l) && !/^\s/.test(name[i + 1]) && !text.includes(`${l} `) && !text.endsWith(l));
+    if (without.length < name.length || split) {
+      mark = bare;
+      name = without;
+    }
+  }
+  const second = meta ? wrap(meta, room, META, 400, 2) : [];
+  const height = 14 + name.length * NAME_LINE + second.length * META_LINE + 8 + (isStore(b) ? 8 : 0);
+  return { mark, name, meta: second, height: Math.max(52, height), size };
+}
+
+/** The width a box would like: its name on one line, after its mark. */
+function wantWidth(b: Shown): number {
+  return textWidth(`${b.name}${b.outside ? ' ↗' : ''}`, NAME, 600) + markRoom(markOf(b)) + 26;
+}
+
 /** Text cut to the room it has, at the frame's font size. */
 function fit(text: string, room: number): string {
   const chars = Math.floor(room / 6.2);
   return text.length <= chars ? text : chars > 3 ? `${text.slice(0, chars - 1)}…` : '';
 }
 
-export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer }: FocusedProps) {
+/** One box's words, centred in it: the mark and language before the first line of the name. */
+function BoxText({ words, width, height, store }: { words: BoxWords; width: number; height: number; store: boolean }) {
+  const lines = words.name.length * NAME_LINE + words.meta.length * META_LINE;
+  let y = (height - lines) / 2 + (store ? 5 : 0) + NAME_LINE - 4;
+  const first = words.name[0] ?? '';
+  const lead = markRoom(words.mark);
+  const firstWidth = textWidth(first, words.size, 600) + lead;
+  const x0 = width / 2 - firstWidth / 2;
+  const out: ReactElement[] = [];
+  words.name.forEach((line, i) => {
+    if (i === 0 && words.mark) {
+      out.push(
+        <text key="mark" className="dt-f-mark" x={x0} y={y} style={{ fontSize: words.size - 2 }}>
+          {words.mark.icon}
+        </text>,
+      );
+      out.push(
+        <text key="n0" className="dt-f-name" x={x0 + 18} y={y} style={{ fontSize: words.size }}>
+          {line}
+        </text>,
+      );
+      if (words.mark.tag) {
+        const tx = x0 + 18 + textWidth(line, words.size, 600) + 6;
+        const tw = textWidth(words.mark.tag, 11, 600) + 8;
+        out.push(
+          <g key="tag" className="dt-f-tag">
+            <rect x={tx} y={y - 12} width={tw} height={16} rx={6} />
+            <text x={tx + tw / 2} y={y} textAnchor="middle">
+              {words.mark.tag}
+            </text>
+          </g>,
+        );
+      }
+    } else {
+      out.push(
+        <text key={`n${i}`} className="dt-f-name" x={width / 2} y={y} textAnchor="middle" style={{ fontSize: words.size }}>
+          {line}
+        </text>,
+      );
+    }
+    y += NAME_LINE;
+  });
+  y -= 2;
+  words.meta.forEach((line, i) => {
+    out.push(
+      <text key={`m${i}`} className="dt-f-meta" x={width / 2} y={y} textAnchor="middle">
+        {line}
+      </text>,
+    );
+    y += META_LINE;
+  });
+  return <>{out}</>;
+}
+
+/**
+ * One focused picture: the focus, what leads into it above, what it leads to
+ * below and one step further, every line labelled. Tap a box to put it in the
+ * middle; tap the middle box to open it. Names are shown in full, on more
+ * lines when they need them.
+ */
+export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
+  const [listing, setListing] = useState(false);
   const [draft, setDraft] = useState('');
   useEffect(() => setPins(saveKey ? loadPins(saveKey) : NO_PINS), [saveKey]);
   const change = (next: Pins) => {
@@ -86,7 +194,18 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
   useEffect(() => setPicked(null), [given, here]);
   const pinned = pins.centre && boxes.some((b) => b.id === pins.centre) ? pins.centre : null;
   const centre = picked ?? (here && boxes.some((b) => b.id === here) ? here : pinned ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
-  const placed = useMemo(() => (centre ? layoutFocus(boxes, lines, centre) : null), [boxes, lines, centre]);
+  const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : drawnMeta(b));
+  const placed = useMemo(
+    () =>
+      centre
+        ? layoutFocus(boxes, lines, centre, {
+            width: width ?? FOCUS_WIDTH,
+            heightOf: (b, w, isFocus) => boxWords(b as Shown, w, isFocus, metaOf(b as Shown)).height,
+            widthOf: (b) => wantWidth(b as Shown),
+          })
+        : null,
+    [boxes, lines, centre, width, here, hereWords], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const centreBox = boxes.find((b) => b.id === centre);
   useEffect(() => {
     if (centreBox) onCentre?.(centreBox);
@@ -111,9 +230,10 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
     return tapOpens || b.id === centre ? onOpen?.(b) : setPicked(b.id);
   };
   const chosen = editing ? boxes.find((b) => b.id === editing) : null;
+  const hasRow = left.length > 0 || !!note || !!saveKey;
   return (
     <div className="dt-focused">
-      <svg viewBox={`0 0 ${placed.width} ${placed.height}`} role="img" aria-label={label}>
+      <svg viewBox={`0 0 ${placed.width} ${placed.height}`} role="img" aria-label={label} style={width ? { maxWidth: placed.width } : undefined}>
         <defs>
           <marker id="dt-f-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
             <path d="M0 0L10 5L0 10z" className="dt-f-head" />
@@ -136,7 +256,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
               {l.words && (
                 <text x={l.at.x} y={l.at.y} className="dt-f-words">
                   <title>{l.words}</title>
-                  {clip(l.words, Math.max(4, Math.floor(l.room / 6.3)))}
+                  {clip(l.words, Math.max(4, Math.floor(l.room / 7.2)))}
                 </text>
               )}
             </g>
@@ -146,13 +266,12 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
           const at = placed.boxes.get(b.id);
           if (!at) return null;
           const isHere = b.id === centre;
-          const meta = isHere && b.id === here ? hereWords ?? 'you are here' : drawnMeta(b);
-          const max = Math.max(8, Math.floor((at.width - 12) / 8.2));
-          const metaMax = Math.max(10, Math.floor((at.width - 10) / 6.4));
+          const words = boxWords(b, at.width, isHere, metaOf(b));
+          const store = isStore(b);
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${isStore(b) ? ' is-store' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}
@@ -160,87 +279,125 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
               onKeyDown={(e) => e.key === 'Enter' && tap(b)}
             >
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
-              {isStore(b) ? <Drum w={at.width} /> : <rect width={at.width} height={H} rx={4} />}
-              <text className="dt-f-name" x={at.width / 2} y={isStore(b) ? 27 : 20} textAnchor="middle">
-                {clip(b.name, max)}
-                {b.outside ? ' ↗' : ''}
-              </text>
-              {!isStore(b) && meta && (
-                <text className="dt-f-meta" x={at.width / 2} y={36} textAnchor="middle">
-                  {clip(meta, metaMax)}
-                </text>
-              )}
+              {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
+              <BoxText words={words} width={at.width} height={at.height} store={store} />
             </g>
           );
         })}
       </svg>
-      {saveKey && (
-        <div className="dt-pins">
-          {editing === null ? (
-            <button type="button" className="dt-linkbtn dt-small" onClick={() => setEditing('')}>
-              Edit picture
+      {hasRow && editing === null && (
+        <div className="dt-f-row">
+          {left.length > 0 && (
+            <button type="button" className="dt-linkbtn" aria-expanded={listing} onClick={() => setListing((x) => !x)}>
+              {left.length} more
             </button>
-          ) : (
-            <>
-              {!chosen && <span className="dt-muted dt-small">Tap a box to rename, hide or pin it.</span>}
-              {chosen && (
-                <form
-                  className="dt-pins-edit"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const original = given.find((b) => b.id === chosen.id)?.name;
-                    const names = { ...pins.names };
-                    if (draft.trim() && draft.trim() !== original) names[chosen.id] = draft.trim();
-                    else delete names[chosen.id];
-                    change({ ...pins, names });
-                  }}
-                >
-                  <input aria-label="Name" value={draft} onChange={(e) => setDraft(e.target.value)} />
-                  <button type="submit">Rename</button>
-                  <button type="button" onClick={() => {
-                      change({ ...pins, hidden: [...pins.hidden, chosen.id] });
-                      setEditing('');
-                    }}>
-                    Hide
-                  </button>
-                  <button type="button" onClick={() => change({ ...pins, centre: pins.centre === chosen.id ? null : chosen.id })}>
-                    {pins.centre === chosen.id ? 'Unpin centre' : 'Pin as centre'}
-                  </button>
-                </form>
-              )}
-              <span className="dt-small">
-                {pins.hidden.length > 0 && (
-                  <button type="button" className="dt-linkbtn" onClick={() => change({ ...pins, hidden: [] })}>
-                    Show {pins.hidden.length} hidden
-                  </button>
-                )}{' '}
-                <button type="button" className="dt-linkbtn" onClick={() => change(NO_PINS)}>
-                  Reset
-                </button>{' '}
-                <button type="button" className="dt-linkbtn" onClick={() => setEditing(null)}>
-                  Done
-                </button>
-              </span>
-            </>
+          )}
+          {note && <span>{note}</span>}
+          {saveKey && (
+            <button type="button" className="dt-linkbtn dt-f-edit" onClick={() => setEditing('')}>
+              Edit
+            </button>
           )}
         </div>
       )}
-      {left.length > 0 && (
-        <details className="dt-f-left">
-          <summary>
-            {left.length} more not drawn here; tap one to centre it
-          </summary>
-          <ul>
-            {left.map((b) => (
-              <li key={b.id}>
-                <button type="button" onClick={() => setPicked(b.id)}>
-                  {b.name}
-                </button>
-              </li>
-            ))}
-          </ul>
-        </details>
+      {listing && left.length > 0 && editing === null && (
+        <ul className="dt-f-left">
+          {left.map((b) => (
+            <li key={b.id}>
+              <button type="button" onClick={() => { setPicked(b.id); setListing(false); }}>
+                {b.name}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
+      {saveKey && editing !== null && (
+        <div className="dt-pins">
+          {!chosen && <span className="dt-muted dt-small">Tap a box to rename, hide or pin it.</span>}
+          {chosen && (
+            <form
+              className="dt-pins-edit"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const original = given.find((b) => b.id === chosen.id)?.name;
+                const names = { ...pins.names };
+                if (draft.trim() && draft.trim() !== original) names[chosen.id] = draft.trim();
+                else delete names[chosen.id];
+                change({ ...pins, names });
+              }}
+            >
+              <input aria-label="Name" value={draft} onChange={(e) => setDraft(e.target.value)} />
+              <button type="submit">Rename</button>
+              <button type="button" onClick={() => {
+                  change({ ...pins, hidden: [...pins.hidden, chosen.id] });
+                  setEditing('');
+                }}>
+                Hide
+              </button>
+              <button type="button" onClick={() => change({ ...pins, centre: pins.centre === chosen.id ? null : chosen.id })}>
+                {pins.centre === chosen.id ? 'Unpin centre' : 'Pin as centre'}
+              </button>
+            </form>
+          )}
+          <span className="dt-small">
+            {pins.hidden.length > 0 && (
+              <button type="button" className="dt-linkbtn" onClick={() => change({ ...pins, hidden: [] })}>
+                Show {pins.hidden.length} hidden
+              </button>
+            )}{' '}
+            <button type="button" className="dt-linkbtn" onClick={() => change(NO_PINS)}>
+              Reset
+            </button>{' '}
+            <button type="button" className="dt-linkbtn" onClick={() => setEditing(null)}>
+              Done
+            </button>
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The next picture's outline while it loads: the box being opened in the
+ * middle at once, grey places for its neighbours, so the page never goes
+ * blank between pictures.
+ */
+export function Skeleton({ name, width }: { name: string; width?: number }) {
+  const W = width ?? FOCUS_WIDTH;
+  const G = 12;
+  const row = (n: number, y: number, h: number) =>
+    Array.from({ length: n }, (_, i) => {
+      const slot = (W - G * (n + 1)) / n;
+      const w = Math.min(slot, n === 2 ? 170 : slot);
+      return { x: G + i * (slot + G) + (slot - w) / 2, y, w, h };
+    });
+  const above = row(2, 20, 46);
+  const below = row(3, 196, 52);
+  const focus = { x: G, y: 108, w: W - 2 * G, h: 50 };
+  return (
+    <div className="dt-focused dt-skeleton" aria-busy="true">
+      <svg viewBox={`0 0 ${W} 256`} role="img" aria-label={`Opening ${name}`} style={width ? { maxWidth: W } : undefined}>
+        <defs>
+          <linearGradient id="dt-sk" x1="0" x2="1">
+            <stop offset="0" stopColor="var(--dt-sk-a)" />
+            <stop offset="0.5" stopColor="var(--dt-sk-b)" />
+            <stop offset="1" stopColor="var(--dt-sk-a)" />
+          </linearGradient>
+        </defs>
+        {above.map((b, i) => <line key={`a${i}`} className="dt-sk-line" x1={b.x + b.w / 2} x2={b.x + b.w / 2} y1={b.y + b.h} y2={focus.y} />)}
+        {below.map((b, i) => <line key={`b${i}`} className="dt-sk-line" x1={b.x + b.w / 2} x2={b.x + b.w / 2} y1={focus.y + focus.h} y2={b.y} />)}
+        {[...above, ...below].map((b, i) => <rect key={i} x={b.x} y={b.y} width={b.w} height={b.h} rx={6} fill="url(#dt-sk)" />)}
+        <g className="dt-f-box is-here" transform={`translate(${focus.x} ${focus.y})`}>
+          <rect width={focus.w} height={focus.h} rx={6} />
+          <text className="dt-f-name" x={focus.w / 2} y={22} textAnchor="middle" style={{ fontSize: FOCUS_NAME }}>
+            {clip(name, 48)}
+          </text>
+          <text className="dt-f-meta" x={focus.w / 2} y={38} textAnchor="middle">
+            opening…
+          </text>
+        </g>
+      </svg>
     </div>
   );
 }

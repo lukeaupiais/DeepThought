@@ -117,7 +117,7 @@ export function drawnMeta(box: Box & { role?: string; role_known?: boolean; runs
     const kinds = [...new Set(box.runs_as.map((u) => KIND_WORDS[u.kind] ?? u.kind.replace(/_/g, ' ')))];
     return names.length ? `runs as ${names.join(', ')}` : `runs as ${kinds.join(', ')}`;
   }
-  if (box.kind === 'folder') return `folder · ${box.files} file${box.files === 1 ? '' : 's'}`;
+  if (box.kind === 'folder') return box.files ? `folder · ${box.files} file${box.files === 1 ? '' : 's'}` : 'folder';
   return KIND_WORDS[box.kind] ?? box.kind.replace(/_/g, ' ');
 }
 

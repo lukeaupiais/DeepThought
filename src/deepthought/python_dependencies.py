@@ -28,6 +28,7 @@ import configparser
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -398,6 +399,33 @@ def _typing_stubs(packages):
     ]
 
 
+def _drop_standard_modules(site):
+    """Remove the top-level modules installed in ``site`` that the standard
+    library also provides, and return their names.
+
+    Old backports (``typing``, ``enum34``'s ``enum``, ``dataclasses``) install
+    a module of a standard name. An interpreter finds the standard library
+    before its site-packages, so they are never imported; on ``PYTHONPATH``
+    (where the indexer reads the installed packages) they would come first
+    and break every Python process given that path, pip's own included."""
+    standard = set(sys.stdlib_module_names) - {"__future__"}
+    removed = set()
+    site = Path(site)
+    if not site.is_dir():
+        return []
+    for entry in site.iterdir():
+        name = entry.name.split(".", 1)[0] if entry.is_file() else entry.name
+        if name not in standard:
+            continue
+        if entry.is_dir() and not entry.name.endswith((".dist-info", ".egg-info")):
+            shutil.rmtree(entry, ignore_errors=True)
+            removed.add(name)
+        elif entry.is_file() and entry.suffix in (".py", ".pyc", ".so", ".pyd"):
+            entry.unlink(missing_ok=True)
+            removed.add(name)
+    return sorted(removed)
+
+
 def workspace_distributions(workspace):
     """The distributions the workspace's own projects build
     (``[project].name``, ``[tool.poetry].name``), by normalized name, each
@@ -605,6 +633,8 @@ def install(root, scratch, *, environ=None, timeout=600, provided=()):
             outcome["substituted"].append(
                 {"locked": requirement, "installed": stand_in}
             )
+
+    outcome["shadowing"] = _drop_standard_modules(site)
 
     def installed():
         listed = pip("list", "--path", str(site), "--format", "freeze")

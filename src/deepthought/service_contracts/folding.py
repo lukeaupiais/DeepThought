@@ -69,6 +69,29 @@ def environment_values(readers):
             _ENVIRONMENT.pop(key, None)
 
 
+# {id(file content): reader}: the files whose reads of configuration
+# values (a field chain through a struct decoded from configuration files)
+# fold to the value the repository's configuration documents set.
+_CONFIG = {}
+
+
+@contextmanager
+def config_values(readers):
+    """Within the block, folders of the files whose contents are keys of
+    ``readers`` ({content bytes: reader}) fold an expression that reads a
+    configuration value to ``reader.value(node)``, which is None for an
+    expression that is not such a read (``config_documents.ConfigReads``).
+    Looked up when an expression is folded, so folders made before the
+    block (cached per file) take it too."""
+    added = {id(content): reader for content, reader in readers.items()}
+    _CONFIG.update(added)
+    try:
+        yield
+    finally:
+        for key in added:
+            _CONFIG.pop(key, None)
+
+
 # {id(file content): {(start byte, end byte): (variable, fallback)}}: the
 # TypeScript compiler's environment reads of names, member accesses and
 # calls (``ts_facts``), set by ``compiler_values``.
@@ -128,6 +151,8 @@ _JS_FIELDS = ("public_field_definition", "field_definition")
 _JS_FUNCTION_VALUES = ("arrow_function", "function_expression", "function")
 _MAX_DEPTH = 8
 _MISSING = object()
+# What ``Folder.parameter_field`` gives for a key the literal does not have.
+MISSING = _MISSING
 # How many method calls deep ``this.name(...)`` is folded.
 _CALL_FOLD_DEPTH = 8
 
@@ -594,7 +619,32 @@ class Folder:
                 if pair.type == "method_definition":
                     fields[name] = PLACEHOLDER
             return fields
+        if (
+            node is not None
+            and node.type == "identifier"
+            and self.language in ("javascript", "typescript")
+            and self.binding(node) is None
+        ):
+            # A parameter passed on whole: the object literal its own
+            # caller gives it.
+            passed = self._passed(node, depth)
+            if isinstance(passed, Fields):
+                return passed
         return self.evaluate(node, depth)
+
+    def parameter_field(self, node, key, depth=0):
+        """``node.key`` where ``node`` names a parameter the call gives an
+        object literal (``fetch(url, options)`` reading ``options.method``):
+        its text, ``MISSING`` when the literal has no such key, None when
+        unknown."""
+        if node is None or node.type != "identifier":
+            return None
+        if self.binding(node) is not None:
+            return None
+        fields = self._passed(node, depth)
+        if not isinstance(fields, Fields):
+            return None
+        return fields.get(key, _MISSING)
 
     def _field(self, node, depth):
         """``param.key`` of a parameter given an object literal: its text,
@@ -1173,6 +1223,11 @@ class Folder:
             return PLACEHOLDER
         if self.environment is not None:
             value = self.environment.value(node, self, depth)
+            if value is not None:
+                return value
+        configuration = _CONFIG.get(id(self.content))
+        if configuration is not None:
+            value = configuration.value(node)
             if value is not None:
                 return value
         content, kind = self.content, node.type
