@@ -156,6 +156,7 @@ from ..service_contracts.web import (
     extract_web,
     nest_settings,
     python_routers,
+    typed_python_routers,
     python_router_parameters,
 )
 from ..syntax import identifier, make_parser, script_source
@@ -473,7 +474,9 @@ ROUTE_RULES = {
             "service-contracts.flask-route",
             "pattern_matched",
             "A function carries a route decorator of a Flask app or Blueprint "
-            "bound once in the file to flask.Flask or flask.Blueprint; the "
+            "bound once in the file to flask.Flask or flask.Blueprint (or to a "
+            "value whose methods the scip-python index resolves to theirs: a "
+            "subclass, or a class a factory returns); the "
             "Blueprint's url_prefix is joined, but not the prefix given when it "
             "is registered.",
         )
@@ -518,7 +521,9 @@ ROUTE_RULES = {
             "service-contracts.fastapi-route",
             "pattern_matched",
             "A function carries a route decorator of a FastAPI app or APIRouter "
-            "bound once in the file; the APIRouter's own prefix is joined, but not "
+            "bound once in the file (or a value whose methods the scip-python "
+            "index resolves to theirs: a subclass, or a class a factory "
+            "returns); the APIRouter's own prefix is joined, but not "
             "the prefix given to include_router.",
         )
     ),
@@ -3350,14 +3355,31 @@ def _follow_resolver_maps(root, sources, references, repo_url, definitions):
     return resolvers, unread
 
 
-def _python_mounts(sources):
+def _typed_python_routers(references, sources):
+    """{file: typed_python_routers of the file} for the Python files the
+    scip-python index covers whose routers it types."""
+    found = {}
+    for coverage, content, tree in sources:
+        if coverage.language != "python" or not references.covers(coverage.file):
+            continue
+        typed = typed_python_routers(
+            tree,
+            content,
+            functools.partial(references.symbols, coverage.file),
+        )
+        if typed:
+            found[coverage.file] = typed
+    return found
+
+
+def _python_mounts(sources, typed=None):
     """{file: {router name: full prefixes}} of Python routers mounted in
     other routers (``include_router``, ``register_blueprint``), and
     {(file, router name): (framework, full prefixes)} of every Python
     router, for decorators whose receiver the index resolves to a router
     another module defines (``_python_router_resolver``)."""
     found = {
-        coverage.file: python_routers(tree, content)
+        coverage.file: python_routers(tree, content, (typed or {}).get(coverage.file))
         for coverage, content, tree in sources
         if coverage.language == "python"
     }
@@ -5356,8 +5378,11 @@ class ServiceContractTool(AnalysisTool):
             return lists[0]
 
         nest = _nest_applications(root, sources)
-        python_mounts, python_routers_found, python_parameters = _python_mounts(sources)
         indexed = ScipReferences(result, scip_indexes, root)
+        typed_routers = _typed_python_routers(indexed, sources)
+        python_mounts, python_routers_found, python_parameters = _python_mounts(
+            sources, typed_routers
+        )
         python_router_of = _python_router_resolver(indexed, python_routers_found)
         script_route_of = _script_route_resolver(indexed)
         fastify = FastifyPlugins(sources, indexed, resolve_script_module)
@@ -5757,6 +5782,7 @@ class ServiceContractTool(AnalysisTool):
                     mounts=python_mounts.get(coverage.file),
                     parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
+                    typed_routers=typed_routers.get(coverage.file),
                     script_route_of=script_route_of,
                     fastify_route_of=fastify.route_of,
                     client_of=client_of,

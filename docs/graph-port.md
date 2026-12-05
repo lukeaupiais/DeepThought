@@ -5199,7 +5199,12 @@ which only client requests are read:
   scip-python index resolves the name to one such router another module
   binds; the route takes that router's full prefix, mounts included (rules
   `flask-route-imported-router`, `fastapi-route-imported-router`). Without
-  an index those decorators are not read. Litestar handlers
+  an index those decorators are not read. A router made by a constructor
+  this reader does not know (a subclass, or `APIRouter =
+  router_class(...)`, a class a factory returns) is FastAPI's or Flask's
+  when the index resolves its methods (`router.get`,
+  `router.include_router`) to exactly one of their router classes; its own
+  prefix and mounts are read as theirs. Litestar handlers
   (`service_contracts/litestar.py`, rule `litestar-route`) are functions
   decorated with `get`/`post`/`put`/`patch`/`delete`/`head` or
   `route(path, http_method=...)` imported from `litestar`; a path list is
