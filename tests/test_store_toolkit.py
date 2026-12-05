@@ -104,8 +104,11 @@ class ToolkitTests(unittest.TestCase):
                 ("consume", "users/fetchMe/fulfilled", U, 12),
                 ("consume", "users/logout", U, 9),
                 ("consume", "users/setMe", U, 8),
+                # The thunk's payload creator sends what its actions carry.
+                ("publish", "users/fetchMe/fulfilled", U, 2),
                 ("publish", "users/fetchMe/fulfilled", V, 6),
                 ("publish", "users/fetchMe/pending", V, 6),
+                ("publish", "users/fetchMe/rejected", U, 2),
                 ("publish", "users/fetchMe/rejected", V, 6),
                 ("publish", "users/logout", V, 5),
                 ("publish", "users/setMe", V, 4),
@@ -124,7 +127,14 @@ class ToolkitTests(unittest.TestCase):
             )[0]
         self.assertEqual(
             sorted((e.role, e.destination, e.file, e.line) for e in found),
-            [("consume", ".:users", V, 9), ("publish", ".:users", U, 4)],
+            [
+                ("consume", ".:users.me", V, 9),
+                ("publish", ".:users", U, 4),
+                ("publish", ".:users", U, 13),
+                ("publish", ".:users.me", U, 8),
+                ("publish", ".:users.me", U, 9),
+                ("publish", ".:users.me", U, 12),
+            ],
         )
 
 

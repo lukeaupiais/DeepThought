@@ -772,6 +772,90 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    async def _publishers(self, files, language):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).write_text(content)
+            trees = await TreeSitterTool(directory).analyze(repo, languages={language})
+            contracts = await ServiceContractTool(Path(directory)).analyze(repo)
+        snapshot = trees.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([trees, contracts], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        names = {
+            n.properties["name"]: n.properties["qualified_name"]
+            for n in trees.nodes
+            if "Symbol" in n.labels
+        }
+        reached = {}
+        for subject in ("load", "other"):
+            radius = await self.service.get_blast_radius(
+                names[subject],
+                repo,
+                snapshot_id=snapshot,
+                view="entry_points",
+                failure=False,
+            )
+            reached[subject] = sorted(
+                e["chain"].split(" > ")[0]
+                for g in radius["groups"]
+                for e in g["examples"]
+            )
+        return reached
+
+    async def test_a_caller_publishes_what_the_change_reaches(self):
+        # handle calls load and other: what it publishes from load's value
+        # changes with load, what it publishes from other's with other.
+        reached = await self._publishers(
+            {
+                "app.py": "from kafka import KafkaProducer, KafkaConsumer\n\n"
+                "producer = KafkaProducer()\n\n\n"
+                "def load():\n    return 1\n\n\n"
+                "def other():\n    return 2\n\n\n"
+                "def handle():\n"
+                "    value = load()\n"
+                '    producer.send("orders", value)\n'
+                '    producer.send("audit", other())\n\n\n'
+                "def orders():\n"
+                '    for m in KafkaConsumer("orders"):\n        print(m)\n\n\n'
+                "def audit():\n"
+                '    for m in KafkaConsumer("audit"):\n        print(m)\n',
+            },
+            "python",
+        )
+        self.assertEqual(
+            reached, {"load": ["handle", "orders"], "other": ["audit", "handle"]}
+        )
+
+    @unittest.skipUnless(GO_READY, "Provision the go grammar")
+    async def test_a_go_caller_publishes_what_the_change_reaches(self):
+        reached = await self._publishers(
+            {
+                "go.mod": "module example.com/fx\n\ngo 1.22\n\n"
+                "require github.com/nats-io/nats.go v1.37.0\n",
+                "main.go": 'package main\n\nimport "github.com/nats-io/nats.go"\n\n'
+                'func load() []byte { return []byte("a") }\n\n'
+                'func other() []byte { return []byte("b") }\n\n'
+                "func handle(nc *nats.Conn) {\n"
+                "\tvalue := load()\n"
+                '\tnc.Publish("orders", value)\n'
+                '\tnc.Publish("audit", other())\n}\n\n'
+                "func orders(nc *nats.Conn) {\n"
+                '\tnc.Subscribe("orders", func(m *nats.Msg) {})\n}\n\n'
+                "func audit(nc *nats.Conn) {\n"
+                '\tnc.Subscribe("audit", func(m *nats.Msg) {})\n}\n',
+            },
+            "go",
+        )
+        self.assertEqual(
+            reached, {"load": ["handle", "orders"], "other": ["audit", "handle"]}
+        )
+
     async def test_implementations_are_resolved_dependents(self):
         fixture = Path(__file__).parent / "fixtures/scip_implementations"
         repo = "impact-" + uuid4().hex

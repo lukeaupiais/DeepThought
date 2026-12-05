@@ -812,7 +812,18 @@ the chat model. The port answers from stored edges only:
   across services forwards over HANDLES, PUBLISHES, WRITES and WRITES_COLUMN
   and then backwards over REQUESTS, CONSUMES, READS and READS_COLUMN: code
   that writes a table or a column reaches the code that reads it, in any
-  service, and that code's callers. Data flows on through what that code
+  service, and that code's callers. What code reached only as a caller or
+  reader of the change (CALLS, DISPATCHES_TO, REFERENCES_FUNCTION or a
+  READS hop) publishes changes with it only where the change reaches the
+  publish: on a line it is called or read on, through an argument whose
+  `value_from` comes from such a line, at the declaration's own line (it
+  publishes as a whole), or within the publish's `scope` (the code whose
+  result it sends). A handler calling `load()` and publishing its value to
+  `orders` and `other()`'s to `audit` reaches `orders` from `load`, not
+  `audit`; a React component reading a changed selector no longer reaches
+  every action it dispatches. Code reached through a message it handles in
+  part of its code (a CONSUMES `scope`) follows only the publishes on those
+  lines, and widens as other handled messages reach it. Data flows on through what that code
   writes: a reached declaration that reads the changed data (itself, or a
   function it calls directly) and writes another table through a function
   it calls (`reconcile` calling `find_stopped`, then the data-access helper
@@ -7978,6 +7989,31 @@ of them through its `useAppSelector` alias of `useSelector` (a variable
 initialised with the hook, or with its `withTypes()`, is the hook too);
 goalert's one selector is never used, and adds
 nothing. Not read: custom reducer registries.
+
+Slices are written and read field by field. A reducer's cases (the reducer
+function itself, or a Toolkit slice's case reducers and `addCase`,
+`addMatcher` and `addDefaultCase` callbacks) publish `<path>.<field>` for
+each field of the state they are given that they assign, update, delete or
+change in place with an Array, Map or Set method (`state.items.push(x)`),
+and for the keys of a returned object that spreads the state
+(`{...state, open: true}`); any other new state they return (a computed
+key, `action.payload`, the initial state) publishes the whole slice there.
+A selector chain longer than its slice (`state.users.me.id`) reads the
+field (`users.me`). A site writing or reading a whole slice stands for
+every field and nested slice of it that the other sites name, and a case
+handling an action without a field write that was read writes the whole
+slice on its first line. Each action consume site carries the lines of
+the code that handles it (`scope` on CONSUMES: a switch case with the cases
+falling into it, the branch an `x.type === T` test guards, a case
+reducer): the blast radius walk entering a reducer through an action
+follows only what that code publishes, so `users/setMe` reaches the readers
+of `users.me` and `users.loggedIn`, not every reader of `users`. A
+`createAsyncThunk(P, creator)` publishes `P/fulfilled` and `P/rejected` with
+the lines of `creator` as its `scope`, since its result and failures are
+what those actions carry. Untuned: RealWorld's classic reducers
+(`return {...state, redirectTo: '/'}`) write the fields each case lists;
+on focalboard the blast radius of `OctoClient.getMe` falls from 111 to 90
+places, its component noise gone (see the walk's publish rule).
 
 Redux Toolkit generates action types (`store_actions.Toolkit`, read in files
 importing `@reduxjs/toolkit`): `createSlice({name: N, reducers: {K: f}})`

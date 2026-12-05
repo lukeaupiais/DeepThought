@@ -7310,6 +7310,7 @@ class ServiceContractTool(AnalysisTool):
                     )
                     endpoints.extend(found[0])
                     messaging_unread.extend(found[1])
+                endpoints = store_slices.scoped(endpoints, facts)
         endpoints = store_actions.matched(endpoints)
         self.last_facts = (result, routes, requests, unread, resolutions)
         self.last_grpc = grpc
@@ -8898,6 +8899,7 @@ class ServiceContractTool(AnalysisTool):
                             if endpoint.deployed_as
                             else {}
                         ),
+                        **({"scope": list(endpoint.scope)} if endpoint.scope else {}),
                         **(
                             {
                                 "argument_from": list(endpoint.argument_from),
