@@ -286,8 +286,13 @@ def _arguments(spec, root, output, project_name):
             argv.append("--pnpm-workspaces")
         elif _yarn_workspaces(root):
             argv.append("--yarn-workspaces")
-        elif not (root / "tsconfig.json").is_file():
-            # JavaScript and projects without a root tsconfig.
+        elif not (root / "tsconfig.json").is_file() or _selects_nothing(
+            root / "tsconfig.json"
+        ):
+            # JavaScript, projects without a root tsconfig, and a root
+            # tsconfig that only holds compiler options (``"files": []``, no
+            # ``include`` or ``references``: the compiler stops with TS18002
+            # rather than compile nothing): every file, with its options.
             argv.append("--infer-tsconfig")
         return argv, root
     if spec.name == "scip-python":
@@ -1558,6 +1563,23 @@ def _root_config(root):
         if (Path(root) / name).is_file():
             return name
     return None
+
+
+def _selects_nothing(config):
+    """Whether a tsconfig.json names no file to compile: an empty ``files``
+    list and neither ``include`` nor ``references`` (nor an ``extends`` that
+    could give them)."""
+    from .syntax import _strip_jsonc
+
+    try:
+        data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(data, dict)
+        and data.get("files") == []
+        and not any(key in data for key in ("include", "references", "extends"))
+    )
 
 
 def _javascript_project(root):

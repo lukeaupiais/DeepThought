@@ -807,7 +807,18 @@ class ComposeTests(unittest.TestCase):
             "  backend:\n    build:\n      context: .\n"
             "      dockerfile: backend/Dockerfile\n"
             "  whole:\n    build:\n      context: .\n"
-            "      dockerfile: whole.Dockerfile\n",
+            "      dockerfile: whole.Dockerfile\n"
+            "  payment:\n    build:\n      context: .\n"
+            "      dockerfile: payment/Dockerfile\n"
+            "  billing:\n    build:\n      context: .\n"
+            "      dockerfile: billing/Dockerfile\n",
+            # A shared file no package holds names none; an image of only
+            # such files (a language no component reads) deploys none.
+            "payment/package.json": '{"name": "payment"}',
+            "payment/Dockerfile": "FROM node:20\n"
+            "COPY ./proto/demo.proto demo.proto\n"
+            "COPY ./payment/index.js index.js\n",
+            "billing/Dockerfile": "FROM eclipse-temurin:21\nCOPY ./billing/src /src\n",
             "package.json": '{"name": "tooling"}',
             "backend/pyproject.toml": '[project]\nname = "backend"\n',
             "backend/app/main.py": "print(1)\n",
@@ -836,6 +847,11 @@ class ComposeTests(unittest.TestCase):
                 (
                     "backend",
                     "backend/pyproject.toml",
+                    "components.compose-dockerfile-copies",
+                ),
+                (
+                    "payment",
+                    "payment/package.json",
                     "components.compose-dockerfile-copies",
                 ),
                 ("whole", "package.json", "components.compose-build-context"),

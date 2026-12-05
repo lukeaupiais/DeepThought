@@ -46,23 +46,15 @@ export function foldAround<B extends Box, L extends Line>(
       if (keep.size >= Math.max(max, expanded.size + 1)) break;
       keep.add(id);
     }
+    // A focus with no lines of its own: show it among the busiest boxes,
+    // so the picture still says where it sits.
+    if (!near.size) fillBusiest(boxes, lines, keep, max);
   } else {
-    const degree = new Map<string, number>();
-    for (const l of lines) {
-      degree.set(l.from, (degree.get(l.from) ?? 0) + 1);
-      degree.set(l.to, (degree.get(l.to) ?? 0) + 1);
-    }
-    const ranked = [...boxes].sort(
-      (a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.id.localeCompare(b.id),
-    );
-    for (const b of ranked) {
-      if (keep.size >= max) break;
-      keep.add(b.id);
-    }
+    fillBusiest(boxes, lines, keep, max);
   }
   // Around a focus the picture is the focus and its hops: lines between two
   // neighbours are left out (they are one click away, on that neighbour).
-  const star = !!focus && keep.has(focus);
+  const star = !!focus && keep.has(focus) && lines.some((l) => l.from === focus || l.to === focus);
   const centre = (id: string) => id === focus || expanded.has(id);
   return {
     boxes: boxes.filter((b) => keep.has(b.id)),
@@ -71,6 +63,21 @@ export function foldAround<B extends Box, L extends Line>(
     ),
     more: boxes.filter((b) => !keep.has(b.id)),
   };
+}
+
+function fillBusiest(boxes: Box[], lines: Line[], keep: Set<string>, max: number) {
+  const degree = new Map<string, number>();
+  for (const l of lines) {
+    degree.set(l.from, (degree.get(l.from) ?? 0) + 1);
+    degree.set(l.to, (degree.get(l.to) ?? 0) + 1);
+  }
+  const ranked = [...boxes].sort(
+    (a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.id.localeCompare(b.id),
+  );
+  for (const b of ranked) {
+    if (keep.size >= max) break;
+    keep.add(b.id);
+  }
 }
 
 export const DRAWN_HEIGHT = 44;
