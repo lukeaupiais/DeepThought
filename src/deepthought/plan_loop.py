@@ -1,0 +1,946 @@
+"""Plans refined in rounds and kept in the graph like commits.
+
+A plan starts from the intended change, at any size. Each round the planner
+adds a step, sees what the plan now reaches that has no decision yet, and
+decides each place: ``change`` (it needs its own work), ``covered`` (a step
+already handles it) or ``not_affected`` (with a reason). The plan widens
+until the planner judges the wider impact covered; whatever the plan reaches
+without a decision stays listed, so stopping with open places is a visible
+choice, not a silent drop.
+
+Two calls do it all: ``edit_plan`` makes one recorded change (open a plan,
+add or remove a step, decide places, revert a commit) and ``check_plan``
+answers with the open places, the decisions the graph contradicts and the
+stale ones. Every change is a commit in the graph: ``PlanCommit`` nodes
+chained by ``PARENT``, append-only, on the plan's ``draft`` branch, each
+pinned to the code snapshot it was made against. The current steps and
+decisions are also written as ``PlanStep`` and ``PlanDecision`` nodes linked
+to the code nodes they are about (``TARGETS``, ``ABOUT``), so they are read
+with queryGraph like any other fact. A person merges the draft into ``main``
+(``merge_plan``); ``log_plan``, ``diff_plan`` and ``export_plan`` serve
+review and pull requests.
+
+What a step reaches comes from the plan session engine
+(``plan_session``): the places a step forces, the members a remove, move or
+replace takes, and the users it leaves to re-test. Nothing here is tied to
+one language, framework or codebase.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from datetime import datetime, timezone
+import json
+from uuid import uuid4
+
+from . import answer_format as fmt
+from . import plan_session as ps
+
+VERDICTS = ("change", "covered", "not_affected")
+BRANCHES = ("draft", "main")
+MAX_PLANS = 64
+
+# Plan nodes keep their own property names (not repo_url / snapshot_id), so
+# snapshot facts and graph maps never count them as code.
+_LABELS = ("Plan", "PlanBranch", "PlanCommit", "PlanStep", "PlanDecision")
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _plans(service):
+    store = getattr(service, "_plan_loops", None)
+    if store is None:
+        store = service._plan_loops = OrderedDict()
+    return store
+
+
+# --------------------------------------------------------------- the graph
+
+
+_WRITE_COMMIT = """
+MERGE (p:Plan {plan_id: $plan_id})
+  ON CREATE SET p.title = $title, p.plan_repo = $repo, p.plan_snapshot = $snapshot,
+                p.created_at = $at
+MERGE (b:PlanBranch {plan_id: $plan_id, name: $branch})
+MERGE (b)-[:OF_PLAN]->(p)
+CREATE (c:PlanCommit {commit_id: $commit_id, plan_id: $plan_id, seq: $seq,
+                      branch: $branch, author: $author, change: $change,
+                      message: $message, plan_snapshot: $snapshot, at: $at})
+CREATE (c)-[:IN_PLAN]->(p)
+WITH b, c
+OPTIONAL MATCH (b)-[h:HEAD]->(prev:PlanCommit)
+FOREACH (_ IN CASE WHEN prev IS NULL THEN [] ELSE [1] END |
+  CREATE (c)-[:PARENT]->(prev))
+DELETE h
+CREATE (b)-[:HEAD]->(c)
+"""
+
+_CLEAR_STATE = """
+MATCH (n) WHERE (n:PlanStep OR n:PlanDecision)
+  AND n.plan_id = $plan_id AND n.branch = $branch
+DETACH DELETE n
+"""
+
+_WRITE_STEPS = """
+UNWIND $rows AS r
+CREATE (s:PlanStep {plan_id: $plan_id, branch: $branch, step_id: r.step_id,
+                    op: r.op, target: r.target, replacement: r.replacement,
+                    note: r.note, file: r.file, line: r.line, name: r.name,
+                    commit_id: r.commit_id, plan_snapshot: $snapshot})
+WITH s, r
+OPTIONAL MATCH (n) WHERE elementId(n) IN r.seeds
+  AND coalesce(n.qualified_name, n.name, n.path) = r.key
+FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END |
+  MERGE (s)-[:TARGETS]->(n))
+"""
+
+_WRITE_DECISIONS = """
+UNWIND $rows AS r
+CREATE (d:PlanDecision {plan_id: $plan_id, branch: $branch, place: r.place,
+                        file: r.file, line: r.line, name: r.name,
+                        verdict: r.verdict, reason: r.reason, step: r.step,
+                        commit_id: r.commit_id, plan_snapshot: $snapshot})
+WITH d, r
+OPTIONAL MATCH (n) WHERE r.node IS NOT NULL AND elementId(n) = r.node
+FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END |
+  CREATE (d)-[:ABOUT]->(n))
+"""
+
+_READ_PLAN = """
+MATCH (p:Plan {plan_id: $plan_id})
+OPTIONAL MATCH (b:PlanBranch {plan_id: $plan_id, name: $branch})-[:HEAD]->(h:PlanCommit)
+RETURN p.title AS title, p.plan_repo AS repo, p.plan_snapshot AS snapshot,
+       h.commit_id AS head
+"""
+
+_READ_COMMITS = """
+MATCH (b:PlanBranch {plan_id: $plan_id, name: $branch})-[:HEAD]->(h:PlanCommit)
+MATCH path = (h)-[:PARENT*0..]->(c:PlanCommit)
+WITH c ORDER BY c.seq
+RETURN c.commit_id AS commit_id, c.seq AS seq, c.change AS change,
+       c.author AS author, c.message AS message, c.at AS at,
+       c.plan_snapshot AS snapshot
+"""
+
+_MERGE = """
+MATCH (d:PlanBranch {plan_id: $plan_id, name: 'draft'})-[:HEAD]->(h:PlanCommit)
+MATCH (p:Plan {plan_id: $plan_id})
+MERGE (m:PlanBranch {plan_id: $plan_id, name: 'main'})
+MERGE (m)-[:OF_PLAN]->(p)
+WITH m, h
+OPTIONAL MATCH (m)-[old:HEAD]->(:PlanCommit)
+DELETE old
+CREATE (m)-[:HEAD]->(h)
+SET m.merged_by = $person, m.merged_at = $at
+RETURN h.commit_id AS head
+"""
+
+
+async def _write(service, query, **params):
+    async with service.driver.session(
+        database=service.database, default_access_mode="WRITE"
+    ) as session:
+        result = await session.run(query, params)
+        return await result.data()
+
+
+async def _read(service, query, **params):
+    async with service.driver.session(
+        database=service.database, default_access_mode="READ"
+    ) as session:
+        result = await session.run(query, params)
+        return await result.data()
+
+
+# ----------------------------------------------------------- plan in memory
+
+
+def _anchor(place):
+    """The stable name of a place: file and line, or file and name when it
+    has no line. Graph ids change between indexes; these do not."""
+    if place.line:
+        return f"{place.file}:{place.line}"
+    return f"{place.file}#{place.name}"
+
+
+def _reached(plan):
+    """Every place the plan's steps reach, by anchor, with how: ``forced``
+    (a step breaks it), ``member`` (a remove, move or replace takes it),
+    ``retest`` (it uses changed behaviour), plus each step's own target."""
+    session = ps._session(plan["service"], plan["session_id"])
+    forced = ps._state(session)
+    out = {}
+
+    def put(node, place, kind, steps, auto=None):
+        if not place.file:
+            return
+        key = _anchor(place)
+        row = out.get(key)
+        if row is None:
+            row = out[key] = {
+                "place": place,
+                "kind": kind,
+                "steps": set(),
+                "auto": auto,
+                "node": node,
+            }
+        rank = {"step": 0, "forced": 1, "member": 2, "retest": 3}
+        if rank.get(kind, 9) < rank.get(row["kind"], 9):
+            row["kind"] = kind
+        row["steps"] |= set(steps)
+        if auto == "step" or (auto and not row["auto"]):
+            row["auto"] = auto
+
+    for ident, state in session["edits"].items():
+        root = state["root"]
+        if root.get("file"):
+            place = fmt.Place(
+                file=root["file"],
+                line=root.get("start_line"),
+                name=root.get("name") or root["file"],
+                mechanism="",
+                test=ps._is_test(root["file"]),
+            )
+            put(root.get("id"), place, "step", [ident], auto="step")
+        if state["edit"]["op"] in ("remove", "move", "replace") and not state[
+            "edit"
+        ].get("parts"):
+            for member in state.get("members") or ():
+                put(
+                    None,
+                    fmt.Place(
+                        file=root.get("file"), line=None, name=member, mechanism=""
+                    ),
+                    "member",
+                    [ident],
+                )
+        for node, site in (state.get("retest") or {}).items():
+            put(node, ps._place(site), "retest", [ident])
+        for users in (state.get("retest_parts") or {}).values():
+            for node, site in users.items():
+                put(node, ps._place(site), "retest", [ident])
+    for node, site in forced.items():
+        put(
+            node,
+            ps._place(site),
+            "forced",
+            site["edits"],
+            auto="covered" if site["covered_by"] else None,
+        )
+    return out
+
+
+def _decisions(plan):
+    """The decision in force for each anchor: the latest one, skipping
+    reverted commits."""
+    out = {}
+    for commit in plan["commits"]:
+        if commit["commit_id"] in plan["reverted"]:
+            continue
+        change = commit["change"]
+        if change.get("kind") != "decide":
+            continue
+        for anchor in change["places"]:
+            out[anchor] = {
+                "verdict": change["verdict"],
+                "reason": change.get("reason") or "",
+                "step": change.get("step"),
+                "commit_id": commit["commit_id"],
+            }
+    return out
+
+
+def _open(reached, decided):
+    return {a: r for a, r in reached.items() if not r["auto"] and a not in decided}
+
+
+def _contradicted(reached, decided):
+    """Decisions the graph contradicts: a place a step breaks marked not
+    affected, or a place marked covered by a step that does not reach it."""
+    out = []
+    for anchor, d in decided.items():
+        row = reached.get(anchor)
+        if row is None:
+            continue
+        if d["verdict"] == "not_affected" and row["kind"] == "forced":
+            steps = ", ".join(sorted(row["steps"]))
+            out.append(
+                f"{anchor} {row['place'].name}: marked not affected, but step "
+                f"{steps} breaks it ({row['place'].mechanism or 'it uses what changes'})"
+            )
+        if (
+            d["verdict"] == "covered"
+            and d.get("step")
+            and d["step"] not in row["steps"]
+        ):
+            out.append(
+                f"{anchor} {row['place'].name}: marked covered by {d['step']}, "
+                f"which does not reach it"
+            )
+    return out
+
+
+def _stale(reached, decided):
+    """Decisions about places the plan no longer reaches (the code moved, or
+    the step that reached it was removed)."""
+    return sorted(a for a in decided if a not in reached)
+
+
+def _by_file(rows):
+    """``file: Name (line) [kind], ...``: one line per file, every place."""
+    places = []
+    for row in rows:
+        p = row["place"]
+        tag = {"forced": "breaks", "member": "taken", "retest": "re-test"}.get(
+            row["kind"], row["kind"]
+        )
+        places.append(
+            fmt.Place(
+                file=p.file,
+                line=p.line,
+                name=f"{p.name} [{tag}]",
+                mechanism=p.mechanism,
+                component=p.component,
+            )
+        )
+    return fmt.paste_by_file(places) or ""
+
+
+def _components(rows):
+    """Open places by component, coarse first: ``{component: (files, places)}``."""
+    out = {}
+    for row in rows:
+        p = row["place"]
+        group = p.component or (p.file.split("/")[0] if p.file else "?")
+        files, n = out.get(group, (set(), 0))
+        files.add(p.file)
+        out[group] = (files, n + 1)
+    return [
+        f"{g}: {n} place(s) in {len(files)} file(s)"
+        for g, (files, n) in sorted(out.items(), key=lambda kv: -kv[1][1])
+    ]
+
+
+def _tests_apart(rows):
+    hand = [r for r in rows if not r["place"].test and not r["place"].generated]
+    tests = [r for r in rows if r["place"].test or r["place"].generated]
+    return hand, tests
+
+
+def _summary(plan, reached, decided):
+    open_ = _open(reached, decided)
+    steps = sum(1 for r in reached.values() if r["auto"] == "step")
+    plan_places = sum(
+        1
+        for a, r in reached.items()
+        if r["auto"] or decided.get(a, {}).get("verdict") in ("change", "covered")
+    )
+    rejected = sum(
+        1 for a in reached if decided.get(a, {}).get("verdict") == "not_affected"
+    )
+    return {
+        "steps": len(_steps(plan)),
+        "reached": len(reached),
+        "in_plan": plan_places,
+        "not_affected": rejected,
+        "open": len(open_),
+        "text": (
+            f"The plan reaches {len(reached)} place(s): {plan_places} in the plan "
+            f"({steps} step target(s)), {rejected} not affected, "
+            f"{len(open_)} still without a decision."
+        ),
+    }
+
+
+def _steps(plan):
+    steps = OrderedDict()
+    for commit in plan["commits"]:
+        if commit["commit_id"] in plan["reverted"]:
+            continue
+        change = commit["change"]
+        if change.get("kind") == "add_step":
+            for step in change["steps"]:
+                steps[step["id"]] = step
+        elif change.get("kind") == "remove_step":
+            steps.pop(change["step"], None)
+    return steps
+
+
+async def _rebuild(plan):
+    """Replay the plan's steps into a fresh session (after a revert, a
+    removed step, a restart or a newer snapshot)."""
+    service = plan["service"]
+    opened = await ps.open_plan(
+        service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=None
+    )
+    plan["session_id"] = opened["session_id"]
+    for step in _steps(plan).values():
+        await ps.add_edit(service, plan["session_id"], step)
+
+
+async def _load(service, plan_id, branch="draft"):
+    store = _plans(service)
+    if plan_id in store and store[plan_id]["branch"] == branch:
+        store.move_to_end(plan_id)
+        plan = store[plan_id]
+        # Plan sessions are evicted oldest first; replay the steps if this
+        # plan's was.
+        if plan["session_id"] not in ps._sessions(service):
+            await _rebuild(plan)
+        return plan
+    rows = await _read(service, _READ_PLAN, plan_id=plan_id, branch=branch)
+    if not rows:
+        raise ValueError(f"no plan {plan_id!r}; open one with editPlan(intent=...)")
+    head = rows[0]
+    commits = await _read(service, _READ_COMMITS, plan_id=plan_id, branch=branch)
+    plan = {
+        "service": service,
+        "plan_id": plan_id,
+        "title": head["title"],
+        "repo_url": head["repo"],
+        "snapshot_id": head["snapshot"],
+        "branch": branch,
+        "commits": [{**c, "change": json.loads(c["change"])} for c in commits],
+        "reverted": set(),
+    }
+    for c in plan["commits"]:
+        if c["change"].get("kind") == "revert":
+            plan["reverted"].add(c["change"]["commit"])
+    while len(store) >= MAX_PLANS:
+        store.popitem(last=False)
+    store[plan_id] = plan
+    await _rebuild(plan)
+    return plan
+
+
+async def _commit(plan, change, message, author="agent"):
+    commit = {
+        "commit_id": "c-" + uuid4().hex[:10],
+        "seq": len(plan["commits"]) + 1,
+        "change": change,
+        "author": author,
+        "message": message,
+        "at": _now(),
+        "snapshot": plan["snapshot_id"],
+    }
+    await _write(
+        plan["service"],
+        _WRITE_COMMIT,
+        plan_id=plan["plan_id"],
+        title=plan["title"],
+        repo=plan["repo_url"],
+        snapshot=plan["snapshot_id"],
+        branch=plan["branch"],
+        commit_id=commit["commit_id"],
+        seq=commit["seq"],
+        author=author,
+        change=json.dumps(change),
+        message=message,
+        at=commit["at"],
+    )
+    plan["commits"].append(commit)
+    return commit
+
+
+async def _materialize(plan, reached, decided):
+    """Write the current steps and decisions as nodes linked to the code."""
+    service = plan["service"]
+    session = ps._session(service, plan["session_id"])
+    step_commit = {}
+    for c in plan["commits"]:
+        if c["change"].get("kind") == "add_step":
+            for s in c["change"]["steps"]:
+                step_commit[s["id"]] = c["commit_id"]
+    steps = []
+    for ident, state in session["edits"].items():
+        root, edit = state["root"], state["edit"]
+        steps.append(
+            {
+                "step_id": ident,
+                "op": edit["op"],
+                "target": edit["target"],
+                "replacement": edit.get("replacement"),
+                "note": edit.get("note"),
+                "file": root.get("file"),
+                "line": root.get("start_line"),
+                "name": root.get("name"),
+                # The step's root among the code nodes it was resolved to.
+                "seeds": sorted(state["seeds"]),
+                "key": root.get("qualified_name")
+                or root.get("name")
+                or root.get("file"),
+                "commit_id": step_commit.get(ident),
+            }
+        )
+    rows = []
+    for anchor, row in reached.items():
+        d = decided.get(anchor)
+        verdict = (
+            d["verdict"]
+            if d
+            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
+        )
+        if not verdict:
+            continue
+        p = row["place"]
+        rows.append(
+            {
+                "place": anchor,
+                "file": p.file,
+                "line": p.line,
+                "name": p.name,
+                "verdict": verdict,
+                "reason": (d or {}).get("reason")
+                or (
+                    "step target"
+                    if row["auto"] == "step"
+                    else "a step covers it"
+                    if row["auto"]
+                    else ""
+                ),
+                "step": (d or {}).get("step") or ",".join(sorted(row["steps"])),
+                "commit_id": (d or {}).get("commit_id"),
+                "node": row["node"],
+            }
+        )
+    params = {
+        "plan_id": plan["plan_id"],
+        "branch": plan["branch"],
+        "snapshot": plan["snapshot_id"],
+    }
+    await _write(service, _CLEAR_STATE, **params)
+    if steps:
+        await _write(service, _WRITE_STEPS, rows=steps, **params)
+    if rows:
+        await _write(service, _WRITE_DECISIONS, rows=rows, **params)
+
+
+def _resolve(spec, reached, open_only):
+    """Anchors a decision names: ``file:line``, ``file#Name``, a whole file,
+    or a component name (every open place in it)."""
+    pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
+    if spec in reached:
+        return [spec]
+    path, _, line = spec.rpartition(":")
+    if line.isdigit():
+        hits = [
+            a
+            for a, r in reached.items()
+            if r["place"].line
+            and abs(r["place"].line - int(line)) <= 2
+            and _same_file(r["place"].file, path)
+        ]
+        if hits:
+            return hits[:1]
+    hits = [a for a, r in pool.items() if _same_file(r["place"].file, spec)]
+    if hits:
+        return hits
+    hits = [a for a, r in pool.items() if r["place"].component == spec]
+    if hits:
+        return hits
+    return [
+        a
+        for a, r in reached.items()
+        if r["place"].name == spec or r["place"].name.endswith("." + spec)
+    ]
+
+
+def _same_file(a, b):
+    return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
+
+
+def _next(open_rows, contradicted):
+    if contradicted:
+        return (
+            "Decide again on the contradicted places (editPlan with decide), "
+            "or add a step for them."
+        )
+    if not open_rows:
+        return (
+            "Nothing reached is undecided. If the wider impact is covered, "
+            "the plan is ready; otherwise add the next step (a preparation, "
+            "a consumer, a contract) with editPlan."
+        )
+    hand, _ = _tests_apart(open_rows)
+    first = (hand or open_rows)[0]["place"]
+    return (
+        f"{len(open_rows)} place(s) have no decision. Decide them by file or "
+        f'component (editPlan decide=["{first.file}"], verdict=..., reason=...), '
+        "or add a step where a place needs its own work."
+    )
+
+
+_OLD_TOOLS = {
+    "addPlanEdit": "editPlan",
+    "getPlan": "checkPlan",
+    "reviewPlan": "checkPlan",
+}
+
+
+def _retool(value):
+    """Plan-session hints name the session tools; the agent has editPlan and
+    checkPlan."""
+    if isinstance(value, str):
+        for old, new in _OLD_TOOLS.items():
+            value = value.replace(old + "(", new + "(")
+        return value
+    if isinstance(value, list):
+        return [_retool(v) for v in value]
+    return value
+
+
+def _answer(plan, reached, decided, before=None, says=""):
+    open_rows = list(_open(reached, decided).values())
+    contradicted = _contradicted(reached, decided)
+    out = {
+        "plan": plan["plan_id"],
+        "says": says,
+        "summary": _summary(plan, reached, decided)["text"],
+    }
+    if before is not None:
+        new = [r for a, r in _open(reached, decided).items() if a not in before]
+        if new:
+            out["newly_reached"] = _by_file(new)
+            out["newly_reached_by_component"] = _components(new)
+    if contradicted:
+        out["contradicted"] = contradicted
+    out["open_count"] = len(open_rows)
+    out["next"] = _next(open_rows, contradicted)
+    return out
+
+
+# --------------------------------------------------------------- the calls
+
+
+async def edit_plan(
+    service,
+    *,
+    plan=None,
+    repo_url=None,
+    snapshot_id=None,
+    intent=None,
+    step=None,
+    steps=None,
+    remove_step=None,
+    decide=None,
+    verdict=None,
+    reason=None,
+    covered_by=None,
+    revert=None,
+    author="agent",
+):
+    """One recorded change to a plan. Exactly one of: ``intent`` with no
+    ``plan`` (open a plan), ``step`` / ``steps`` (add), ``remove_step``,
+    ``decide`` with ``verdict`` (and ``reason``), ``revert`` (a commit id)."""
+    kinds = [
+        k
+        for k, v in (
+            ("step", step or steps),
+            ("remove_step", remove_step),
+            ("decide", decide),
+            ("revert", revert),
+        )
+        if v
+    ]
+    if len(kinds) > 1:
+        raise ValueError(
+            "one change per call: a step, a removal, a decision or a revert"
+        )
+    if plan is None:
+        if not (intent and repo_url and snapshot_id):
+            raise ValueError(
+                "open a plan with intent, repository_id and snapshot_id, or pass plan"
+            )
+        opened = await ps.open_plan(
+            service, repo_url, snapshot_id=snapshot_id, title=intent
+        )
+        record = {
+            "service": service,
+            "plan_id": "plan-" + uuid4().hex[:10],
+            "title": intent,
+            "repo_url": repo_url,
+            "snapshot_id": snapshot_id,
+            "branch": "draft",
+            "commits": [],
+            "reverted": set(),
+            "session_id": opened["session_id"],
+        }
+        store = _plans(service)
+        while len(store) >= MAX_PLANS:
+            store.popitem(last=False)
+        store[record["plan_id"]] = record
+        commit = await _commit(
+            record, {"kind": "intent", "intent": intent}, intent, author
+        )
+        out = {
+            "plan": record["plan_id"],
+            "commit": commit["commit_id"],
+            "says": f"Plan opened for: {intent}",
+        }
+        if opened.get("start"):
+            out["start"] = opened["start"]
+        if not kinds:
+            out["next"] = (
+                "Add the first step at the level the change is thought about "
+                "(a service, a contract, a package or a declaration): "
+                "editPlan(plan, op=..., target=...)."
+            )
+            return out
+        plan = record["plan_id"]
+        opened_answer = out
+    else:
+        opened_answer = None
+        if not kinds:
+            raise ValueError("pass a step, remove_step, decide or revert")
+    record = await _load(service, plan)
+    session_id = record["session_id"]
+    before = _reached(record)
+    decided = _decisions(record)
+    before_open = set(_open(before, decided))
+
+    if kinds == ["step"]:
+        given = list(steps or []) + ([step] if step else [])
+        added, refused = [], []
+        for edit in given:
+            answer = await ps.add_edit(service, session_id, dict(edit))
+            if answer.get("status") in ("unknown_target", "unknown_part"):
+                refused.append(
+                    {
+                        k: _retool(answer[k])
+                        for k in ("says", "did_you_mean", "error", "next")
+                        if k in answer
+                    }
+                    | {"target": edit.get("target")}
+                )
+                continue
+            ident = answer.get("edit")
+            state = ps._session(service, session_id)["edits"][ident]
+            added.append({**state["edit"], "id": ident})
+        says = "; ".join(
+            ps._edit_line(e["id"], ps._session(service, session_id)["edits"][e["id"]])
+            for e in added
+        )
+        commit = None
+        if added:
+            commit = await _commit(
+                record, {"kind": "add_step", "steps": added}, says, author
+            )
+        reached = _reached(record)
+        out = _answer(record, reached, decided, before_open, says or "No step added.")
+        if refused:
+            out["not_added"] = refused
+    elif kinds == ["remove_step"]:
+        if remove_step not in _steps(record):
+            raise ValueError(f"the plan has no step {remove_step!r}")
+        await ps.drop_edit(service, session_id, remove_step)
+        commit = await _commit(
+            record,
+            {"kind": "remove_step", "step": remove_step},
+            f"remove {remove_step}",
+            author,
+        )
+        reached = _reached(record)
+        out = _answer(
+            record, reached, decided, before_open, f"Removed step {remove_step}."
+        )
+    elif kinds == ["decide"]:
+        if verdict not in VERDICTS:
+            raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
+        if verdict == "not_affected" and not (reason or "").strip():
+            raise ValueError(
+                "not_affected needs a reason: why this place does not change"
+            )
+        specs = [decide] if isinstance(decide, str) else list(decide)
+        anchors, unknown = [], []
+        for spec in specs:
+            hit = _resolve(str(spec), before, before_open)
+            if hit:
+                anchors.extend(a for a in hit if a not in anchors)
+            else:
+                unknown.append(spec)
+        commit = None
+        if anchors:
+            commit = await _commit(
+                record,
+                {
+                    "kind": "decide",
+                    "places": anchors,
+                    "verdict": verdict,
+                    "reason": reason or "",
+                    "step": covered_by,
+                },
+                f"{verdict}: {len(anchors)} place(s)"
+                + (f" ({reason})" if reason else ""),
+                author,
+            )
+        decided = _decisions(record)
+        reached = before
+        out = _answer(
+            record,
+            reached,
+            decided,
+            None,
+            f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
+        )
+        if unknown:
+            out["not_found"] = [
+                f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
+                for u in unknown
+            ]
+    else:
+        target = next((c for c in record["commits"] if c["commit_id"] == revert), None)
+        if target is None:
+            raise ValueError(f"the plan has no commit {revert!r}")
+        commit = await _commit(
+            record, {"kind": "revert", "commit": revert}, f"revert {revert}", author
+        )
+        record["reverted"].add(revert)
+        await _rebuild(record)
+        decided = _decisions(record)
+        reached = _reached(record)
+        out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
+    if commit:
+        out["commit"] = commit["commit_id"]
+    await _materialize(record, _reached(record), _decisions(record))
+    if opened_answer:
+        out = {**opened_answer, **out}
+    return json.loads(json.dumps(out, default=str))
+
+
+async def check_plan(service, plan, *, snapshot_id=None, branch="draft"):
+    """The plan's open places (coarse first: by component, then one line per
+    file), the decisions the graph contradicts, the stale ones and the next
+    step. With a newer ``snapshot_id`` the plan is re-read on that snapshot
+    first (decisions keep their anchors; those it no longer reaches are
+    stale)."""
+    record = await _load(service, plan, branch)
+    if snapshot_id and snapshot_id != record["snapshot_id"]:
+        record["snapshot_id"] = snapshot_id
+        await _rebuild(record)
+    reached = _reached(record)
+    decided = _decisions(record)
+    open_rows = list(_open(reached, decided).values())
+    hand, tests = _tests_apart(open_rows)
+    contradicted = _contradicted(reached, decided)
+    stale = _stale(reached, decided)
+    out = {
+        "plan": record["plan_id"],
+        **({"intent": record["title"]} if record["title"] else {}),
+        "steps": [
+            ps._edit_line(i, s)
+            for i, s in ps._session(service, record["session_id"])["edits"].items()
+        ],
+        "summary": _summary(record, reached, decided)["text"],
+    }
+    if open_rows:
+        out["open_by_component"] = _components(open_rows)
+        out["open"] = _by_file(hand)
+        if tests:
+            out["open_tests_and_generated"] = _by_file(tests)
+    if contradicted:
+        out["contradicted"] = contradicted
+    if stale:
+        out["stale"] = [f"{a}: no longer reached by the plan" for a in stale]
+    out["plan_places"] = _by_file(
+        [
+            r
+            for a, r in reached.items()
+            if r["auto"] or decided.get(a, {}).get("verdict") in ("change", "covered")
+        ]
+    )
+    out["next"] = _next(open_rows, contradicted)
+    return json.loads(json.dumps(out, default=str))
+
+
+async def export_plan(service, plan, branch="draft"):
+    """The plan as data for review and scoring: one entry per place with its
+    verdict and reason, plus the places still open."""
+    record = await _load(service, plan, branch)
+    reached = _reached(record)
+    decided = _decisions(record)
+    places = []
+    for anchor, row in sorted(reached.items()):
+        d = decided.get(anchor)
+        verdict = (
+            d["verdict"]
+            if d
+            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
+        )
+        p = row["place"]
+        places.append(
+            {
+                "place": anchor,
+                "file": p.file,
+                "line": p.line,
+                "name": p.name,
+                "kind": row["kind"],
+                "verdict": verdict or "open",
+                "reason": (d or {}).get("reason", ""),
+                "steps": sorted(row["steps"]),
+            }
+        )
+    return {
+        "plan": record["plan_id"],
+        "intent": record["title"],
+        "repo": record["repo_url"],
+        "snapshot": record["snapshot_id"],
+        "branch": branch,
+        "steps": list(_steps(record).values()),
+        "places": places,
+    }
+
+
+async def log_plan(service, plan, branch="draft"):
+    rows = await _read(service, _READ_COMMITS, plan_id=plan, branch=branch)
+    return [
+        {k: r[k] for k in ("commit_id", "seq", "author", "message", "at", "snapshot")}
+        for r in rows
+    ]
+
+
+async def diff_plan(service, plan, base="main", head="draft"):
+    """Steps and decisions added, removed or changed from ``base`` to
+    ``head`` (branch names or commit ids on the plan)."""
+
+    async def state(ref):
+        branch = ref if ref in BRANCHES else "draft"
+        rows = await _read(service, _READ_COMMITS, plan_id=plan, branch=branch)
+        if ref not in BRANCHES:
+            cut = next((r["seq"] for r in rows if r["commit_id"] == ref), None)
+            if cut is None:
+                raise ValueError(f"the plan has no commit {ref!r}")
+            rows = [r for r in rows if r["seq"] <= cut]
+        rec = {"commits": [{**r, "change": json.loads(r["change"])} for r in rows]}
+        rec["reverted"] = {
+            c["change"]["commit"]
+            for c in rec["commits"]
+            if c["change"].get("kind") == "revert"
+        }
+        return _steps(rec), _decisions(rec)
+
+    base_steps, base_dec = await state(base)
+    head_steps, head_dec = await state(head)
+    return {
+        "steps_added": [s for k, s in head_steps.items() if k not in base_steps],
+        "steps_removed": [s for k, s in base_steps.items() if k not in head_steps],
+        "decisions": [
+            {
+                "place": a,
+                "from": base_dec.get(a, {}).get("verdict"),
+                "to": d["verdict"],
+                "reason": d["reason"],
+            }
+            for a, d in head_dec.items()
+            if base_dec.get(a, {}).get("verdict") != d["verdict"]
+        ],
+    }
+
+
+async def merge_plan(service, plan, person):
+    """A person accepts the draft: ``main`` moves to the draft's head."""
+    rows = await _write(service, _MERGE, plan_id=plan, person=person, at=_now())
+    if not rows:
+        raise ValueError(f"plan {plan!r} has no draft to merge")
+    return {"plan": plan, "main": rows[0]["head"], "merged_by": person}

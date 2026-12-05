@@ -55,6 +55,28 @@ PLAN_A_CHANGE = (
 )
 
 
+# Planning in rounds, as an MCP prompt.
+PLAN_IN_ROUNDS = (
+    "Plan this change without editing any code: {change}\n\n"
+    "Nobody lists every place a change needs in one go. Plan in rounds:\n"
+    "1. Open the plan with editPlan(intent=..., repository_id=..., "
+    "snapshot_id=...) on the latest complete snapshot.\n"
+    "2. Add the first step at the level the change is thought about: a "
+    "service, contract, package or declaration (editPlan op and target).\n"
+    "3. Read what it reaches (newly_reached, coarse first by component). "
+    "Add the preparations and consumer work that impact calls for as "
+    "further steps, and decide the rest: change, covered (by a step) or "
+    "not_affected with a reason. Decide by file or component when one "
+    "reason holds for all of them.\n"
+    "4. Repeat: each new step reaches further. Call checkPlan to see "
+    "everything still open. Stop when you judge the wider impact covered; "
+    "whatever stays open is listed as undecided.\n"
+    "5. Report the plan: every line of checkPlan's plan_places, grouped by "
+    "component or step, then the places you decided not affected with "
+    "their reasons, then anything left open."
+)
+
+
 async def startup_instructions(timeout=30):
     """The map of what the database's graph holds (``graph_map``), which the
     server sends to the client as its instructions before the first call."""
@@ -94,6 +116,10 @@ def create_server(instructions=None):
     # the service would vanish when a client reconnects mid-plan. Plans live
     # as long as the server process instead.
     plan_sessions = OrderedDict()
+    # The six earlier plan tools stay available for baseline runs
+    # (DEEPTHOUGHT_PLAN_TOOLS=legacy); by default plans are made with
+    # editPlan and checkPlan, refined in rounds and kept in the graph.
+    legacy = os.environ.get("DEEPTHOUGHT_PLAN_TOOLS") == "legacy"
 
     @asynccontextmanager
     async def lifespan(server):
@@ -115,6 +141,9 @@ def create_server(instructions=None):
         finally:
             warming.cancel()
             await manager.close()
+
+    def legacy_tool(fn):
+        return server.tool()(fn) if legacy else fn
 
     server = FastMCP(
         "DeepThought",
@@ -396,7 +425,7 @@ def create_server(instructions=None):
             guard=guard,
         )
 
-    @server.tool()
+    @legacy_tool
     async def checkPlan(
         edits: list[dict],
         repository_id: str,
@@ -437,7 +466,7 @@ def create_server(instructions=None):
             max_items=max_items,
         )
 
-    @server.tool()
+    @legacy_tool
     async def openPlan(
         repository_id: str,
         snapshot_id: str,
@@ -465,7 +494,7 @@ def create_server(instructions=None):
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 
-    @server.tool()
+    @legacy_tool
     async def addPlanEdit(
         session_id: str,
         ctx: Context,
@@ -551,7 +580,7 @@ def create_server(instructions=None):
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 
-    @server.tool()
+    @legacy_tool
     async def dropPlanEdit(session_id: str, edit_id: str, ctx: Context) -> dict:
         """Drop one edit from an open plan; the answer lists what reopens."""
         try:
@@ -561,7 +590,7 @@ def create_server(instructions=None):
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 
-    @server.tool()
+    @legacy_tool
     async def getPlan(
         session_id: str,
         ctx: Context,
@@ -580,7 +609,7 @@ def create_server(instructions=None):
         except ValueError as error:
             return {"status": "invalid_input", "error": str(error)[:500]}
 
-    @server.tool()
+    @legacy_tool
     async def reviewPlan(
         ctx: Context,
         session_id: str | None = None,
@@ -622,8 +651,133 @@ def create_server(instructions=None):
 
     @server.prompt(name="plan-a-change")
     def plan_a_change(change: str) -> str:
-        """Plan a change layer by layer, with an answer to every edit."""
-        return PLAN_A_CHANGE.format(change=change)
+        """Plan a change in rounds: intent, impact, preparations, decisions."""
+        return (PLAN_A_CHANGE if legacy else PLAN_IN_ROUNDS).format(change=change)
+
+    if not legacy:
+
+        @server.tool()
+        async def editPlan(
+            ctx: Context,
+            plan: str | None = None,
+            intent: str | None = None,
+            repository_id: str | None = None,
+            snapshot_id: str | None = None,
+            op: Literal[
+                "change_signature",
+                "remove",
+                "rename",
+                "move",
+                "replace",
+                "change_behaviour",
+                "deprecate",
+                "add",
+            ]
+            | None = None,
+            target: str | None = None,
+            targets: list[str] | None = None,
+            replacement: str | None = None,
+            parts: list[str] | None = None,
+            note: str | None = None,
+            remove_step: str | None = None,
+            decide: list[str] | None = None,
+            verdict: Literal["change", "covered", "not_affected"] | None = None,
+            reason: str | None = None,
+            covered_by: str | None = None,
+            revert: str | None = None,
+        ) -> dict:
+            """Make one recorded change to a plan kept in the graph.
+
+            A plan is refined in rounds, never settled in one answer. Open it
+            with ``intent`` (the change, at any size: one function, moving a
+            feature between services, splitting a service, a new language),
+            ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
+            Then, one change per call:
+
+            - a step: ``op`` and ``target`` (``targets`` for several), with
+              ``replacement`` for a replace and ``parts`` for the members,
+              fields or columns that change. ``op`` is change_signature,
+              remove, rename, move, replace (users must change),
+              change_behaviour (users to re-test), deprecate or add (new
+              code). ``target`` is a contract (``GET /x``, an RPC, a topic,
+              a table), a package, a file, ``file:line`` or a declaration.
+              Start at the level the change is thought about, then add the
+              preparations and consumer work the impact calls for.
+            - a decision: ``decide`` (places as ``file:line``, whole files or
+              component names), ``verdict`` change (needs its own work),
+              covered (a step handles it; ``covered_by`` names the step) or
+              not_affected (``reason`` required: why it does not change).
+            - ``remove_step`` (a step id) or ``revert`` (a commit id).
+
+            Every change is a commit: nothing is overwritten. The answer
+            says what changed, ``newly_reached`` (places the plan now
+            reaches with no decision, one line per file, tagged breaks,
+            taken or re-test), ``open_count``, ``contradicted`` (decisions
+            the graph disagrees with) and ``next``.
+            """
+            step = None
+            if op and (target or targets):
+                names = [
+                    t for t in ([target] if target else []) + list(targets or []) if t
+                ]
+                steps = []
+                for name in names:
+                    edit = {"op": op, "target": name}
+                    if replacement:
+                        edit["replacement"] = replacement
+                    if parts:
+                        edit["parts"] = parts
+                    if note:
+                        edit["note"] = note
+                    steps.append(edit)
+                step = steps
+            elif op or target or targets:
+                return {
+                    "status": "invalid_input",
+                    "error": "a step needs op and target",
+                }
+            from . import plan_loop
+
+            try:
+                return await plan_loop.edit_plan(
+                    ctx.request_context.lifespan_context,
+                    plan=plan,
+                    repo_url=repository_id,
+                    snapshot_id=snapshot_id,
+                    intent=intent,
+                    steps=step,
+                    remove_step=remove_step,
+                    decide=decide,
+                    verdict=verdict,
+                    reason=reason,
+                    covered_by=covered_by,
+                    revert=revert,
+                )
+            except ValueError as error:
+                return {"status": "invalid_input", "error": str(error)[:500]}
+
+        @server.tool()
+        async def checkPlan(
+            plan: str, ctx: Context, snapshot_id: str | None = None
+        ) -> dict:
+            """Where a plan stands: what it reaches that has no decision yet,
+            coarse first (``open_by_component``, then ``open``: one line per
+            file, every place, tagged breaks, taken or re-test), the
+            decisions the graph contradicts, the stale ones (places the plan
+            no longer reaches), ``plan_places`` (every place in the plan, one
+            line per file, to report as is) and ``next``. A newer
+            ``snapshot_id`` re-reads the plan on that snapshot first. Read
+            the plan's history with queryGraph: ``PlanCommit`` nodes
+            (``PARENT``), ``PlanStep`` (``TARGETS``) and ``PlanDecision``
+            (``ABOUT``) nodes, by ``plan_id``."""
+            from . import plan_loop
+
+            try:
+                return await plan_loop.check_plan(
+                    ctx.request_context.lifespan_context, plan, snapshot_id=snapshot_id
+                )
+            except ValueError as error:
+                return {"status": "invalid_input", "error": str(error)[:500]}
 
     @server.tool()
     async def checkPlanImplementation(

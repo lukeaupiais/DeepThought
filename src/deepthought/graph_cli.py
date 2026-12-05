@@ -406,6 +406,27 @@ def parser():
         help='JSON file: {"edits": [{"op": "remove", "target": "pkg.f"}, ...]}',
     )
     plan.add_argument("--max-sites", type=int, default=50)
+    for name, text in (
+        (
+            "plan-export",
+            "A plan kept in the graph, one entry per place with its decision",
+        ),
+        ("plan-log", "A plan's commits, oldest first"),
+        (
+            "plan-diff",
+            "Steps and decisions changed between two branches or commits of a plan",
+        ),
+        ("plan-merge", "Accept a plan's draft: main moves to the draft's head"),
+    ):
+        sub = commands.add_parser(name, help=text)
+        sub.add_argument("--plan", required=True)
+        if name in ("plan-export", "plan-log"):
+            sub.add_argument("--branch", default="draft", choices=("draft", "main"))
+        if name == "plan-diff":
+            sub.add_argument("--base", default="main")
+            sub.add_argument("--head", default="draft")
+        if name == "plan-merge":
+            sub.add_argument("--person", required=True, help="Who accepts the plan")
     gate = commands.add_parser(
         "gate-plan",
         help="Whether a diff carries out a plan: edits not done, changes not planned",
@@ -802,6 +823,20 @@ async def _execute(args, scip_report, scip_indexes):
                 snapshot_id=args.snapshot,
                 max_sites=args.max_sites,
             )
+        if args.command.startswith("plan-"):
+            from . import plan_loop
+
+            if args.command == "plan-export":
+                return await plan_loop.export_plan(service, args.plan, args.branch)
+            if args.command == "plan-log":
+                return {
+                    "commits": await plan_loop.log_plan(service, args.plan, args.branch)
+                }
+            if args.command == "plan-diff":
+                return await plan_loop.diff_plan(
+                    service, args.plan, args.base, args.head
+                )
+            return await plan_loop.merge_plan(service, args.plan, args.person)
         if args.command == "gate-plan":
             return await service.gate_plan(
                 args.plan.read_text(),

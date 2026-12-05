@@ -299,13 +299,9 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                             "getMembers",
                             "getImpact",
                             "getBlastRadius",
+                            "editPlan",
                             "checkPlan",
                             "checkPlanImplementation",
-                            "openPlan",
-                            "addPlanEdit",
-                            "dropPlanEdit",
-                            "getPlan",
-                            "reviewPlan",
                             "getFileImpact",
                             "getOwner",
                             "getSubtypes",
@@ -333,22 +329,13 @@ class GraphTransportIntegrationTests(unittest.TestCase):
                                 self.assertNotIn("max_entries", props)
                                 self.assertNotIn("max_depth", props)
                                 continue
-                            if tool.name == "checkPlan":
-                                # Lists places per component: max_items.
-                                bounds = tool.inputSchema["properties"]["max_items"]
-                                self.assertEqual(bounds["maximum"], 500)
-                                continue
-                            if tool.name in {"openPlan", "addPlanEdit", "dropPlanEdit"}:
-                                # One plan session; nothing to bound.
+                            if tool.name in {"editPlan", "checkPlan"}:
+                                # One plan; every open place, nothing to bound.
                                 self.assertNotIn(
                                     "max_elements", tool.inputSchema["properties"]
                                 )
                                 continue
-                            if tool.name in {
-                                "checkPlanImplementation",
-                                "getPlan",
-                                "reviewPlan",
-                            }:
+                            if tool.name == "checkPlanImplementation":
                                 bounds = tool.inputSchema["properties"]["max_elements"]
                                 self.assertEqual(bounds["maximum"], 500)
                                 continue

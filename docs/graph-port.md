@@ -1295,15 +1295,26 @@ the chat model. The port answers from stored edges only:
   files, or a compiler check that did not cover every file) or
   `invalid_plan`.
 
-- Direction for planning (agreed 5 December 2026, not built yet): plans are
-  refined in rounds, as described under "Planning is refined in rounds" in
-  `AGENTS.md`. The planner starts from the intent at any size, shows the
-  impact coarse first, and the plan widens with preparations and follow-on
-  steps until the planner judges the wider impact covered. Plans and
-  decisions move into the graph as an append-only plan layer handled like
-  commits (diff, revert, draft branch, merge by a person, pinned to a
-  snapshot). The plan sessions below are today's implementation; new
-  planner work moves toward that shape.
+- Plans in rounds (`src/deepthought/plan_loop.py`; MCP editPlan and
+  checkPlan), following "Planning is refined in rounds" in `AGENTS.md`.
+  `editPlan` makes exactly one recorded change per call: open a plan from an
+  intent of any size, add a step (op and target, as for plan sessions), remove
+  a step, decide places (`change`, `covered` by a step, or `not_affected` with
+  a required reason, by `file:line`, file or component), or revert a commit.
+  Each change is a `PlanCommit` (append-only, `PARENT` chain; a revert is a
+  new commit and replay skips the reverted one). The current state is written
+  as `PlanStep` nodes (`TARGETS` the code node) and `PlanDecision` nodes
+  (`ABOUT` the place), on a `PlanBranch` (draft, main) with `HEAD`. Plan nodes
+  carry `plan_id`, `plan_repo` and `plan_snapshot`, never `repo_url`, so the
+  snapshot's facts are untouched. Each answer lists what the plan newly
+  reaches with no decision, coarse first; `checkPlan` lists everything still
+  open, decisions the graph contradicts (not affected on a place a step
+  forces, covered by a step that does not reach it) and stale ones (places no
+  longer reached). A plan evicted from memory is rebuilt from its commits.
+  CLI: `plan-export` (every reached place with its verdict or "open"),
+  `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
+  `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
+  for baseline reruns.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
