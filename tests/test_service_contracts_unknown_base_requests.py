@@ -87,3 +87,31 @@ class UnknownBaseRequestTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PathOnlyRequestTests(unittest.TestCase):
+    def test_a_route_with_no_literal_segment_is_no_path_only_candidate(self):
+        routes = [
+            _route("token", "/{token}", base_unknown=False),
+            _route("shared", "/{token}/{shared}", base_unknown=False),
+            _route("root", "/", base_unknown=False),
+            _route("health", "/health", base_unknown=False),
+        ]
+        requests = [
+            # Nothing names a server and no route fixes text of this path.
+            _request("webdav", "/originals"),
+            _request("two", "/originals/x.txt"),
+            _request("root", "/"),
+            # A route with a literal segment still links by path.
+            _request("health", "/health"),
+        ]
+        found = {r.request_id: r for r in resolve_requests(routes, requests)}
+        self.assertEqual(
+            {k: (r.status, r.route_id, r.rule_id) for k, r in found.items()},
+            {
+                "webdav": ("unresolved", None, None),
+                "two": ("unresolved", None, None),
+                "root": ("unresolved", None, None),
+                "health": ("linked", "health", HTTP_PATH),
+            },
+        )
