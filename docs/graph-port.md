@@ -7684,7 +7684,9 @@ its 23 events across Python and TypeScript (the browser's `heartbeat`,
 `user-join` and `ydoc:*` to the Python handlers, the server's `events` to
 four TypeScript listeners); the rest are emitted from Svelte components,
 which this reader does not open, or through a server object held in an
-untyped attribute or parameter.
+untyped attribute or parameter. chainlit links all 14 events its TypeScript
+client emits to the Python handlers; its server's own emits go through a
+function stored on the session at connect time, unread.
 
 Django and blinker signals (`service_contracts/python_signals.py`, brokers
 `django-signal` and `blinker`): the signal object is the destination, named
