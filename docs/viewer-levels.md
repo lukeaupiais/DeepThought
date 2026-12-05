@@ -71,13 +71,19 @@ the words of each line sit on the box at its other end.
 map and the contract roles of the code inside each component:
 
 1. **Runnable boxes.** A deploy unit that deploys one package is drawn as
-   that package. One unit is often declared in several manifests (a base and
-   its overlays, a Compose file per environment, a chart and a rendered
-   release, one copy per namespace); declarations with the same kind and name
-   (namespace dropped) are drawn as one box, unless they deploy different
-   packages. A unit that builds from a folder of the repository but was not
-   traced to a package is drawn with the services and says so. A unit that
-   runs an image from elsewhere (a database, a queue, a proxy) is drawn only
+   that package; one that ships several (a server image that also carries
+   the web files it serves and bundled tools) is drawn as the one of them
+   that serves requests, when exactly one does. One unit is often declared
+   in several manifests (a base and its overlays, a Compose file per
+   environment, a chart and a rendered release, one copy per namespace);
+   declarations with the same kind and name (namespace dropped) are drawn as
+   one box, unless they deploy different packages. When one declaration runs
+   a whole workspace (a dev setup mounting the repository) and another a
+   package inside it, the package inside is drawn. A unit that builds from a folder of the repository but was not
+   traced to a package is drawn with the services and says so; when its
+   build context is the whole repository, its Dockerfile's folder places
+   and names it. A unit that runs an image from elsewhere (a database, a
+   queue, a proxy) is drawn only
    when something talks to it; the rest are listed as not linked. A package
    with no runtime link and no contract role only builds into others: it is
    listed, not drawn.

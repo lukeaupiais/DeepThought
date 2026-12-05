@@ -213,6 +213,54 @@ class Fold(unittest.TestCase):
         _, fold, _ = runnable(system)
         self.assertEqual(fold["r::both"], "r::both")
 
+    def test_unit_shipping_several_packages_runs_the_one_serving(self):
+        system = {
+            "boxes": [
+                box("server"),
+                box("site"),
+                box("tool"),
+                box("image", kind="compose_service", files=0),
+            ],
+            "lines": [line("DEPLOYS", "image", p) for p in ("server", "site", "tool")],
+        }
+        roles = [
+            role("server", "HANDLES", "HttpRoute", "GET /"),
+            role("site", "REQUESTS", "HttpRoute", "GET /"),
+        ]
+        _, fold, _ = runnable(system, roles)
+        self.assertEqual(fold["r::image"], "r::server")
+        # Two serving packages: which one runs is not known.
+        roles.append(role("tool", "HANDLES", "HttpRoute", "GET /x"))
+        _, fold, _ = runnable(system, roles)
+        self.assertEqual(fold["r::image"], "r::image")
+
+    def test_package_inside_a_workspace_wins_over_the_workspace(self):
+        def unit(manifest):
+            b = box("api", kind="compose_service", files=0, manifest=manifest)
+            b["id"] = f"r::{manifest}::api"
+            return b
+
+        dev, prod = unit("dev.yml"), unit("prod.yml")
+        system = {
+            "boxes": [
+                box("workspace", root=""),
+                box("server", root="server"),
+                dev,
+                prod,
+            ],
+            "lines": [
+                {**line("DEPLOYS", "x", "workspace"), "from": dev["id"]},
+                {**line("DEPLOYS", "x", "server"), "from": prod["id"]},
+            ],
+        }
+        _, fold, _ = runnable(system)
+        self.assertEqual({fold[dev["id"]], fold[prod["id"]]}, {"r::server"})
+        # Packages side by side are not one inside the other: kept apart.
+        system["boxes"][0] = box("workspace", root="client")
+        _, fold, _ = runnable(system)
+        self.assertEqual(fold[dev["id"]], "r::workspace")
+        self.assertEqual(fold[prod["id"]], "r::server")
+
     def test_one_unit_declared_in_several_manifests_is_one_box(self):
         def unit(name, manifest):
             b = box(name, kind="k8s_workload", files=0, manifest=manifest)
@@ -255,6 +303,24 @@ class Fold(unittest.TestCase):
         _, fold, _ = runnable(system)
         self.assertEqual(fold[a["id"]], "r::one")
         self.assertEqual(fold["r::two-web"], "r::two")
+
+    def test_unit_built_from_the_repository_root_is_placed_by_its_dockerfile(self):
+        unit = box("currency", kind="compose_service", files=0, root="")
+        unit["dockerfile"] = "src/currency/Dockerfile"
+        system = {"boxes": [box("api", root="src/api"), unit], "lines": []}
+        roles = [role("api", "HANDLES", "HttpRoute", "GET /")]
+        view = assemble_architecture("repo", "snap", system, roles)
+        drawn = {b["name"]: b for b in view["boxes"]}
+        self.assertEqual(
+            drawn["currency"]["role"],
+            "builds from src/currency/; the package it runs is not linked",
+        )
+        without = dict(unit)
+        del without["dockerfile"]
+        system["boxes"][1] = without
+        view = assemble_architecture("repo", "snap", system, roles)
+        drawn = {b["name"]: b for b in view["boxes"]}
+        self.assertIn("the repository root", drawn["currency"]["role"])
 
     def test_unit_nothing_links_to_is_listed_not_drawn(self):
         system = {
