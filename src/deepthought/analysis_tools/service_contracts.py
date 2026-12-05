@@ -1480,6 +1480,19 @@ MESSAGE_RULES = {
         "method decorator to @nestjs/event-emitter's OnEvent, and the event "
         "name folds to this text: the listener runs on this event." + _SAME_NAME,
     ),
+    ("socket.io", "publish"): _message_rule(
+        "service-contracts.socket-io-emit",
+        "scip-typescript resolves the call to a Socket.IO server's or "
+        "client's emit, emitWithAck or serverSideEmit, and the event name "
+        "folds to this text: the other side's listeners of this event run."
+        + _SAME_NAME,
+    ),
+    ("socket.io", "consume"): _message_rule(
+        "service-contracts.socket-io-listener",
+        "scip-typescript resolves the call to a Socket.IO server's or "
+        "client's on or once, and the event name folds to this text: the "
+        "listener runs when the other side emits this event." + _SAME_NAME,
+    ),
     ("django-signal", "publish"): _message_rule(
         "service-contracts.django-signal-send",
         "scip-python resolves the call to django.dispatch's Signal.send (or "

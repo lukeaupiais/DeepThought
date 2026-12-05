@@ -7669,6 +7669,23 @@ static method without parameters whose body only returns a constant
 did; an instance method may be overridden, so it does not fold. Untuned:
 ghostfolio links its 2 listeners to 13 emits.
 
+Socket.IO (broker `socket.io`, the same module) carries events between a
+browser and a server, or between servers: a call scip-typescript resolves
+to `emit`, `emitWithAck` or `serverSideEmit` of `socket.io`'s `Socket`,
+`Namespace`, `Server`, `BroadcastOperator` or `RemoteSocket`, or of
+`socket.io-client`'s `Socket`, publishes the event of its first argument;
+`on` and `once` (the server's `StrictEventEmitter`, the client's
+`@socket.io/component-emitter`) consume it. Socket.IO's own events
+(`connect`, `connection`, `disconnect`, `connect_error`, `disconnecting`,
+and the client manager's `open`, `close`, `error`, `ping`, `packet`,
+`reconnect*`) are skipped; namespaces are not told apart. Rules
+`service-contracts.socket-io-emit` and `-listener`. Untuned: outline links
+32 of the 57 events its web app listens to to the server's emits (the
+others are emitted with `event.name` where the name's type is a union of
+several events, unread); uptime-kuma links 20 server-to-browser events,
+while its browser's emits (an untyped `let socket` in JavaScript) and the
+server handlers given an untyped socket stay unread.
+
 Django and blinker signals (`service_contracts/python_signals.py`, brokers
 `django-signal` and `blinker`): the signal object is the destination, named
 by the dotted path of the name it is bound to (`shop.signals.order_paid`).
