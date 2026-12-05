@@ -70,6 +70,8 @@ class Facts:
         self.annotated = []
         self.plain = set()
         self.calls = []
+        # Names an app binds to a Redux Toolkit function (Toolkit.aliases).
+        self.toolkit_aliases = {}
         # Redux Toolkit: identities of a createSlice call -> the call, and
         # names bound to a slice's reducer -> (_REDUCER_OF, slice symbol).
         self.slice_of = {}
@@ -216,6 +218,9 @@ class Facts:
                     call = cache["named"].get(
                         content[callee.start_byte : callee.end_byte].decode()
                     )
+                for symbol in _at(indexed.symbols, file, callee):
+                    if symbol in self.toolkit_aliases:
+                        call = ("@reduxjs/toolkit", self.toolkit_aliases[symbol])
                 args = list(arguments.named_children)
                 if call is None or (
                     call[0] not in _REDUX and call not in _SELECTOR_CALLS

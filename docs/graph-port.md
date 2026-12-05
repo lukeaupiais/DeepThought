@@ -7977,7 +7977,7 @@ destructured and exported), `createAction(T)` makes one of type `T`, and
 types (broker `redux`, so a classic reducer's `case 'N/K':` meets it too);
 a slice's case reducer, and a `builder.addCase(creator, ...)` or
 `{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
-consume them. Calls are resolved through SCIP to Redux Toolkit; a slice's
+consume them. Calls are resolved through SCIP to Redux Toolkit, in every file of the package (one importing `createSlice` through a module of its own is read too), and through names an app binds to a Toolkit function (`const createAppSlice = buildCreateSlice(...)`, or a plain alias); a slice's
 `reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
 the store gives the slice its store key. scip-typescript gives a
 destructured export, and an import renamed with `as`, only a local symbol,

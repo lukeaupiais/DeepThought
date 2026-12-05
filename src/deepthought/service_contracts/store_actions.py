@@ -439,15 +439,49 @@ class Toolkit:
         self.creators = {}  # creator symbol -> type
         self.thunks = {}  # thunk symbol -> type prefix
         self.pending = []  # (binding symbols, slice symbols, key)
+        # Names bound to a Toolkit function, or to a createSlice that
+        # buildCreateSlice() builds (an app's createAppSlice).
+        self.aliases = {}
 
-    @staticmethod
-    def _call(node, file, indexed):
-        """The Redux Toolkit function a call's callee resolves to."""
+    def _call(self, node, file, indexed):
+        """The Redux Toolkit function a call's callee resolves to, through
+        names an app binds to one."""
         callee = _named(node.child_by_field_name("function") or node)
         if callee is None:
             return None
-        call = _library_call(_at(indexed.symbols, file, callee))
-        return call[1] if call is not None and call[0] == _TOOLKIT else None
+        symbols = _at(indexed.symbols, file, callee)
+        call = _library_call(symbols)
+        if call is not None and call[0] == _TOOLKIT:
+            return call[1]
+        for symbol in symbols:
+            if symbol in self.aliases:
+                return self.aliases[symbol]
+        return None
+
+    def read_aliases(self, file, tree, content, indexed):
+        """Record names a file binds to a Toolkit function: ``const
+        createAppSlice = buildCreateSlice({...})``, ``const make =
+        createSlice``. Run on every file before ``read``."""
+        for node in _walk(tree.root_node):
+            if node.type != "variable_declarator":
+                continue
+            name = node.child_by_field_name("name")
+            value = node.child_by_field_name("value")
+            if name is None or value is None or name.type != "identifier":
+                continue
+            if value.type == "call_expression":
+                if self._call(value, file, indexed) != "buildCreateSlice":
+                    continue
+                target = "createSlice"
+            elif value.type == "identifier":
+                call = _library_call(_at(indexed.symbols, file, value))
+                if call is None or call[0] != _TOOLKIT:
+                    continue
+                target = call[1]
+            else:
+                continue
+            for symbol in (*_at(indexed.defined, file, name), *_exported(name, file)):
+                self.aliases[symbol] = target
 
     @staticmethod
     def _declared(node, file, indexed):
