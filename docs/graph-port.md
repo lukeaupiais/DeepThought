@@ -5271,7 +5271,23 @@ which only client requests are read:
   waits until the known prefixes settle, whatever order the files are
   read in, so a plugin registered with a known prefix gets no unknown one
   too. A `dir` other than `path.join(__dirname | import.meta.dirname,
-  "...")` is `autoload_dir_not_literal`. Django routes are
+  "...")` is `autoload_dir_not_literal`. Tornado routes
+  (`service_contracts/tornado_routes.py`, rule `tornado-rule`) are read
+  where a rule is written, since its list is often built in one module and
+  given to `Application` in another: a tuple `(pattern, Handler, ...)` or a
+  call the index resolves to `tornado.web.url`/`URLSpec`, whose handler
+  the index resolves to a repository class whose bases reach Tornado's
+  `RequestHandler` or `WebSocketHandler`. The pattern is read as Django's
+  `re_path` regexes are. Each method goes to the class's `get`, `post`,
+  ... (its own or a repository base's); a class extending Tornado's
+  `StaticFileHandler`, `RedirectHandler` or `WebSocketHandler` also
+  answers what they answer (GET, and HEAD for static files). A handler
+  with no method of its own is no route. Untuned: atxserver2 39 routes
+  from its `urls.py` list (only a handler made by a factory call is not
+  read), atxserver2-android-provider 2, tornado-sqlalchemy-template 2
+  (through `url()` inside an `Application` subclass); CarbonDate pins
+  Tornado 5, which does not install on the analysing Python, so its
+  handler base is not resolved and it reads none. Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
   `+` and the module's own lists), a call the scip-python index resolves

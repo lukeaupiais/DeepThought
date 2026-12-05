@@ -37,6 +37,7 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
+from ..service_contracts.tornado_routes import tornado_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.deployed import (
@@ -640,6 +641,19 @@ ROUTE_RULES = {
             "bases, and the handlers of Django's and DRF's generic views "
             "among its bases (a DRF generic handler goes to the action the "
             "class overrides, such as retrieve).",
+        )
+    ),
+    "tornado": register_rule(
+        EvidenceRule(
+            "service-contracts.tornado-rule",
+            "pattern_matched",
+            "A rule tuple or url()/URLSpec call names a repository class the "
+            "scip-python index resolves, whose bases reach Tornado's "
+            "RequestHandler or WebSocketHandler; its pattern, a regular "
+            "expression Tornado anchors, is read with each group as a "
+            "parameter. Each HTTP method goes to the class's method of that "
+            "name (its own or a repository base's); a WebSocket handler is "
+            "reached by GET.",
         )
     ),
     "express-indexed": register_rule(
@@ -6138,6 +6152,15 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_django)
         unread.extend(unread_django)
+        # Tornado rules, identified through the scip-python index.
+        found_tornado, unread_tornado = tornado_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+        )
+        routes.extend(found_tornado)
+        unread.extend(unread_tornado)
         # Flask views registered in code, Flask-RESTful/RESTX resources.
         found_flask, unread_flask = flask_view_routes(
             [source for source in sources if source[0].language == "python"],
