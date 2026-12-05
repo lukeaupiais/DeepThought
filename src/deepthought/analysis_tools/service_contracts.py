@@ -38,6 +38,7 @@ from ..service_contracts import resolve as contract_rules
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
 from ..service_contracts.tornado_routes import tornado_routes
+from ..service_contracts.falcon_routes import falcon_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
 from ..service_contracts.deployed import (
@@ -641,6 +642,18 @@ ROUTE_RULES = {
             "bases, and the handlers of Django's and DRF's generic views "
             "among its bases (a DRF generic handler goes to the action the "
             "class overrides, such as retrieve).",
+        )
+    ),
+    "falcon": register_rule(
+        EvidenceRule(
+            "service-contracts.falcon-add-route",
+            "pattern_matched",
+            "An add_route call the scip-python index resolves to Falcon's App "
+            "(or API) routes this URI template to a resource the index "
+            "resolves to a repository class (a constructor call, written there "
+            "or bound once in the scope); each HTTP method goes to its "
+            "responder on_<method> (with the suffix, on_<method>_<suffix>), "
+            "the class's own or a repository base's.",
         )
     ),
     "tornado": register_rule(
@@ -6161,6 +6174,15 @@ class ServiceContractTool(AnalysisTool):
         )
         routes.extend(found_tornado)
         unread.extend(unread_tornado)
+        # Falcon add_route calls, identified through the scip-python index.
+        found_falcon, unread_falcon = falcon_routes(
+            [source for source in sources if source[0].language == "python"],
+            indexed,
+            result.definitions,
+            repo_url,
+        )
+        routes.extend(found_falcon)
+        unread.extend(unread_falcon)
         # Flask views registered in code, Flask-RESTful/RESTX resources.
         found_flask, unread_flask = flask_view_routes(
             [source for source in sources if source[0].language == "python"],

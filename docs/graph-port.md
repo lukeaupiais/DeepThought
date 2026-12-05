@@ -5287,7 +5287,18 @@ which only client requests are read:
   read), atxserver2-android-provider 2, tornado-sqlalchemy-template 2
   (through `url()` inside an `Application` subclass); CarbonDate pins
   Tornado 5, which does not install on the analysing Python, so its
-  handler base is not resolved and it reads none. Django routes are
+  handler base is not resolved and it reads none. Falcon routes
+  (`service_contracts/falcon_routes.py`, rule `falcon-add-route`) are
+  `add_route(uri_template, resource, suffix=...)` calls the index resolves
+  to Falcon's `App`/`API` (compiled Falcon wheels are named under the
+  workspace package, so the `falcon.app` module says it, and a module the
+  repository defines is not taken for it). The resource is a constructor
+  call of a repository class, written there or bound once in the scope;
+  each method goes to its responder `on_<method>` (`on_<method>_<suffix>`),
+  the class's own or a repository base's, and template fields are
+  parameters. Untuned: elixir 0->17 routes, vscodeoffline 0->7, promenade
+  0->2 (its other routes are added in a loop over a list: `path_not_literal`).
+  Django routes are
   URLconf entries (`service_contracts/django_urls.py`, rule
   `django-urlconf-route`): from a module's `urlpatterns` (with `+=` and
   `+` and the module's own lists), a call the scip-python index resolves
