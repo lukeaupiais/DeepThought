@@ -1628,6 +1628,19 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
                 ):
                     continue
             positional = [c for c in arguments.named_children if c.type != "comment"]
+            if len(positional) == 1 and positional[0].type == "call_expression":
+                # koa-mount: app.use(mount("/api", api)) mounts a Koa app or
+                # middleware under a path, (mount(api)) at the root.
+                called = positional[0].child_by_field_name("function")
+                if (
+                    called is not None
+                    and called.type == "identifier"
+                    and modules.get(text(called, content)) == "koa-mount"
+                ):
+                    given = positional[0].child_by_field_name("arguments")
+                    positional = [
+                        c for c in given.named_children if c.type != "comment"
+                    ]
             if not positional:
                 continue
             first = positional[0]
@@ -1704,7 +1717,7 @@ def compose_express_prefixes(found, resolve, define=None):
                     return (other, found[other][4][(line, column)])
             return None
         if kind == "local":
-            if value in routers:
+            if value in routers or value in holders[file]:
                 return (file, value)
             if value in exports:
                 return target(file, "local", exports[value], depth + 1)
@@ -1720,6 +1733,11 @@ def compose_express_prefixes(found, resolve, define=None):
         name = found[other][1].get(export)
         return target(other, "local", name, depth + 1) if name else None
 
+    # A name that mounts routers (a Koa or Express app, ``app.use(router)``)
+    # holds them: mounting it under a path prefixes every route it holds.
+    holders = {
+        file: {parent for parent, _, _ in facts[2]} for file, facts in found.items()
+    }
     parents = {}
     for file, (routers, _, mounts, _, _) in found.items():
         for parent, prefixes, children in mounts:
@@ -1727,7 +1745,11 @@ def compose_express_prefixes(found, resolve, define=None):
                 child = target(file, kind, value)
                 if child is None:
                     continue
-                key = (file, parent) if parent in routers else None
+                key = (
+                    (file, parent)
+                    if parent in routers or parent in holders[file]
+                    else None
+                )
                 parents.setdefault(child, []).append((key, prefixes))
 
     def full(key, active):
@@ -2100,7 +2122,17 @@ def _typed_script_route(
             outer = outer.parent
         if outer.parent is not None and outer.parent.type == "variable_declarator":
             named = outer.parent.child_by_field_name("name")
-    declared = _own_prefix(context, owner) + context.folder.evaluate(path_node)
+    written = context.folder.evaluate(path_node)
+    if (
+        framework == "koa-router"
+        and written
+        and not written.startswith(("/", PLACEHOLDER))
+    ):
+        # koa-router joins a route path to the prefix its router is used
+        # under (``use("/", router.routes())``) as written: "a.b" under "/"
+        # serves "/a.b".
+        written = "/" + written
+    declared = _own_prefix(context, owner) + written
     mounted = (
         router_key(context.folder, named, content)
         if named.type == "identifier"

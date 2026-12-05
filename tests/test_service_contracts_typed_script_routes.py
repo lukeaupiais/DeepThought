@@ -1,5 +1,6 @@
 """JavaScript routes identified by the method the scip-typescript index
-resolves a call to: koa-router routers mounted under a prefix, an Express
+resolves a call to: koa-router routers mounted under a prefix (in routers,
+or in Koa apps mounted with koa-mount), an Express
 route chain, and an Express setting getter that is no route."""
 
 import asyncio
@@ -55,8 +56,25 @@ function write(req, res) {}
     "src/teams.js": """const Router = require("@koa/router")
 const router = new Router()
 router.post("teams.list", auth(), list)
+module.exports = router
 function list(ctx) {}
 function auth() {}
+""",
+    # Koa apps hold the routers they use; koa-mount mounts one under a path.
+    "src/teams_api.js": """const Koa = require("koa")
+const Router = require("@koa/router")
+const teams = require("./teams")
+const top = new Router()
+top.use("/", teams.routes())
+const api = new Koa()
+api.use(top.routes())
+module.exports = api
+""",
+    "src/server.js": """const Koa = require("koa")
+const mount = require("koa-mount")
+const api = require("./teams_api")
+const app = new Koa()
+app.use(mount("/v2", api))
 """,
 }
 
@@ -86,6 +104,10 @@ OCCURRENCES = {
     "src/teams.js": [
         (1, "Router", 0, KOA15 + "Router."),
         (2, "post", 0, KOA15 + "RouterImplementation#post()."),
+    ],
+    "src/teams_api.js": [
+        (3, "Router", 0, KOA15 + "Router."),
+        (4, "use", 0, KOA15 + "RouterImplementation#use()."),
     ],
 }
 
@@ -151,7 +173,7 @@ class TypedScriptRouteTest(unittest.TestCase):
             [
                 ("src/items.js", "GET", "/items/{var}", "express"),
                 ("src/items.js", "PUT", "/items/{var}", "express"),
-                ("src/teams.js", "POST", "/teams.list", "koa-router"),
+                ("src/teams.js", "POST", "/v2/teams.list", "koa-router"),
                 ("src/users.js", "DELETE", "/api/users/{var}", "koa-router"),
                 ("src/users.js", "GET", "/api/users", "koa-router"),
                 ("src/users.js", "GET", "/api/users/{var}", "koa-router"),
