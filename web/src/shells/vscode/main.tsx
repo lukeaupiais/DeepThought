@@ -5,7 +5,7 @@ import ELK from 'elkjs/lib/elk-api';
 import elkWorker from 'elkjs/lib/elk-worker.min.js?raw';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, HttpGraphClient, Lens, type HostBridge, type Transport } from '../../core';
+import { App, HttpGraphClient, Panel, type HostBridge, type Transport } from '../../core';
 
 /**
  * The VS Code shell: the core in a webview panel. The extension owns the
@@ -69,7 +69,15 @@ const bridge: HostBridge = {
 
 const client = new HttpGraphClient('', transport);
 
-/** The Lens side view: reads whatever code the extension says the cursor is on. */
+// Layout runs in a worker made from the bundled script, as webviews only
+// allow workers from blob URLs.
+const workerUrl = URL.createObjectURL(new Blob([elkWorker], { type: 'text/javascript' }));
+const elk = new ELK({ workerUrl });
+
+/**
+ * The side view: the panel of levels, starting from whatever code the
+ * extension says the cursor is on.
+ */
 function LensPane() {
   const [at, setAt] = useState<Cursor | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -90,18 +98,13 @@ function LensPane() {
   if (problem) return <div className="dt-inspector-body dt-muted">{problem}</div>;
   if (!at) return <div className="dt-inspector-body dt-muted">Put the cursor in a file of the indexed repository.</div>;
   return (
-    <Lens
+    <Panel
       client={client}
       bridge={bridge}
+      elk={elk}
       repo={at.repo}
       snapshot={at.snapshot}
-      path={at.path}
-      line={at.line}
-      onShowOnMap={(place) => {
-        const hash = new URLSearchParams({ repo: at.repo, snapshot: at.snapshot });
-        for (const [key, value] of Object.entries(place)) if (value) hash.set(key, value);
-        vscode.postMessage({ type: 'map', hash: hash.toString() });
-      }}
+      cursor={{ path: at.path, line: at.line }}
     />
   );
 }
@@ -115,10 +118,6 @@ if (document.body.dataset.mode === 'lens') {
     </StrictMode>,
   );
 } else {
-  // Layout runs in a worker made from the bundled script, as webviews only
-  // allow workers from blob URLs.
-  const workerUrl = URL.createObjectURL(new Blob([elkWorker], { type: 'text/javascript' }));
-  const elk = new ELK({ workerUrl });
   root.render(
     <StrictMode>
       <App client={client} bridge={bridge} elk={elk} />
