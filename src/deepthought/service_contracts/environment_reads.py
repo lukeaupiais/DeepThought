@@ -232,7 +232,7 @@ def indexed_library_reads(indexes, sources):
     ``sources`` maps the files to read to their content; references on an
     import line, or to a module itself, do not use the package. The caller
     keeps the first in each function."""
-    from ..library_env import symbol_package
+    from ..library_env import symbol_directory, symbol_package, under
 
     found = []
     for index, _ in indexes:
@@ -259,18 +259,27 @@ def indexed_library_reads(indexes, sources):
                 text[reference.line - 1]
             ):
                 continue
+            directory = symbol_directory(*named, reference.native_id)
+            if directory is None:
+                continue
+            named_here = set()
             for name, at in reads:
-                if _known(name):
-                    found.append(
-                        EnvRead(
-                            reference.file,
-                            reference.line,
-                            reference.column,
-                            name,
-                            LIBRARY_LOOKUPS[named[0]],
-                            f"{named[1]} {at}",
-                        )
+                # A read in the folder of the file declaring the symbol, or
+                # below it: the package's code that the symbol belongs to,
+                # as a Go package is its directory.
+                if name in named_here or not (_known(name) and under(at, directory)):
+                    continue
+                named_here.add(name)
+                found.append(
+                    EnvRead(
+                        reference.file,
+                        reference.line,
+                        reference.column,
+                        name,
+                        LIBRARY_LOOKUPS[named[0]],
+                        f"{named[1]} {at}",
                     )
+                )
     return found
 
 

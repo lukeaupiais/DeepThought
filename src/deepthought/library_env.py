@@ -64,6 +64,64 @@ def symbol_package(symbol):
     return fields[1], fields[2]
 
 
+def _descriptors(symbol):
+    """The descriptors of a global symbol (what follows its version)."""
+    i, spaces = 0, 0
+    while i < len(symbol) and spaces < 4:
+        if symbol[i] == " ":
+            if symbol[i + 1 : i + 2] == " ":
+                i += 2
+                continue
+            spaces += 1
+        i += 1
+    return symbol[i:]
+
+
+def _namespace(descriptors):
+    """The leading namespace descriptors (``a/``, `` `a.b`/ ``) joined by
+    ``/``, backticks removed."""
+    parts, i = [], 0
+    while i < len(descriptors):
+        if descriptors[i] == "`":
+            end = i + 1
+            while end < len(descriptors):
+                if descriptors[end] == "`":
+                    if descriptors[end + 1 : end + 2] == "`":
+                        end += 2
+                        continue
+                    break
+                end += 1
+            name, after = descriptors[i + 1 : end].replace("``", "`"), end + 1
+        else:
+            match = re.match(r"[\w$+\-]*", descriptors[i:])
+            name, after = match.group(0), i + match.end()
+        if descriptors[after : after + 1] != "/":
+            break
+        parts.append(name)
+        i = after + 1
+    return "/".join(parts)
+
+
+def symbol_directory(manager, package, symbol):
+    """The directory, as library reads name their places (``where``), of
+    the file declaring a package's symbol: a Python module's package
+    (``a.b.c`` -> ``a/b``), a JavaScript file's folder under the package.
+    None when the symbol names no file."""
+    namespace = _namespace(_descriptors(symbol))
+    if not namespace:
+        return None
+    if manager == "python":
+        return namespace.rpartition(".")[0].replace(".", "/")
+    folder = namespace.rpartition("/")[0]
+    return f"{package}/{folder}" if folder else package
+
+
+def under(where, directory):
+    """Whether a read's place (``path:line``) is in ``directory`` or below."""
+    folder = where.rpartition(":")[0].rpartition("/")[0]
+    return not directory or folder == directory or folder.startswith(directory + "/")
+
+
 def referenced_packages(index):
     """{manager: {package}} the occurrences of a parsed SCIP index name."""
     found = {}
@@ -214,10 +272,11 @@ def javascript_reads(files, root):
 
 
 def _first_per_name(reads):
+    """The first place each name is read in each folder."""
     kept = {}
     for name, at in reads:
-        kept.setdefault(name, at)
-    return [[name, at] for name, at in sorted(kept.items())]
+        kept.setdefault((name, at.rpartition(":")[0].rpartition("/")[0]), at)
+    return sorted([name, at] for (name, _), at in kept.items())
 
 
 def python_package_env(site, packages):

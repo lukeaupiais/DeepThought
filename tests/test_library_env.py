@@ -153,6 +153,51 @@ class IndexedLibraryReadTests(unittest.TestCase):
             ],
         )
 
+    def test_reads_count_in_the_folder_of_the_symbols_file_and_below(self):
+        def symbol(path):
+            return f"scip-typescript npm web 1.0 `{path}`/Link#"
+
+        index = SimpleNamespace(
+            library_env={
+                ("npm", "web"): (
+                    ("WEB_BUILD_MODE", "web/dist/build/static-info.js:3"),
+                    ("WEB_ORIGIN", "web/dist/client/link.js:9"),
+                    ("WEB_ORIGIN", "web/dist/client/router/index.js:2"),
+                )
+            },
+            references=(
+                Reference(
+                    "r1", "app/page.ts", symbol("dist/client/link.d.ts"), 3, 4, 3, 8
+                ),
+                Reference("r2", "app/page.ts", symbol("index.d.ts"), 4, 4, 4, 8),
+            ),
+        )
+        content = b"// page\n\nconst a = Link;\nconst b = Link;\n"
+        reads = indexed_library_reads([(index, "digest")], {"app/page.ts": content})
+        self.assertEqual(
+            [(r.line, r.name, r.function, r.via) for r in reads],
+            [
+                (
+                    3,
+                    "WEB_ORIGIN",
+                    "library process.env",
+                    "web web/dist/client/link.js:9",
+                ),
+                (
+                    4,
+                    "WEB_BUILD_MODE",
+                    "library process.env",
+                    "web web/dist/build/static-info.js:3",
+                ),
+                (
+                    4,
+                    "WEB_ORIGIN",
+                    "library process.env",
+                    "web web/dist/client/link.js:9",
+                ),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

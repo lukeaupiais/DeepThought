@@ -1445,7 +1445,7 @@ def _probe_fixtures(
 # variables they read (Go's are read by gofacts, from the module cache).
 LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
 # Raised when what is read changes: a kept index is then made again.
-LIBRARY_ENV_VERSION = 1
+LIBRARY_ENV_VERSION = 2
 
 
 def _library_env(spec, parsed, dependencies, directories):
