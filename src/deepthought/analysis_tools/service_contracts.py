@@ -7978,6 +7978,36 @@ class ServiceContractTool(AnalysisTool):
                 )
             return ["File"], files[path].properties["qualified_name"]
 
+        definitions_by_file = defaultdict(list)
+        for d in result.definitions:
+            definitions_by_file[d.file].append(d)
+
+        def argument_sources(argument_from, default):
+            """The nodes sending a value a helper is given: the functions or
+            methods around the calls (``argument_from``, "file:line") whose
+            arguments make it, rather than the helper every sender calls
+            (``doFetch(url)``), which would tie each request to all of them;
+            ``[default]`` when none is found."""
+            found = []
+            for site in argument_from:
+                file, _, line = str(site).rpartition(":")
+                if not line.isdigit():
+                    continue
+                line = int(line)
+                enclosing = [
+                    d
+                    for d in definitions_by_file.get(file, ())
+                    if d.line <= line <= (d.end_line or d.line)
+                ]
+                callable_ = [d for d in enclosing if d.kind in ("Function", "Method")]
+                if not (callable_ or enclosing):
+                    continue
+                inner = max(callable_ or enclosing, key=lambda d: (d.line, d.column))
+                node = symbol_node(inner.id)
+                if node not in found:
+                    found.append(node)
+            return found or [default]
+
         def symbol_node(definition_id):
             d = definitions[definition_id]
             name = f"{repo_url}::{d.file}::{d.symbol}::{d.id}"
@@ -8342,73 +8372,77 @@ class ServiceContractTool(AnalysisTool):
                 ).add(written)
                 continue
             if request.caller_id is None:
-                source = file_node(request.file)
+                sender = file_node(request.file)
             else:
-                source = symbol_node(request.caller_id)
-            relationships.append(
-                RelationshipData(
-                    "REQUESTS",
-                    source[0],
-                    {"qualified_name": source[1], "repo_url": repo_url},
-                    ["HttpRoute", "Contract"],
-                    {
-                        "qualified_name": route_names[resolution.route_id],
-                        "repo_url": repo_url,
-                    },
-                    {
-                        "request_id": request.id,
-                        "client": request.client,
-                        "request": written,
-                        "line": request.line,
-                        "column": request.column,
-                        **(
-                            {"url_alternatives": request.alternatives}
-                            if request.alternatives > 1
-                            else {}
-                        ),
-                        **(
-                            {"argument_from": list(request.argument_from)}
-                            if request.argument_from
-                            else {}
-                        ),
-                        **(
-                            {"target_service": resolution.target_service}
-                            if resolution.target_service
-                            else {}
-                        ),
-                        **(
-                            {"gateway": resolution.gateway}
-                            if resolution.gateway
-                            else {}
-                        ),
-                        **(
-                            {"declared_in": request.declared_in}
-                            if request.declared_in
-                            else {}
-                        ),
-                        **(
-                            {"host_from": list(request.host_from)}
-                            if request.host_from
-                            else {}
-                        ),
-                        **({"test_source": True} if request.test_source else {}),
-                        **_evidence(
-                            (
-                                LOCUST_HOST_RULES
+                sender = symbol_node(request.caller_id)
+            for source in argument_sources(request.argument_from, sender):
+                relationships.append(
+                    RelationshipData(
+                        "REQUESTS",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["HttpRoute", "Contract"],
+                        {
+                            "qualified_name": route_names[resolution.route_id],
+                            "repo_url": repo_url,
+                        },
+                        {
+                            "request_id": request.id,
+                            "client": request.client,
+                            "request": written,
+                            # The helper making the call, when the request is
+                            # tied to the caller giving it the URL.
+                            **({"sent_through": sender[1]} if source != sender else {}),
+                            "line": request.line,
+                            "column": request.column,
+                            **(
+                                {"url_alternatives": request.alternatives}
+                                if request.alternatives > 1
+                                else {}
+                            ),
+                            **(
+                                {"argument_from": list(request.argument_from)}
+                                if request.argument_from
+                                else {}
+                            ),
+                            **(
+                                {"target_service": resolution.target_service}
+                                if resolution.target_service
+                                else {}
+                            ),
+                            **(
+                                {"gateway": resolution.gateway}
+                                if resolution.gateway
+                                else {}
+                            ),
+                            **(
+                                {"declared_in": request.declared_in}
+                                if request.declared_in
+                                else {}
+                            ),
+                            **(
+                                {"host_from": list(request.host_from)}
                                 if request.host_from
-                                else {
-                                    "openapi-java": OPENAPI_REQUEST_RULES,
-                                    "openapi-spring-cloud": OPENAPI_FEIGN_REQUEST_RULES,
-                                    "oapi-codegen": OAPI_CODEGEN_REQUEST_RULES,
-                                    "orval": ORVAL_REQUEST_RULES,
-                                    "hey-api": HEY_API_REQUEST_RULES,
-                                    "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
-                                }.get(request.client, REQUEST_RULES)
-                            )[resolution.rule_id]
-                        ),
-                    },
+                                else {}
+                            ),
+                            **({"test_source": True} if request.test_source else {}),
+                            **_evidence(
+                                (
+                                    LOCUST_HOST_RULES
+                                    if request.host_from
+                                    else {
+                                        "openapi-java": OPENAPI_REQUEST_RULES,
+                                        "openapi-spring-cloud": OPENAPI_FEIGN_REQUEST_RULES,
+                                        "oapi-codegen": OAPI_CODEGEN_REQUEST_RULES,
+                                        "orval": ORVAL_REQUEST_RULES,
+                                        "hey-api": HEY_API_REQUEST_RULES,
+                                        "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
+                                    }.get(request.client, REQUEST_RULES)
+                                )[resolution.rule_id]
+                            ),
+                        },
+                    )
                 )
-            )
         graphql_fields = {}
         graphql_project = _projects(root, sources)
 
@@ -9435,71 +9469,83 @@ class ServiceContractTool(AnalysisTool):
                     SENT_PAYLOAD_RULES[endpoint.client][direction],
                 )
             if endpoint.declaration_id is None:
-                source = file_node(endpoint.file)
+                sender = file_node(endpoint.file)
             else:
-                source = symbol_node(endpoint.declaration_id)
-            relationships.append(
-                RelationshipData(
-                    "PUBLISHES" if endpoint.role == "publish" else "CONSUMES",
-                    source[0],
-                    {"qualified_name": source[1], "repo_url": repo_url},
-                    ["MessageDestination", "Contract"],
-                    {"qualified_name": name, "repo_url": repo_url},
-                    {
-                        "endpoint_id": endpoint.id,
-                        "client": endpoint.client,
-                        "line": endpoint.line,
-                        "column": endpoint.column,
-                        **({"service": endpoint.service} if endpoint.service else {}),
-                        **(
-                            {"service_module": endpoint.module}
-                            if endpoint.module
-                            else {}
-                        ),
-                        **(
-                            {
-                                "service_identity_rule": IDENTITY_RULES[
-                                    endpoint.service_identity
-                                ].rule_id
-                            }
-                            if endpoint.service_identity
-                            else {}
-                        ),
-                        **(
-                            {"deployed_as": list(endpoint.deployed_as)}
-                            if endpoint.deployed_as
-                            else {}
-                        ),
-                        **({"scope": list(endpoint.scope)} if endpoint.scope else {}),
-                        **(
-                            {"value_lines": list(endpoint.value_lines)}
-                            if endpoint.value_lines
-                            else {}
-                        ),
-                        **(
-                            {
-                                "argument_from": list(endpoint.argument_from),
-                                "site_rule": _endpoint_rule(endpoint).rule_id,
-                                **_evidence(ARGUMENT_RULE),
-                            }
-                            if endpoint.argument_from
-                            else _evidence(_endpoint_rule(endpoint))
-                        ),
-                        **(
-                            {
-                                "config_keys": sorted(
-                                    {key for key, _ in endpoint.config}
-                                ),
-                                "config_files": sorted({f for _, f in endpoint.config}),
-                                "site_rule": _endpoint_rule(endpoint).rule_id,
-                                **_evidence(CONFIG_VALUE_RULE),
-                            }
-                            if endpoint.config
-                            else {}
-                        ),
-                    },
+                sender = symbol_node(endpoint.declaration_id)
+            for source in argument_sources(endpoint.argument_from, sender):
+                relationships.append(
+                    RelationshipData(
+                        "PUBLISHES" if endpoint.role == "publish" else "CONSUMES",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["MessageDestination", "Contract"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        {
+                            "endpoint_id": endpoint.id,
+                            "client": endpoint.client,
+                            **({"sent_through": sender[1]} if source != sender else {}),
+                            "line": endpoint.line,
+                            "column": endpoint.column,
+                            **(
+                                {"service": endpoint.service}
+                                if endpoint.service
+                                else {}
+                            ),
+                            **(
+                                {"service_module": endpoint.module}
+                                if endpoint.module
+                                else {}
+                            ),
+                            **(
+                                {
+                                    "service_identity_rule": IDENTITY_RULES[
+                                        endpoint.service_identity
+                                    ].rule_id
+                                }
+                                if endpoint.service_identity
+                                else {}
+                            ),
+                            **(
+                                {"deployed_as": list(endpoint.deployed_as)}
+                                if endpoint.deployed_as
+                                else {}
+                            ),
+                            **(
+                                {"scope": list(endpoint.scope)}
+                                if endpoint.scope
+                                else {}
+                            ),
+                            **(
+                                {"value_lines": list(endpoint.value_lines)}
+                                if endpoint.value_lines
+                                else {}
+                            ),
+                            **(
+                                {
+                                    "argument_from": list(endpoint.argument_from),
+                                    "site_rule": _endpoint_rule(endpoint).rule_id,
+                                    **_evidence(ARGUMENT_RULE),
+                                }
+                                if endpoint.argument_from
+                                else _evidence(_endpoint_rule(endpoint))
+                            ),
+                            **(
+                                {
+                                    "config_keys": sorted(
+                                        {key for key, _ in endpoint.config}
+                                    ),
+                                    "config_files": sorted(
+                                        {f for _, f in endpoint.config}
+                                    ),
+                                    "site_rule": _endpoint_rule(endpoint).rule_id,
+                                    **_evidence(CONFIG_VALUE_RULE),
+                                }
+                                if endpoint.config
+                                else {}
+                            ),
+                        },
+                    )
                 )
-            )
         nodes.extend(topics[name] for name in sorted(topics))
         for address, store, label, key, split in address_edges:
             # A client of unknown address may be built from any of them.
