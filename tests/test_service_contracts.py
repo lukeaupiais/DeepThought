@@ -45,7 +45,9 @@ class HttpTemplateTests(unittest.TestCase):
         self.assertEqual(request_target(U + "/a/" + U + U).segments, ("a", U))
         self.assertIsNone(request_target("http://" + U + "/a").host)
         self.assertEqual(request_target("http://" + U + "/a").segments, ("a",))
-        self.assertEqual(request_target(U + "a").reason, "base_not_separated")
+        # A path written relative to the base starts where the base ends.
+        self.assertEqual(request_target(U + "a/" + U).segments, ("a", U))
+        self.assertEqual(request_target(U + ".json").reason, "base_not_separated")
         self.assertEqual(request_target(U + ":" + U + "/a").segments, ("a",))
         self.assertEqual(request_target(U + ":8080/a/b").segments, ("a", "b"))
         self.assertIsNone(request_target(U + ":8080/a").host)
@@ -73,6 +75,13 @@ class HttpTemplateTests(unittest.TestCase):
         self.assertIsNone(match_rank(("b", U), route))
         self.assertEqual(match_rank(("x" + U,), route_template("/xyz")), (1,))
         self.assertIsNone(match_rank(("q" + U,), route_template("/xyz")))
+        # Unknown text closing the path right after a literal (a query
+        # string a helper builds) may be empty.
+        self.assertEqual(
+            match_rank(("a", U, "thread" + U), route_template("/a/{id}/thread")),
+            (3, 2, 3),
+        )
+        self.assertIsNone(match_rank(("thread" + U, "x"), route_template("/thread/x")))
         self.assertEqual(
             match_rank(("a", "b", "c"), route_template("/a/**")), (3, 0, 0)
         )
@@ -500,8 +509,9 @@ class SpringContractTests(unittest.TestCase):
                     "linked",
                     "/stats/{accountName}",
                 ),
-                # The field has a setter, so its value is not fixed.
-                ("PUT", U + "stats/" + U, "unresolved", "base_not_separated"),
+                # The field has a setter, so its value is not fixed; the
+                # path written relative to it still fits the route.
+                ("PUT", U + "stats/" + U, "linked", "/stats/{accountName}"),
             ],
         )
         self.assertIn(

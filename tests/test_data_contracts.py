@@ -4766,6 +4766,89 @@ func Own() { Q{}.From("ignored") }
             ],
         )
 
+    def test_a_fork_of_a_query_builder_names_its_tables(self):
+        # A package with a query builder's API, under another path and
+        # name, is one; a package named like a builder without its API is
+        # not. A constant holding U+0085 (a line break to str.splitlines) on
+        # the way.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod(
+                "example.com/app",
+                "github.com/acme/sqlbuild",
+                "github.com/other/squirrel",
+            ),
+            "app/store/store.go": """package store
+
+import (
+\tsq "github.com/acme/sqlbuild"
+\t"github.com/other/squirrel"
+)
+
+const marker = "id\\u0085"
+
+func Posts() {
+\tsq.Select(marker).From("posts p")
+\tsq.Insert("audit").Columns("id")
+\tsq.StatementBuilder.Select("id").From("tags")
+}
+
+func Birds() {
+\tsquirrel.Select("oak").From("nests")
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "Posts", "posts", "go-query-builder"),
+                ("READS", "Posts", "tags", "go-query-builder"),
+                ("WRITES", "Posts", "audit", "go-query-builder"),
+            ],
+        )
+
+    def test_a_wrapper_passing_a_builder_its_table_names_it_at_each_call(
+        self,
+    ):
+        # The module's wrapper of a builder method takes the table; each
+        # call giving a constant names it there. A wrapper's own builder
+        # call names nothing, nor does a call passing a value not fixed.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod("example.com/app", "github.com/Masterminds/squirrel"),
+            "app/sqlb/sqlb.go": """package sqlb
+
+import sq "github.com/Masterminds/squirrel"
+
+func Insert(into string) sq.InsertBuilder {
+\treturn sq.StatementBuilder.Insert(into)
+}
+
+func Delete(from string) sq.DeleteBuilder { return sq.Delete(from) }
+""",
+            "app/store/store.go": """package store
+
+import "example.com/app/sqlb"
+
+const notes = "notes"
+
+func Save(other string) {
+\tsqlb.Insert("audit").Columns("id")
+\tsqlb.Delete(notes)
+\tsqlb.Insert(other)
+}
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("WRITES", "Save", "audit", "go-query-builder"),
+                ("WRITES", "Save", "notes", "go-query-builder"),
+            ],
+        )
+
     def test_same_calls_unchecked(self):
         # In files go/types did not check none of these is read: the files
         # that run SQL do not import a SQL package, and the TableName is a
@@ -5589,6 +5672,11 @@ func Save(s *xorm.Session, n *models.Note) error {
 	return err
 }
 
+func ByIDs(s *xorm.Session, ids []int64) (map[int64]*models.Note, error) {
+	found := map[int64]*models.Note{}
+	return found, s.In("id", ids).Find(&found)
+}
+
 func Other(s *xorm.Session, names []string) error {
 	// A value xorm maps to no table of the repository.
 	_, err := s.Insert(&names)
@@ -5859,13 +5947,15 @@ class XormTests(unittest.TestCase):
         )
         # xorm reads a TableName method on the value or its pointer; the
         # first argument of Get/Find/Insert/Delete names the model, through
-        # a pointer or a slice of pointers.
+        # a pointer, a slice or a map of pointers.
         self.assertEqual(
             edges,
             [
                 ("MAPS_TO", "Label", "labels", "xorm-table-name"),
                 ("MAPS_TO", "Note", "notes", "xorm-table-name"),
                 ("READS", "All", "labels", "xorm-call"),
+                # A map's values, as a slice's elements.
+                ("READS", "ByIDs", "notes", "xorm-call"),
                 ("READS", "Load", "notes", "xorm-call"),
                 ("WRITES", "Save", "labels", "xorm-call"),
                 ("WRITES", "Save", "notes", "xorm-call"),

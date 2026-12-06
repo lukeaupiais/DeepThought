@@ -94,8 +94,10 @@ def request_target(url: str) -> RequestTarget:
     ``scheme://host[:port]/path`` keeps the literal host (lowercased) and
     its literal port. A URL that starts with unknown text (a base URL variable) keeps
     only the path that follows it, which must start with ``/``, a port
-    (``:8080/`` or an unknown port) or an authority (``://host/``); the
-    unknown base is assumed to add no path segments. Query strings and fragments are dropped, as are URI
+    (``:8080/`` or an unknown port), an authority (``://host/``) or a
+    path segment written relative to the base (``base + "users/" + id``,
+    whose base ends with ``/``); the unknown base is assumed to add no path
+    segments. Query strings and fragments are dropped, as are URI
     template variables (``{name}``), which become unknown text.
     """
     url = re.sub(r"\{[^{}/]*\}", PLACEHOLDER, url)
@@ -120,14 +122,20 @@ def request_target(url: str) -> RequestTarget:
     elif url.startswith(PLACEHOLDER):
         # Only the rest of an authority may follow the unknown base:
         # host + ":" + port + "/a" or scheme + "://" + host + "/a".
+        rest = url.lstrip(PLACEHOLDER)
         separated = re.fullmatch(
             f"(?:://[^/]*|:[0-9{PLACEHOLDER}]*)?(/.*)?",
-            url.lstrip(PLACEHOLDER),
+            rest,
             re.DOTALL,
         )
-        if not separated:
+        if separated:
+            url = separated.group(1) or ""
+        elif re.match(r"[A-Za-z0-9_]", rest):
+            # A relative path after the base (base + "users/" + id): the
+            # base ends where its own path does, so the path starts here.
+            url = "/" + rest
+        else:
             return RequestTarget(None, (), "base_not_separated")
-        url = separated.group(1) or ""
     if not url.startswith("/"):
         return RequestTarget(None, (), "no_literal_path")
     # Adjacent unknown parts are one unknown text.
@@ -140,17 +148,28 @@ def request_target(url: str) -> RequestTarget:
     return RequestTarget(host, segments, port=port if host else None)
 
 
-def _segment_rank(request: str, route: Segment) -> int | None:
+def _segment_rank(request: str, route: Segment, last: bool = False) -> int | None:
     """How well one request segment fits one route segment; None if not.
 
     3: equal literal text. 2: unknown request text against a route variable.
     1: literal request text against a route variable or pattern, or unknown
     text that a route literal or pattern could hold.
+
+    Unknown text closing the last segment right after literal text
+    (``/thread`` + a built query string) may be empty: the literal before
+    it equal to the route literal ranks 3.
     """
     unknown = PLACEHOLDER in request
     if route.kind == "literal":
         if not unknown:
             return 3 if request == route.text else None
+        if (
+            last
+            and request.endswith(PLACEHOLDER)
+            and request.count(PLACEHOLDER) == 1
+            and request[:-1] == route.text
+        ):
+            return 3
         pattern = "".join(
             ".+" if part == PLACEHOLDER else re.escape(part)
             for part in re.split(f"({PLACEHOLDER})", request)
@@ -181,7 +200,7 @@ def match_rank(request: tuple[str, ...], route: tuple[Segment, ...]):
             return tuple(ranks)
         if index >= len(request):
             return None
-        rank = _segment_rank(request[index], segment)
+        rank = _segment_rank(request[index], segment, last=index == len(request) - 1)
         if rank is None:
             return None
         ranks.append(rank)

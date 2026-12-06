@@ -34,10 +34,12 @@ def _image(image):
     return image.replace(PLACEHOLDER, UNKNOWN)
 
 
-def compose_declarations(facts):
+def compose_declarations(facts, root=None):
     """{Compose file: (services, depends_on declarations)} for every Compose
     file a project read as its first or override file, and {Compose file:
-    message} for the files of projects the loader could not load."""
+    message} for the files of projects the loader could not load. With the
+    repository ``root``, a service that builds an image also gets the
+    mounted code its image's command runs (mounted_runs)."""
     declared, errors = {}, {}
     for project in facts.compose:
         for other in project.files[1:]:
@@ -54,7 +56,7 @@ def compose_declarations(facts):
                     dockerfile=service.dockerfile
                     if service.context is not None
                     else None,
-                    runs=mounted_runs(service) if service.context is None else (),
+                    runs=mounted_runs(service, root),
                     profiles=tuple(sorted(service.profiles)),
                 )
             )
@@ -162,6 +164,9 @@ def _run_targets(command, cwd):
     elif re.fullmatch(r"python[0-9.]*", tool):
         if "-m" in rest and rest.index("-m") + 1 < len(rest):
             module = rest[rest.index("-m") + 1]
+            if module in _PYTHON_SERVERS:
+                # ``python -m uvicorn app:api`` runs the server's argument.
+                return _run_targets(rest[rest.index("-m") + 1 :], cwd)
             if re.fullmatch(r"[A-Za-z_][\w.]*", module):
                 found.append((at(module.replace(".", "/")), "python_project"))
         elif plain and plain[0].endswith(".py"):
@@ -185,13 +190,89 @@ def _run_targets(command, cwd):
     return [(path, kind) for path, kind in found if path is not None]
 
 
-def mounted_runs(service):
+def _image_command(root, context, dockerfile):
+    """(ENTRYPOINT words, CMD words, WORKDIR, copies) of the stage a
+    Dockerfile builds last, a stage it starts FROM giving what it does not
+    set; copies are (repository path, container path) of what it COPYs or
+    ADDs from the build context. None when the Dockerfile cannot be read."""
+    from .service_contracts.deployed import _image_path, _instructions, _words
+
+    try:
+        text = (Path(root) / dockerfile).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    stages, state = {}, None
+    for instruction, arguments in _instructions(text):
+        words = _words(arguments)
+        if instruction == "FROM":
+            base = stages.get(words[0].lower()) if words else None
+            state = dict(base) if base else {"workdir": "/", "copies": ()}
+            if len(words) >= 3 and words[1].upper() == "AS":
+                stages[words[2].lower()] = state
+            continue
+        if state is None:
+            continue
+        if instruction in ("ENTRYPOINT", "CMD"):
+            exec_form = arguments.strip().startswith("[")
+            state[instruction] = words if exec_form else ["/bin/sh", "-c", arguments]
+            if instruction == "ENTRYPOINT":
+                state.pop("CMD", None)
+        elif instruction == "WORKDIR" and words:
+            state["workdir"] = _image_path(state["workdir"], words[0])
+        elif instruction in ("COPY", "ADD"):
+            if any(w.startswith("--from=") for w in words):
+                continue
+            plain = [w for w in words if not w.startswith("--")]
+            if len(plain) < 2:
+                continue
+            *sources, target = plain
+            into = _image_path(state["workdir"], target)
+            copies = list(state["copies"])
+            for source in sources:
+                if any(c in source for c in "*?[$") or "://" in source:
+                    continue
+                source = source.strip("/").removeprefix("./")
+                path = "/".join(p for p in (context, source) if p and p != ".")
+                if (Path(root) / path).is_file() and (
+                    target.endswith("/") or len(sources) > 1
+                ):
+                    held = posixpath.join(into, posixpath.basename(source))
+                else:
+                    held = into
+                copies.append((path, held))
+            state["copies"] = tuple(copies)
+    if state is None:
+        return None
+    return (
+        state.get("ENTRYPOINT"),
+        state.get("CMD"),
+        state["workdir"],
+        state["copies"],
+    )
+
+
+# Scripts and files a container's command names that are followed, and how
+# deep and how large.
+_FOLLOWED_DEPTH = 4
+_FOLLOWED_FILES = 20
+_FOLLOWED_SIZE = 65536
+
+
+def mounted_runs(service, root=None):
     """(repository directory, mounted directory, package kind) of each
-    directory of the repository a Compose service that builds nothing runs code from: its
-    command (``go run ./cmd/api``, ``npm run dev``, ``python -m app``)
-    read through its working directory, ``cd`` and the script's own
-    variable assignments, at a container path a bind mount of a
-    repository directory holds."""
+    directory of the repository a Compose service runs code from that a
+    bind mount holds: its command (``go run ./cmd/api``, ``npm run dev``,
+    ``python -m app``) read through its working directory, ``cd``, the
+    script's own variable assignments and the service's environment, at a
+    container path a bind mount of a repository directory holds.
+
+    A service that builds an image runs the image's ENTRYPOINT and CMD (as
+    Compose's ``entrypoint`` and ``command`` replace them) in its WORKDIR.
+    With the repository ``root``, a file the command names that a mount or
+    the image's COPY holds (a start script, a watcher's configuration) is
+    read as a script in turn, so a generic image running whichever mounted
+    directory a variable names (``cd $SERVICE && go run .``) runs the one
+    the service's environment sets."""
     binds = [
         (source, target.rstrip("/") or "/")
         for source, target in service.volumes
@@ -201,11 +282,76 @@ def mounted_runs(service):
     ]
     if not binds:
         return ()
+    words = [*service.entrypoint, *service.command]
     cwd = service.working_dir
+    copies = ()
+    if service.context is not None:
+        image = (
+            _image_command(root, service.context, service.dockerfile)
+            if root is not None and service.dockerfile is not None
+            else None
+        )
+        if image is None:
+            return ()
+        entrypoint, cmd, workdir, copies = image
+        if service.entrypoint:
+            words = [*service.entrypoint, *service.command]
+        else:
+            words = [*(entrypoint or ()), *(service.command or cmd or ())]
+        cwd = cwd or workdir
     if cwd is not None and (PLACEHOLDER in cwd or not cwd.startswith("/")):
         cwd = None
-    variables, found = {}, []
-    for command in _commands([*service.entrypoint, *service.command]):
+    variables = {
+        name: {value}
+        for name, value in service.environment
+        if value is not None and PLACEHOLDER not in value
+    }
+    found, read = [], set()
+
+    def held(path):
+        """The repository file a container path holds, or None."""
+        for mounts in (binds, copies):
+            best = None
+            for source, target in mounts:
+                if path == target or path.startswith(target.rstrip("/") + "/"):
+                    if best is None or len(target) > len(best[1]):
+                        best = (source, target)
+            if best is not None:
+                rest = path[len(best[1]) :].strip("/")
+                return join_directory(best[0], rest) if rest else best[0]
+        return None
+
+    def follow(word, cwd, variables, depth):
+        if root is None or depth >= _FOLLOWED_DEPTH or len(read) >= _FOLLOWED_FILES:
+            return
+        if not word.startswith(("/", "./", "../")) or "$" in word:
+            return
+        path = posixpath.normpath(
+            word if word.startswith("/") else posixpath.join(cwd or "/", word)
+        )
+        relative = held(path)
+        if relative is None or relative in read:
+            return
+        file = Path(root) / relative
+        try:
+            if not file.is_file() or file.stat().st_size > _FOLLOWED_SIZE:
+                return
+            text = file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        read.add(relative)
+        # Comment lines (a shebang) would hide the lines joined after them.
+        script = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("#")
+        )
+        walk(_commands(["sh", "-c", script]), cwd, dict(variables), depth + 1)
+
+    def walk(commands, cwd, variables, depth):
+        for command in commands:
+            cwd = run(command, cwd, variables, depth)
+
+    def run(command, cwd, variables, depth):
+        """Reads one simple command; returns the working directory after it."""
         while command and re.fullmatch(r"\w+=.*", command[0]):
             name, _, value = command[0].partition("=")
             values = _expand(value, variables)
@@ -222,7 +368,7 @@ def mounted_runs(service):
                 break
             words.append(expanded)
         if not words:
-            continue
+            return cwd
         if command[0] == "cd":
             if len(words) > 1 and len(words[1]) == 1:
                 target = words[1][0]
@@ -233,7 +379,7 @@ def mounted_runs(service):
                     if cwd is not None
                     else None
                 )
-            continue
+            return cwd
         variants = [[]]
         for options in words:
             variants = [v + [o] for v in variants for o in options][:16]
@@ -250,6 +396,11 @@ def mounted_runs(service):
                 directory = join_directory(best[0], rest) if rest else best[0]
                 if directory is not None:
                     found.append((directory, best[0], kind))
+            for word in variant:
+                follow(word, cwd, variables, depth)
+        return cwd
+
+    walk(_commands(words), cwd, variables, 0)
     return tuple(sorted(set(found)))
 
 
@@ -383,8 +534,8 @@ def resolve_deployments(components, root=None):
     for service in components:
         if service.kind != "compose_service":
             continue
-        if service.context is None:
-            # Code of the repository a toolchain image runs from a mount.
+        if service.runs:
+            # Code of the repository the image runs from a mount.
             roots = set()
             for directory, mounted, kind in service.runs:
                 parts = directory.split("/") if directory else []
@@ -398,8 +549,11 @@ def resolve_deployments(components, root=None):
                     if held:
                         roots.update(held)
                         break
-            for target in sorted(roots, key=lambda c: c.manifest):
-                found.append((service, target, MOUNTED_RUN))
+            mounted = sorted(roots, key=lambda c: c.manifest)
+        else:
+            mounted = []
+        if service.context is None:
+            found.extend((service, target, MOUNTED_RUN) for target in mounted)
             continue
         context = service.context
         roots, rule = set(), BUILD_CONTEXT
@@ -438,12 +592,18 @@ def resolve_deployments(components, root=None):
             rule = DOCKERFILE_COPIES
         elif sources and not roots:
             # The image holds only files of no package component.
-            continue
+            roots = set()
         else:
             roots = {context}
+        built = []
         for directory in sorted(roots):
             for target in sorted(by_root.get(directory, ()), key=lambda c: c.manifest):
+                built.append(target)
                 found.append((service, target, rule))
+        # A mount over the image's code runs what the image would hold.
+        found.extend(
+            (service, target, MOUNTED_RUN) for target in mounted if target not in built
+        )
     return found
 
 

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -241,3 +242,101 @@ def bind_points_to_calls(result, calls, root, linked=frozenset()):
             if (d.line, d.column) <= start:
                 targets[site].add(d.id)
     return {site: tuple(sorted(ids)) for site, ids in sorted(targets.items())}
+
+
+@dataclass(frozen=True)
+class PatternMatch:
+    """A call an access-path pattern matches, in 1-based lines and 0-based
+    UTF-8 byte columns: where the call expression starts and ends."""
+
+    pattern: str
+    file: str
+    line: int
+    column: int
+    end_line: int
+    end_column: int
+
+
+_MATCH = re.compile(
+    r"^Pattern #(?P<id>[A-Za-z0-9_.-]+): .* matches "
+    r"(?P<file>.+):(?P<at>\d+:\d+:\d+:\d+) \(confidence: \w+\)$"
+)
+
+
+def pattern_matches(root, files, binary, patterns, environ=None, timeout=JELLY_TIMEOUT):
+    """The calls among ``files`` (workspace-relative) that Jelly's API usage
+    patterns ``patterns`` ({id: access-path pattern}, Jelly's pattern
+    language: ``call <kafkajs>.Kafka().producer().send``) match. A pattern
+    names a package's export and the chain of calls and reads from it, so a
+    call matches wherever the value it is made on flows from: a client made
+    in one module and used in another, returned by a helper or awaited.
+    Installed packages are not analyzed (as for ``points_to_calls``): the
+    package's own code is not needed to follow values out of it."""
+    if not files or not patterns:
+        return []
+    root = Path(root).resolve()
+    with tempfile.TemporaryDirectory() as scratch:
+        given = Path(scratch) / "patterns.json"
+        given.write_text(
+            json.dumps([{"id": i, "pattern": p} for i, p in sorted(patterns.items())]),
+            "utf-8",
+        )
+        completed = subprocess.run(
+            [
+                str(binary),
+                "--patterns",
+                str(given),
+                "--ignore-dependencies",
+                "--no-tty",
+                "--no-print-progress",
+                "--timeout",
+                str(timeout),
+                "--logfile",
+                str(Path(scratch) / "jelly.log"),
+                "--basedir",
+                str(root),
+                *files,
+            ],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 300,
+            env={**(os.environ if environ is None else environ)},
+        )
+        log = (
+            (Path(scratch) / "jelly.log").read_text("utf-8", "replace")
+            if (Path(scratch) / "jelly.log").is_file()
+            else ""
+        )
+    if completed.returncode:
+        raise RuntimeError(
+            "Jelly failed: " + (completed.stderr or log or completed.stdout)
+        )
+    if "Time limit reached" in log:
+        raise RuntimeError(f"Jelly stopped at its {timeout} s limit")
+    from .scip_calls import _Lines, _to_utf8
+
+    lines = _Lines(root)
+    found = set()
+    for text in (completed.stdout + "\n" + log).splitlines():
+        match = _MATCH.match(text.strip())
+        if match is None or match["id"] not in patterns:
+            continue
+        try:
+            file = Path(match["file"]).resolve().relative_to(root).as_posix()
+        except ValueError:
+            continue
+        line, column, end_line, end_column = (
+            int(part) for part in match["at"].split(":")
+        )
+        found.add(
+            PatternMatch(
+                match["id"],
+                file,
+                line,
+                _to_utf8(lines.get(file, line), column - 1, "utf-16"),
+                end_line,
+                _to_utf8(lines.get(file, end_line), end_column - 1, "utf-16"),
+            )
+        )
+    return sorted(found, key=lambda m: tuple(map(str, vars(m).values())))
