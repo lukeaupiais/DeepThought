@@ -30,6 +30,12 @@
 //     is one return of a constant string, with the method's name and the
 //     string: what a library calls on a value of the type to name it (a
 //     job's kind, a table).
+//   - "method_return": every call x.M() of a method of a module type (not
+//     an interface) without parameters whose body is one return of a
+//     string or []string, with the method's position: the caller folds
+//     what that return gives in the method's file.
+//   - "constant_items": every read of a struct field the module writes
+//     once, with a []string literal of constants, with its elements.
 //   - "argument_types": every call (any package the module checked) passing
 //     a value of a module type that has a constant_method, with the named
 //     type of each argument that is one.
@@ -217,6 +223,16 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 						out := fact{Kind: "constant_value", Value: *v.text}
 						out.File, out.Line, out.Column = where(n.Pos())
 						emit(out)
+					} else if v.items != nil {
+						out := fact{Kind: "constant_items", Items: v.items}
+						out.File, out.Line, out.Column = where(n.Pos())
+						emit(out)
+					} else if v.config != "" {
+						// Read as the configuration value its one write
+						// gives it.
+						out := fact{Kind: "config_value", Path: v.config}
+						out.File, out.Line, out.Column = where(n.Pos())
+						emit(out)
 					}
 				}
 			}
@@ -225,6 +241,15 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 				f, line, column := where(fn.Pos())
 				if v, ok := helperValue(info, n, helpers, fmt.Sprintf("f:%s:%d:%d", f, line, column)); ok {
 					environment(n, v.env, v.fallback)
+				}
+			}
+			if fn := returningAccessor(n, info); fn != nil {
+				// The accessor's one return, read in its own file
+				// (returned): what the call gives.
+				if f, line, column := where(fn.Pos()); f != "" {
+					out := fact{Kind: "method_return", Callee: fmt.Sprintf("f:%s:%d:%d", f, line, column)}
+					out.File, out.Line, out.Column = where(n.Pos())
+					emit(out)
 				}
 			}
 			for _, arg := range n.Args {
@@ -1441,6 +1466,9 @@ type fact struct {
 	// constant_value: the string constant a name stands for (see
 	// configReads).
 	Value string `json:"value,omitempty"`
+	// constant_items: the elements of the []string literal of constants
+	// a field holds (see configReads).
+	Items []string `json:"items,omitempty"`
 	// env_value: the text the code uses when the variable Key names is
 	// unset (see configReads).
 	Default *string `json:"default,omitempty"`
@@ -2828,6 +2856,11 @@ type fieldValue struct {
 	env      string
 	fallback *string
 	text     *string
+	// A []string literal of constant strings: its elements.
+	items []string
+	// A chain of struct fields through a configuration type (configPath):
+	// the value's key path from the document's root.
+	config string
 	// A parameter of the module's function (by function reference) and
 	// its index: a field a constructor sets from what it is given.
 	function string
@@ -2837,7 +2870,8 @@ type fieldValue struct {
 // writtenFields are the struct fields the module's non-test code writes in
 // exactly one place, with a value known there, by "o:file:line:column" of
 // the field: a key of a composite literal or an assignment's target, given
-// a constant string, a standard library lookup with a constant name, a
+// a constant string, a chain of fields through a configuration type
+// (configPath), a standard library lookup with a constant name, a
 // call of an environment helper that returns the value (helperValue), or
 // of a function without parameters returning one (environmentDefaults). A
 // field written elsewhere, given positionally, whose address is taken, or
@@ -2924,6 +2958,12 @@ func writtenFields(sources []environmentSource, key func(*types.Func) string, he
 			if c := info.Types[e].Value; c != nil && c.Kind() == constant.String {
 				s := constant.StringVal(c)
 				return fieldValue{text: &s}, true
+			}
+			if items, ok := constantStrings(e, info); ok {
+				return fieldValue{items: items}, true
+			}
+			if path := configPath(e, info); path != "" {
+				return fieldValue{config: path}, true
 			}
 			call, ok := ast.Unparen(e).(*ast.CallExpr)
 			if !ok {
@@ -3947,6 +3987,8 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 							a.Env, a.Default = v.env, v.fallback
 						} else if v.text != nil {
 							a.Texts = []string{*v.text}
+						} else if v.config != "" {
+							a.Config = v.config
 						}
 					}
 				}
@@ -4926,6 +4968,70 @@ func callValue(fn stringFunction, args []ast.Expr, info *types.Info, variable fu
 		return unknown
 	}
 	return known(folded)
+}
+
+// constantStrings is the elements of a []string composite literal whose
+// every element is a constant string, in order.
+func constantStrings(e ast.Expr, info *types.Info) ([]string, bool) {
+	literal, ok := ast.Unparen(e).(*ast.CompositeLit)
+	if !ok {
+		return nil, false
+	}
+	t := info.TypeOf(literal)
+	if t == nil || len(literal.Elts) == 0 {
+		return nil, false
+	}
+	slice, ok := t.Underlying().(*types.Slice)
+	if !ok {
+		return nil, false
+	}
+	if b, ok := slice.Elem().Underlying().(*types.Basic); !ok || b.Info()&types.IsString == 0 {
+		return nil, false
+	}
+	items := []string{}
+	for _, element := range literal.Elts {
+		c := info.Types[element].Value
+		if c == nil || c.Kind() != constant.String {
+			return nil, false
+		}
+		items = append(items, constant.StringVal(c))
+	}
+	return items, true
+}
+
+// returningAccessor is the method a call x.M() runs when M is a method of
+// the module's concrete type (returningMethods) returning a string or a
+// []string: a call through an interface could run any implementation, and
+// is not one.
+func returningAccessor(call *ast.CallExpr, info *types.Info) *types.Func {
+	selector, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || len(call.Args) != 0 {
+		return nil
+	}
+	selection := info.Selections[selector]
+	if selection == nil || selection.Kind() != types.MethodVal || types.IsInterface(selection.Recv()) {
+		return nil
+	}
+	fn, ok := selection.Obj().(*types.Func)
+	if !ok {
+		return nil
+	}
+	fn = fn.Origin()
+	if _, ok := returned[fn]; !ok {
+		return nil
+	}
+	results := fn.Type().(*types.Signature).Results()
+	if results.Len() != 1 {
+		return nil
+	}
+	t := results.At(0).Type().Underlying()
+	if s, ok := t.(*types.Slice); ok {
+		t = s.Elem().Underlying()
+	}
+	if b, ok := t.(*types.Basic); !ok || b.Info()&types.IsString == 0 {
+		return nil
+	}
+	return fn
 }
 
 // onceAssigned maps each local variable of a file that is written exactly

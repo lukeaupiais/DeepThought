@@ -19,6 +19,7 @@ import posixpath
 from dataclasses import dataclass
 
 from ..deploy_facts import PLACEHOLDER
+from .folding import ITEMS, Folder, lists_folding
 
 _SUFFIXES = (".yaml", ".yml", ".json", ".toml")
 # Directories that hold no configuration the repository's code loads.
@@ -204,6 +205,16 @@ class ConfigDocuments:
         return texts.pop() if len(texts) == 1 else PLACEHOLDER
 
 
+class ConstantItems(tuple):
+    """The elements of a []string literal of constants a struct field
+    holds (gofacts ``constant_items``)."""
+
+
+# The methods whose return is being folded (a method returning what it
+# returns again is not followed).
+_RETURNING = set()
+
+
 class GoValueReads:
     """What the Go type checker knows of one file's expressions, for
     folding: ``configs`` ({(line, 0-based column): key path}) are where its
@@ -216,7 +227,14 @@ class GoValueReads:
     the documents nearest the file set at the key, and adds the values used
     to ``used`` as (key path, document, text); an environment read to what
     ``resolve(variable, fallback)`` gives where the file runs
-    (``environment_reads.environment_value``)."""
+    (``environment_reads.environment_value``). ``parameters`` ({(line,
+    0-based column): (constructor, index)}) are reads of fields a
+    constructor sets from its parameter (``field_param``), and ``returns``
+    ({(line, 0-based column): method}) calls of a concrete type's method
+    whose body is one return of a string or []string (``method_return``):
+    the call folds to that expression, folded in the method's file
+    (``contents``: {file: content}). A field holding a []string literal of
+    constants (``constant_items``) folds to its items where lists fold."""
 
     def __init__(
         self,
@@ -230,6 +248,8 @@ class GoValueReads:
         parameters=None,
         trees=None,
         function_files=None,
+        returns=None,
+        contents=None,
     ):
         self.documents = documents
         self.file = file
@@ -241,6 +261,8 @@ class GoValueReads:
         self.parameters = parameters or {}
         self.trees = trees or {}
         self.function_files = function_files if function_files is not None else {}
+        self.returns = returns or {}
+        self.contents = contents or {}
 
     def _function(self, file, line, column):
         """The Go function or method declaration of ``file`` whose name
@@ -262,6 +284,46 @@ class GoValueReads:
             stack.extend(node.named_children)
         return None
 
+    def _returned(self, file, line, column, folder):
+        """What the method of ``file`` whose name starts at (line, 0-based
+        column) returns: its one return expression folded in its own file,
+        with the parameters the caller's ``folder`` knows (a field its
+        constructor sets folds through the constructor's callers)."""
+        function = self._function(file, line, column)
+        content = self.contents.get(file)
+        if function is None or content is None or (file, function.id) in _RETURNING:
+            return None
+        body = function.child_by_field_name("body")
+        statements = [
+            c
+            for c in (body.named_children if body is not None else ())
+            if c.type != "comment"
+        ]
+        if len(statements) == 1 and statements[0].type == "statement_list":
+            statements = [
+                c for c in statements[0].named_children if c.type != "comment"
+            ]
+        if len(statements) != 1 or statements[0].type != "return_statement":
+            return None
+        results = [c for c in statements[0].named_children if c.type != "comment"]
+        if len(results) != 1 or results[0].type != "expression_list":
+            expression = results[0] if len(results) == 1 else None
+        else:
+            values = [c for c in results[0].named_children if c.type != "comment"]
+            expression = values[0] if len(values) == 1 else None
+        if expression is None:
+            return None
+        inner = Folder("go", self.trees[file].root_node, content)
+        if folder is not None:
+            # One fold: the caller's parameters, and those this one meets.
+            inner.substitutions = folder.substitutions
+            inner.parameters_seen = folder.parameters_seen
+        _RETURNING.add((file, function.id))
+        try:
+            return inner.evaluate(expression)
+        finally:
+            _RETURNING.discard((file, function.id))
+
     def value(self, node, folder=None):
         if node.type not in ("identifier", "selector_expression", "call_expression"):
             return None
@@ -282,8 +344,16 @@ class GoValueReads:
                     return PLACEHOLDER
                 found = passed.get(index)
                 return PLACEHOLDER if found is None else found
+        if node.type == "call_expression" and place in self.returns:
+            found = self._returned(*self.returns[place], folder)
+            if found is not None:
+                return found
         if place in self.constants and node.type != "call_expression":
-            return self.constants[place]
+            found = self.constants[place]
+            if isinstance(found, ConstantItems):
+                # A list folds only where a list is a value a caller uses.
+                return ITEMS.join(found) if lists_folding() else PLACEHOLDER
+            return found
         read = self.environment.get((*place, node.type == "call_expression"))
         if read is not None and self.resolve is not None:
             return self.resolve(*read)
