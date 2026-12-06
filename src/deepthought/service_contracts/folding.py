@@ -118,6 +118,72 @@ def config_reader(content):
     return _CONFIG.get(id(content))
 
 
+# The environment values folds take from deployments and dotenv files
+# (``environment_reads.environment_value``): within ``environment_sources``
+# each is noted as (variable, value, source file, example).
+_ENVIRONMENT_SOURCES = contextvars.ContextVar("environment_sources", default=None)
+# {value text: {(variable, source file, example)}}: values remembered for
+# the rest of an analysis (``environment_memory``), for texts folded once
+# and used later (the base URL of an exported client).
+_REMEMBERED = contextvars.ContextVar("remembered_environment", default=None)
+
+
+@contextmanager
+def environment_sources():
+    """Within the block, the list it gives collects the environment values
+    folds take: (variable, value, source file, example)."""
+    found = []
+    token = _ENVIRONMENT_SOURCES.set(found)
+    try:
+        yield found
+    finally:
+        _ENVIRONMENT_SOURCES.reset(token)
+
+
+def note_environment(variable, value, source, example):
+    """Note that a fold took ``value`` for ``variable`` from ``source``."""
+    found = _ENVIRONMENT_SOURCES.get()
+    if found is not None and value:
+        found.append((variable, value, source, example))
+
+
+@contextmanager
+def environment_memory():
+    """Within the block, ``remember_environment`` keeps values for
+    ``environment_from``."""
+    token = _REMEMBERED.set({})
+    try:
+        yield
+    finally:
+        _REMEMBERED.reset(token)
+
+
+def remember_environment(text, noted):
+    """Keep the noted environment values ``text`` (a folded text used
+    later, such as a client's base URL) holds."""
+    memory = _REMEMBERED.get()
+    if memory is None or not text:
+        return
+    for variable, value, source, example in noted:
+        if value in text:
+            memory.setdefault(text, set()).add((variable, source, example))
+
+
+def environment_from(text, noted):
+    """(variable, source file, example) of the environment values in
+    ``text``: those ``noted`` while folding it that it holds, and those
+    remembered for a text it begins with."""
+    found = {
+        (variable, source, example)
+        for variable, value, source, example in noted
+        if value in text
+    }
+    for start, sources in (_REMEMBERED.get() or {}).items():
+        if text.startswith(start):
+            found |= sources
+    return tuple(sorted(found))
+
+
 # {id(file content): {(start byte, end byte): (variable, fallback)}}: the
 # TypeScript compiler's environment reads of names, member accesses and
 # calls (``ts_facts``), set by ``compiler_values``.

@@ -36,6 +36,7 @@ class DotenvUnitTests(unittest.TestCase):
                     "web/.env.development.local": "NAME='mine'\n",
                     "web/.env.test": 'API_URL="http://test/v1"\n',
                     "web/.env.example": "API_URL=http://example/v1\n",
+                    "web/.env.example.local": "API_URL=http://example/v2\n",
                     "web/.env.enc": "API_URL=secret\n",
                     "api/.env.example": "DB=postgres://db/app\nREF=${DB}/x\n",
                 },

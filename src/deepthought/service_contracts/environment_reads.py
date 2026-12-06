@@ -41,7 +41,14 @@ read.
 from dataclasses import dataclass
 import re
 
-from .folding import ALTERNATIVES, Folder, alternatives, lists_folding, text
+from .folding import (
+    ALTERNATIVES,
+    Folder,
+    alternatives,
+    lists_folding,
+    note_environment,
+    text,
+)
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls, function_name, method_name
 from .web import _js_modules, _python_imports
@@ -410,6 +417,8 @@ def environment_value(name, fallback, units, case_sensitive=True):
         value = "" if unit is None else _unit_env(unit, name, case_sensitive)
         if value is None:
             return PLACEHOLDER
+        if value:
+            _note(unit, name, value, case_sensitive)
         found.add(value if value else fallback)
     if None in found:
         return PLACEHOLDER
@@ -422,6 +431,19 @@ def environment_value(name, fallback, units, case_sensitive=True):
             return ALTERNATIVES.join(dict.fromkeys(values))
         return PLACEHOLDER
     return found.pop()
+
+
+def _note(unit, name, value, case_sensitive):
+    """Note where ``unit`` sets ``name`` (``folding.note_environment``):
+    the dotenv file that sets it, else the deployment."""
+    for variable, file, example in getattr(unit, "from_files", ()):
+        if variable == name or (
+            not case_sensitive and variable.lower() == name.lower()
+        ):
+            note_environment(variable, value, file, example)
+            return
+    if getattr(unit, "label", ""):
+        note_environment(name, value, unit.label, False)
 
 
 def _unseen():

@@ -17,7 +17,15 @@ from collections import defaultdict
 import re
 
 from ..syntax import decorated_members, identifier
-from .folding import MISSING, Folder, alternatives, alternatives_fold, text
+from .folding import (
+    MISSING,
+    Folder,
+    alternatives,
+    alternatives_fold,
+    environment_from,
+    environment_sources,
+    text,
+)
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
@@ -272,7 +280,7 @@ class _Context:
             )
         )
 
-    def request(self, node, method, url, client, argument_from=()):
+    def request(self, node, method, url, client, argument_from=(), environment=()):
         line = node.start_point.row + 1
         self.requests.append(
             HttpRequest(
@@ -285,6 +293,7 @@ class _Context:
                 url=url,
                 client=client,
                 argument_from=tuple(argument_from),
+                environment_from=environment_from(url, environment),
             )
         )
 
@@ -307,7 +316,7 @@ class _Context:
         request whose method or URL is built from parameters of the
         module-level function around the site takes, instead, each one that
         calls of the function give (``self.calls_of``)."""
-        with alternatives_fold():
+        with alternatives_fold(), environment_sources() as environment:
             found = fold_through_calls(
                 self.folder,
                 compute,
@@ -327,7 +336,7 @@ class _Context:
                     if (verb, resource, tuple(calls)) in seen:
                         continue
                     seen.add((verb, resource, tuple(calls)))
-                    self.request(node, verb, each, client, calls)
+                    self.request(node, verb, each, client, calls, environment)
 
 
 def _walk(node):

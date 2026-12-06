@@ -8129,6 +8129,17 @@ reads are those of `environment_reads`:
   package variable such a call initializes that nothing in the module
   assigns or takes the address of.
 
+Dotenv files beside the code (`dotenv_files`) fill the variables a
+deployment leaves unset. A request whose URL holds a value one of these
+sets lists it as `environment_from` ("file VARIABLE": the dotenv file, or
+the deployment "file:unit", setting each value it holds). When only an
+example file (`.env.example`, `.env.sample`, `.env.template` and the
+like, read where a directory has no other dotenv file) sets one of them,
+the URL holds the value the repository documents for the variable, not
+one shown in use: the edge takes
+`service-contracts.example-environment-value` (pattern_matched) and keeps
+its own rule as `site_rule`.
+
 In Node, the `Kafka` class must be imported from `kafkajs`, by `import` or
 by a `require` (destructured too). An amqplib channel is a name, in a file
 that imports `amqplib` or `amqplib/callback_api`, of one of these kinds:
