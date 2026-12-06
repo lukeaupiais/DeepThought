@@ -158,6 +158,15 @@ export interface Details {
   data: { words: string; other: string }[];
 }
 
+/** What the system picture leaves out: libraries, and parts that are test or example code. */
+export function notDrawn(libraries: number, tests: number): string | undefined {
+  const parts = [
+    libraries ? `${libraries} ${libraries === 1 ? 'library' : 'libraries'}` : '',
+    tests ? `${tests} test or example ${tests === 1 ? 'part' : 'parts'}` : '',
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(' and ')} not drawn` : undefined;
+}
+
 export function centreDetails(b: Box, boxes: (Box & { layer?: string })[], lines: (Line & { label?: string })[]): Details {
   const byId = new Map(boxes.map((x) => [x.id, x]));
   const out: Details = { name: b.name, serves: [], calls: [], data: [] };
@@ -754,7 +763,7 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         newBoxes={view.planned_boxes}
         onNote={openPlace}
         saveKey={`${repo}|system`}
-        note={view.summary.built_in ? `${view.summary.built_in} ${view.summary.built_in === 1 ? 'library' : 'libraries'} not drawn` : undefined}
+        note={notDrawn(view.summary.built_in, view.summary.test_parts ?? 0)}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
           onMiddle(to, name, { details: centreDetails(b, view.boxes, view.lines) });
