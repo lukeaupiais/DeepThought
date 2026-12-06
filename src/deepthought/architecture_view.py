@@ -739,40 +739,69 @@ def _area_keys(boxes, layers, pairs=None, groupings=None, group_by=None):
     for box in boxes:
         if box not in code:
             keys[box["id"]] = INFRASTRUCTURE_AREA
+    base_keys, base_names = dict(keys), dict(names)
+
+    def areas_for(by):
+        """(keys, names, suggested) of the areas grouping ``by`` draws."""
+        fixed = ()
+        until_no_gain = False
+        if by in DECLARED_GROUPINGS:
+            groups = {i: g for i, g in groupings[by].items() if i in code_ids}
+            seeded, seed_names = _declared_seeds(code, groups, by)
+            fixed = (NOT_IN_ONE, IN_SEVERAL)
+        elif by == "folder":
+            seeded, seed_names = _folder_seeds(code)
+        else:
+            seeded = {i: f"area:link:{i}" for i in code_ids}
+            seed_names = {}
+            until_no_gain = True
+        out_keys = {**base_keys, **seeded}
+        out_names = {**base_names, **seed_names}
+        out_keys, out_names, suggested = _merge(
+            out_keys,
+            out_names,
+            code,
+            pairs,
+            AREA_COUNT,
+            until_no_gain=until_no_gain,
+            fixed=fixed,
+        )
+        if by == "links":
+            suggested |= {out_keys[i] for i in code_ids}
+        return out_keys, out_names, suggested
+
+    def measured(by, drawn_keys):
+        total, inside = _inside_share(drawn_keys, code_ids, pairs)
+        return {
+            "groups": len({drawn_keys[i] for i in code_ids}),
+            "lines": total,
+            "lines_inside": inside,
+        }
+
     choices = []
     for by in DECLARED_GROUPINGS:
         groups = {i: g for i, g in (groupings.get(by) or {}).items() if i in code_ids}
         if not groups:
             continue
-        seeded, _ = _declared_seeds(code, groups, by)
-        total, inside = _inside_share(seeded, code_ids, pairs)
         choices.append(
             {
                 "by": by,
-                "groups": len(
-                    {k for k in seeded.values() if k not in (NOT_IN_ONE, IN_SEVERAL)}
-                ),
                 "grouped": sum(1 for i in code_ids if len(groups.get(i, ())) == 1),
                 "groups_parts": _qualifies(code_ids, groups),
-                "lines_inside": inside,
-                "lines": total,
+                **measured(by, areas_for(by)[0]),
             }
         )
-    folder_keys, folder_names = _folder_seeds(code)
-    total, inside = _inside_share(folder_keys, code_ids, pairs)
     choices.append(
         {
             "by": "folder",
-            "groups": len(set(folder_keys.values())),
             "grouped": len(code_ids),
             "groups_parts": True,
-            "lines_inside": inside,
-            "lines": total,
+            **measured("folder", areas_for("folder")[0]),
         }
     )
-    choices.append(
-        {"by": "links", "groups": None, "grouped": len(code_ids), "groups_parts": True}
-    )
+    # The runtime links alone are measured only when drawn: finding the
+    # groups takes a merge per pair of parts.
+    choices.append({"by": "links", "grouped": len(code_ids), "groups_parts": True})
     # A grouping this snapshot does not have (one picked on another
     # snapshot) falls back to the default.
     by = group_by if group_by in {c["by"] for c in choices} else None
@@ -782,28 +811,9 @@ def _area_keys(boxes, layers, pairs=None, groupings=None, group_by=None):
         return keys, names, set(), {"by": None, "choices": choices}
     if by is None:
         by = next(c["by"] for c in choices if c["groups_parts"])
-    fixed = ()
-    until_no_gain = False
-    if by in DECLARED_GROUPINGS:
-        groups = {i: g for i, g in groupings[by].items() if i in code_ids}
-        seeded, seed_names = _declared_seeds(code, groups, by)
-        fixed = (NOT_IN_ONE, IN_SEVERAL)
-    elif by == "folder":
-        seeded, seed_names = folder_keys, folder_names
-    else:
-        seeded = {i: f"area:link:{i}" for i in code_ids}
-        seed_names = {}
-        until_no_gain = True
-    keys.update(seeded)
-    names.update(seed_names)
-    keys, names, suggested = _merge(
-        keys, names, code, pairs, AREA_COUNT, until_no_gain=until_no_gain, fixed=fixed
-    )
-    if by == "links":
-        suggested |= {keys[i] for i in code_ids}
+    keys, names, suggested = areas_for(by)
     chosen = next(c for c in choices if c["by"] == by)
-    chosen["lines"], chosen["lines_inside"] = _inside_share(keys, code_ids, pairs)
-    chosen["groups"] = len({keys[i] for i in code_ids})
+    chosen.update(measured(by, keys))
     return keys, names, suggested, {"by": by, "choices": choices}
 
 
