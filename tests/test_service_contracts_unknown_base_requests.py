@@ -1,6 +1,7 @@
 """Requests to routes declared under a base the source does not fix: the
 request's leading literal segments may stand for that base."""
 
+import itertools
 import unittest
 
 from deepthought.service_contracts.http import PLACEHOLDER
@@ -12,13 +13,25 @@ from deepthought.service_contracts.resolve import (
 )
 
 
-def _route(identifier, path, base_unknown=True, methods=("GET",), written=True):
+_LINES = itertools.count(1)
+
+
+def _route(
+    identifier,
+    path,
+    base_unknown=True,
+    methods=("GET",),
+    written=True,
+    handler=None,
+    line=None,
+):
+    # Each route its own declaration and handler unless a test says so.
     return HttpRoute(
         identifier,
         "app.py",
-        1,
+        next(_LINES) if line is None else line,
         0,
-        "h",
+        handler or "h." + identifier,
         methods,
         path,
         "fastapi",
@@ -85,8 +98,36 @@ class UnknownBaseRequestTests(unittest.TestCase):
         self.assertEqual(found["host"].status, "unresolved")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class OneEndpointTests(unittest.TestCase):
+    def test_routes_tied_on_one_handler_are_one_endpoint(self):
+        routes = [
+            # One registration reached through two routers whose prefixes
+            # spell the same path (one of them read as an unknown base).
+            _route("posts-known", "/api/posts", False, ("POST",), line=7),
+            _route("posts-unknown", "/api/posts", True, ("POST",), line=7),
+            # One handler registered on two routers.
+            _route("get-main", "/api/c/{id}", False, handler="getChannel"),
+            _route("get-local", "/api/c/{id}", False, handler="getChannel"),
+            # Different handlers on one path stay tied.
+            _route("delete-main", "/api/c/{id}", False, ("DELETE",)),
+            _route("delete-local", "/api/c/{id}", False, ("DELETE",)),
+        ]
+        requests = [
+            _request("create", PLACEHOLDER + "/api/posts", "POST"),
+            _request("get", PLACEHOLDER + "/api/c/" + PLACEHOLDER),
+            _request("delete", PLACEHOLDER + "/api/c/" + PLACEHOLDER, "DELETE"),
+        ]
+        found = {r.request_id: r for r in resolve_requests(routes, requests)}
+        self.assertEqual(
+            {k: (r.status, r.route_id or r.candidates) for k, r in found.items()},
+            {
+                # The fully known path is chosen.
+                "create": ("linked", "posts-known"),
+                # The first declared.
+                "get": ("linked", "get-main"),
+                "delete": ("ambiguous", ("delete-local", "delete-main")),
+            },
+        )
 
 
 class PathOnlyRequestTests(unittest.TestCase):
@@ -115,3 +156,7 @@ class PathOnlyRequestTests(unittest.TestCase):
                 "health": ("linked", "health", HTTP_PATH),
             },
         )
+
+
+if __name__ == "__main__":
+    unittest.main()
