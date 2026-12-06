@@ -17,7 +17,7 @@ function takes, in turn, what calls of that function pass, up to
 
 from .folding import Folder, Methods, lists_folding, python_parameters, text
 from .http import PLACEHOLDER
-from .script_constants import fold_through_calls
+from .script_constants import fold_through_calls, script_function_name
 
 _CALL_DEPTH = 3
 
@@ -161,6 +161,7 @@ class IndexedCalls:
         self._dynamic = None
         self._by_paren = None
         self._by_name = None
+        self._renamed = None
         self._folders = {}
         self._found = {}
 
@@ -187,6 +188,28 @@ class IndexedCalls:
                         (file, node, callee)
                     )
         return self._by_name.get(name, ())
+
+    def _renames(self, name):
+        """The names a script binds the property ``name`` to by renaming it
+        in a destructuring pattern (``const { name: other } = make()``)."""
+        if self._renamed is None:
+            self._renamed = {}
+            for file, (tree, content) in self.sources.items():
+                for node in _walk(tree.root_node):
+                    if node.type != "pair_pattern":
+                        continue
+                    key = node.child_by_field_name("key")
+                    value = node.child_by_field_name("value")
+                    if (
+                        key is not None
+                        and value is not None
+                        and key.type == "property_identifier"
+                        and value.type == "identifier"
+                    ):
+                        self._renamed.setdefault(text(key, content), set()).add(
+                            text(value, content)
+                        )
+        return sorted(self._renamed.get(name, ()))
 
     def _folder(self, file):
         if file not in self._folders:
@@ -216,14 +239,18 @@ class IndexedCalls:
                 return []
             offset, index_of = 0, {}
         elif self.language != "python":
-            if function.type not in _SCRIPT_FUNCTIONS:
+            if script_function_name(function) is None:
                 return []
             offset, index_of = 0, _script_parameters(function, content)
         else:
             offset = _receiver_offset(function, content)
             parameters = python_parameters(function, content)
             index_of = {p[0]: i for i, p in enumerate(parameters) if p is not None}
-        name = function.child_by_field_name("name")
+        name = (
+            function.child_by_field_name("name")
+            if self.language in ("python", "go")
+            else script_function_name(function)
+        )
         if offset is None or name is None:
             return []
         site = (file, name.start_point.row + 1, name.start_point.column)
@@ -249,12 +276,20 @@ class IndexedCalls:
         ``name`` the index resolves, then of each dynamic call the call
         graph gives for ``site``."""
         seen = set()
-        for caller, call, callee in (
-            self._calls_named(name) if self.indexed is not None else ()
-        ):
+        names = [name]
+        if self.indexed is not None and self.language not in ("python", "go"):
+            names.extend(n for n in self._renames(name) if n != name)
+        named = (
+            [c for each in names for c in self._calls_named(each)]
+            if self.indexed is not None
+            else ()
+        )
+        for caller, call, callee in named:
             resolved = self.indexed.definition_sites(
                 caller, callee.start_point.row + 1, callee.start_point.column
             )
+            if resolved and self.language not in ("python", "go"):
+                resolved = self._through_properties(resolved)
             if resolved and site in resolved:
                 seen.add((caller, call.id))
                 yield caller, call, True
@@ -274,6 +309,47 @@ class IndexedCalls:
             if call is not None and (caller, call.id) not in seen:
                 seen.add((caller, call.id))
                 yield caller, call, True
+
+    def _through_properties(self, sites, hops=4):
+        """``sites`` and, for a site that names an object property (a
+        destructured ``const { get } = make()`` or a shorthand ``return {
+        get }``), the sites the index defines that property or value at, in
+        turn: what ``get(...)`` calls after ``const { get } = make()``."""
+        found, pending = list(sites), list(sites)
+        for _ in range(hops):
+            following = []
+            for file, line, column in pending:
+                source = self.sources.get(file)
+                if source is None:
+                    continue
+                node = source[0].root_node.named_descendant_for_point_range(
+                    (line - 1, column), (line - 1, column)
+                )
+                if node is None:
+                    continue
+                if (
+                    node.parent is not None
+                    and node.parent.type == "pair_pattern"
+                    and node.parent.child_by_field_name("value") == node
+                ):
+                    # ``const { get: fetchIt } = make()``: the key names it.
+                    node = node.parent.child_by_field_name("key")
+                elif node.type not in (
+                    "shorthand_property_identifier_pattern",
+                    "shorthand_property_identifier",
+                ):
+                    continue
+                if node is None:
+                    continue
+                at = (node.start_point.row + 1, node.start_point.column)
+                for more in self.indexed.definition_sites(file, *at) or ():
+                    if more not in found:
+                        found.append(more)
+                        following.append(more)
+            if not following:
+                break
+            pending = following
+        return tuple(found)
 
     def _only_implementation(self, caller, callee, site):
         """Whether ``site`` is the one method of the code a call through an
