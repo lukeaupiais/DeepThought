@@ -1359,7 +1359,11 @@ the chat model. The port answers from stored edges only:
   hatchet this leaves out its six `hatchet-dev` packages and keeps
   `google.golang.org/grpc`; on twenty, `@twentyhq/last-contact`. Bare
   names (PyPI, unscoped npm) do not say their publisher and are never left
-  out.
+  out. On grafana it leaves out 40 of 225 packages, all `github.com/grafana/*`
+  (alerting, prometheus-alertmanager, grafana-app-sdk, dskit, the repo's own
+  submodules). Limit: the project's own forks of other libraries (grafana's
+  go-mysql-server, cue, vitess) are left out too, so an intent replacing a
+  forked library gets no named-library rows.
   CLI: `plan-export` (every reached place with its verdict or "open";
   `--format places` prints the plan as its answer: what its layer adds,
   changes or deletes and the places decided change or covered, then the
