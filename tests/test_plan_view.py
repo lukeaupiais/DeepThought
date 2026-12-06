@@ -367,7 +367,8 @@ class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
             roles,
         )
         self.assertIn(
-            ("missing", "web/src/main/java/w/StatsReader.java", "StatsReader.again"), roles
+            ("missing", "web/src/main/java/w/StatsReader.java", "StatsReader.again"),
+            roles,
         )
         self.assertNotIn("unplanned", {p["role"] for p in plan["places"]})
 
