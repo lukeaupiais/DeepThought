@@ -210,6 +210,19 @@ func Run() {
 \tPublish(conn, "bus.events")
 \ttopics := strings.Split(cfg.Topics, ",")
 \tNewConsumer(topics).Start()
+\tConsumeFrom(nil, "bus.partitions")
+}
+"""
+
+BUS_PARTITIONS = """package bus
+
+import "github.com/IBM/sarama"
+
+type holder interface{ Consumer() sarama.Consumer }
+
+// A call on another call's result starts where that call starts.
+func ConsumeFrom(h holder, topic string) {
+\th.Consumer().ConsumePartition(topic, 0, sarama.OffsetNewest)
 }
 """
 
@@ -223,7 +236,7 @@ type Consumer struct {
 }
 
 func NewConsumer(topics []string) *Consumer {
-\treturn &Consumer{topics: topics}
+\treturn &Consumer{nil, topics}
 }
 
 func (c *Consumer) Start() {
@@ -249,11 +262,13 @@ BUS_FILES = {
     **go_stub_files(),
     "bus/go.mod": go_mod(
         "example.com/bus",
+        "github.com/IBM/sarama",
         "github.com/caarlos0/env/v11",
         "github.com/confluentinc/confluent-kafka-go/v2",
         "github.com/nats-io/nats.go",
     ),
     "bus/consumer.go": BUS_CONSUMER,
+    "bus/partitions.go": BUS_PARTITIONS,
     "bus/server.go": BUS_SERVER,
     "bus/main.go": BUS_MAIN,
     "bus/Dockerfile": 'FROM scratch\nCMD ["/bus"]\n',
@@ -312,11 +327,13 @@ class GoConstructorFieldTests(unittest.TestCase):
             edges,
             [
                 # A list split from a variable's default, through the field
-                # NewConsumer sets: a site for each topic.
+                # NewConsumer's unkeyed literal sets: a site for each topic.
                 ("bus.audit", "CONSUMES", 15, ("bus/main.go:22",)),
                 ("bus.billing", "CONSUMES", 15, ("bus/main.go:22",)),
                 # A wrapper's parameter: the literal its caller passes.
                 ("bus.events", "PUBLISHES", 19, ("bus/main.go:20",)),
+                # A sarama partition consumer's wrapper: its caller's literal.
+                ("bus.partitions", "CONSUMES", 9, ("bus/main.go:23",)),
                 # The field New sets from its parameter: the variable the
                 # caller passes, as the service's container sets it.
                 ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),

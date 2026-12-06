@@ -34,6 +34,7 @@ import json
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import code_identity as ci
 from . import plan_docs as docs_
 from . import plan_overlay as ov
 from . import plan_session as ps
@@ -246,7 +247,54 @@ def _reached(plan):
             site["edits"],
             auto="covered" if site["covered_by"] else None,
         )
+    for h in plan.get("holds", {}).get("rows") or ():
+        put(
+            h["id"],
+            fmt.Place(
+                file=h["file"],
+                line=h.get("line"),
+                name=h["name"],
+                mechanism=h["why"],
+                test=ps._is_test(h["file"]),
+            ),
+            "forced",
+            [h["step"]],
+        )
+        row = out.get(
+            _anchor(
+                fmt.Place(
+                    file=h["file"], line=h.get("line"), name=h["name"], mechanism=""
+                )
+            )
+        )
+        if row is not None:
+            row["why"] = h["why"]
     return out
+
+
+async def _refresh_holds(plan):
+    """What the proposed code makes change through what classes hold
+    (``plan_overlay.holds``), read again only when the overlay or the
+    snapshot changes."""
+    items = _overlay(plan)
+    key = json.dumps(
+        [plan["snapshot_id"]]
+        + [[e["step"], e["op"], e.get("target"), e.get("links")] for e in items],
+        sort_keys=True,
+        default=str,
+    )
+    cached = plan.get("holds") or {}
+    if cached.get("key") == key:
+        return
+    rows = []
+    if items:
+        try:
+            rows = await ov.holds(
+                plan["service"], items, plan["repo_url"], plan["snapshot_id"]
+            )
+        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
+            rows = []
+    plan["holds"] = {"key": key, "rows": rows}
 
 
 _SOURCES = """
@@ -282,13 +330,89 @@ async def _uses(plan, reached):
         r["use"] = result_use(r["place"].file, code, start, lines, names)
 
 
+async def _prints(plan, rows):
+    """Fingerprints of the code at reached places (``code_identity``):
+    ``{anchor: fingerprint}`` for places whose node has source text."""
+    cache = plan.setdefault("prints", {})
+    wanted = {a: (r["node"], r["place"].name) for a, r in rows.items() if r.get("node")}
+    missing = sorted({node for node, _ in wanted.values()} - set(cache))
+    if missing:
+        try:
+            found = await _read(plan["service"], _SOURCES, ids=missing)
+        except Exception:  # noqa: BLE001 - no fingerprint, never a failure
+            found = []
+        for f in found:
+            cache[f["id"]] = f["code"]
+        for node in missing:
+            cache.setdefault(node, None)
+    return {
+        a: fp
+        for a, (node, name) in wanted.items()
+        if (fp := ci.fingerprint(cache.get(node), name))
+    }
+
+
+_EXISTED = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+WITH id, n
+WHERE EXISTS {
+  MATCH (o:GraphNode {repo_url: n.repo_url, snapshot_id: $then,
+                      qualified_name: n.qualified_name})
+}
+RETURN id
+"""
+
+
+async def _follow_code(plan, reached):
+    """Fingerprint the reached code when some decision was made on another
+    snapshot, so ``_follow`` can tell moved or renamed code from changed
+    code. Nothing is read while every decision is on the plan's snapshot.
+
+    Where a decision's code is no longer at its place, the places that hold
+    the same code are kept only if they are new since that decision's
+    snapshot: a declaration that already existed then (an identical twin,
+    such as two empty methods) is not where the decided code went."""
+    recorded = _recorded(plan)
+    later = {
+        a: d
+        for a, d in recorded.items()
+        if d.get("code") and d.get("snapshot") != plan["snapshot_id"]
+    }
+    if not later:
+        plan["current_prints"], plan["twins"] = {}, set()
+        return
+    prints = await _prints(plan, reached)
+    lost = [
+        d for a, d in later.items() if a not in reached or prints.get(a) != d["code"]
+    ]
+    twins = set()
+    for then in sorted({d["snapshot"] for d in lost}):
+        codes = {d["code"] for d in lost if d["snapshot"] == then}
+        found = [a for a, fp in prints.items() if fp in codes]
+        ids = sorted({reached[a]["node"] for a in found})
+        if not ids:
+            continue
+        try:
+            rows = await _read(plan["service"], _EXISTED, ids=ids, then=then)
+        except Exception:  # noqa: BLE001 - unknown means not followed
+            rows = [{"id": i} for i in ids]
+        old = {r["id"] for r in rows}
+        twins |= {a for a in found if reached[a]["node"] in old}
+    plan["current_prints"], plan["twins"] = prints, twins
+
+
 def _decisions(plan):
     """The decision in force for each anchor: the latest one, skipping
-    reverted commits, moved with its code when a newer snapshot shifted it
-    (see ``_follow``)."""
+    reverted commits, moved with its code when a newer snapshot moved or
+    renamed it (see ``_follow``)."""
     if "session_id" not in plan:
         return _recorded(plan)
-    return _follow(_reached(plan), _recorded(plan))
+    return _follow(
+        _reached(plan),
+        _recorded(plan),
+        plan.get("current_prints"),
+        plan.get("twins"),
+    )
 
 
 def _recorded(plan):
@@ -306,35 +430,65 @@ def _recorded(plan):
                 "step": change.get("step"),
                 "commit_id": commit["commit_id"],
                 "name": (change.get("names") or {}).get(anchor),
+                "code": (change.get("code") or {}).get(anchor),
+                "snapshot": commit.get("snapshot"),
             }
     return out
 
 
-def _follow(reached, decided):
-    """Decisions follow their code: a decision whose ``file:line`` the plan
-    no longer reaches moves to the place in the same file with the same
-    name (else the only reached place with that name anywhere, for code
-    moved to another file). Anything ambiguous stays put and shows as
-    stale."""
-    by_file, by_name = {}, {}
+def _follow(reached, decided, prints=None, twins=()):
+    """Decisions follow their code to a newer snapshot. A decision records
+    the fingerprint of the code it was made on (``code_identity``: its text
+    without positions, whitespace or its own name). When the code at its
+    ``file:line`` is gone or is other code, the decision moves to the one
+    reached place with the same fingerprint that is new since the decision
+    (``twins`` existed then; see ``_follow_code``): moved or renamed code;
+    without one, to the place in the same file with the same name, else the
+    only reached place with that name anywhere. A decision whose code is
+    found but whose text changed is kept and marked ``changed``. Where other
+    code now holds its place, the decision leaves the place (keyed
+    ``"file:line (name)"``) and is marked ``gone``, so the new code is open.
+    Anything ambiguous stays put and shows as stale."""
+    prints = prints or {}
+    by_file, by_name, by_print = {}, {}, {}
     for anchor, row in reached.items():
         p = row["place"]
         by_file.setdefault((p.file, p.name), []).append(anchor)
         by_name.setdefault(p.name, []).append(anchor)
+        if prints.get(anchor) and anchor not in twins:
+            by_print.setdefault(prints[anchor], []).append(anchor)
     out = dict(decided)
     for anchor, d in decided.items():
-        if anchor in reached or not d.get("name"):
-            continue
-        path = (
-            anchor.rpartition(":")[0]
-            if anchor.rpartition(":")[2].isdigit()
-            else (anchor.partition("#")[0])
+        code, now = d.get("code"), prints.get(anchor)
+        here = anchor in reached and (
+            not d.get("name") or reached[anchor]["place"].name == d["name"]
         )
-        hits = by_file.get((path, d["name"])) or by_name.get(d["name"]) or []
-        hits = [h for h in hits if h not in out]
+        if here and (not code or not now or now == code):
+            continue
+        hits = [h for h in by_print.get(code, []) if h not in out] if code else []
+        if len(hits) != 1 and not here and d.get("name"):
+            path = (
+                anchor.rpartition(":")[0]
+                if anchor.rpartition(":")[2].isdigit()
+                else (anchor.partition("#")[0])
+            )
+            hits = by_file.get((path, d["name"])) or by_name.get(d["name"]) or []
+            hits = [h for h in hits if h not in out]
         if len(hits) == 1:
+            hit = hits[0]
+            moved = {**d, "moved_from": anchor}
+            name = reached[hit]["place"].name
+            if d.get("name") and name and name != d["name"]:
+                moved |= {"name": name, "renamed_from": d["name"]}
+            if code and prints.get(hit) and prints[hit] != code:
+                moved["changed"] = True
             del out[anchor]
-            out[hits[0]] = {**d, "moved_from": anchor}
+            out[hit] = moved
+        elif here:
+            out[anchor] = {**d, "changed": True}
+        elif anchor in reached:
+            del out[anchor]
+            out[f"{anchor} ({d['name']})"] = {**d, "gone": True}
     return out
 
 
@@ -369,9 +523,18 @@ def _contradicted(reached, decided):
 
 
 def _stale(reached, decided):
-    """Decisions about places the plan no longer reaches (the code moved, or
-    the step that reached it was removed)."""
-    return sorted(a for a in decided if a not in reached)
+    """Decisions about places the plan no longer reaches (the code was
+    removed or could not be told apart, or the step that reached it was
+    removed), and decisions whose code changed since they were made."""
+    return sorted(a for a, d in decided.items() if a not in reached or d.get("changed"))
+
+
+def _stale_line(anchor, d):
+    if d.get("changed"):
+        return f"{anchor}: code changed since the decision ({d['verdict']})"
+    if d.get("gone"):
+        return f"{anchor}: other code is at this place now ({d['verdict']})"
+    return f"{anchor}: no longer reached by the plan"
 
 
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
@@ -409,6 +572,8 @@ def _by_file(rows):
         }.get(row.get("use"))
         if row["kind"] == "retest" and use:
             tag += ": " + use
+        if row.get("why"):
+            tag += ": " + row["why"]
         places.append(
             fmt.Place(
                 file=p.file,
@@ -894,8 +1059,10 @@ async def edit_plan(
             raise ValueError("pass a step, remove_step, decide, document or revert")
     record = await _load(service, plan)
     session_id = record["session_id"]
+    await _refresh_holds(record)
     before = _reached(record)
     await _uses(record, before)
+    await _follow_code(record, before)
     decided = _decisions(record)
     before_open = set(_open(before, decided))
 
@@ -936,6 +1103,7 @@ async def edit_plan(
             commit = await _commit(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
@@ -951,6 +1119,7 @@ async def edit_plan(
             f"remove {remove_step}",
             author,
         )
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(
@@ -973,12 +1142,14 @@ async def edit_plan(
                 unknown.append(spec)
         commit = None
         if anchors:
+            code = await _prints(record, {a: before[a] for a in anchors})
             commit = await _commit(
                 record,
                 {
                     "kind": "decide",
                     "places": anchors,
                     "names": {a: before[a]["place"].name for a in anchors},
+                    "code": code,
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
@@ -1048,11 +1219,13 @@ async def edit_plan(
         record["reverted"].add(revert)
         await _rebuild(record)
         decided = _decisions(record)
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
     if commit:
         out["commit"] = commit["commit_id"]
+    await _refresh_holds(record)
     await _materialize(record, _reached(record), _decisions(record))
     flagged = await _documents(record)
     if kinds == ["document"] and flagged.get(doc["id"]):
@@ -1062,7 +1235,29 @@ async def edit_plan(
     return json.loads(json.dumps(out, default=str))
 
 
-async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=False):
+def _step_nodes(plan):
+    """``{step id: (element ids, op)}``: what each step resolved to on the
+    snapshot, and what it does."""
+    edits = ps._session(plan["service"], plan["session_id"])["edits"]
+    out = {}
+    for ident, state in edits.items():
+        ids = set(state.get("seeds") or ())
+        if state["root"].get("id"):
+            ids.add(state["root"]["id"])
+        out[ident] = (ids, state["edit"]["op"])
+    return out
+
+
+async def check_plan(
+    service,
+    plan,
+    *,
+    snapshot_id=None,
+    branch="draft",
+    report=False,
+    diff=None,
+    own_edits=False,
+):
     """Where the plan stands since the last check: places newly open (coarse
     first: by component, then one line per file), decisions newly
     contradicted or stale, and one line of counts. Nothing is repeated that
@@ -1070,14 +1265,19 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     instead: every step, every open place and ``plan_places`` (every place
     the plan changes), for the final report. With a newer ``snapshot_id`` the
     plan is re-read on that snapshot first (decisions keep their anchors;
-    those it no longer reaches are stale)."""
+    those it no longer reaches are stale). With ``diff`` (a proposed change
+    to contract files, against the service's workspace) or ``own_edits``
+    (the workspace's edits since HEAD), buf breaking and oasdiff breaking
+    check the proposal and each break says which step covers it."""
     record = await _load(service, plan, branch)
     if snapshot_id and snapshot_id != record["snapshot_id"]:
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
+    await _refresh_holds(record)
     reached = _reached(record)
     await _uses(record, reached)
+    await _follow_code(record, reached)
     decided = _decisions(record)
     open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
@@ -1089,7 +1289,13 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         f"{ident}: " + "; ".join(reasons) for ident, reasons in flagged.items()
     ]
     followed = [
-        f"{d['moved_from']} -> {a} ({d['name']})"
+        f"{d['moved_from']} -> {a} ("
+        + (
+            f"{d['renamed_from']} renamed {d['name']}"
+            if d.get("renamed_from")
+            else d["name"]
+        )
+        + ")"
         for a, d in decided.items()
         if d.get("moved_from")
     ]
@@ -1144,7 +1350,7 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     if shown_flags:
         out["contradicted"] = shown_flags
     if shown_stale:
-        out["stale"] = [f"{a}: no longer reached by the plan" for a in shown_stale]
+        out["stale"] = [_stale_line(a, decided[a]) for a in shown_stale]
     shown_followed = (
         followed
         if report
@@ -1168,6 +1374,8 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     )
     if shown_docs:
         out["stale_documents"] = shown_docs
+    if (diff or "").strip() or own_edits:
+        out.update(await _contracts(record, diff))
     if report:
         docs = docs_.documents(record)
         if docs:
@@ -1196,10 +1404,46 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     return json.loads(json.dumps(out, default=str))
 
 
+async def _contracts(plan, diff):
+    """The contract checkers' verdict on a proposal, against the plan."""
+    from . import contract_checks as cc
+
+    service = plan["service"]
+    workspace = getattr(service, "workspace", None)
+    if workspace is None:
+        return {
+            "contract_checks": "not run: checking a proposal needs the "
+            "snapshot's source (the server's workspace)"
+        }
+    checked = await cc.check_proposal(
+        service,
+        plan["repo_url"],
+        plan["snapshot_id"],
+        workspace,
+        diff,
+        _step_nodes(plan),
+    )
+    out = {"contract_checks": cc.summary(checked)}
+    breaks = checked["breaks"]
+    uncovered = [b for b in breaks if not b.get("planned")]
+    if breaks:
+        out["contract_breaks"] = cc.lines(breaks)
+    if uncovered:
+        name = uncovered[0]["step_targets"][0]
+        out["contract_next"] = (
+            f"{len(uncovered)} breaking contract change(s) have no step: add "
+            f'one for each (editPlan op="change_signature", target="{name}"; '
+            "each line names what it is about) or change the proposal so it "
+            "does not break them."
+        )
+    return out
+
+
 async def export_plan(service, plan, branch="draft"):
     """The plan as data for review and scoring: one entry per place with its
     verdict and reason, plus the places still open."""
     record = await _load(service, plan, branch)
+    await _refresh_holds(record)
     reached = _reached(record)
     decided = _decisions(record)
     places = []

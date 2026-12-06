@@ -57,6 +57,14 @@ FILES = {
         "  get() { return this.client.get('/twice'); }\n"
         "}\n"
     ),
+    # tree-sitter-typescript reads ``await f<T>(x)`` as a call of ``await f``.
+    "web/src/api/typed.ts": (
+        "import axios from 'axios';\n"
+        "export async function user() {\n"
+        "  const found = await axios.get<User>('/v1/users').catch(() => null);\n"
+        "  return (await axios.post<User>('/v1/users', {})).data;\n"
+        "}\n"
+    ),
     "flight/src/seats.ts": (
         "import express from 'express';\n"
         "const app = express();\n"
@@ -128,6 +136,9 @@ class AxiosInstanceTests(unittest.TestCase):
                     "GET",
                     "http://orders:8080/api/items/7",
                 ),
+                # Awaited calls with type arguments.
+                ("web/src/api/typed.ts", 3, "axios", "GET", "/v1/users"),
+                ("web/src/api/typed.ts", 4, "axios", "POST", "/v1/users"),
             ],
         )
 

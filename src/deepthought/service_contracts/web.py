@@ -21,7 +21,7 @@ from .folding import MISSING, Folder, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
-from .script_constants import fold_through_calls
+from .script_constants import fold_through_calls, script_callee
 from .stomp_clients import stomp_names, value_kind
 
 _VERBS = {m.lower(): m for m in HTTP_METHODS}
@@ -1689,6 +1689,22 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
             arguments = node.child_by_field_name("arguments").named_children
             if arguments and arguments[0].type == "string":
                 return ("import", text(arguments[0], content)[1:-1])
+            return None
+        if node.type == "call_expression":
+            # A call of a function that builds and returns a router
+            # (``app.use("/api", makeRouter(db))``): the router it returns,
+            # found by the definition of the called name.
+            called = node.child_by_field_name("function")
+            if called is not None and called.type == "member_expression":
+                called = called.child_by_field_name("property")
+            if called is not None and called.type in (
+                "identifier",
+                "property_identifier",
+            ):
+                return (
+                    "member",
+                    (called.start_point.row + 1, called.start_point.column),
+                )
         return None
 
     for node in _walk(root):
@@ -1808,11 +1824,26 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
     }
     members = {}
     for node in _walk(root):
-        if node.type not in ("method_definition", "function_declaration"):
-            continue
-        name = node.child_by_field_name("name")
-        body = node.child_by_field_name("body")
-        if name is None or body is None:
+        if node.type == "variable_declarator":
+            # const makeRouter = () => { ...; return router; }
+            name = node.child_by_field_name("name")
+            value = node.child_by_field_name("value")
+            if (
+                name is None
+                or name.type != "identifier"
+                or value is None
+                or value.type not in ("arrow_function", "function_expression")
+            ):
+                continue
+            body = value.child_by_field_name("body")
+            if body is None or body.type != "statement_block":
+                continue
+        elif node.type in ("method_definition", "function_declaration"):
+            name = node.child_by_field_name("name")
+            body = node.child_by_field_name("body")
+            if name is None or body is None:
+                continue
+        else:
             continue
         key = _returned_router(body, routers, folder, content)
         if key is not None:
@@ -2505,7 +2536,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
             continue
         if node.type != "call_expression":
             continue
-        function = node.child_by_field_name("function")
+        function = script_callee(node)
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "arguments":
             continue

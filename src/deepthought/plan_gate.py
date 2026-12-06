@@ -18,7 +18,9 @@ lines around it), or to its file for top-level code. Then:
 the snapshot names them yet. Changed files the snapshot did not analyze are
 listed too, and keep the verdict from reading as a match. With a workspace,
 ``check_edit`` also runs the language checkers on the diff, so compiler
-breaks join the report. The verdict is ``matches_plan``, ``diverges``,
+breaks join the report, and so do breaking changes to .proto files and
+OpenAPI documents (``contract_checks``: buf breaking, oasdiff breaking),
+each matched with the edit that plans it. The verdict is ``matches_plan``, ``diverges``,
 ``not_fully_checked`` or ``invalid_plan``.
 """
 
@@ -257,21 +259,54 @@ async def gate_plan(
         else:
             checks = await asyncio.to_thread(check_edit, workspace, diff)
 
-    diverges = bool(not_done or done_not_planned or left)
+    contracts = None
+    if workspace is not None:
+        from .contract_checks import check_proposal
+
+        contracts = await check_proposal(
+            service,
+            repo_url,
+            snapshot_id,
+            workspace,
+            None if working_copy else diff,
+            {
+                edit["id"]: (resolved[edit["id"]][2], edit["op"])
+                for edit in edits
+                if edit["id"] in resolved
+            },
+            git_dir=git_dir,
+        )
+    unplanned_breaks = [
+        b for b in (contracts or {}).get("breaks", ()) if not b.get("planned")
+    ]
+
+    diverges = bool(not_done or done_not_planned or left or unplanned_breaks)
     if checks is not None and checks.get("verdict") == "breaks":
         diverges = True
     if unknown:
         verdict = "invalid_plan"
     elif diverges:
         verdict = "diverges"
-    elif unanalyzed or (checks is not None and checks.get("verdict") != "no_breaks"):
+    elif (
+        unanalyzed
+        or (checks is not None and checks.get("verdict") != "no_breaks")
+        or (contracts is not None and not contracts["complete"])
+    ):
         verdict = "not_fully_checked"
     else:
         verdict = "matches_plan"
 
     report = {"verdict": verdict}
     report["summary"] = _summary(
-        verdict, not_done, done_not_planned, left, unknown, unanalyzed, checks
+        verdict,
+        not_done,
+        done_not_planned,
+        left,
+        unknown,
+        unanalyzed,
+        checks,
+        unplanned_breaks,
+        contracts,
     )
     if title:
         report["title"] = title
@@ -296,17 +331,36 @@ async def gate_plan(
             for key in ("verdict", "summary", "breaks", "complete")
             if key in checks
         }
+    if contracts is not None and (contracts["checks"] or contracts["breaks"]):
+        from .contract_checks import lines, summary
+
+        report["contracts"] = {
+            "summary": summary(contracts),
+            "breaks": lines(contracts["breaks"])[:max_items],
+            "checks": contracts["checks"],
+            "complete": contracts["complete"],
+        }
     report["semantics"] = (
         "Changed lines are mapped to the innermost declaration of the base "
         "snapshot that holds them. Users left unchanged are the direct "
         "dependents of breaking edits that were carried out, over stored "
         "links; links no rule made are not seen. Without a workspace, no "
-        "compiler ran."
+        "compiler or contract checker (buf breaking, oasdiff breaking) ran."
     )
     return json.loads(json.dumps(report))
 
 
-def _summary(verdict, not_done, unplanned, left, unknown, unanalyzed, checks):
+def _summary(
+    verdict,
+    not_done,
+    unplanned,
+    left,
+    unknown,
+    unanalyzed,
+    checks,
+    unplanned_breaks=(),
+    contracts=None,
+):
     if verdict == "invalid_plan":
         return (
             f"{len(unknown)} edit(s) name nothing in this snapshot; fix the "
@@ -321,6 +375,10 @@ def _summary(verdict, not_done, unplanned, left, unknown, unanalyzed, checks):
         parts.append(f"{len(left)} user(s) of changed code left unchanged")
     if checks is not None and checks.get("verdict") == "breaks":
         parts.append(f"{len(checks.get('breaks', []))} compiler break(s)")
+    if unplanned_breaks:
+        parts.append(
+            f"{len(unplanned_breaks)} breaking contract change(s) no edit plans"
+        )
     if verdict == "diverges":
         return "The code diverges from the plan: " + ", ".join(parts) + "."
     if verdict == "not_fully_checked":
@@ -329,6 +387,8 @@ def _summary(verdict, not_done, unplanned, left, unknown, unanalyzed, checks):
             reasons.append(f"{len(unanalyzed)} changed file(s) not analyzed")
         if checks is not None and checks.get("verdict") != "no_breaks":
             reasons.append("the compiler check did not cover every file")
+        if contracts is not None and not contracts["complete"]:
+            reasons.append("a contract checker did not run")
         return "No divergence found, but " + " and ".join(reasons) + "."
     return "The code matches the plan over the links this snapshot holds" + (
         " and the compiler found no breaks." if checks is not None else "."

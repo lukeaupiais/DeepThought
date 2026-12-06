@@ -757,9 +757,14 @@ def typescript_projects(workspace):
     """Workspace-relative directories below the root holding a tsconfig.json,
     outside node_modules and hidden directories: each is indexed from its own
     directory, so its compiler options (baseUrl, paths) apply. Empty when the
-    root indexes pnpm or yarn workspaces itself."""
+    root indexes pnpm or yarn workspaces itself, unless the root tsconfig.json
+    compiles every file below it: scip-typescript indexes the root package
+    first and then skips the files it has seen, so each workspace package
+    would be compiled with the root's options instead of its own."""
     root = Path(workspace).resolve(strict=True)
-    if pnpm_workspace(root) or _yarn_workspaces(root):
+    if (pnpm_workspace(root) or _yarn_workspaces(root)) and not _selects_everything(
+        root / "tsconfig.json"
+    ):
         return []
     found = []
     for directory, names, filenames in os.walk(root, followlinks=False):
@@ -1663,6 +1668,21 @@ def _root_config(root):
         if (Path(root) / name).is_file():
             return name
     return None
+
+
+def _selects_everything(config):
+    """Whether a tsconfig.json compiles every file below its directory: it
+    names no ``files``, ``include`` or ``references``, and extends no other
+    configuration that could."""
+    from .syntax import _strip_jsonc
+
+    try:
+        data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and not any(
+        key in data for key in ("files", "include", "references", "extends")
+    )
 
 
 def _selects_nothing(config):
