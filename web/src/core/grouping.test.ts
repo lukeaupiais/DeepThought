@@ -28,3 +28,14 @@ describe('grouping words', () => {
     expect(insideWords({ lines: 0 })).toBe('');
   });
 });
+
+import { drawnMeta } from './drawn';
+
+describe('declared area of one part', () => {
+  it('names the part it holds', () => {
+    const area = { id: 'a', name: '@ml-team', kind: 'area', group: 'area', members: ['r::ml'], part_names: ['ml'] } as never;
+    expect(drawnMeta(area)).toBe('ml');
+    const named = { id: 'b', name: 'ml', kind: 'area', group: 'area', members: ['r::ml'], part_names: ['ml'] } as never;
+    expect(drawnMeta(named)).toBe('1 part');
+  });
+});
