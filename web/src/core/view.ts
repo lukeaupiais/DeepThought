@@ -617,7 +617,9 @@ export interface ArchitectureView {
   repo_url: string;
   snapshot_id: string;
   area: { id: string; name: string } | null;
-  areas: { id: string; name: string; boxes: number }[];
+  areas: { id: string; name: string; boxes: number; suggested?: boolean; declared?: boolean }[];
+  /** How the areas were chosen, and the other groupings a person can pick. */
+  grouping?: Grouping;
   layers: { id: Layer; name: string }[];
   boxes: DrawnBox[];
   lines: DrawnLine[];
@@ -636,6 +638,29 @@ export interface ArchitectureView {
   /** With a plan: what it is and its places counted on each drawn box. */
   plan?: PlanSummary;
   marks?: Marks;
+}
+
+/** One way to group the running parts into areas. */
+export interface GroupingChoice {
+  /** owner, namespace, compose_profile (declared), folder, links (suggested). */
+  by: string;
+  /** Where the groups come from, in words: "owners declared in CODEOWNERS". */
+  words: string;
+  declared: boolean;
+  /** Whether it groups the parts (a group per part, or few parts grouped, does not). */
+  groups_parts: boolean;
+  groups?: number;
+  grouped?: number;
+  /** Runtime lines between two parts, and of them how many stay inside one area. */
+  lines?: number;
+  lines_inside?: number;
+}
+
+export interface Grouping {
+  /** The grouping drawn; null when the system is small enough for one picture. */
+  by: string | null;
+  words: string | null;
+  choices: GroupingChoice[];
 }
 
 /** The view a line of code opens, and why. */

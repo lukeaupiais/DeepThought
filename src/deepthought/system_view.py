@@ -551,7 +551,18 @@ class SystemViews:
                     "name": row["name"],
                     "kind": (sorted(row["kinds"]) or ["contract"])[0],
                 }
-        return assemble_service_map(
+        # The groups the repository declares above its parts (see
+        # declared_areas): owners, namespaces, Compose profiles.
+        groups = await self._rows(
+            "MATCH (g:Area {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:GROUPS]->(c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "RETURN g.grouped_by AS grouped_by, g.name AS name, "
+            "g.declared_in AS declared_in, c.qualified_name AS component "
+            "ORDER BY grouped_by, name, component",
+            repo_url,
+            snapshot_id,
+        )
+        service_map = assemble_service_map(
             repo_url,
             snapshot_id,
             [
@@ -569,6 +580,8 @@ class SystemViews:
             ],
             contracts,
         )
+        service_map["groups"] = groups
+        return service_map
 
     INSIDE_VIEWS_KEPT = 16
 
@@ -921,7 +934,9 @@ class SystemViews:
         kept.move_to_end(key)
         return kept[key]
 
-    async def architecture(self, repo_url, snapshot_id, area=None, plan=None):
+    async def architecture(
+        self, repo_url, snapshot_id, area=None, plan=None, group_by=None
+    ):
         """The drawn architecture (see ``architecture_view``): the system's
         areas, or the boxes of one area. With ``plan``, the places it names
         counted by role on the drawn box each falls in."""
@@ -929,7 +944,7 @@ class SystemViews:
 
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         view = assemble_architecture(
-            repo_url, snapshot_id, service_map, role_rows, area=area
+            repo_url, snapshot_id, service_map, role_rows, area=area, group_by=group_by
         )
         if plan is None:
             return view
@@ -953,7 +968,7 @@ class SystemViews:
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         return view
 
-    async def open_at(self, repo_url, snapshot_id, path, line):
+    async def open_at(self, repo_url, snapshot_id, path, line, group_by=None):
         """The view the code at ``path:line`` opens (see
         ``architecture_view.choose_opening``)."""
         from .architecture_view import area_of, choose_opening, library_ids, toward_box
@@ -1007,7 +1022,7 @@ class SystemViews:
             service_map, role_rows = await self._architecture_inputs(
                 repo_url, snapshot_id
             )
-            drawn, area = area_of(service_map, role_rows, home_id)
+            drawn, area = area_of(service_map, role_rows, home_id, group_by)
         answer = choose_opening(here, line, links, home_id, drawn, area)
         if home_id is not None and answer.get("level") == "area":
             called = answer.get("toward")
