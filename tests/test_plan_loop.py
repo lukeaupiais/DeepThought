@@ -415,3 +415,122 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(
+    READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j and the python extra",
+)
+class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
+    """Decision documents: kept in the graph with the plan, stale when their
+    code changes, exported as a design document."""
+
+    asyncSetUp = PlanLoopTests.asyncSetUp
+    remove = PlanLoopTests.remove
+    write = PlanLoopTests.write
+    plan_nodes = PlanLoopTests.plan_nodes
+    open = PlanLoopTests.open
+    snapshot_of = PlanLoopTests.snapshot_of
+
+    async def test_a_document_is_linked_flagged_stale_and_exported(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={
+                "title": "helper takes a flag",
+                "rationale": "callers need to choose the result",
+                "constraints": ["no caller changes behaviour by default"],
+                "acceptance": ["every caller passes the flag"],
+                "about": [names["helper"], "app.py", "brand_new_thing"],
+                "steps": [step],
+            },
+        )
+        self.assertIn("Document d1 recorded", answer["says"], answer)
+        self.assertEqual(len(answer["about_not_in_code"]), 1, answer)
+        self.assertNotIn("document_stale", answer)
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'draft'}) "
+            "OPTIONAL MATCH (d)-[:CONCERNS]->(n) "
+            "OPTIONAL MATCH (d)-[:MOTIVATES]->(s:PlanStep) "
+            "RETURN d.title AS title, collect(DISTINCT coalesce(n.name, n.path)) "
+            "AS about, collect(DISTINCT s.step_id) AS steps, d.stale AS stale",
+        )
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["title"], "helper takes a flag")
+        self.assertEqual(sorted(rows[0]["about"]), ["app.py", "helper"])
+        self.assertEqual(rows[0]["steps"], [step])
+        self.assertFalse(rows[0]["stale"])
+        checked = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("stale_documents", checked)
+
+        # A revision changes only the fields given and is a new version.
+        await plan_loop.edit_plan(
+            self.service, plan=plan, document={"id": "d1", "status": "accepted"}
+        )
+        doc = (await plan_loop.export_plan(self.service, plan))["documents"][0]
+        self.assertEqual((doc["status"], doc["version"]), ("accepted", 2))
+        self.assertEqual(doc["rationale"], "callers need to choose the result")
+        with self.assertRaisesRegex(ValueError, "no document"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, document={"id": "d9", "status": "accepted"}
+            )
+        with self.assertRaisesRegex(ValueError, "no step"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, document={"title": "x", "steps": ["e99"]}
+            )
+
+        # Indexed again with helper only moved down the file: nothing is
+        # stale.
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        moved = dict(SOURCES)
+        moved["base.py"] = "# moved down\n\n" + moved["base.py"]
+        same = await self.snapshot_of(repo, moved)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=same)
+        self.assertNotIn("stale_documents", checked)
+
+        # Indexed again after helper changed: the document is stale, and only
+        # helper is named.
+        changed = dict(SOURCES)
+        changed["base.py"] = changed["base.py"].replace(
+            "def helper():\n    return 1\n",
+            "def helper():\n    return len(str(Base()))\n",
+        )
+        newer = await self.snapshot_of(repo, changed)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=newer)
+        self.assertEqual(len(checked["stale_documents"]), 1, checked)
+        self.assertIn("helper", checked["stale_documents"][0])
+        self.assertIn("changed since the decision", checked["stale_documents"][0])
+        self.assertNotIn("app.py", checked["stale_documents"][0])
+        # Not repeated by the next check.
+        again = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("stale_documents", again)
+
+        markdown = await plan_loop.export_markdown(self.service, plan)
+        self.assertIn("### d1: helper takes a flag", markdown)
+        self.assertIn("**Stale.**", markdown)
+        self.assertIn("- every caller passes the flag", markdown)
+        self.assertIn("## History", markdown)
+
+        # Reverting the revision brings back version 1.
+        log = await plan_loop.log_plan(self.service, plan)
+        revision = [c for c in log if c["message"].startswith("revise d1")][0]
+        await plan_loop.edit_plan(self.service, plan=plan, revert=revision["commit_id"])
+        doc = (await plan_loop.export_plan(self.service, plan))["documents"][0]
+        self.assertEqual((doc["status"], doc["version"]), ("proposed", 1))
+
+        # After the merge the decision stays on main as history.
+        await plan_loop.merge_plan(self.service, plan, "reviewer")
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'main'}) "
+            "RETURN d.title AS title",
+        )
+        self.assertEqual(rows, [{"title": "helper takes a flag"}])
