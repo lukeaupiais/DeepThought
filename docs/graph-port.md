@@ -3635,6 +3635,12 @@ On argo-cd (281 packages, 4 cores, 14.3 GB) one of three runs was killed
 before it printed anything, and its programs, run one by one at 3 to 15
 minutes each, left the step unfinished after 52 minutes with 154 programs
 done; run together again it finished in 28 minutes.
+A program whose live heap comes within a quarter of its Go memory limit
+(4 GB) collects at GOGC=25 without the limit until the live heap falls
+back: at the limit the collector runs back to back, and a prometheus batch
+of 4.4 to 4.9 GB live spent four fifths of its CPU collecting while its
+heap stood above the limit anyway. The batch went from 223 to 148 s (peak
+6.3 to 6.9 GB) and argo-cd's step from 28 to 17 minutes, same edges.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
