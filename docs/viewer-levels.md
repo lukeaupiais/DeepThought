@@ -174,17 +174,40 @@ map and the contract roles of the code inside each component:
    running outside images. A box with runtime links but no role is drawn with
    the services and says so. At the system level an area sits in the layer
    of its busiest box, the one with the most lines.
-3. **Areas** from folders: the boxes' folders, split while an area holds more
-   than twelve boxes and a deeper folder still tells them apart. Units
-   running outside images form their own area. A system of at most fifteen
-   boxes is one picture. When the folders give more than eight areas (many
-   sibling folders of one or two boxes), folders with no line to the rest
-   form one area, and the most strongly linked folders are merged, greatest
-   gain in modularity first, until eight remain. Merged areas are marked
-   suggested, since they come from the links rather than declared structure.
-   Every area is named after its busiest part (most lines, then most
-   files), never after a folder, and its box lists its parts busiest first
-   (`api, worker, mailer +3`); an area of one box is named by that box.
+3. **Areas** from what the repository declares, else its folders. The
+   parts are grouped by the first of these that groups them: the owners
+   CODEOWNERS names (a package is in an owner set's area when that set owns
+   more than half of its files; a workspace root by its manifest's owners),
+   the Kubernetes namespaces other than `default` its deploy units
+   declare, the Compose profiles its services are declared in. A deploy
+   unit's groups go with the package it is drawn as. A grouping groups the
+   parts when it puts at least half of them in exactly one group, in at
+   least two groups, and some group holds more than one part; the parts
+   left over form one area ("No single owner", "In several namespaces").
+   When nothing declared groups the parts, the boxes' folders do: split
+   while an area holds more than twelve boxes and a deeper folder still
+   tells them apart. Units running outside images form their own area. A
+   system of at most fifteen boxes is one picture unless a grouping is
+   picked. When a grouping gives more than eight areas (many sibling
+   folders of one or two boxes), areas with no line to the rest form one
+   area, and the most strongly linked are merged, greatest gain in
+   modularity first, until eight remain. Merged areas are marked
+   suggested, since they come from the links rather than declared
+   structure. A merged area is named after its busiest part (most lines,
+   then most files), never after a folder, and its box lists its parts
+   busiest first (`api, worker, mailer +3`); an area of one box is named by
+   that box, unless a declaration names it.
+
+   Under the system picture one line says where the areas come from and
+   how many of the runtime lines between parts stay inside one area
+   (`Areas by owners declared in CODEOWNERS; 64% of lines stay inside an
+   area.`), and **Group by** offers the other groupings that group the
+   parts: owners, namespaces, Compose profiles, folders, and the runtime
+   links alone (areas found by modularity over the lines, every one marked
+   suggested). Comparing the share of lines inside shows where the declared
+   structure and the running code part ways. The pick is kept per
+   repository in the browser (`/api/view/architecture?group_by=`,
+   `/api/open?group_by=`).
 4. **Lines**: one per pair of boxes and direction, with what flows along it
    in words (`calls · 3 HTTP routes`, `sends · order.created`; one method
    called reads as the method and how it is called, `PlaceOrder · gRPC`,
@@ -256,8 +279,10 @@ the plan page and not drawn.
 ## Why the rules are general
 
 Every rule reads only kinds the analysis tools write for every language:
-components and the folders they live in, deploy links, contract kinds, and
-the relationship types from code to contracts. No rule reads a name for its
+components and the folders they live in, deploy links, contract kinds, the
+relationship types from code to contracts, and the groups declared in files
+every language shares (CODEOWNERS, Kubernetes namespaces, Compose
+profiles). No rule reads a name for its
 meaning: deploy declarations are matched only on the kind and name the
 orchestrator itself identifies them by. Ties are
 broken by sorting ids, so the same graph always gives the same picture.

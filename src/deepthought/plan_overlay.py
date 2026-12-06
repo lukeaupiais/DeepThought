@@ -358,31 +358,21 @@ def proposed_links(items):
 
 
 def counts(items):
-    tally = {
-        "added": 0,
-        "removed": 0,
-        "modified": 0,
-        "links added": 0,
-        "links removed": 0,
-    }
+    tally = {"add": 0, "remove": 0, "modify": 0, "link": 0, "unlink": 0}
     for e in items:
-        if e["op"] == "add":
-            tally["added"] += 1
-        elif e["op"] == "remove":
-            tally["removed"] += 1
-        elif e["op"] == "replace":
-            tally["removed"] += 1
-            tally["added"] += 1 if e.get("to_is_new") else 0
-        elif e["op"] == "modify":
-            tally["modified"] += 1
+        if e["op"] == "replace":
+            tally["remove"] += 1
+            tally["add"] += 1 if e.get("to_is_new") else 0
+        elif e["op"] in ("add", "remove", "modify"):
+            tally[e["op"]] += 1
         if e["op"] == "unlink":
-            tally["links removed"] += len(e["links"])
+            tally["unlink"] += len(e["links"])
         elif e["links"]:
-            tally["links added"] += len(e["links"])
+            tally["link"] += len(e["links"])
     if not any(tally.values()):
         return ""
     return (
-        "Proposed code: " + ", ".join(f"{n} {k}" for k, n in tally.items() if n) + "."
+        "Proposed code: " + ", ".join(f"{k} {n}" for k, n in tally.items() if n) + "."
     )
 
 
@@ -390,20 +380,22 @@ def lines(items):
     """The overlay as a reviewer reads it: one line per proposed change."""
     out = []
     for e in items:
+        # The shared planning words (docs/plan-vocabulary.md): add, remove,
+        # modify, link, unlink, with their marks.
         what = {
             "add": f"+ add {e['name']}"
             + (f" (in {_label(e)})" if e.get("node") or e.get("target") else ""),
-            "remove": f"- remove {_label(e)}",
-            "replace": f"- replace {_label(e)}"
+            "remove": f"\u2212 remove {_label(e)}",
+            "replace": f"\u2212 remove {_label(e)}"
             + (
-                f" with {e['to']}{' (new)' if e.get('to_is_new') else ''}"
+                f", + add {e['to']}{'' if e.get('to_is_new') else ' (exists)'}"
                 if e.get("to")
                 else ""
             ),
-            "modify": f"~ {e['aspect']} of {_label(e)}"
-            + (f" -> {e['to']}" if e.get("to") else ""),
-            "link": f"+ link from {_label(e)}",
-            "unlink": f"- link from {_label(e)}",
+            "modify": f"~ modify {e['aspect']} of {_label(e)}"
+            + (f" \u2192 {e['to']}" if e.get("to") else ""),
+            "link": f"\u2192 link {_label(e)} to",
+            "unlink": f"\u219b unlink {_label(e)} from",
         }[e["op"]]
         if e["links"]:
             what += " " + "; ".join(
@@ -603,7 +595,7 @@ async def conform(service, plan, after_snapshot):
                     status, detail = "missing", f"{_label(e)} is gone, not modified"
                 elif a == b:
                     status, detail = (
-                        "unchanged",
+                        "missing",
                         f"{_label(e)}: the graph shows no change to it "
                         "(a change inside its body may not show)",
                     )

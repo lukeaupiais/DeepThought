@@ -514,3 +514,130 @@ class Opening(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DeclaredGroups(unittest.TestCase):
+    """Areas from what the repository declares: owners, namespaces."""
+
+    def setUp(self):
+        # 21 services in three folders; the links run inside each folder.
+        boxes, lines, roles = [], [], []
+        for team in ("one", "two", "three"):
+            for i in range(7):
+                name = f"{team}{i}"
+                boxes.append(box(name, kind="go_module", root=f"svc/{team}/{name}"))
+                roles.append(role(name, "HANDLES", "HttpRoute", f"{name}-route"))
+                if i:
+                    lines.append(
+                        line(
+                            "USES_CONTRACT_OF",
+                            f"{team}0",
+                            name,
+                            [("HttpRoute", f"{name}-route")],
+                        )
+                    )
+                    roles.append(
+                        role(f"{team}0", "REQUESTS", "HttpRoute", f"{name}-route")
+                    )
+        self.boxes, self.lines, self.roles = boxes, lines, roles
+
+    def system(self, groups, extra_boxes=(), extra_lines=()):
+        return {
+            "boxes": self.boxes + list(extra_boxes),
+            "lines": self.lines + list(extra_lines),
+            "groups": groups,
+        }
+
+    def owner_rows(self, owner_of):
+        return [
+            {"grouped_by": "owner", "name": owner, "component": "r::" + b["name"]}
+            for b in self.boxes
+            if (owner := owner_of(b["name"])) is not None
+        ]
+
+    def test_declared_owners_come_first(self):
+        # Two owners split across the folders.
+        rows = self.owner_rows(lambda n: "@a" if n[-1] in "0123" else "@b")
+        view = assemble_architecture("repo", "snap", self.system(rows), self.roles)
+        self.assertEqual(view["grouping"]["by"], "owner")
+        self.assertEqual(sorted(a["name"] for a in view["areas"]), ["@a", "@b"])
+        self.assertTrue(
+            all(a["declared"] and not a["suggested"] for a in view["areas"])
+        )
+        choices = {c["by"]: c for c in view["grouping"]["choices"]}
+        self.assertEqual(sorted(choices), ["folder", "links", "owner"])
+        # The folders keep more of the lines inside one area than the owners
+        # do: the drift a person can see.
+        self.assertGreater(
+            choices["folder"]["lines_inside"], choices["owner"]["lines_inside"]
+        )
+        self.assertIn("CODEOWNERS", view["reading"])
+
+    def test_owner_per_part_groups_nothing(self):
+        rows = self.owner_rows(lambda n: "@" + n)
+        view = assemble_architecture("repo", "snap", self.system(rows), self.roles)
+        self.assertEqual(view["grouping"]["by"], "folder")
+        owner = next(c for c in view["grouping"]["choices"] if c["by"] == "owner")
+        self.assertFalse(owner["groups_parts"])
+
+    def test_few_owned_parts_do_not_decide(self):
+        rows = self.owner_rows(
+            lambda n: "@a" if n in ("one1", "one2", "two1") else None
+        )
+        view = assemble_architecture("repo", "snap", self.system(rows), self.roles)
+        self.assertEqual(view["grouping"]["by"], "folder")
+
+    def test_parts_without_one_owner_are_kept_together(self):
+        rows = self.owner_rows(
+            lambda n: None if n == "three6" else ("@a" if n.startswith("one") else "@b")
+        )
+        view = assemble_architecture("repo", "snap", self.system(rows), self.roles)
+        names = {a["name"]: a["boxes"] for a in view["areas"]}
+        self.assertEqual(names, {"@a": 7, "@b": 13, "No single owner": 1})
+
+    def test_namespace_of_a_deploy_unit_goes_with_its_package(self):
+        units, deploys, rows = [], [], []
+        for b in self.boxes:
+            unit = box(
+                "Deployment/" + b["name"],
+                kind="k8s_workload",
+                files=0,
+                manifest="k8s/all.yaml",
+            )
+            unit["root"] = None
+            units.append(unit)
+            deploys.append(line("DEPLOYS", unit["name"], b["name"]))
+            ns = "front" if b["name"].startswith("one") else "back"
+            rows.append(
+                {"grouped_by": "namespace", "name": ns, "component": unit["id"]}
+            )
+        view = assemble_architecture(
+            "repo", "snap", self.system(rows, units, deploys), self.roles
+        )
+        self.assertEqual(view["grouping"]["by"], "namespace")
+        self.assertEqual(
+            {a["name"]: a["boxes"] for a in view["areas"]}, {"front": 7, "back": 14}
+        )
+
+    def test_links_grouping_is_suggested(self):
+        view = assemble_architecture(
+            "repo", "snap", self.system([]), self.roles, group_by="links"
+        )
+        self.assertEqual(view["grouping"]["by"], "links")
+        self.assertEqual(len(view["areas"]), 3)
+        self.assertTrue(all(a["suggested"] for a in view["areas"]))
+        area = {b: a["id"] for a in view["boxes"] for b in a["members"]}
+        self.assertEqual(area["r::two0"], area["r::two5"])
+        self.assertNotEqual(area["r::two0"], area["r::one0"])
+
+    def test_a_grouping_can_be_picked_by_name(self):
+        rows = self.owner_rows(lambda n: "@a" if n[-1] in "0123" else "@b")
+        view = assemble_architecture(
+            "repo", "snap", self.system(rows), self.roles, group_by="folder"
+        )
+        self.assertEqual(view["grouping"]["by"], "folder")
+        self.assertEqual(len(view["areas"]), 3)
+        fallback = assemble_architecture(
+            "repo", "snap", self.system([]), self.roles, group_by="namespace"
+        )
+        self.assertEqual(fallback["grouping"]["by"], "folder")
