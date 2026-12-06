@@ -74,6 +74,12 @@ class LensTests(unittest.TestCase):
         self.assertEqual(lens["flow"]["callees"]["count"], 0)
         self.assertIsNone(lens["impact"])
 
+    def test_fields_whose_value_travels_are_listed(self):
+        rows = [{"id": "m.User.id", "name": "id", "line": 4, "links": 3}]
+        lens = assemble_lens("r", "s", HERE, homes=HOMES, fields=rows)
+        self.assertEqual(lens["fields"], rows)
+        self.assertEqual(assemble_lens("r", "s", HERE, homes=HOMES)["fields"], [])
+
     def test_long_flows_say_what_they_leave_out(self):
         many = [
             call({**G, "id": f"x.G{i}", "name": f"G{i}", "line": i}, i)

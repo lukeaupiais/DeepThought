@@ -31,7 +31,7 @@ re-export it) or a ``RedisPubSub``. An in-memory PubSub's destination is
 RedisPubSub's is the Redis channel.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
@@ -1145,6 +1145,10 @@ _GO_AMQP_PUBLISH = frozenset(
 _KAFKA_GO = "github.com/segmentio/kafka-go"
 _SARAMA = ("github.com/IBM/sarama", "github.com/Shopify/sarama")
 _CONFLUENT = re.compile(r"github\.com/confluentinc/confluent-kafka-go(?:/v\d+)?/kafka")
+# go-zero's go-queue Kafka client: NewPusher(brokers, topic) publishes to
+# topic; MustNewQueue(conf, handler) and NewQueue consume the Topic of conf,
+# a KqConf, which go-zero services load from their configuration documents.
+_GO_QUEUE_KQ = "github.com/zeromicro/go-queue/kq"
 # go-redis, by its module paths (github.com/redis/go-redis/v9,
 # github.com/go-redis/redis/v8).
 _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?")
@@ -1205,6 +1209,7 @@ GO_BROKER_IMPORTS = (
     _KAFKA_GO,
     *_SARAMA,
     "confluent-kafka-go",
+    _GO_QUEUE_KQ,
     "github.com/ThreeDotsLabs/watermill",
     "github.com/dapr/go-sdk",
     "redis/go-redis",
@@ -1633,6 +1638,20 @@ def extract_go(sites, facts):
                     "go-amqp",
                     identity=declaration(queue),
                 )
+            continue
+        if call.declared == _GO_QUEUE_KQ:
+            if method == "NewPusher":
+                add_argument(node, call, 1, "publish", "kafka", "go-queue")
+            elif method in ("MustNewQueue", "NewQueue"):
+                # conf read from the configuration documents: the value
+                # they set at its Topic key (KqConf's field, untagged).
+                conf = argument(call, 0)
+                topic = (
+                    replace(conf, config=conf.config + ".topic")
+                    if conf is not None and conf.config
+                    else None
+                )
+                sites.add(node, "consume", "kafka", value(topic), "go-queue")
             continue
         client = _go_kafka_client(call.declared)
         if client == "sarama":
