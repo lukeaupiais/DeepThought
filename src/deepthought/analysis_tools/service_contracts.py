@@ -7709,6 +7709,17 @@ class ServiceContractTool(AnalysisTool):
             for route in routes
             if route.rpc is not None
         }
+        # The handler a route names, where it is a declaration of its own:
+        # a route anchored to the declaration around its registration (a
+        # handler the reader could not resolve) names none.
+        spans = {d.id: (d.file, d.line, d.end_line) for d in result.definitions}
+        handlers = {}
+        for r in routes:
+            span = spans.get(r.handler_id)
+            if span is not None and not (
+                span[0] == r.file and span[1] <= r.line <= span[2]
+            ):
+                handlers[r.id] = r.handler_id
         resolutions = contract_rules.resolve_requests(
             routes,
             requests,
@@ -7724,6 +7735,7 @@ class ServiceContractTool(AnalysisTool):
                 listeners.kratos_ports(root),
             ),
             served=served,
+            handlers=handlers,
         )
         # A NATS subscription with wildcards receives each subject published
         # in the graph that it matches.
