@@ -822,8 +822,13 @@ class FieldPlanTests(unittest.TestCase):
             key = asyncio.run(views._graph_plan("r", "s", "graph:p", "p"))
         report, _, places = views._checked[key]
         planned, lines = views._planned[key[:3]]
-        # Decided-to-change places come from the layer, not the export too.
-        self.assertEqual([p["role"] for p in places], ["open"])
+        self.assertEqual([p["role"] for p in places], ["change", "open"])
+        # Decided-to-change places are drawn from the layer, not twice.
+        _, marked, _ = asyncio.run(views._plan_marks("r", "s", "graph:p"))
+        self.assertEqual(
+            sorted(p["role"] for p in marked),
+            ["change", "decision", "open", "removed"],
+        )
         self.assertEqual(report["summary"]["places"]["change"], 1)
         self.assertEqual(
             [(p["role"], p["file"], p["line"]) for p in planned],

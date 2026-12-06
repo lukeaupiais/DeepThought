@@ -338,7 +338,6 @@ class SystemViews:
                 # and deleted code, the places it decided must change, and
                 # its decisions. The pictures draw those from the layer.
                 await self._layer_files(repo_url, snapshot_id, layer)
-                places = [p for p in places if p["role"] != "change"]
                 overlay = []
                 planned, planned_lines = layer_places(layer)
             else:
@@ -357,6 +356,7 @@ class SystemViews:
                 "snapshot": export.get("snapshot"),
                 "steps": export.get("steps") or [],
                 "overlay": overlay,
+                "from_layer": not overlay and bool(planned),
                 "summary": summary,
             }
             self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
@@ -555,6 +555,10 @@ class SystemViews:
             planned, lines = self._planned.get((repo_url, snapshot_id, name), ([], []))
             from .plan_view import one_change_each
 
+            if report.get("from_layer"):
+                # The layer holds the places decided to change: draw them
+                # from there, once.
+                places = [p for p in places if p["role"] != "change"]
             return report["summary"], one_change_each(places, planned), lines
         return plan_summary(name, report, review), places, []
 
