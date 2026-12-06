@@ -8880,8 +8880,9 @@ instead, each value a call of that function passes:
   `service-contracts.destination-argument` (its own rule is kept as
   `site_rule`); an HTTP request keeps its path-matching rule and gains
   `argument_from`. The edge (REQUESTS, PUBLISHES, CONSUMES) starts at the
-  function or method around each of those calls, the helper making the
-  call kept as `sent_through`: a request every client method sends through
+  function or method around each of those calls, at that call's `line`,
+  the helper making the call kept as `sent_through` (its line
+  `sent_line`): a request every client method sends through
   one `doFetch(url)` is each method's own, so a route reaches its callers
   and not every caller of the helper (on mattermost's webapp client, two
   routes reached the same 1,353 places through `doFetchWithResponse`). A call that leaves the value as unknown as before is not
