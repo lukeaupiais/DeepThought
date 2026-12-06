@@ -447,6 +447,42 @@ def _has_unknown(value):
     return value is None or PLACEHOLDER in value
 
 
+_SCRIPT_VALUES = ("arrow_function", "function_expression", "function")
+
+
+def script_function_name(function):
+    """The name node a JavaScript or TypeScript function is reached by: a
+    declaration's or method's own name; for a function value, the variable
+    (``const get = (url) => ...``) or the object key (``{ get: (url) =>
+    ... }``) it is the value of, directly or as the first argument of the
+    call that is (a callback wrapper such as ``useCallback(fn, deps)`` or
+    ``debounce(fn)``, whose result calls it with the same arguments). None
+    otherwise."""
+    if function.type in ("function_declaration", "method_definition"):
+        return function.child_by_field_name("name")
+    if function.type not in _SCRIPT_VALUES:
+        return None
+    holder = function.parent
+    if holder is not None and holder.type == "arguments":
+        first = next((c for c in holder.named_children if c.type != "comment"), None)
+        call = holder.parent
+        if first != function or call is None or call.type != "call_expression":
+            return None
+        function, holder = call, call.parent
+    if holder is None:
+        return None
+    if holder.type == "pair" and holder.child_by_field_name("value") == function:
+        key = holder.child_by_field_name("key")
+        return key if key is not None and key.type == "property_identifier" else None
+    if (
+        holder.type == "variable_declarator"
+        and holder.child_by_field_name("value") == function
+    ):
+        name = holder.child_by_field_name("name")
+        return name if name is not None and name.type == "identifier" else None
+    return None
+
+
 def _callable_name(function, content):
     """(name, method node or None) that ``ScriptCalls.calls`` finds calls of
     ``function`` by, or None."""
@@ -474,6 +510,14 @@ def _callable_name(function, content):
         name = function.child_by_field_name("name")
         if name is not None and name.type == "property_identifier":
             return text(name, content), function
+        return None
+    # A function another function declares or returns in an object
+    # (``return { get }``, ``{ get: useCallback((url) => ...) }``): its
+    # calls are the ones the index resolves to it, through the properties
+    # they are destructured or read from.
+    name = script_function_name(function)
+    if name is not None:
+        return text(name, content), function
     return None
 
 
