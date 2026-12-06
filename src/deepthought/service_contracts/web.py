@@ -16,7 +16,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 from collections import defaultdict
 import re
 
-from ..syntax import identifier
+from ..syntax import decorated_members, identifier
 from .folding import MISSING, Folder, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
@@ -3047,15 +3047,9 @@ def extract_nest(context, modules, nest):
             for base in _nest_paths(context, first)
         ]
         body = node.child_by_field_name("body")
-        pending = []
-        for member in [] if body is None else body.named_children:
-            if member.type == "decorator":
-                pending.append(member)
-                continue
+        for member, decorators in decorated_members(body):
             if member.type != "method_definition":
-                pending = []
                 continue
-            decorators, pending = pending, []
             method_name = text(member.child_by_field_name("name"), content)
             handler = context.definition_of(member) or context.named_function(
                 f"{class_name}.{method_name}"

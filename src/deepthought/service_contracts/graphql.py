@@ -24,6 +24,7 @@ templates (tagged ``gql``/``graphql``, marked ``/* GraphQL */`` or starting
 from dataclasses import dataclass
 import re
 
+from ..syntax import decorated_members
 from .folding import text
 from .model import Unread
 from .web import _js_modules, _js_object, _walk, _Context
@@ -85,15 +86,9 @@ def extract_nest_resolvers(tree, content, repository_id, file, definitions, lang
             continue
         body = node.child_by_field_name("body")
         class_name = text(node.child_by_field_name("name"), content)
-        pending = []
-        for member in [] if body is None else body.named_children:
-            if member.type == "decorator":
-                pending.append(member)
-                continue
+        for member, decorators in decorated_members(body):
             if member.type != "method_definition":
-                pending = []
                 continue
-            decorators, pending = pending, []
             method_name = text(member.child_by_field_name("name"), content)
             handler = context.definition_of(member) or context.named_function(
                 f"{class_name}.{method_name}"
