@@ -104,9 +104,15 @@ impact walk reaches as a row (⇄ a route or RPC handler with what it serves,
 one opens that code. Data the declaration shares with code it never imports
 is listed the same way; tapping one shows who else uses it.
 
-People can rename, hide and pin a box as the picture's centre; the change
-is kept per picture in the browser and the picture looks the same the next
-time it opens.
+People can rename, hide and pin a box as the picture's centre, and keep a
+box in the picture: a kept box comes first in its row, in the order the
+person set with the arrows, and never moves to "more" (only a box with a
+line to the middle can be kept). The change is kept per picture in the
+browser and the picture looks the same the next time it opens. "Save
+layouts to a file" writes every saved picture to `deepthought-layouts.json`
+(format `deepthought-layouts/1`, pictures keyed by repository, level and
+scope), which can be kept beside the code or passed to a colleague; "Load
+layouts" reads one back, replacing the pictures it holds.
 
 On a wide screen the same picture is drawn larger, spread over the width
 it has at the same text size. Beside it sit where it is in the system (the
