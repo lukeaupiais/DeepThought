@@ -218,6 +218,21 @@ func Run() {
 \ttopics := strings.Split(cfg.Topics, ",")
 \tNewConsumer(topics).Start()
 \tWatch(conn, "bus.watch")
+\tFan([]string{"bus.fan.a", "bus.fan.b"})
+}
+"""
+
+BUS_FAN = """package bus
+
+import "github.com/segmentio/kafka-go"
+
+// A reader for each topic, each in a closure called with the loop's item.
+func Fan(topics []string) {
+\tfor _, topic := range topics {
+\t\tgo func(t string) {
+\t\t\tkafka.NewReader(kafka.ReaderConfig{Topic: t})
+\t\t}(topic)
+\t}
 }
 """
 
@@ -260,8 +275,10 @@ BUS_FILES = {
         "github.com/caarlos0/env/v11",
         "github.com/confluentinc/confluent-kafka-go/v2",
         "github.com/nats-io/nats.go",
+        "github.com/segmentio/kafka-go",
     ),
     "bus/consumer.go": BUS_CONSUMER,
+    "bus/fan.go": BUS_FAN,
     "bus/server.go": BUS_SERVER,
     "bus/main.go": BUS_MAIN,
     "bus/Dockerfile": 'FROM scratch\nCMD ["/bus"]\n',
@@ -325,6 +342,9 @@ class GoConstructorFieldTests(unittest.TestCase):
                 ("bus.billing", "CONSUMES", 15, ("bus/main.go:22",)),
                 # A wrapper's parameter: the literal its caller passes.
                 ("bus.events", "PUBLISHES", 19, ("bus/main.go:20",)),
+                # A loop's items, through a closure called with each.
+                ("bus.fan.a", "CONSUMES", 9, ("bus/main.go:24",)),
+                ("bus.fan.b", "CONSUMES", 9, ("bus/main.go:24",)),
                 # The field New sets from its parameter: the variable the
                 # caller passes, as the service's container sets it.
                 ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),

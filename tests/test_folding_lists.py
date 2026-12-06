@@ -111,3 +111,54 @@ class ListInTextTests(unittest.TestCase):
         self.assertEqual(
             _value("go", ".go", source, 'fmt.Sprintf("p.%v", t)'), "p." + PLACEHOLDER
         )
+
+
+def _used(language, suffix, content, call, lists=True):
+    """The value of the argument of the last ``use(name)`` written as
+    ``call``."""
+    if lists:
+        with lists_fold():
+            return _used(language, suffix, content, call, lists=False)
+    data = content.encode()
+    tree = make_parser(language, suffix).parse(data)
+    start = data.rindex(call.encode()) + len("use(")
+    node = tree.root_node.descendant_for_byte_range(start, start + 1)
+    return Folder(language, tree.root_node, data).evaluate(node)
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class LoopElementTests(unittest.TestCase):
+    """A loop variable over a folded list is each of its items; a function
+    literal called where it is written takes the arguments of that call."""
+
+    def test_go(self):
+        source = (
+            "package p\n\n"
+            "func f() {\n"
+            '\tfor _, t := range []string{"a", "b"} {\n'
+            "\t\tgo func(x string) {\n"
+            "\t\t\tuse(x)\n"
+            "\t\t}(t)\n"
+            "\t}\n"
+            '\tfor i := range []string{"a", "b"} {\n'
+            "\t\tuse(i)\n"
+            "\t}\n"
+            "}\n"
+        )
+        self.assertEqual(_used("go", ".go", source, "use(x)"), "a" + ITEMS + "b")
+        # Only where lists fold; an index is no item.
+        self.assertEqual(_used("go", ".go", source, "use(x)", lists=False), PLACEHOLDER)
+        self.assertEqual(_used("go", ".go", source, "use(i)"), PLACEHOLDER)
+
+    def test_python(self):
+        source = 'for t in ["a", "b"]:\n    use(t)\nfor c in "ab":\n    use(c)\n'
+        self.assertEqual(_used("python", ".py", source, "use(t)"), "a" + ITEMS + "b")
+        # A string iterates over its characters.
+        self.assertEqual(_used("python", ".py", source, "use(c)"), PLACEHOLDER)
+
+    def test_script(self):
+        source = 'for (const t of ["a", "b"]) use(t);\n((x) => use(x))("c");\n'
+        self.assertEqual(
+            _used("typescript", ".ts", source, "use(t)"), "a" + ITEMS + "b"
+        )
+        self.assertEqual(_used("typescript", ".ts", source, "use(x)"), "c")

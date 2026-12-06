@@ -840,9 +840,128 @@ class Folder:
             name = text(node, self.content)
             if name in self.externals and not self._bound(node):
                 return self.externals[name]
+            element = self._loop_element(node, depth)
+            if element is not None:
+                return element
+            invoked = self._invoked_argument(node)
+            if invoked is not None:
+                return self.evaluate(invoked, depth + 1)
             value = self._passed(node, depth)
             return PLACEHOLDER if value is None or isinstance(value, Fields) else value
         return self._fold(found[0].id, found[1], depth)
+
+    def _loop_element(self, node, depth):
+        """The items of the list a loop variable ``node`` names takes, one
+        per pass (``for _, t := range topics``, ``for t in topics``,
+        ``for (const t of topics)``), where lists fold (``lists_fold``):
+        a site in the loop's body is one for each item. None for any other
+        name. In Go only a list of strings gives a string element; in
+        Python and JavaScript the iterable must fold to a list (a string
+        iterates over its characters)."""
+        if not _LISTS.get():
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        bindings = self._collect(scope).get(name)
+        if not bindings or len(bindings) != 1:
+            return None
+        loop = bindings[0][0]
+        iterable = None
+        if self.language == "go" and loop.type == "range_clause":
+            left = loop.child_by_field_name("left")
+            names = left.named_children if left is not None else []
+            if len(names) == 2 and text(names[1], self.content) == name:
+                iterable = loop.child_by_field_name("right")
+        elif self.language == "python" and loop.type == "for_statement":
+            left = loop.child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                iterable = loop.child_by_field_name("right")
+        elif self.language in ("javascript", "typescript") and (
+            loop.type == "for_in_statement"
+        ):
+            operator = loop.child_by_field_name("operator")
+            left = loop.child_by_field_name("left")
+            if (
+                operator is not None
+                and text(operator, self.content) == "of"
+                and left is not None
+                and left.type == "identifier"
+            ):
+                iterable = loop.child_by_field_name("right")
+        # The use is in the loop (a Go range clause's loop is its parent).
+        around = loop.parent if loop.type == "range_clause" else loop
+        if iterable is None or not (
+            iterable.end_byte <= node.start_byte and node.end_byte <= around.end_byte
+        ):
+            return None
+        value = self.evaluate(iterable, depth + 1)
+        if not isinstance(value, str) or PLACEHOLDER in value:
+            return PLACEHOLDER
+        if self.language != "go" and ITEMS not in value:
+            return PLACEHOLDER
+        return value
+
+    def _invoked_argument(self, node):
+        """The argument a function literal called where it is written
+        passes to its parameter ``node`` names (``go func(t string)
+        {...}(topic)``, ``((t) => ...)(topic)``), the literal neither
+        assigning it nor being called anywhere else. None otherwise."""
+        if self.language not in ("go", "javascript", "typescript"):
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        if scope is self.root or scope.type not in (
+            "func_literal",
+            "arrow_function",
+            "function_expression",
+        ):
+            return None
+        bindings = self._collect(scope).get(name)
+        parameters = scope.child_by_field_name("parameters")
+        single = _single_parameter(scope)
+        if not bindings or len(bindings) != 1:
+            return None
+        if single is not None:
+            names = (
+                [text(single, self.content)] if bindings[0][0].id == single.id else []
+            )
+        elif parameters is None or bindings[0][0].id != parameters.id:
+            return None
+        elif self.language == "go":
+            names = go_parameters(scope, self.content)
+        else:
+            names = [
+                text(p.child_by_field_name("pattern") or p, self.content)
+                if (p.child_by_field_name("pattern") or p).type == "identifier"
+                else None
+                for p in parameters.named_children
+                if p.type != "comment"
+            ]
+        if name not in names:
+            return None
+        index = names.index(name)
+        callee, call = scope, scope.parent
+        while call is not None and call.type == "parenthesized_expression":
+            callee, call = call, call.parent
+        if (
+            call is None
+            or call.type != "call_expression"
+            or call.child_by_field_name("function") is None
+            or call.child_by_field_name("function").id != callee.id
+        ):
+            return None
+        arguments = call.child_by_field_name("arguments")
+        found = (
+            [a for a in arguments.named_children if a.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        if index >= len(found) or found[index].type in (
+            "spread_element",
+            "variadic_argument",
+        ):
+            return None
+        return found[index]
 
     def _bound(self, node):
         """Some scope around ``node`` binds its name."""
