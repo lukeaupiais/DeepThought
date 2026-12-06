@@ -1316,3 +1316,112 @@ class TypeAcquisitionTest(unittest.TestCase):
         self.assertEqual(
             report["coverage"]["app.js"]["warning"], "dependencies_unavailable"
         )
+
+
+class UnbuiltEntryStubTest(unittest.TestCase):
+    def stubs(self, files, built=()):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            tempfile.TemporaryDirectory() as copy,
+        ):
+            write(root, {name: "" for name in built})
+            write(copy, files)
+            written = js_dependencies.stub_unbuilt_entries(root, copy)
+            return {name: (Path(copy) / name).read_text() for name in written}
+
+    def test_each_bundled_entry_reexports_the_source_its_subpath_names(self):
+        package = {
+            "name": "contracts",
+            "exports": {
+                ".": "./dist/contracts.js",
+                "./resources/site": {
+                    "types": "./dist/site.d.mts",
+                    "import": "./dist/contracts-resources-site.mjs",
+                },
+                "./package.json": "./package.json",
+            },
+        }
+        self.assertEqual(
+            self.stubs(
+                {
+                    "packages/contracts/package.json": json.dumps(package),
+                    "packages/contracts/src/index.ts": "export default 1;\n",
+                    "packages/contracts/src/resources/site.ts": "export const a = 1;\n",
+                }
+            ),
+            {
+                "packages/contracts/dist/contracts.d.ts": (
+                    'export * from "../src/index.js";\n'
+                    'export { default } from "../src/index.js";\n'
+                ),
+                "packages/contracts/dist/site.d.mts": (
+                    'export * from "../src/resources/site.js";\n'
+                ),
+                "packages/contracts/dist/contracts-resources-site.d.mts": (
+                    'export * from "../src/resources/site.js";\n'
+                ),
+            },
+        )
+
+    def test_main_and_types_entries_and_a_condition_naming_the_source(self):
+        self.assertEqual(
+            self.stubs(
+                {
+                    "a/package.json": json.dumps(
+                        {
+                            "name": "a",
+                            "main": "dist/index.mjs",
+                            "types": "./dist/index.d.ts",
+                        }
+                    ),
+                    "a/src/index.tsx": "export const a = 1;\n",
+                    "b/package.json": json.dumps(
+                        {
+                            "name": "b",
+                            "exports": {
+                                "source": "./lib/main.ts",
+                                "default": "./dist/b.js",
+                            },
+                        }
+                    ),
+                    "b/lib/main.ts": "export const b = 1;\n",
+                    "b/src/index.ts": "export const other = 1;\n",
+                }
+            ),
+            {
+                "a/dist/index.d.mts": 'export * from "../src/index.js";\n',
+                "a/dist/index.d.ts": 'export * from "../src/index.js";\n',
+                "b/dist/b.d.ts": 'export * from "../lib/main.js";\n',
+            },
+        )
+
+    def test_built_unclear_or_compiler_resolved_entries_are_left_alone(self):
+        self.assertEqual(
+            self.stubs(
+                {
+                    # Built in the workspace.
+                    "built/package.json": json.dumps(
+                        {"name": "built", "main": "./dist/index.js"}
+                    ),
+                    "built/src/index.ts": "",
+                    # Two sources for one subpath.
+                    "two/package.json": json.dumps(
+                        {"name": "two", "exports": {"./x": "./dist/x.js"}}
+                    ),
+                    "two/src/x.ts": "",
+                    "two/src/x/index.ts": "",
+                    # The compiler reads index.ts for index.js itself.
+                    "plain/package.json": json.dumps(
+                        {"name": "plain", "main": "./index.js"}
+                    ),
+                    "plain/index.ts": "",
+                    # No source for the subpath.
+                    "none/package.json": json.dumps(
+                        {"name": "none", "main": "./dist/index.js"}
+                    ),
+                    "none/lib/other.ts": "",
+                },
+                built=("built/dist/index.js",),
+            ),
+            {},
+        )
