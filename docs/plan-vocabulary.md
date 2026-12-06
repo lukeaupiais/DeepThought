@@ -21,7 +21,7 @@ No other colour carries plan meaning.
 | planned | a step names it |
 | must change | it changes because a step changes something it is part of or depends on |
 | re-test | it uses what a step changes; it may keep working unchanged |
-| named by the intent | it uses a library the intent names that no step covers yet; a file or component decided not affected as a whole does not settle it, a step for the library or a decision on the library does |
+| named by the intent | it uses a library the intent names that no step covers yet; a file or component decided not affected as a whole does not settle it, a step for the library or a decision on the library does. The project's own libraries (same namespace as one of its modules) are left out |
 
 ## What was decided about a place
 

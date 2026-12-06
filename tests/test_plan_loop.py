@@ -213,6 +213,19 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # (start items, libraries no step covers) survives a reload.
         self.assertEqual(session["title"], "Make helper take a flag")
 
+    async def test_the_plan_reads_as_its_answer(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        text = plan_loop.places_text(await plan_loop.export_plan(self.service, plan))
+        changes, _, still_open = text.partition("## Places still open")
+        self.assertIn("## Places the plan changes", changes, text)
+        self.assertIn("helper", changes, text)
+        self.assertIn("app.py", text, text)
+
     async def test_a_person_merges_a_plan_from_the_viewer(self):
         from deepthought.system_view import SystemViews
 

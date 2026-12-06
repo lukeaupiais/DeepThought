@@ -1351,8 +1351,19 @@ the chat model. The port answers from stored edges only:
   the graph's `USES_PACKAGE` links of declarations. A file or component
   decided not affected as a whole leaves those places open (`kept_open`);
   a step for the library covers them all, and `decide=["library LIB"]`
-  decides the library as a whole.
-  CLI: `plan-export` (every reached place with its verdict or "open"),
+  decides the library as a whole. The project's own libraries are left
+  out: a library published under the same namespace as one of the
+  repository's own modules (`host/owner` of a Go module or git path,
+  `@scope` of an npm package) holds the project's own domain words, so the
+  intent naming its words does not make it the library being changed. On
+  hatchet this leaves out its six `hatchet-dev` packages and keeps
+  `google.golang.org/grpc`; on twenty, `@twentyhq/last-contact`. Bare
+  names (PyPI, unscoped npm) do not say their publisher and are never left
+  out.
+  CLI: `plan-export` (every reached place with its verdict or "open";
+  `--format places` prints the plan as its answer: what its layer adds,
+  changes or deletes and the places decided change or covered, then the
+  places still open, grouped by file),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   The viewer reads the same history (`GET /api/plan/history`), and with
   `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON

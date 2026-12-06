@@ -227,19 +227,63 @@ RETURN name AS package, elementId(u) AS id, u.name AS name,
 """
 
 
+_OWN_MODULES = """
+MATCH (c:Component {repo_url: $repo, snapshot_id: $snapshot})
+RETURN DISTINCT c.name AS name
+"""
+
+
+def namespace(name):
+    """The publisher part of a package name: ``host/owner`` of a path-like
+    module name (Go modules, git URLs), ``@scope`` of a scoped package
+    (npm); None for a bare name, whose publisher the name does not say."""
+    name = (name or "").strip()
+    if name.startswith("@") and "/" in name:
+        return name.split("/", 1)[0].lower()
+    parts = name.split("/")
+    if len(parts) >= 2 and "." in parts[0]:
+        return "/".join(parts[:2]).lower()
+    return None
+
+
+def own_namespaces(modules):
+    """The publishers of the repository's own modules."""
+    return {ns for ns in map(namespace, modules) if ns}
+
+
 def _named_packages(plan):
-    """The libraries the intent names that no step covers yet."""
+    """The libraries the intent names that no step covers yet, leaving out
+    the project's own libraries (published under the same namespace as one
+    of the repository's own modules): the intent's words name the
+    project's own domain there, not a library the change replaces."""
     session = ps._sessions(plan["service"]).get(plan.get("session_id")) or {}
     if not session:
         return []
+    own = plan.get("own_namespaces") or set()
     return sorted(
-        {i["package"] for i in ps._start_uncovered(session) if "package" in i}
+        {
+            i["package"]
+            for i in ps._start_uncovered(session)
+            if "package" in i and namespace(i["package"]) not in own
+        }
     )
 
 
 async def _refresh_named(plan):
     """The declarations that use a library the intent names and no step
     covers, read again when that set or the snapshot changes."""
+    if plan.get("own_namespaces_of") != plan["snapshot_id"]:
+        try:
+            modules = await _read(
+                plan["service"],
+                _OWN_MODULES,
+                repo=plan["repo_url"],
+                snapshot=plan["snapshot_id"],
+            )
+        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
+            modules = []
+        plan["own_namespaces"] = own_namespaces(m["name"] for m in modules)
+        plan["own_namespaces_of"] = plan["snapshot_id"]
     packages = _named_packages(plan)
     key = json.dumps([plan["snapshot_id"], packages])
     cached = plan.get("named") or {}
@@ -1634,6 +1678,75 @@ async def _layer_diff(service, plan, branch):
         return await layers.layer_diff(service, pl.layer_id(plan, branch))
     except ValueError:
         return None
+
+
+def places_text(exported):
+    """The plan read as its answer: every place the plan's layer adds,
+    changes or deletes, then the places the plan decided change or covered
+    that the layer does not hold, then the places still open (reached, not
+    yet decided), one line each and grouped by file. The list comes from the
+    plan itself, so nothing is lost retyping it."""
+    seen, changed, opened = set(), [], []
+
+    def line(file, at, name, how):
+        return f"- {file}:{at or ''} {name or ''}: {how}".rstrip()
+
+    for n in (exported.get("layer") or {}).get("nodes") or ():
+        if not n.get("file") or n.get("role") is None:
+            continue
+        seen.add((n["file"], n.get("name")))
+        how = n["role"] + (f" ({n['reason']})" if n.get("reason") else "")
+        changed.append(
+            (
+                n["file"],
+                n.get("line") or 0,
+                line(n["file"], n.get("line"), n.get("name"), how),
+            )
+        )
+    for p in exported.get("places") or ():
+        if not p.get("file") or (p["file"], p.get("name")) in seen:
+            continue
+        verdict = p.get("verdict")
+        if verdict in ("change", "covered"):
+            how = verdict + (f" ({p['reason']})" if p.get("reason") else "")
+            changed.append(
+                (
+                    p["file"],
+                    p.get("line") or 0,
+                    line(p["file"], p.get("line"), p.get("name"), how),
+                )
+            )
+        elif verdict == "open":
+            how = "open: " + (p.get("kind") or "reached")
+            opened.append(
+                (
+                    p["file"],
+                    p.get("line") or 0,
+                    line(p["file"], p.get("line"), p.get("name"), how),
+                )
+            )
+
+    def section(title, rows):
+        out = [f"## {title} ({len(rows)})"]
+        last = None
+        for file, _, text in sorted(rows):
+            if file != last:
+                out.append(f"\n{file}")
+                last = file
+            out.append(text)
+        return out
+
+    head = [f"# {exported.get('intent') or exported.get('plan')}"]
+    return (
+        "\n".join(
+            head
+            + [""]
+            + section("Places the plan changes", changed)
+            + [""]
+            + section("Places still open", opened)
+        )
+        + "\n"
+    )
 
 
 async def export_markdown(service, plan, branch="draft"):
