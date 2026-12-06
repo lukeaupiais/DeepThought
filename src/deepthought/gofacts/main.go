@@ -227,6 +227,12 @@ func configReads(file *ast.File, info *types.Info, emit func(fact), where func(t
 						out := fact{Kind: "constant_items", Items: v.items}
 						out.File, out.Line, out.Column = where(n.Pos())
 						emit(out)
+					} else if v.config != "" {
+						// Read as the configuration value its one write
+						// gives it.
+						out := fact{Kind: "config_value", Path: v.config}
+						out.File, out.Line, out.Column = where(n.Pos())
+						emit(out)
 					}
 				}
 			}
@@ -2104,6 +2110,9 @@ type fieldValue struct {
 	text     *string
 	// A []string literal of constant strings: its elements.
 	items []string
+	// A chain of struct fields through a configuration type (configPath):
+	// the value's key path from the document's root.
+	config string
 	// A parameter of the module's function (by function reference) and
 	// its index: a field a constructor sets from what it is given.
 	function string
@@ -2113,7 +2122,8 @@ type fieldValue struct {
 // writtenFields are the struct fields the module's non-test code writes in
 // exactly one place, with a value known there, by "o:file:line:column" of
 // the field: a key of a composite literal or an assignment's target, given
-// a constant string, a standard library lookup with a constant name, a
+// a constant string, a chain of fields through a configuration type
+// (configPath), a standard library lookup with a constant name, a
 // call of an environment helper that returns the value (helperValue), or
 // of a function without parameters returning one (environmentDefaults). A
 // field written elsewhere, given positionally, whose address is taken, or
@@ -2203,6 +2213,9 @@ func writtenFields(sources []environmentSource, key func(*types.Func) string, he
 			}
 			if items, ok := constantStrings(e, info); ok {
 				return fieldValue{items: items}, true
+			}
+			if path := configPath(e, info); path != "" {
+				return fieldValue{config: path}, true
 			}
 			call, ok := ast.Unparen(e).(*ast.CallExpr)
 			if !ok {
@@ -3226,6 +3239,8 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 							a.Env, a.Default = v.env, v.fallback
 						} else if v.text != nil {
 							a.Texts = []string{*v.text}
+						} else if v.config != "" {
+							a.Config = v.config
 						}
 					}
 				}

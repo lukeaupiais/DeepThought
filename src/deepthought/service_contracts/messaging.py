@@ -1387,6 +1387,12 @@ def extract_go(sites, facts):
     def strings(item):
         return [None] if item is None or item.strings is None else item.strings
 
+    def unfixed(item):
+        """Whether the type checker does not fix every item of a list
+        argument or element (a field, a wrapper's parameter, a literal with
+        a field among its items): folded instead."""
+        return item is None or item.strings is None or None in item.strings
+
     def text_of(item):
         return PLACEHOLDER if item is None else item
 
@@ -1686,7 +1692,7 @@ def extract_go(sites, facts):
                 if call.receiver[1] != "ConsumerGroup":
                     continue
                 listed = argument(call, 1)
-                if listed is None or listed.strings is None:
+                if unfixed(listed):
                     add_argument(node, call, 1, "consume", "kafka", "sarama")
                     continue
                 for item in strings(listed):
@@ -1696,9 +1702,7 @@ def extract_go(sites, facts):
             "SubscribeTopics",
         ):
             listed = argument(call, 0)
-            if method == "SubscribeTopics" and (
-                listed is None or listed.strings is None
-            ):
+            if method == "SubscribeTopics" and unfixed(listed):
                 # A list the type checker does not fix (a field, a
                 # wrapper's parameter): the values its callers give.
                 add_argument(node, call, 0, "consume", "kafka", "confluent-kafka-go")
@@ -1817,11 +1821,7 @@ def extract_go(sites, facts):
         if client == "kafka-go" and role == "consume" and "GroupTopics" in elements:
             listed = element(node, "GroupTopics")
             given = elements["GroupTopics"]
-            folded = (
-                listed is not None
-                and listed.type != "composite_literal"
-                and (given is None or given.strings is None)
-            )
+            folded = listed is not None and unfixed(given)
             if folded:
                 # A list the type checker does not fix (a parameter, a
                 # field, an accessor's return): its items as folded, and
