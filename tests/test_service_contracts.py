@@ -73,6 +73,13 @@ class HttpTemplateTests(unittest.TestCase):
         self.assertIsNone(match_rank(("b", U), route))
         self.assertEqual(match_rank(("x" + U,), route_template("/xyz")), (1,))
         self.assertIsNone(match_rank(("q" + U,), route_template("/xyz")))
+        # Unknown text closing the path right after a literal (a query
+        # string a helper builds) may be empty.
+        self.assertEqual(
+            match_rank(("a", U, "thread" + U), route_template("/a/{id}/thread")),
+            (3, 2, 3),
+        )
+        self.assertIsNone(match_rank(("thread" + U, "x"), route_template("/thread/x")))
         self.assertEqual(
             match_rank(("a", "b", "c"), route_template("/a/**")), (3, 0, 0)
         )

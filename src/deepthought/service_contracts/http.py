@@ -140,17 +140,28 @@ def request_target(url: str) -> RequestTarget:
     return RequestTarget(host, segments, port=port if host else None)
 
 
-def _segment_rank(request: str, route: Segment) -> int | None:
+def _segment_rank(request: str, route: Segment, last: bool = False) -> int | None:
     """How well one request segment fits one route segment; None if not.
 
     3: equal literal text. 2: unknown request text against a route variable.
     1: literal request text against a route variable or pattern, or unknown
     text that a route literal or pattern could hold.
+
+    Unknown text closing the last segment right after literal text
+    (``/thread`` + a built query string) may be empty: the literal before
+    it equal to the route literal ranks 3.
     """
     unknown = PLACEHOLDER in request
     if route.kind == "literal":
         if not unknown:
             return 3 if request == route.text else None
+        if (
+            last
+            and request.endswith(PLACEHOLDER)
+            and request.count(PLACEHOLDER) == 1
+            and request[:-1] == route.text
+        ):
+            return 3
         pattern = "".join(
             ".+" if part == PLACEHOLDER else re.escape(part)
             for part in re.split(f"({PLACEHOLDER})", request)
@@ -181,7 +192,7 @@ def match_rank(request: tuple[str, ...], route: tuple[Segment, ...]):
             return tuple(ranks)
         if index >= len(request):
             return None
-        rank = _segment_rank(request[index], segment)
+        rank = _segment_rank(request[index], segment, last=index == len(request) - 1)
         if rank is None:
             return None
         ranks.append(rank)
