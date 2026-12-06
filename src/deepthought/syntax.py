@@ -207,6 +207,32 @@ _JS_FUNCTION_LITERALS = frozenset(
 )
 
 
+def _js_wrapper_call_value(call):
+    """Whether a JavaScript call is (part of) the value a variable is bound
+    to that ``_js_wrapped_function`` names: the call, or a call given it as
+    an argument, through value wrappers."""
+    node = call
+    while node is not None and node.parent is not None:
+        parent = node.parent
+        if parent.type == "variable_declarator":
+            value = parent.child_by_field_name("value")
+            return (
+                value is not None
+                and value.id == node.id
+                and _js_wrapped_function(value)
+            )
+        if parent.type == "arguments":
+            node = parent.parent
+            if node is None or node.type != "call_expression":
+                return False
+            continue
+        if parent.type in _JS_VALUE_WRAPPERS:
+            node = parent
+            continue
+        return False
+    return False
+
+
 def _js_wrapper_call_declarator(node):
     """The span of the variable declarator a call is part of when the
     variable is bound to a call given a function literal and the call is
@@ -4469,6 +4495,10 @@ def function_literal(node, content):
         if title is None or function is None:
             return None
         if _js_test_case(call, content) is not None:
+            return None
+        if _js_wrapper_call_value(call):
+            # The variable bound to the call holds what it builds from the
+            # function (``const t = thunk("t", async () => ...)``).
             return None
         callee = _text(function, content)
         for receiver in ("this.", "self."):
