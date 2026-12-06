@@ -43,6 +43,10 @@ from .edge_coverage import EXTERNAL_REASONS
 from . import observability
 from .source_roles import source_roles
 
+# ``tree-sitter.function-literal-value``: code holding a named function
+# literal (``syntax.function_literal``) as a value.
+LITERAL_VALUE = "tree-sitter.function-literal-value"
+
 # From the dependent's side to what it depends on.
 BACKWARD = (
     "CALLS",
@@ -335,7 +339,11 @@ _STEP = (
     # beside them.
     "MATCH (c)-[k:CALLS]->(t) "
     "WITH t, c, collect(toString(k.line) + ':' + toString(k.column)) AS sites "
-    "MATCH (c)-[r:CALLS]->(i) "
+    # The calls may be in a function literal the caller holds as a value
+    # (``syntax.function_literal``), or in one held by that literal.
+    "MATCH p = (c)-[:REFERENCES_FUNCTION*0..8]->(h) "
+    "WHERE all(x IN relationships(p) WHERE x.rule_id = $literal_rule) "
+    "MATCH (h)-[r:CALLS]->(i) "
     "WHERE r.runs_in IS NOT NULL AND any(site IN r.runs_in WHERE site IN sites) "
     "MATCH (i)-[:DISPATCHES_TO]->(d) "
     "RETURN d, r, '" + RUNS + "' AS kind } "
@@ -376,12 +384,60 @@ def _folded_sites(batch, depth):
     return found
 
 
+# The helpers between the listed calls and the site: what the function
+# a listed call calls reaches the site's function through (a client
+# method calls doFetch, doFetch calls doFetchWithResponse, which sends).
+_FOLDED_VIA = (
+    "UNWIND $pairs AS x "
+    "MATCH (t) WHERE elementId(t) = x.t "
+    "MATCH (c)-[:CALLS]->(t) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND EXISTS { "
+    "MATCH (f)-[k:CALLS]->(called) "
+    "WHERE f.repo_url = $repo_url AND f.snapshot_id = $snapshot_id "
+    "AND [coalesce(f.file_path, f.path), k.line] IN x.sites "
+    "MATCH (called)-[:CALLS*0..3]->(c) } "
+    "RETURN DISTINCT x.t AS id, elementId(c) AS via"
+)
+
+
+async def _folded_via(tx, entered, repo_url, snapshot_id):
+    """{helper id: (the calls giving its endpoint, the callers that pass
+    them on to it)} for ``entered`` (``_folded_sites``)."""
+    pairs = []
+    for target, calls in entered.items():
+        if not calls:
+            continue
+        sites = []
+        for call in sorted(calls):
+            file, _, line = call.rpartition(":")
+            if file and line.isdigit():
+                sites.append([file, int(line)])
+        pairs.append({"t": target, "sites": sites})
+    if not pairs:
+        return {}
+    via = defaultdict(set)
+    for row in await _rows(
+        tx, _FOLDED_VIA, pairs=pairs, repo_url=repo_url, snapshot_id=snapshot_id
+    ):
+        via[row["id"]].add(row["via"])
+    return {
+        target: (frozenset(calls), frozenset(via.get(target, ())))
+        for target, calls in entered.items()
+        if calls
+    }
+
+
 def _from_folded_call(row, folded):
     """Whether a CALLS row into a helper reached through endpoints its
-    callers' arguments give (``folded``) is one of those calls: the
-    helper's other callers send to other endpoints."""
-    sites = folded.get(row["target"])
-    if sites is None or row["type"] != "CALLS":
+    callers' arguments give (``folded``) is one of those calls, or a call
+    from a helper passing them on: the helper's other callers send to
+    other endpoints."""
+    given = folded.get(row["target"])
+    if given is None or row["type"] != "CALLS":
+        return True
+    sites, via = given
+    if row["dependent"] in via:
         return True
     file = row["node"].get("file")
     return isinstance(row["line"], int) and f"{file}:{row['line']}" in sites
@@ -1797,7 +1853,9 @@ class _Guard(dict):
 async def _guard_callers(tx, ids, repo_url, snapshot_id):
     """{caller id: name of what it calls} of the declarations that call
     one of ``ids``, directly or through an interface or base method that
-    dispatches to it, or inject it as a FastAPI dependency."""
+    dispatches to it, or inject it as a FastAPI dependency. A function
+    literal that calls it counts for the declarations that hold it (the
+    function that returns or defines that closure) as well."""
     rows = await _rows(
         tx,
         "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
@@ -1805,9 +1863,13 @@ async def _guard_callers(tx, ids, repo_url, snapshot_id):
         "WITH g, [g] + collect(i) AS targets UNWIND targets AS t "
         "MATCH (d)-[:CALLS|USES_DEPENDENCY]->(t) "
         "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
-        "RETURN DISTINCT elementId(d) AS id, g.name AS name "
+        "MATCH p = (o)-[:REFERENCES_FUNCTION*0..8]->(d) "
+        "WHERE NOT o:File "
+        "AND all(x IN relationships(p) WHERE x.rule_id = $literal_rule) "
+        "RETURN DISTINCT elementId(o) AS id, g.name AS name "
         "ORDER BY id, name",
         ids=list(ids),
+        literal_rule=LITERAL_VALUE,
         repo_url=repo_url,
         snapshot_id=snapshot_id,
     )
@@ -2156,6 +2218,7 @@ async def _walk(
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
+                literal_rule=LITERAL_VALUE,
             )
         if level == 1 and not walking_behind:
             rows += produced
@@ -2211,13 +2274,17 @@ async def _walk(
             # dispatcher calling the handler it holds), so what passes it as
             # a value (a route registration) only stores it.
             invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
-            entered = _folded_sites(batch, depth)
+            entered = await _folded_via(
+                tx, _folded_sites(batch, depth), repo_url, snapshot_id
+            )
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
                 if not _from_folded_call(row, folded):
                     # A shared helper (a fetch wrapper) sends to this
                     # endpoint only from the calls that give its address:
-                    # its other callers request other endpoints.
+                    # its other callers request other endpoints. It is
+                    # called all the same: no entry point.
+                    called.add(target)
                     continue
                 if row["type"] == "PUBLISHES":
                     handled = scopes.get(target) and any(
@@ -2373,8 +2440,16 @@ async def _walk(
                     break
                 depth[dependent] = depth[target] + 1
                 nodes[dependent] = row["node"]
-                if row["type"] in _FOLDED_HOPS and entered.get(dependent):
+                if row["type"] in _FOLDED_HOPS and dependent in entered:
                     folded[dependent] = entered[dependent]
+                elif (
+                    row["type"] == "CALLS"
+                    and target in folded
+                    and dependent in folded[target][1]
+                ):
+                    # A helper passing the calls' address on: its own
+                    # callers are the same calls.
+                    folded[dependent] = folded[target]
                 if _scope(row) is not None:
                     scopes[dependent] = [_scope(row)]
                 if row["type"] == SAME_FIELD or (

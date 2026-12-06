@@ -547,9 +547,34 @@ A field's declaration line is the field's own use: the type it declares
 (`stream pb.Worker_ListenServer`, `credentials: ChannelCredentials`,
 `GRPCInterceptors []grpc.UnaryServerInterceptor`, a Python class-level
 `credentials: Credentials`) is a USES_TYPE or USES_PACKAGE edge from the
-Field, not from the type that holds it. A field a constructor or `__init__`
-declares (`self.x = ...`, a TypeScript parameter property) stays its
-method's use.
+Field, not from the type that holds it. A field `__init__` or a constructor
+body declares (`self.x = ...`, `this.x = ...`) stays its method's use.
+
+A TypeScript constructor parameter property (`constructor(private readonly
+store: Store)`) is a field too: scip-typescript names it as the
+constructor's parameter (``T#`<constructor>`().(store)``), and it is read as
+a Field when an accessibility modifier or `readonly` is written before its
+name, the language's own rule for a property; a plain parameter stays a
+parameter. Its declared type is the Field's USES_TYPE or USES_PACKAGE use,
+the constructor WRITES_FIELD it, and the members reading `this.store`
+READS_FIELD it. So a class is linked to what it holds and where that is set,
+as Python's `self.store = store` and Go's struct fields already are: a
+change to `Store` reaches the field, its readers and the constructor that
+takes it, and a plan that stops using a held dependency or starts using a
+new one finds where the class receives it. On the NestJS realworld example
+this adds 14 fields (each a `private readonly` service or repository) and 53
+reads, none wrong.
+
+A Python method that stores a parameter unchanged in its instance
+(`def __init__(self, store: Store): self.store = store`) gives the field
+that parameter's annotation: the annotation's references are the Field's
+uses as well as the method's own signature use, read from Python's own
+parser (an assignment `self.x = p` in a class's method, `self` its first
+parameter, `p` an annotated parameter; static and class methods are
+skipped). A value computed from the parameter (`self.x = make(p)`) is not
+its type. On cosmicpython's code (not tuned on) this adds 5 field types
+(a message bus's unit of work and handler maps, a product's batches), none
+wrong.
 
 Fields are not parsed declarations: each term the index defines on a type
 (`T#name.`) inside a parsed class, struct, interface or enum is a
@@ -633,10 +658,41 @@ modifier's, `it.each(rows)`) belongs to the enclosing suite or file. A name
 with a substitution or with an escape other than a quote or backslash, a call
 whose result is used other than as an array element (`await
 Promise.all([it("a", fa), it("b", fb)])` declares both), and a call through
-another object (`runner.it(...)`) declare nothing. This is a parser rule: listing a runner's tests would load
-the project's test configuration, which runs its code. Python test functions
-and Go `TestX` functions are declarations already; Go `t.Run` closures stay
-inside their test function.
+another object (`runner.it(...)`) declare no test case (they are named
+function literals, below). This is a parser rule: listing a runner's tests
+would load the project's test configuration, which runs its code. Python test
+functions and Go `TestX` functions are declarations already.
+
+### Named function literals
+
+A function literal declares nothing by itself, so the calls in it belong to
+the declaration around it, or to the whole file at its top. In Go, JavaScript,
+TypeScript and Python, one rule gives two kinds of literal a name and a place
+of their own (`syntax.function_literal`, kind `Function`, `function_value`
+true):
+
+- a function passed to a call whose first argument is a string written out
+  whole (no substitution, no escape): `callee("text")`, the callee as written
+  (a leading `this.` or `self.` dropped; a callee written over a call,
+  `router.route("/x").post(...)`, by its last name). Go `t.Run("rejects
+  expired", func...)`, `r.HandleFunc("/users", func...)`, `app.get("/users/:id",
+  (req, res) => ...)`, `bus.on("saved", ...)`, `db.with("asset", qb => ...)`.
+  The string is the name the code itself gives the function; no callee is
+  singled out by its name. A JavaScript test case's function is the test
+  case's.
+- a function returned by the declaration around it: `return func...`,
+  `return () => ...`, `return lambda: ...`, an arrow function's body:
+  `(returned)`.
+
+Its symbol joins the enclosing declaration's symbol with `.`
+(`Server.Auth.(returned)`, `TestX.t.Run("rejects expired")`); no identifier
+can be written that way. Its span is the literal, so calls, reads and writes
+inside it take it as their caller. Declarations inside it keep the names they
+had. The declaration around it (or the file, at its top) holds it as a value:
+REFERENCES_FUNCTION at the literal's line under
+`tree-sitter.function-literal-value` (`resolved`), so an impact walk that
+reaches the literal goes on to that declaration and its callers as before,
+and names the literal as the place where the change acts.
 
 ## Declaration nesting
 

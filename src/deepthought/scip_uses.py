@@ -70,6 +70,15 @@ VALUE_RULE = "scip.value-definition"
 
 # A term defined on a type: ``...Type#name.``, not a method (``name().``).
 _FIELD = re.compile(r"#(`[^`]+`|[^#./()`\s]+)\.$")
+# A TypeScript constructor parameter property (``constructor(private x: T)``):
+# the index names it as the constructor's parameter (``#`<constructor>`().(x)``)
+# though the class holds it as a field, read as ``this.x`` by its members.
+_PARAMETER = re.compile(r"#`<constructor>`\(\)\.\((`[^`]+`|[^()`\s]+)\)$")
+# What makes a constructor parameter a property: an accessibility modifier
+# or readonly written before its name (TypeScript's own rule).
+_PROPERTY_MODIFIER = re.compile(
+    rb"(?:^|[\s(,)])(?:public|private|protected|readonly)\s"
+)
 # A term defined in a namespace (a package, module or file) and nothing
 # else: ``...`pkg`/name.``, not a member, method, parameter or type.
 _VALUE = re.compile(
@@ -89,6 +98,8 @@ class Field:
     column: int
     native_id: str
     producer: tuple
+    # A constructor parameter property: its constructor sets it.
+    parameter: bool = False
 
 
 @dataclass(frozen=True)
@@ -639,11 +650,18 @@ def bind_uses(result: AnalysisResult, indexes, root):
     fields = {}
 
     def field_of(scip, view):
-        match = _FIELD.search(scip.native_id or "")
-        if match is None or scip.native_id.startswith("local "):
+        native = scip.native_id or ""
+        match = _FIELD.search(native)
+        parameter = False
+        if match is None:
+            match = _PARAMETER.search(native)
+            parameter = match is not None
+        if match is None or native.startswith("local "):
             return None
         text = lines.get(scip.file, scip.line)
         column = _to_utf8(text, scip.column, view.encoding(scip))
+        if parameter and not _parameter_property(text, column):
+            return None
         owner = innermost(scip.file, scip.line, column, TYPE_KINDS)
         if owner is None:
             return None
@@ -659,6 +677,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 column,
                 scip.native_id,
                 (view.tool, view.receipt),
+                parameter,
             )
         return fields[key]
 
@@ -716,6 +735,14 @@ def bind_uses(result: AnalysisResult, indexes, root):
                     and value not in value_lines[(value.file, value.line)]
                 ):
                     value_lines[(value.file, value.line)].append(value)
+    # A parameter property is set by the constructor that declares it.
+    constructor_writes = [
+        (found, innermost(found.file, found.line, found.column, FUNCTION_KINDS))
+        for found_at in field_lines.values()
+        for found in found_at
+        if found.parameter
+    ]
+    held_annotations = _HeldAnnotations(root)
     writes = _Writes(root)
     copies = _Copies(root, writes)
     holders = _Holders(root, writes)
@@ -777,6 +804,18 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 if found is not None:
                     return found
         return None
+
+    views_by_tool = {view.tool: view for _, view in views}
+    for found, constructor in constructor_writes:
+        if constructor is not None:
+            record(
+                WRITES_FIELD,
+                constructor,
+                found.file,
+                found.id,
+                (found.line, found.column),
+                views_by_tool.get(found.producer[0], views[0][1]),
+            )
 
     for index, view in views:
         for reference in index.references:
@@ -842,6 +881,16 @@ def bind_uses(result: AnalysisResult, indexes, root):
             held = _field_at(field_lines, reference.file, reference.line, column)
             if held is not None and source is not None and held.owner_id == source.id:
                 source = held
+            elif (
+                held is not None
+                and source is not None
+                and held.parameter
+                and source.kind in FUNCTION_KINDS
+                and not re.search(rb"[,)]", text[held.column : column])
+            ):
+                # A parameter property's declared type is the field's, as a
+                # class property's is, not its constructor's alone.
+                source = held
             if source is None:
                 source = _field_at(value_lines, reference.file, reference.line, column)
             if source is not None and source.id == target:
@@ -859,6 +908,12 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 target_kind == REFERENCES_FUNCTION
                 and returns(reference.file, reference.line, column),
             )
+            if target_kind == USES_TYPE:
+                for field in held_annotations.fields(
+                    reference.file, reference.line, column, field_lines
+                ):
+                    if field.id != target:
+                        record(target_kind, field, reference.file, target, site, view)
             if target_kind == READS_FIELD:
                 field_reads[(reference.file, reference.line, column)] = found
             elif target_kind == WRITES_FIELD:
@@ -905,6 +960,96 @@ def bind_uses(result: AnalysisResult, indexes, root):
         uses,
         sorted(fields.values(), key=lambda f: (f.file, f.line, f.column)),
         sorted(values.values(), key=lambda v: (v.file, v.line, v.column)),
+    )
+
+
+class _HeldAnnotations:
+    """Python: the annotations of parameters a method stores, unchanged,
+    in a field of its instance (``def __init__(self, store: Store):
+    self.store = store``). The annotation is the field's declared type, as
+    a class-level ``store: Store`` or a TypeScript parameter property's is.
+    Read from Python's own parser, once per file."""
+
+    def __init__(self, root):
+        self.root, self.files = root, {}
+
+    def _read(self, file):
+        import ast
+
+        spans = []
+        try:
+            tree = ast.parse((self.root / file).read_bytes())
+        except (OSError, SyntaxError, ValueError):
+            return spans
+        for owner in ast.walk(tree):
+            if not isinstance(owner, ast.ClassDef):
+                continue
+            for method in owner.body:
+                if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                arguments = method.args.posonlyargs + method.args.args
+                if not arguments or any(
+                    isinstance(d, ast.Name) and d.id in ("staticmethod", "classmethod")
+                    for d in method.decorator_list
+                ):
+                    continue
+                instance = arguments[0].arg
+                annotated = {
+                    a.arg: a.annotation
+                    for a in arguments[1:] + method.args.kwonlyargs
+                    if a.annotation is not None
+                }
+                for statement in ast.walk(method):
+                    if not (
+                        isinstance(statement, ast.Assign)
+                        and len(statement.targets) == 1
+                        and isinstance(statement.value, ast.Name)
+                        and statement.value.id in annotated
+                    ):
+                        continue
+                    target = statement.targets[0]
+                    if not (
+                        isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == instance
+                    ):
+                        continue
+                    annotation = annotated[statement.value.id]
+                    spans.append(
+                        (
+                            (annotation.lineno, annotation.col_offset),
+                            (annotation.end_lineno, annotation.end_col_offset),
+                            target.lineno,
+                            target.attr,
+                        )
+                    )
+        return spans
+
+    def fields(self, file, line, column, field_lines):
+        """The fields whose declared type is the annotation at ``line``,
+        ``column`` (UTF-8) of ``file``."""
+        if not file.endswith((".py", ".pyi")):
+            return []
+        if file not in self.files:
+            self.files[file] = self._read(file)
+        return [
+            field
+            for start, end, at, name in self.files[file]
+            if start <= (line, column) < end
+            for field in field_lines.get((file, at), ())
+            if field.name == name
+        ]
+
+
+def _parameter_property(text, column):
+    """Whether the constructor parameter named at UTF-8 ``column`` of the
+    line ``text`` is written with a modifier that makes it a property."""
+    if isinstance(text, str):
+        text = text.encode()
+    before = text[:column]
+    start = max(before.rfind(b"("), before.rfind(b","))
+    return bool(
+        _PROPERTY_MODIFIER.search(before[start + 1 :] if start >= 0 else before)
     )
 
 
@@ -986,6 +1131,7 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=(), values=(
 
     root = Path(root)
     lines = _Lines(root)
+    held_annotations = _HeldAnnotations(root)
     in_file = defaultdict(list)
     for d in result.definitions:
         in_file[d.file].append(d)
@@ -1059,26 +1205,39 @@ def bind_package_uses(result: AnalysisResult, indexes, root, fields=(), values=(
             held = _field_at(field_lines, reference.file, reference.line, column)
             if held is not None and source is not None and held.owner_id == source.id:
                 source = held
+            elif (
+                held is not None
+                and source is not None
+                and held.parameter
+                and source.kind in FUNCTION_KINDS
+                and not re.search(rb"[,)]", text[held.column : column])
+            ):
+                # A parameter property's declared type is the field's, as a
+                # class property's is, not its constructor's alone.
+                source = held
             if source is None:
                 source = _field_at(value_lines, reference.file, reference.line, column)
-            key = (reference.file, source.id if source else None, parts[1], parts[2])
             site = (reference.line, column)
-            earlier = grouped.get(key)
-            if earlier is None:
-                grouped[key] = [
-                    parts[3],
-                    [symbol],
-                    site,
-                    1,
-                    (view.tool, view.receipt),
-                    {reference.line},
-                ]
-            else:
-                if symbol not in earlier[1]:
-                    earlier[1].append(symbol)
-                earlier[2] = min(earlier[2], site)
-                earlier[3] += 1
-                earlier[5].add(reference.line)
+            for user in [source] + held_annotations.fields(
+                reference.file, reference.line, column, field_lines
+            ):
+                key = (reference.file, user.id if user else None, parts[1], parts[2])
+                earlier = grouped.get(key)
+                if earlier is None:
+                    grouped[key] = [
+                        parts[3],
+                        [symbol],
+                        site,
+                        1,
+                        (view.tool, view.receipt),
+                        {reference.line},
+                    ]
+                else:
+                    if symbol not in earlier[1]:
+                        earlier[1].append(symbol)
+                    earlier[2] = min(earlier[2], site)
+                    earlier[3] += 1
+                    earlier[5].add(reference.line)
     uses = [
         PackageUse(
             file,
