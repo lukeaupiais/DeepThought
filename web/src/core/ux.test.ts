@@ -4,6 +4,8 @@ import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
 import { centreDetails, componentWords } from './Panel';
+import { plannedWords, withPlanned } from './Focused';
+import { overlayWords, overlayAt } from './Overlay';
 import { pathParts } from './RequestPath';
 import { wrap } from './text';
 import type { LensImpact, Line, PathLeg } from './view';
@@ -22,6 +24,14 @@ describe('names in full', () => {
     const lines = wrap('services/billing/handlers', 90, 13, 600);
     expect(lines.join('')).toBe('services/billing/handlers');
     expect(lines[0].endsWith('/')).toBe(true);
+  });
+  it('wraps a very long text quickly, cut to what the lines can show', () => {
+    const start = Date.now();
+    const lines = wrap('x'.repeat(200000), 40, 13, 600, 3);
+    expect(lines.length).toBe(3);
+    expect(lines[2].endsWith('…')).toBe(true);
+    expect(wrap('y'.repeat(5000), -10, 13).length).toBeLessThanOrEqual(3);
+    expect(Date.now() - start).toBeLessThan(500);
   });
 
   it('makes a row as tall as the box whose name needs most lines', () => {
@@ -126,6 +136,39 @@ describe('plans kept in the graph', () => {
     expect(decisionAt(places, { file: 'x.go', line: 3 })?.role).toBe('change');
     expect(decisionAt(places, { file: 'x.go', line: 9, name: 'b' })?.role).toBe('open');
     expect(decisionAt(places, { file: 'y.go', line: 3 })).toBeNull();
+  });
+});
+
+describe('a plan\'s proposed code', () => {
+  it('counts what it adds, removes and changes on a box, by sign when the box is narrow', () => {
+    expect(plannedWords({ added: 1, removed: 2, open: 3 })).toBe('plan: +1 add · −2 remove');
+    expect(plannedWords({ added: 1, removed: 2 }, 40)).toBe('plan: +1 −2');
+    expect(plannedWords({ open: 1 })).toBeNull();
+  });
+  it('draws a proposed link as its own line, or says it on a line already drawn', () => {
+    const lines = [line('a', 'b', 'calls')];
+    const out = withPlanned([{ id: 'a' }, { id: 'b' }, { id: 'c' }], lines, [
+      { from: 'a', to: 'b', type: 'CALLS', removes: true, new_from: false, new_to: false, steps: ['e1'] },
+      { from: 'c', to: 'b', type: 'REQUESTS', removes: false, new_from: false, new_to: false, steps: ['e2'] },
+      { from: 'x', to: 'b', type: 'CALLS', removes: false, new_from: false, new_to: false, steps: ['e3'] },
+    ]);
+    expect(out.lines.map((l) => [l.from, l.to, l.label])).toEqual([
+      ['a', 'b', 'unlink: calls · calls'],
+      ['c', 'b', 'link: requests'],
+    ]);
+    expect([...out.kinds.values()]).toEqual(['trims', 'adds']);
+  });
+  it('reads every move in words and finds the changes about a declaration', () => {
+    const node = { name: 'f', file: 'a/x.ts', line: 3 };
+    const e = [
+      { step: 'e1', op: 'replace' as const, node, to: 'g', to_is_new: true, links: [] },
+      { step: 'e2', op: 'link' as const, node: { name: 'h', file: 'b/y.go', line: 1 }, links: [{ type: 'CALLS', to: 'f', resolved: node }] },
+      { step: 'e3', op: 'modify' as const, aspect: 'name' as const, node: { name: 'k', file: 'c.py', line: 1 }, to: 'kk', links: [] },
+    ];
+    expect(overlayWords(e[0])).toBe('− remove f, + add g');
+    expect(overlayWords(e[1])).toBe('→ link h to f (calls)');
+    expect(overlayWords(e[2])).toBe('~ modify name of k → kk');
+    expect(overlayAt(e, { file: 'a/x.ts', line: 3 }).map((x) => x.step)).toEqual(['e1', 'e2']);
   });
 });
 

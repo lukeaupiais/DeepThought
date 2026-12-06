@@ -27,7 +27,7 @@ const BoxNode = memo(({ data, selected }: NodeProps<BoxNodeType>) => (
     className={`dt-box dt-box-${data.box.group}${data.box.start ? ' is-start' : ''}${selected ? ' is-selected' : ''}${
       data.dimmed ? ' is-dimmed' : ''
     }${
-      data.marks?.gap || data.marks?.left || data.marks?.not_done
+      data.marks?.gap || data.marks?.missing
         ? ' has-gap'
         : data.marks?.edit || data.marks?.done
           ? ' has-edit'

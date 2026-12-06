@@ -416,6 +416,11 @@ def parser():
             "plan-export",
             "A plan kept in the graph, one entry per place with its decision",
         ),
+        (
+            "plan-check",
+            "What a plan leaves open; with --diff or --own-edits, the "
+            "breaking contract changes buf and oasdiff find in a proposal",
+        ),
         ("plan-log", "A plan's commits, oldest first"),
         (
             "plan-diff",
@@ -437,6 +442,19 @@ def parser():
                 default="json",
                 choices=("json", "markdown"),
                 help="markdown: a design document with the plan's decisions",
+            )
+        if name == "plan-check":
+            sub.add_argument("--report", action="store_true")
+            sub.add_argument(
+                "--diff",
+                type=Path,
+                help="A unified diff of proposed contract files, against "
+                "DEEPTHOUGHT_WORKSPACE",
+            )
+            sub.add_argument(
+                "--own-edits",
+                action="store_true",
+                help="The proposal is DEEPTHOUGHT_WORKSPACE's edits since HEAD",
             )
         if name == "plan-diff":
             sub.add_argument("--base", default="main")
@@ -856,6 +874,14 @@ async def _execute(args, scip_report, scip_indexes):
                 }
             if args.command == "plan-export":
                 return await plan_loop.export_plan(service, args.plan, args.branch)
+            if args.command == "plan-check":
+                return await plan_loop.check_plan(
+                    service,
+                    args.plan,
+                    report=args.report,
+                    diff=args.diff.read_text() if args.diff else None,
+                    own_edits=args.own_edits,
+                )
             if args.command == "plan-log":
                 return {
                     "commits": await plan_loop.log_plan(service, args.plan, args.branch)
