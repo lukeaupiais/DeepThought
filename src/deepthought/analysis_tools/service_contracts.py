@@ -41,6 +41,7 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.config_documents import (
     ConfigDocuments,
+    ConstantItems,
     FileConfig,
     GoValueReads,
 )
@@ -4445,7 +4446,7 @@ def _go_messaging_facts(root, sources):
             ([], []),
             [],
             [],
-            ([], [], [], []),
+            ([], [], [], [], [], []),
             {},
         )
     facts = go_facts.collect(
@@ -4539,6 +4540,8 @@ def _go_messaging_facts(root, sources):
             facts.constant_values,
             facts.env_values,
             facts.field_params,
+            facts.constant_items,
+            facts.method_returns,
         ),
         _go_argument_methods(facts),
     )
@@ -5823,7 +5826,14 @@ class ServiceContractTool(AnalysisTool):
             (go_jsonrpc_requests, go_jsonrpc_handles),
             go_metadata,
             go_listens,
-            (go_config_values, go_constant_values, go_env_values, go_field_params),
+            (
+                go_config_values,
+                go_constant_values,
+                go_env_values,
+                go_field_params,
+                go_constant_items,
+                go_method_returns,
+            ),
             go_argument_methods,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
@@ -5999,6 +6009,12 @@ class ServiceContractTool(AnalysisTool):
                 known[place] = read.path
         for file, line, column, text in go_constant_values:
             constants_of.setdefault(file, {})[(line, column)] = text
+        for file, line, column, items in go_constant_items:
+            constants_of.setdefault(file, {})[(line, column)] = ConstantItems(items)
+        returns_of = {}
+        for file, line, column, method in go_method_returns:
+            if method is not None:
+                returns_of.setdefault(file, {})[(line, column)] = method[1:]
         field_params_of = {}
         for file, line, column, constructor, index in go_field_params:
             if constructor is not None:
@@ -6009,6 +6025,11 @@ class ServiceContractTool(AnalysisTool):
         go_trees = {
             c.file: tree
             for c, _, tree in [*sources, *test_sources]
+            if c.language == "go"
+        }
+        go_contents = {
+            c.file: content
+            for c, content, _ in [*sources, *test_sources]
             if c.language == "go"
         }
         # {function node id: file} of the constructors a field read folds
@@ -6032,6 +6053,8 @@ class ServiceContractTool(AnalysisTool):
                 field_params_of.get(c.file, {}),
                 go_trees,
                 function_files,
+                returns_of.get(c.file, {}),
+                go_contents,
             )
             for c, content, _ in [*sources, *test_sources]
             if c.language == "go"
@@ -6040,6 +6063,7 @@ class ServiceContractTool(AnalysisTool):
                 or c.file in constants_of
                 or c.file in environment_reads_of
                 or c.file in field_params_of
+                or c.file in returns_of
             )
         }
 
@@ -6182,6 +6206,7 @@ class ServiceContractTool(AnalysisTool):
                 )
                 if language == "go"
                 else None,
+                function_files=function_files if language == "go" else None,
             )
             for language in ("python", "go")
         }

@@ -432,6 +432,13 @@ class GoFacts:
     # (file, line, 0-based column, name, fallback text or None, whether
     # the expression is a call).
     env_values: list[tuple] = field(default_factory=list)
+    # Fields the module writes once with a []string literal of constants,
+    # where read: (file, line, 0-based column, (element, ...)).
+    constant_items: list[tuple] = field(default_factory=list)
+    # Calls of a concrete type's method without parameters whose body is
+    # one return of a string or []string: (file, line, 0-based column of
+    # the call, the method (kind, file, line, 0-based column of its name)).
+    method_returns: list[tuple] = field(default_factory=list)
     # Reads of struct fields a constructor sets from one of its parameters:
     # (file, line, 0-based column, constructor (kind, file, line, 0-based
     # column of its name), parameter index).
@@ -1587,6 +1594,24 @@ def _read(text, directory, members, facts):
             seen.add(key)
             facts.constant_values.append(
                 (file, item["line"], item["column"] - 1, item.get("value", ""))
+            )
+        elif kind == "constant_items":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "constant_items")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.constant_items.append(
+                (file, item["line"], item["column"] - 1, tuple(item.get("items") or ()))
+            )
+        elif kind == "method_return":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "method_return")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.method_returns.append(
+                (file, item["line"], item["column"] - 1, ref(item.get("callee")))
             )
         elif kind == "env_value":
             file = relative(item["file"])

@@ -1,8 +1,9 @@
 """Go destinations read from environment variables through configuration
 structs: fields an env library sets from the variable its tag names,
 fields the module writes once from a read (getEnv(name, fallback)
-helpers), the elements of a topic list, and fields a constructor sets from
-its parameter (with a SCIP index of the constructor's callers)."""
+helpers), the elements of a topic list, fields a constructor sets from
+its parameter (with a SCIP index of the constructor's callers), through
+chains of constructors, and lists methods return."""
 
 import asyncio
 import importlib.util
@@ -320,6 +321,220 @@ class GoConstructorFieldTests(unittest.TestCase):
                 # caller passes, as the service's container sets it.
                 ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),
             ],
+        )
+
+
+CHAIN_CONNECTION = """package rpc
+
+import "github.com/streadway/amqp"
+
+type Connection struct {
+\tExchange string
+\tChannel  *amqp.Channel
+}
+
+func NewConnection(exchange string) *Connection {
+\treturn &Connection{Exchange: exchange}
+}
+
+func (c *Connection) Listen() {
+\tc.Channel.ExchangeDeclare(c.Exchange, "fanout", false, false, false, false, nil)
+\tq, _ := c.Channel.QueueDeclare("", false, false, true, false, nil)
+\tc.Channel.QueueBind(q.Name, "", c.Exchange, false, nil)
+\tc.Channel.Consume(q.Name, "", false, false, false, false, nil)
+}
+"""
+
+CHAIN_SERVER = """package rpc
+
+type Server struct {
+\texchange string
+\tconn     *Connection
+}
+
+func NewServer(url, exchange string) *Server {
+\treturn &Server{exchange: exchange}
+}
+"""
+
+# Another file than the constructor setting the field it reads.
+CHAIN_START = """package rpc
+
+func (s *Server) Start() {
+\ts.conn = NewConnection(s.exchange)
+\ts.conn.Listen()
+}
+"""
+
+CHAIN_TOPICS = """package rpc
+
+import (
+\t"context"
+
+\t"github.com/segmentio/kafka-go"
+)
+
+type Group struct {
+\tBrokers []string
+}
+
+func (g *Group) reader(topics []string) *kafka.Reader {
+\treturn kafka.NewReader(kafka.ReaderConfig{Brokers: g.Brokers, GroupTopics: topics})
+}
+
+func (g *Group) Consume(ctx context.Context, topics []string) {
+\tg.reader(topics)
+}
+
+type worker struct {
+\tcreated string
+\tdeleted string
+\tlisted  []string
+}
+
+func newWorker(created, deleted string) *worker {
+\treturn &worker{created: created, deleted: deleted, listed: []string{"audit.v1", "audit.v2"}}
+}
+
+func (w *worker) topics() []string {
+\treturn []string{w.created, w.deleted, "orders.archived"}
+}
+
+func (w *worker) audits() []string {
+\treturn w.listed
+}
+
+func (w *worker) run(g *Group) {
+\tctx := context.Background()
+\tg.Consume(ctx, w.topics())
+\tg.Consume(ctx, w.audits())
+}
+"""
+
+CHAIN_MAIN = """package rpc
+
+import (
+\t"context"
+
+\t"github.com/caarlos0/env/v11"
+\t"github.com/segmentio/kafka-go"
+)
+
+type Config struct {
+\tExchange string `env:"RPC_EXCHANGE"`
+\tCreated  string `env:"CREATED_TOPIC"`
+}
+
+func Run() {
+\tcfg := Config{}
+\tenv.Parse(&cfg)
+\tNewServer("amqp://rabbit", cfg.Exchange).Start()
+\tw := newWorker(cfg.Created, "orders.deleted")
+\tw.run(&Group{})
+\tout := &kafka.Writer{Topic: "orders.started"}
+\tout.WriteMessages(context.Background(), kafka.Message{})
+}
+"""
+
+CHAIN_COMPOSE = """services:
+  rpc:
+    build: ./rpc
+    environment:
+      RPC_EXCHANGE: rpc.server
+      CREATED_TOPIC: orders.created
+"""
+
+CHAIN_FILES = {
+    **go_stub_files(),
+    "rpc/go.mod": go_mod(
+        "example.com/rpc",
+        "github.com/caarlos0/env/v11",
+        "github.com/segmentio/kafka-go",
+        "github.com/streadway/amqp",
+    ),
+    "rpc/connection.go": CHAIN_CONNECTION,
+    "rpc/server.go": CHAIN_SERVER,
+    "rpc/start.go": CHAIN_START,
+    "rpc/topics.go": CHAIN_TOPICS,
+    "rpc/main.go": CHAIN_MAIN,
+    "rpc/Dockerfile": 'FROM scratch\nCMD ["/rpc"]\n',
+    "docker-compose.yml": CHAIN_COMPOSE,
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+@needs_deploy_tools
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-go"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-go and the scip extra",
+)
+class GoValueChainTests(unittest.TestCase):
+    """Values reaching a site through chains of constructor fields and
+    through methods returning a list."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = tempfile.TemporaryDirectory()
+        root = Path(cls.directory.name) / "repo"
+        for name, text in CHAIN_FILES.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _, index = indexers.index_for_analysis(
+            root,
+            Path(cls.directory.name) / "scip",
+            repository_id="r",
+            languages=("go",),
+            include=None,
+            exclude=None,
+        )
+        cls.output = asyncio.run(
+            ServiceContractTool(root).analyze(
+                "r", languages=("go",), scip_indexes=index
+            )
+        )
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.directory.cleanup()
+
+    def test_destinations(self):
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.type,
+                r.properties["line"],
+                tuple(r.properties.get("argument_from") or ()),
+            )
+            for r in self.output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                # A list field the constructor sets to a literal, returned
+                # by an accessor.
+                ("audit.v1", "CONSUMES", 14, ("rpc/topics.go:42",)),
+                ("audit.v2", "CONSUMES", 14, ("rpc/topics.go:42",)),
+                # An accessor's list literal, through two wrappers' list
+                # parameters; its fields fold through their constructor.
+                ("orders.archived", "CONSUMES", 14, ("rpc/main.go:19",)),
+                ("orders.created", "CONSUMES", 14, ("rpc/main.go:19",)),
+                ("orders.deleted", "CONSUMES", 14, ("rpc/main.go:19",)),
+                ("orders.started", "PUBLISHES", 21, ()),
+                # The bound exchange: a field one constructor sets from a
+                # field another sets from what its caller passes.
+                ("rpc.server/", "CONSUMES", 18, ("rpc/main.go:18",)),
+            ],
+        )
+
+    def test_unread(self):
+        # The queue the broker names.
+        self.assertEqual(
+            self.output.metadata.custom_metrics["unread"],
+            {"consume:destination_not_literal": 1},
         )
 
 
