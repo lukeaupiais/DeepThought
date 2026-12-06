@@ -63,8 +63,9 @@ _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"}
 DEFAULT_MAX_FILES = 250_000
 DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
 # Bumped when the parser reads more from a file than earlier facts hold
-# (2: what a catch handler does, Go error checks included), so a warm re-index parses again.
-FACTS_REVISION = "2"
+# (2: what a catch handler does, Go error checks included; 3: function
+# literals named by where they are written), so a warm re-index parses again.
+FACTS_REVISION = "3"
 # Fact kinds this engine records; part of snapshot identity, and an earlier
 # analysis is reused only if it recorded all of them.
 CAPABILITIES = (

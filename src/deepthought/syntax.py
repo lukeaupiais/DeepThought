@@ -248,9 +248,38 @@ def extract(
     defaults = _js_default_names(tree.root_node, content) if script else set()
     aliases = _js_export_aliases(tree.root_node, content) if script else {}
     types = None
-    stack = [(tree.root_node, (), False)]
+    literals = script or file.endswith((".go", ".py"))
+    # Each node with its scope, whether a class holds it, and the symbol of
+    # the declaration around it (``owner``), which names the function
+    # literals inside (``function_literal``).
+    stack = [(tree.root_node, (), False, None)]
     while stack:
-        node, scope, in_class = stack.pop()
+        node, scope, in_class, owner = stack.pop()
+        segment = function_literal(node, content) if literals else None
+        if segment is not None and (owner is not None or segment != RETURNED):
+            symbol = f"{owner}.{segment}" if owner else segment
+            ordinal = ordinals.get((symbol, "Function"), 0)
+            ordinals[(symbol, "Function")] = ordinal + 1
+            definition = Definition(
+                id=identifier(repository_id, file, symbol, "Function", ordinal),
+                file=file,
+                symbol=symbol,
+                kind="Function",
+                line=node.start_point.row + 1,
+                column=node.start_point.column,
+                end_line=node.end_point.row + 1,
+                end_column=node.end_point.column,
+                function_value=True,
+            )
+            definitions.append(definition)
+            if nodes is not None:
+                nodes[definition.id] = (node, node)
+            # Declarations inside keep the names they had: only literals
+            # nest under it.
+            stack.extend(
+                (child, scope, False, symbol) for child in reversed(children(node))
+            )
+            continue
         test = _js_test_case(node, content) if script else None
         if test is not None:
             kind, segment, name_node = test
@@ -271,7 +300,8 @@ def extract(
             if nodes is not None:
                 nodes[definition.id] = (node, name_node)
             stack.extend(
-                (child, (*scope, segment), False) for child in reversed(children(node))
+                (child, (*scope, segment), False, symbol)
+                for child in reversed(children(node))
             )
             continue
         kind = KINDS.get(node.type)
@@ -480,7 +510,10 @@ def extract(
                 nodes[definition.id] = (node, name_node)
             scope = (*scope, name)
             in_class = kind == "Class"
-        stack.extend((child, scope, in_class) for child in reversed(children(node)))
+            owner = symbol
+        stack.extend(
+            (child, scope, in_class, owner) for child in reversed(children(node))
+        )
     return definitions
 
 
@@ -2967,18 +3000,24 @@ _LITERALS = {
 _CALL_NODES = {"call_expression", "call", "new_expression"}
 
 
-def _runs_in(node, caller_line):
+def _runs_in(node, caller_line, named=frozenset()):
     """``CallSite.runs_in`` of the call ``node``: the calls ("line:column"
     where each one's CALLS edge is placed: its callee's last name, as
     ``callee_at``) that a function literal holding it is passed to
     as an argument, innermost first, up to the caller's declaration (which
     starts on ``caller_line``). ``lock.using(k, async () => job.run())``
-    gives ``job.run()`` the place of ``lock.using(...)``."""
+    gives ``job.run()`` the place of ``lock.using(...)``. A named function
+    literal (``function_literal``; ``named`` holds where each starts, as
+    (line, column)) is no stop: the calls it is passed to are the
+    declaration around it's, which holds it as a value."""
     found = []
     outer = node.parent
     while outer is not None:
         if outer.type in _FUNCTION_NODES:
-            if outer.type not in _LITERALS or outer.start_point.row + 1 == caller_line:
+            start = (outer.start_point.row + 1, outer.start_point.column)
+            if outer.type not in _LITERALS or (
+                start[0] == caller_line and start not in named
+            ):
                 break
             holder = outer.parent
             if (
@@ -4273,6 +4312,16 @@ def _js_test_case(node, content):
     if len(values) < 2 or not any(v.type in _JS_CALLBACKS for v in values[1:]):
         return None
     title = values[0]
+    name = _js_string_value(title, content)
+    if name is None:
+        return None
+    callee = ".".join((_text(function, content), *reversed(parts)))
+    return kind, f"{callee}({json.dumps(name, ensure_ascii=False)})", title
+
+
+def _js_string_value(title, content):
+    """A JavaScript or TypeScript string literal's text, when it is written
+    out whole (no substitution, no escape but an escaped quote); else None."""
     if title.type not in {"string", "template_string"}:
         return None
     name = []
@@ -4285,9 +4334,112 @@ def _js_test_case(node, content):
         else:
             # A substitution or another escape: the name is not written out.
             return None
-    name = "".join(name)
-    callee = ".".join((_text(function, content), *reversed(parts)))
-    return kind, f"{callee}({json.dumps(name, ensure_ascii=False)})", title
+    return "".join(name)
+
+
+def _string_value(node, content):
+    """A string literal's text when it is written out whole, in Go,
+    JavaScript, TypeScript or Python; else None (not a string, or one with
+    a substitution or an escape)."""
+    kind = node.type
+    if kind in {"string", "template_string"} and node.parent is not None:
+        if any(c.type == "string_start" for c in node.children):
+            # Python: no f-string substitution, no escape, no prefix.
+            start = next(c for c in node.children if c.type == "string_start")
+            if _text(start, content) not in {'"', "'", '"""', "'''"} or any(
+                c.type not in {"string_start", "string_content", "string_end"}
+                for c in node.children
+            ):
+                return None
+            return "".join(
+                _text(c, content) for c in node.children if c.type == "string_content"
+            )
+        return _js_string_value(node, content)
+    if kind == "raw_string_literal":
+        return _text(node, content)[1:-1]
+    if kind == "interpreted_string_literal":
+        if any(c.type == "escape_sequence" for c in node.named_children):
+            return None
+        return _text(node, content)[1:-1]
+    return None
+
+
+# Function literals: Go, JavaScript and TypeScript (unnamed function
+# expressions), Python.
+_FUNCTION_LITERALS = {
+    "func_literal",
+    "arrow_function",
+    "function_expression",
+    "function",
+    "generator_function",
+    "lambda",
+}
+_ARGUMENT_LISTS = {"argument_list", "arguments"}
+_CALLEE_TEXT = re.compile(r"[\w$]+(?:\.[\w$]+)*")
+# Where a returned function literal is: ``Outer.(returned)``. No
+# identifier can be written so, so it is never a name's target.
+RETURNED = "(returned)"
+
+
+def function_literal(node, content):
+    """The name segment of a function literal named by where it is written,
+    or None: a function passed to a call whose first argument is a string
+    written out whole is ``callee("text")`` (``t.Run("rejects")``,
+    ``router.get("/users")``, ``bus.on("saved")``), as the callee is
+    written; one returned by the declaration around it (``return func``,
+    an arrow function's body) is ``(returned)``. The string is the name
+    code itself gives the function; no callee is singled out by its name.
+    A JavaScript test case's function is the test case's
+    (``_js_test_case``)."""
+    if (
+        node.type not in _FUNCTION_LITERALS
+        or node.child_by_field_name("name") is not None
+    ):
+        return None
+    parent = node.parent
+    while parent is not None and parent.type in {"parenthesized_expression"}:
+        node, parent = parent, parent.parent
+    if parent is None:
+        return None
+    if parent.type in _ARGUMENT_LISTS:
+        call = parent.parent
+        if call is None or call.type not in {"call_expression", "call"}:
+            return None
+        values = [v for v in parent.named_children if v.type != "comment"]
+        if len(values) < 2 or values[0].id == node.id:
+            return None
+        title = _string_value(values[0], content)
+        function = call.child_by_field_name("function")
+        if title is None or function is None:
+            return None
+        if _js_test_case(call, content) is not None:
+            return None
+        callee = _text(function, content)
+        for receiver in ("this.", "self."):
+            # The language's own receiver says nothing of where it is.
+            if callee.startswith(receiver):
+                callee = callee[len(receiver) :]
+        if not _CALLEE_TEXT.fullmatch(callee):
+            # `router.route("/x").get(...)`: its last name.
+            last = (
+                function.child_by_field_name("property")
+                or function.child_by_field_name("field")
+                or function.child_by_field_name("attribute")
+            )
+            if last is None:
+                return None
+            callee = _text(last, content)
+        return f"{callee}({json.dumps(title, ensure_ascii=False)})"
+    if parent.type == "expression_list" and parent.parent is not None:
+        if len(parent.named_children) != 1:
+            return None
+        parent = parent.parent
+    if parent.type in {"return_statement"} or (
+        parent.type == "arrow_function"
+        and getattr(parent.child_by_field_name("body"), "id", None) == node.id
+    ):
+        return RETURNED
+    return None
 
 
 def _js_default_names(root, content):
@@ -6689,6 +6841,9 @@ def extract_call_sites(
     symbols = {d.id: d.symbol for d in definitions if d.file == file}
     lines = {d.id: d.line for d in definitions if d.file == file}
     tests = {d.id for d in definitions if d.file == file and d.kind in TEST_KINDS}
+    named = frozenset(
+        (d.line, d.column) for d in definitions if d.file == file and d.function_value
+    )
     python = tree.root_node.type == "module"
     java = tree.root_node.type == "program"
     go = not rust and any(
@@ -6808,7 +6963,7 @@ def extract_call_sites(
                         forwards=_forwards(node, content, lines.get(caller))
                         if script or python or go
                         else None,
-                        runs_in=_runs_in(node, lines.get(caller))
+                        runs_in=_runs_in(node, lines.get(caller), named)
                         if (script or python or go) and caller is not None
                         else None,
                         caught=_caught(node) if script or python or go else None,

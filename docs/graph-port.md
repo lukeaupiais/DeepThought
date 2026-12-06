@@ -633,10 +633,41 @@ modifier's, `it.each(rows)`) belongs to the enclosing suite or file. A name
 with a substitution or with an escape other than a quote or backslash, a call
 whose result is used other than as an array element (`await
 Promise.all([it("a", fa), it("b", fb)])` declares both), and a call through
-another object (`runner.it(...)`) declare nothing. This is a parser rule: listing a runner's tests would load
-the project's test configuration, which runs its code. Python test functions
-and Go `TestX` functions are declarations already; Go `t.Run` closures stay
-inside their test function.
+another object (`runner.it(...)`) declare no test case (they are named
+function literals, below). This is a parser rule: listing a runner's tests
+would load the project's test configuration, which runs its code. Python test
+functions and Go `TestX` functions are declarations already.
+
+### Named function literals
+
+A function literal declares nothing by itself, so the calls in it belong to
+the declaration around it, or to the whole file at its top. In Go, JavaScript,
+TypeScript and Python, one rule gives two kinds of literal a name and a place
+of their own (`syntax.function_literal`, kind `Function`, `function_value`
+true):
+
+- a function passed to a call whose first argument is a string written out
+  whole (no substitution, no escape): `callee("text")`, the callee as written
+  (a leading `this.` or `self.` dropped; a callee written over a call,
+  `router.route("/x").post(...)`, by its last name). Go `t.Run("rejects
+  expired", func...)`, `r.HandleFunc("/users", func...)`, `app.get("/users/:id",
+  (req, res) => ...)`, `bus.on("saved", ...)`, `db.with("asset", qb => ...)`.
+  The string is the name the code itself gives the function; no callee is
+  singled out by its name. A JavaScript test case's function is the test
+  case's.
+- a function returned by the declaration around it: `return func...`,
+  `return () => ...`, `return lambda: ...`, an arrow function's body:
+  `(returned)`.
+
+Its symbol joins the enclosing declaration's symbol with `.`
+(`Server.Auth.(returned)`, `TestX.t.Run("rejects expired")`); no identifier
+can be written that way. Its span is the literal, so calls, reads and writes
+inside it take it as their caller. Declarations inside it keep the names they
+had. The declaration around it (or the file, at its top) holds it as a value:
+REFERENCES_FUNCTION at the literal's line under
+`tree-sitter.function-literal-value` (`resolved`), so an impact walk that
+reaches the literal goes on to that declaration and its callers as before,
+and names the literal as the place where the change acts.
 
 ## Declaration nesting
 
