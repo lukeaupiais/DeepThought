@@ -219,7 +219,7 @@ _THIS_BREAKERS = (
 )
 
 
-def _callee(call):
+def script_callee(call):
     """The function a call expression calls. tree-sitter-typescript reads
     ``await f<T>(x)`` as a call of ``await f``: the awaited name is the
     callee."""
@@ -232,6 +232,9 @@ def _callee(call):
     ):
         return function.named_children[0]
     return function
+
+
+_callee = script_callee
 
 
 def _this_is_class(node, body):
