@@ -99,6 +99,10 @@ class HttpRequest:
     host_from: tuple = ()
     # Sent from a test source file.
     test_source: bool = False
+    # (variable, file, example) of the environment values the URL holds:
+    # the dotenv file or deployment ("file:unit") setting each; example when
+    # only a file documenting the variables (``.env.example``) sets it.
+    environment_from: tuple = ()
 
 
 @dataclass(frozen=True)

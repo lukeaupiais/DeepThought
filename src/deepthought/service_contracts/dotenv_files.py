@@ -100,9 +100,10 @@ def _kind(name):
     parts = [p for p in match.group(1).split(".") if p]
     if any(p.lower() in _NOT_DOTENV for p in parts):
         return None
-    example = bool(parts) and parts[-1].lower() in _EXAMPLES
-    if example:
-        parts = parts[:-1]
+    # ``.env.example`` and its mode or local copies (``.env.example.local``,
+    # ``.env.local.example``) document variables, wherever the word stands.
+    example = any(p.lower() in _EXAMPLES for p in parts)
+    parts = [p for p in parts if p.lower() not in _EXAMPLES]
     local = bool(parts) and parts[-1] == "local"
     if local:
         parts = parts[:-1]
@@ -134,16 +135,17 @@ def dotenv_units(root):
         chosen = real or found
         modes = sorted({mode for _, mode, _, _ in chosen if mode is not None})
         for mode in modes or [None]:
-            environment = {}
+            environment, sources = {}, {}
             # Later files override earlier ones.
             order = sorted(
                 (f for f in chosen if f[1] in (None, mode)),
                 key=lambda f: (f[1] is not None, f[2]),
             )
-            for name, _, _, _ in order:
+            for name, _, _, example in order:
                 path = root / directory / name
                 for key, value in _read(path):
                     environment[key] = value
+                    sources[key] = (str(PurePosixPath(directory) / name), example)
             label = str(PurePosixPath(directory) / f".env{'.' + mode if mode else ''}")
             units.append(
                 Deployed(
@@ -153,6 +155,9 @@ def dotenv_units(root):
                     hosts=(),
                     environment=tuple(sorted(environment.items())),
                     tests=mode == "test",
+                    from_files=tuple(
+                        (key, *sources[key]) for key in sorted(environment)
+                    ),
                 )
             )
     return units
@@ -184,5 +189,8 @@ def with_dotenv(units, dotenv):
             environment = unit.environment + tuple(
                 (k, v) for k, v in loaded.environment if k not in own
             )
-            found.append(replace(unit, environment=environment))
+            from_files = unit.from_files + tuple(
+                f for f in loaded.from_files if f[0] not in own
+            )
+            found.append(replace(unit, environment=environment, from_files=from_files))
     return found or units

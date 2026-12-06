@@ -65,9 +65,12 @@ from ..service_contracts.folding import (
     Folder,
     compiler_values,
     config_values,
+    environment_memory,
     environment_readers,
+    environment_sources,
     environment_values,
     module_constants,
+    remember_environment,
 )
 from ..service_contracts.python_constants import ModuleConstants
 from ..service_contracts.go_payloads import handler_payloads
@@ -2731,6 +2734,21 @@ CONFIG_READ_RULES = {
     ),
 }
 # A destination read from the repository's configuration documents.
+EXAMPLE_ENVIRONMENT_RULE = register_rule(
+    EvidenceRule(
+        "service-contracts.example-environment-value",
+        "pattern_matched",
+        "The linked text holds an environment variable's value that only an "
+        "example dotenv file sets (.env.example, .env.sample, .env.template "
+        "and the like, read where a directory has no other dotenv file): "
+        "the value the repository documents for the variable, not one a "
+        "deployment or a dotenv file in use is shown to set. The link's own "
+        "rule is kept as site_rule; environment_from names the file and "
+        "variable.",
+    )
+)
+
+
 CONFIG_VALUE_RULE = register_rule(
     EvidenceRule(
         "service-contracts.config-document-value",
@@ -5499,6 +5517,28 @@ def _evidence(rule):
     return {"evidence_type": rule.evidence_type, "rule_id": rule.rule_id}
 
 
+def _environment_evidence(environment_from, rule):
+    """The evidence of a link whose text holds the environment values
+    ``environment_from`` gives ((variable, file, example)): listed as
+    ``environment_from`` ("file VARIABLE"); when an example dotenv file is
+    the only one setting one of them, the link takes EXAMPLE_ENVIRONMENT_RULE
+    and keeps its own rule as ``site_rule``."""
+    if not environment_from:
+        return _evidence(rule)
+    found = {
+        "environment_from": [
+            f"{file} {variable}" for variable, file, _ in environment_from
+        ]
+    }
+    if any(example for _, _, example in environment_from):
+        return {
+            **found,
+            "site_rule": rule.rule_id,
+            **_evidence(EXAMPLE_ENVIRONMENT_RULE),
+        }
+    return {**found, **_evidence(rule)}
+
+
 def _proto_type_graph(
     repo_url,
     grpc,
@@ -6494,6 +6534,8 @@ class ServiceContractTool(AnalysisTool):
             return environment_readers_made[key]
 
         self._compiler_stack.enter_context(environment_readers(environment_reader))
+        # Environment values texts folded once hold (environment_from).
+        self._compiler_stack.enter_context(environment_memory())
 
         scripts = _script_constants(root, sources)
         script_files = {
@@ -6575,10 +6617,16 @@ class ServiceContractTool(AnalysisTool):
                     if b"axios" in c or b"openapi-fetch" in c:
                         # The client's base URL reads the environment in
                         # its own module (``VITE_API_URL || "/api"``).
-                        with environment_scope(target, language, t, c):
+                        with (
+                            environment_scope(target, language, t, c),
+                            environment_sources() as noted,
+                        ):
                             axios_exported[target] = axios_exports(
                                 t, c, language, scripts.externals(target)
                             )
+                        for base in axios_exported[target].values():
+                            if isinstance(base, str):
+                                remember_environment(base, noted)
                     else:
                         axios_exported[target] = {}
                 return axios_exported[target]
@@ -8426,7 +8474,8 @@ class ServiceContractTool(AnalysisTool):
                                 else {}
                             ),
                             **({"test_source": True} if request.test_source else {}),
-                            **_evidence(
+                            **_environment_evidence(
+                                request.environment_from,
                                 (
                                     LOCUST_HOST_RULES
                                     if request.host_from
@@ -8438,7 +8487,7 @@ class ServiceContractTool(AnalysisTool):
                                         "hey-api": HEY_API_REQUEST_RULES,
                                         "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
                                     }.get(request.client, REQUEST_RULES)
-                                )[resolution.rule_id]
+                                )[resolution.rule_id],
                             ),
                         },
                     )
