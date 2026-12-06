@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 from .models import Diagnostic
+from .repo_files import LINK_OUTSIDE
 
 SYNTAX_ERROR = "syntax_error"
 GRAMMAR_GAP = "grammar_gap"
@@ -417,14 +418,35 @@ def without_template_sources(result, root):
     )
 
 
+def without_outside_links(result):
+    """(``result`` without the links it did not read because they lead out
+    of the repository, dangle or name no regular file: not the repository's
+    source, so they never make a run partial. The status is recomputed; their
+    Diagnostics, for the run's warnings)."""
+    noted = tuple(d for d in result.diagnostics if d.code == LINK_OUTSIDE)
+    if not noted:
+        return result, ()
+    diagnostics = tuple(d for d in result.diagnostics if d.code != LINK_OUTSIDE)
+    status = result.status
+    if status == "partial" and not diagnostics:
+        status = (
+            "succeeded"
+            if all(c.status == "analyzed" for c in result.coverage)
+            else status
+        )
+    return dataclasses.replace(result, status=status, diagnostics=diagnostics), noted
+
+
 def settled(result, root):
     """``result`` with grammar gaps, oversized generated files, syntax
     errors outside the focus languages and templates no longer counted
     against it (``with_grammar_gaps``, ``without_generated_oversize``,
-    ``without_outside_focus_errors``, ``without_template_sources``), and the
-    Diagnostics of all four, for the run's warnings."""
+    ``without_outside_focus_errors``, ``without_template_sources``), links
+    out of the repository (``without_outside_links``), and the Diagnostics of
+    all five, for the run's warnings."""
     result, gaps = with_grammar_gaps(result, root)
     result, skipped = without_generated_oversize(result, root)
     result, outside = without_outside_focus_errors(result)
     result, templates = without_template_sources(result, root)
-    return result, gaps + skipped + outside + templates
+    result, links = without_outside_links(result)
+    return result, gaps + skipped + outside + templates + links
