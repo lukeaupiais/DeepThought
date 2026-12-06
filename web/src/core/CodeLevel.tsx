@@ -6,6 +6,7 @@ import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
 import { OverlayPicture, overlayAt, overlayWords } from './Overlay';
+import { reachedWords } from './PlanPage';
 import { DECISIONS, contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
 
 const SHOWN = 3;
@@ -103,6 +104,8 @@ export interface CodeLevelProps {
   places?: PlanPlace[];
   /** The plan's proposed code (its overlay). */
   overlay?: OverlayEntry[];
+  /** The plan's step ids in order, so steps read by their number. */
+  stepOrder?: string[];
 }
 
 /** The plan's decision on a declaration: matched by file and line, else by file and name. */
@@ -112,24 +115,19 @@ export function decisionAt(places: PlanPlace[], at: { file: string | null; line:
   return inFile.find((p) => p.line != null && p.line === at.line) ?? (at.name ? inFile.find((p) => p.name === at.name) : undefined) ?? null;
 }
 
-function DecisionRow({ place }: { place: PlanPlace }) {
+function DecisionRow({ place, order }: { place: PlanPlace; order?: string[] }) {
   const d = DECISIONS.find((x) => x.role === place.role);
-  const words: Record<string, string> = {
-    open: 'Open: the plan reaches it and nothing is decided yet',
-    change: 'Change: it needs its own work',
-    covered: 'Covered: a step already handles it',
-    not_affected: 'Not affected',
+  const why: Record<string, string> = {
+    open: 'The plan reaches it. Nothing is decided yet.',
+    change: 'It needs its own work.',
+    covered: 'A step already handles it.',
+    not_affected: 'The plan reaches it but nothing changes here.',
   };
   return (
     <div className={`dt-decision is-${d?.tone ?? 'quiet'}`}>
-      <div className="dt-decision-v">{words[place.role] ?? place.role}</div>
-      {place.reason && <div>{place.reason}</div>}
-      {place.edits.length > 0 && (
-        <div className="dt-muted dt-small">
-          reached by step{place.edits.length === 1 ? '' : 's'} {place.edits.join(', ')}
-          {place.kind ? ` · ${place.kind}` : ''}
-        </div>
-      )}
+      <div className="dt-decision-v">{d?.words ?? place.role}</div>
+      <div>{place.reason || why[place.role]}</div>
+      {place.edits.length > 0 && <div className="dt-muted dt-small">{reachedWords(place, order)}</div>}
     </div>
   );
 }
@@ -140,7 +138,7 @@ function DecisionRow({ place }: { place: PlanPlace }) {
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
-export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places, overlay }: CodeLevelProps) {
+export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places, overlay, stepOrder }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
@@ -311,13 +309,13 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
         <section className="dt-code-section">
           <h3>In the plan</h3>
           {decided ? (
-            <DecisionRow place={decided} />
+            <DecisionRow place={decided} order={stepOrder} />
           ) : proposed.length ? null : (
             <p className="dt-muted dt-small">The plan does not reach this declaration.</p>
           )}
           {proposed.map((e, i) => (
             <div key={i} className="dt-ov-row" aria-label={overlayWords(e)}>
-              <div className="dt-ov-step">Step {e.step} · {overlayWords(e)}</div>
+              <div className="dt-ov-step">Step {stepOrder?.includes(e.step) ? stepOrder.indexOf(e.step) + 1 : e.step} · {overlayWords(e)}</div>
               <OverlayPicture entry={e} />
             </div>
           ))}

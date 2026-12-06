@@ -252,16 +252,16 @@ class ReviewTests(unittest.TestCase):
             [(p["role"], p["name"], p["line"]) for p in places],
             [
                 ("done", "f", 2),
-                ("not_done", "m", 1),
+                ("missing", "m", 1),
                 ("unplanned", "g", 4),
-                ("updated", "h", None),
-                ("left", "k", 9),
+                ("done", "h", None),
+                ("missing", "k", 9),
             ],
         )
         summary = plan_summary("p", REPORT, review)["review"]
         self.assertEqual(
             summary["places"],
-            {"done": 1, "not_done": 1, "updated": 1, "unplanned": 1, "left": 1},
+            {"done": 2, "missing": 2, "unplanned": 1},
         )
 
 
@@ -363,11 +363,11 @@ class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
             roles,
         )
         self.assertIn(
-            ("updated", "web/src/main/java/w/StatsReader.java", "StatsReader.read"),
+            ("done", "web/src/main/java/w/StatsReader.java", "StatsReader.read"),
             roles,
         )
         self.assertIn(
-            ("left", "web/src/main/java/w/StatsReader.java", "StatsReader.again"), roles
+            ("missing", "web/src/main/java/w/StatsReader.java", "StatsReader.again"), roles
         )
         self.assertNotIn("unplanned", {p["role"] for p in plan["places"]})
 
@@ -375,11 +375,10 @@ class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
         names = {b["id"]: b["name"] for b in view["boxes"]}
         marks = {names[k]: v for k, v in view["marks"].items()}
         self.assertEqual(marks["stats"]["done"], 1)
-        self.assertEqual(marks["web"]["updated"], 1)
-        self.assertGreaterEqual(marks["web"]["left"], 1)
+        self.assertEqual(marks["web"]["done"], 1)
+        self.assertGreaterEqual(marks["web"]["missing"], 1)
         review = view["plan"]["review"]
-        self.assertEqual(review["places"]["done"], 1)
-        self.assertEqual(review["places"]["updated"], 1)
+        self.assertEqual(review["places"]["done"], 2)
 
 
 REVIEWED_DIFF = """\

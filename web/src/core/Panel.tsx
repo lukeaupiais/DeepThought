@@ -9,7 +9,7 @@ import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
 import { PlanPage } from './PlanPage';
 import type { OverlayEntry } from './view';
-import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, DECISIONS } from './view';
+import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView } from './view';
 
 /**
  * The side panel: one focused picture of where the cursor is, at one of five
@@ -483,6 +483,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           width={pictureWidth}
           places={plan && planView ? planView.places : undefined}
           overlay={plan && planView ? ((planView.report as unknown as { overlay?: OverlayEntry[] }).overlay ?? []) : undefined}
+          stepOrder={plan && planView ? ((planView.report as unknown as { steps?: { step_id?: string }[] }).steps ?? []).map((s, i) => s.step_id ?? `s-${i + 1}`) : undefined}
           onName={(name) => learn([[codeKey(spot.lens!), name]])}
           goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)}
           onContract={(id, name) => {
@@ -612,26 +613,15 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
 /** The plan drawn on the picture, in one line, with the way back to it. */
 function PlanBar({ view, error, onShow }: { view: PlanView | null; error: string | null; onShow(): void }) {
   if (error) return <p className="dt-error dt-small">{error}</p>;
-  if (!view) return <div className="dt-planbar dt-muted">Reading the plan…</div>;
-  const counts: Record<string, number> = {};
-  for (const p of view.places) counts[p.role] = (counts[p.role] ?? 0) + 1;
-  const words = DECISIONS.filter((d) => counts[d.role]).map((d) => `${counts[d.role]} ${d.words}`).join(' · ');
+  if (!view) return <div className="dt-planbar-slim dt-muted">Reading the plan…</div>;
+  const open = view.places.filter((p) => p.role === 'open').length;
   return (
-    <div className="dt-planbar">
-      <span className="dt-planbar-t">
-        <b>{view.report.title ?? view.name}</b>
-        <br />
-        <span className="dt-muted">{words}. Parts the plan touches are drawn dark and say what it decided there.</span>
-        {((view.report as unknown as { overlay?: unknown[] }).overlay ?? []).length > 0 && (
-          <span className="dt-planbar-key">
-            <span><span className="dt-ov-node is-add">plan: +new −removed ✎changed</span> code it proposes there</span>
-            <span><span className="dt-planbar-line is-add" aria-hidden="true" /> link it adds</span>
-            <span><span className="dt-planbar-line is-gone" aria-hidden="true" /> link it takes away</span>
-          </span>
-        )}
+    <div className="dt-planbar-slim">
+      <span>
+        Showing the plan · {open ? <b className="is-open">{open} open</b> : 'all decided'}
       </span>
       <button type="button" onClick={onShow}>
-        Show the plan
+        ‹ Back to the plan
       </button>
     </div>
   );

@@ -15,14 +15,14 @@ change made from the snapshot in view) is drawn as a **review**: the plan is
 what the author said the change would touch, and ``plan_gate.gate_plan``
 compares it with what the diff did and what the graph says must change:
 
-- ``done``: a planned edit the diff carries out;
-- ``not_done``: a planned edit the diff leaves out;
-- ``updated``: a place that must change with an edit, which the diff
-  changes too;
+- ``done``: a planned edit the diff carries out, or a place that must
+  change with an edit, which the diff changes too;
+- ``missing``: a planned edit the diff leaves out, or a place that must
+  change with an edit the diff carried out, which the diff leaves as it was;
 - ``unplanned``: a declaration or file the diff changes that no edit names
-  and no edit makes change;
-- ``left``: a place that must change with an edit the diff carried out,
-  which the diff leaves as it was.
+  and no edit makes change.
+
+The words are the plan vocabulary's (docs/plan-vocabulary.md).
 
 Every view counts these on the box each place is drawn in, by the same rule
 it uses for links, so a plan reads the same at every level.
@@ -47,7 +47,7 @@ PLAN_PLACES = 500
 ROLES = ("edit", "gap", "covered")
 GRAPH_ROLES = ("change", "covered", "not_affected", "open")
 GRAPH_PREFIX = "graph:"
-REVIEW_ROLES = ("done", "not_done", "updated", "unplanned", "left")
+REVIEW_ROLES = ("done", "missing", "unplanned")
 DIFF_SUFFIXES = (".diff", ".patch")
 
 
@@ -153,10 +153,10 @@ def plan_places(report):
 
 
 def review_places(checked, review):
-    """The places a review names: planned edits done and not done (placed
-    where the plan check resolved them), other changes (updated when an edit
+    """The places a review names: planned edits done or missing (placed
+    where the plan check resolved them), other changes (done when an edit
     made them necessary, unplanned otherwise), and places that must change
-    with a done edit and were left as they were."""
+    with a done edit and were left as they were (missing)."""
     resolved = {e["id"]: e.get("resolved") for e in checked.get("edits", [])}
     places = []
 
@@ -176,14 +176,15 @@ def review_places(checked, review):
 
     for edit in review.get("edits", []):
         item = resolved.get(edit["id"])
-        if item and edit.get("status") in ("done", "not_done"):
-            add(edit["status"], item, [edit["id"]], item.get("line"))
+        if item and edit.get("status") in ("done", "not_done", "missing"):
+            role = "done" if edit["status"] == "done" else "missing"
+            add(role, item, [edit["id"]], item.get("line"))
     for item in review.get("done_not_planned", {}).get("items", []):
-        role = "updated" if item.get("in_plan_scope") else "unplanned"
+        role = "done" if item.get("in_plan_scope") else "unplanned"
         add(role, item, [], (item.get("changed_lines") or [None])[0])
     for item in review.get("users_left_unchanged", {}).get("items", []):
         line = (item.get("lines") or [None])[0] or item.get("declared_at")
-        add("left", item, item.get("needed_by", []), line)
+        add("missing", item, item.get("needed_by", []), line)
     return places
 
 
@@ -212,11 +213,11 @@ def review_summary(review):
         "verdict": review.get("verdict"),
         "summary": review.get("summary"),
         "places": {
-            "done": sum(1 for e in edits if e.get("status") == "done"),
-            "not_done": review.get("planned_not_done", {}).get("count", 0),
-            "updated": sum(1 for i in unplanned if i.get("in_plan_scope")),
+            "done": sum(1 for e in edits if e.get("status") == "done")
+            + sum(1 for i in unplanned if i.get("in_plan_scope")),
+            "missing": review.get("planned_not_done", {}).get("count", 0)
+            + review.get("users_left_unchanged", {}).get("count", 0),
             "unplanned": sum(1 for i in unplanned if not i.get("in_plan_scope")),
-            "left": review.get("users_left_unchanged", {}).get("count", 0),
         },
         "complete": not any(
             review.get(key, {}).get("truncated")

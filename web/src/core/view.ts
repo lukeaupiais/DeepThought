@@ -95,7 +95,7 @@ export interface PlanSummary {
 }
 
 export type PlanRole = 'edit' | 'gap' | 'covered';
-export type ReviewRole = 'done' | 'not_done' | 'updated' | 'unplanned' | 'left';
+export type ReviewRole = 'done' | 'missing' | 'unplanned';
 /** A graph plan's decision on a place it reaches (``open``: none yet). */
 export type DecisionRole = 'change' | 'covered' | 'not_affected' | 'open';
 /** What a graph plan's proposed code does to the code drawn in a box. */
@@ -110,13 +110,11 @@ export type Marks = Record<string, Partial<Record<PlaceRole, number>>>;
  * what a reviewed change leaves out, then what was done.
  */
 export const BADGES: { role: PlaceRole; words: string; tone: 'bad' | 'warn' | 'edit' | 'ok' }[] = [
-  { role: 'gap', words: 'not planned', tone: 'bad' },
-  { role: 'left', words: 'left unchanged', tone: 'bad' },
-  { role: 'not_done', words: 'not done', tone: 'bad' },
-  { role: 'unplanned', words: 'unplanned', tone: 'warn' },
-  { role: 'edit', words: 'edited', tone: 'edit' },
-  { role: 'done', words: 'done', tone: 'edit' },
-  { role: 'updated', words: 'updated', tone: 'ok' },
+  { role: 'gap', words: 'open', tone: 'bad' },
+  { role: 'missing', words: 'missing', tone: 'bad' },
+  { role: 'unplanned', words: 'unplanned', tone: 'bad' },
+  { role: 'edit', words: 'planned', tone: 'edit' },
+  { role: 'done', words: 'done', tone: 'ok' },
   { role: 'covered', words: 'covered', tone: 'ok' },
 ];
 
@@ -124,15 +122,15 @@ export const BADGES: { role: PlaceRole; words: string; tone: 'bad' | 'warn' | 'e
 export const DECISIONS: { role: DecisionRole; words: string; tone: 'bad' | 'edit' | 'ok' | 'quiet' }[] = [
   { role: 'open', words: 'open', tone: 'bad' },
   { role: 'change', words: 'change', tone: 'edit' },
-  { role: 'covered', words: 'covered', tone: 'ok' },
+  { role: 'covered', words: 'covered', tone: 'quiet' },
   { role: 'not_affected', words: 'not affected', tone: 'quiet' },
 ];
 
 /** How a plan's proposed code reads on a box: what it adds, takes away, changes. */
 export const PLANNED: { role: PlannedRole; words: string; sign: string; tone: 'add' | 'gone' | 'change' }[] = [
-  { role: 'added', words: 'new', sign: '+', tone: 'add' },
-  { role: 'removed', words: 'removed', sign: '−', tone: 'gone' },
-  { role: 'changed', words: 'changed', sign: '✎', tone: 'change' },
+  { role: 'added', words: 'add', sign: '+', tone: 'change' },
+  { role: 'removed', words: 'remove', sign: '−', tone: 'change' },
+  { role: 'changed', words: 'modify', sign: '~', tone: 'change' },
 ];
 
 /** A link a plan proposes to add or take away, between two drawn boxes. */

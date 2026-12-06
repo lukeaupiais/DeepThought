@@ -191,17 +191,14 @@ export function planChips(counts: Partial<Record<string, number>> | undefined): 
   return DECISIONS.filter((d) => counts[d.role]).map((d) => ({ text: String(counts[d.role]), tone: d.tone, role: d.role }));
 }
 
-/** A plan's decisions on one box in words that fit its width: "3 open · 1 change". */
-export function planWords(counts: Partial<Record<string, number>> | undefined, room: number): { text: string; tone: string } | null {
+/**
+ * A plan on one box in two words (docs/plan-vocabulary.md): "3 open" in red
+ * while places there need a decision, else "in the plan" in the accent.
+ */
+export function planWords(counts: Partial<Record<string, number>> | undefined, _room?: number): { text: string; tone: string } | null {
   if (!counts) return null;
-  const parts = DECISIONS.filter((d) => counts[d.role]).map((d) => ({ text: `${counts[d.role]} ${d.words}`, tone: d.tone }));
-  if (!parts.length) return null;
-  for (let n = parts.length; n >= 1; n--) {
-    const rest = parts.length - n;
-    const text = parts.slice(0, n).map((p) => p.text).join(' · ') + (rest ? ` · +${rest}` : '');
-    if (n === 1 || textWidth(text, CHIP, 600) + 16 <= room) return { text, tone: parts[0].tone };
-  }
-  return null;
+  if (counts.open) return { text: `${counts.open} open`, tone: 'bad' };
+  return Object.values(counts).some((n) => n) ? { text: 'in the plan', tone: 'edit' } : null;
 }
 
 /** The plan's decisions on a box, in words, on its bottom edge: they never move the picture. */
@@ -219,7 +216,7 @@ function PlanChips({ counts, width, height }: { counts: Partial<Record<string, n
   );
 }
 
-/** A plan's proposed code on one box in words: "+1 new · −1 removed · ✎2 changed". */
+/** A plan's proposed code on one box in words: "plan: +1 add · −1 remove · ~2 modify". */
 export function plannedWords(counts: Partial<Record<string, number>> | undefined, room = Infinity): string | null {
   if (!counts) return null;
   const shown = PLANNED.filter((p) => counts[p.role]);
@@ -233,7 +230,7 @@ export function plannedWords(counts: Partial<Record<string, number>> | undefined
 /** How a proposed link reads beside its line. */
 export function plannedLineWords(l: Pick<PlannedLine, 'type' | 'removes'>): string {
   const what = (l.type ?? 'link').toLowerCase().replace(/_/g, ' ');
-  return l.removes ? `− ${what}` : `+ ${what}`;
+  return l.removes ? `unlink: ${what}` : `link: ${what}`;
 }
 
 /**
@@ -269,22 +266,6 @@ export function withPlanned(
     kinds.set(id, p.removes ? 'removes' : 'adds');
   }
   return { lines: out, kinds };
-}
-
-/** The plan's proposed code on a box, on its top edge. */
-function PlannedTag({ counts, width }: { counts: Partial<Record<string, number>> | undefined; width: number }) {
-  const text = plannedWords(counts, width - 12);
-  if (!text) return null;
-  const tone = PLANNED.find((p) => counts?.[p.role])!.tone;
-  const w = Math.min(width - 8, textWidth(text, CHIP, 600) + 16);
-  return (
-    <g className={`dt-f-planned is-${tone}`} transform={`translate(${(width - w) / 2} -10)`}>
-      <rect width={w} height={20} rx={4} />
-      <text x={w / 2} y={14} textAnchor="middle" style={{ fontSize: CHIP }}>
-        {clip(text, Math.max(6, Math.floor((width - 20) / 6.6)))}
-      </text>
-    </g>
-  );
 }
 
 export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned }: FocusedProps) {
@@ -393,7 +374,6 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
               {marks && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
-              {marks && <PlannedTag counts={marks[b.id]} width={at.width} />}
             </g>
           );
         })}

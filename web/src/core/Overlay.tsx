@@ -3,10 +3,10 @@ import type { OverlayEntry } from './view';
 
 /**
  * A plan's proposed code (its overlay), drawn the same way wherever it shows:
- * new code in a dashed teal box, code taken away struck through in crimson,
- * code changed in place in amber with what changes, and a proposed link as an
- * arrow between two boxes, dashed when the plan adds it, struck when the plan
- * takes it away. Every move reads the same at any level and for any language.
+ * one accent colour for everything the plan changes (docs/plan-vocabulary.md):
+ * "+ add" in a dashed box, "− remove" struck through, "~ modify" with what
+ * changes, and a planned link as one dashed accent arrow, worded "link" or
+ * "unlink". Every move reads the same at any level and for any language.
  */
 
 type Node = { name: string; where?: string | null };
@@ -23,31 +23,29 @@ function whereOf(e: OverlayEntry): string | null {
 }
 
 const ASPECT_WORDS: Record<string, string> = {
-  name: 'renamed',
-  location: 'moved',
-  signature: 'signature changes',
-  behaviour: 'what it does changes',
+  name: 'name',
+  location: 'place',
+  signature: 'signature',
+  behaviour: 'behaviour',
 };
 
-/** One proposed change in words, for a row, a title or a screen reader. */
+/** One proposed change in the plan vocabulary's words (docs/plan-vocabulary.md). */
 export function overlayWords(e: OverlayEntry): string {
   const x = nameOf(e);
+  const links = (verb: string) => e.links.map((l) => `${verb} ${l.to} (${linkWords(l.type)})`).join(', ');
   switch (e.op) {
     case 'add':
-      return `Add ${e.name ?? x}${e.target ? ` in ${e.target}` : ''}`;
+      return `+ add ${e.name ?? x}${e.target ? ` in ${e.target}` : ''}`;
     case 'remove':
-      return `Remove ${x}`;
+      return `− remove ${x}`;
     case 'modify':
-      if (e.aspect === 'name') return `Rename ${x} to ${e.to}`;
-      if (e.aspect === 'location') return `Move ${x} to ${e.to}`;
-      if (e.aspect === 'signature') return `Change the signature of ${x}`;
-      return `Change what ${x} does`;
+      return `~ modify ${ASPECT_WORDS[e.aspect ?? 'behaviour'] ?? e.aspect} of ${x}${e.to ? ` → ${e.to}` : ''}`;
     case 'replace':
-      return `Replace ${x} with ${e.to}${e.to_is_new ? ' (new code)' : ''}`;
+      return `− remove ${x}, + add ${e.to}`;
     case 'link':
-      return `${x} gets a new link: ${e.links.map((l) => `${linkWords(l.type)} ${l.to}`).join(', ')}`;
+      return `→ link ${x} ${links('to')}`;
     case 'unlink':
-      return `${x} loses its link: ${e.links.map((l) => `${linkWords(l.type)} ${l.to}`).join(', ')}`;
+      return `↛ unlink ${x} ${links('from')}`;
     default:
       return x;
   }
@@ -88,8 +86,8 @@ export function OverlayPicture({ entry: e }: { entry: OverlayEntry }): ReactElem
     links.map((l, i) => (
       <span key={i} className="dt-ov-pair">
         <Chip node={from} tone={fromTone} />
-        <Arrow words={`${tone === 'gone' ? 'no longer ' : ''}${linkWords(l.type)}`} tone={tone} />
-        <Chip node={linkTo(l)} tone={l.resolved === 'proposed' ? 'add' : 'same'} tag={l.resolved === 'proposed' ? 'NEW' : undefined} />
+        <Arrow words={`${tone === 'gone' ? 'unlink' : 'link'}: ${linkWords(l.type)}`} tone={tone} />
+        <Chip node={linkTo(l)} tone={l.resolved === 'proposed' ? 'add' : 'same'} tag={l.resolved === 'proposed' ? '+ add' : undefined} />
       </span>
     ));
   switch (e.op) {
@@ -97,7 +95,7 @@ export function OverlayPicture({ entry: e }: { entry: OverlayEntry }): ReactElem
       const node = { name: e.name ?? here.name, where: e.target ?? here.where };
       return (
         <span className="dt-ov-pic">
-          <Chip node={node} tone="add" tag="NEW" />
+          <Chip node={node} tone="add" tag="+ add" />
           {links.length > 0 && linkRows('add', { name: node.name }, 'add')}
         </span>
       );
@@ -105,17 +103,17 @@ export function OverlayPicture({ entry: e }: { entry: OverlayEntry }): ReactElem
     case 'remove':
       return (
         <span className="dt-ov-pic">
-          <Chip node={here} tone="gone" tag="REMOVED" />
+          <Chip node={here} tone="gone" tag="− remove" />
         </span>
       );
     case 'modify':
       return (
         <span className="dt-ov-pic">
           <span className="dt-ov-pair">
-            <Chip node={here} tone="change" tag={ASPECT_WORDS[e.aspect ?? 'behaviour']?.toUpperCase()} />
+            <Chip node={here} tone="change" tag={`~ modify · ${ASPECT_WORDS[e.aspect ?? 'behaviour']}`} />
             {(e.aspect === 'name' || e.aspect === 'location') && e.to && (
               <>
-                <Arrow words="becomes" tone="same" />
+                <Arrow words="to" tone="same" />
                 <Chip node={{ name: e.to }} tone="change" />
               </>
             )}
@@ -127,9 +125,9 @@ export function OverlayPicture({ entry: e }: { entry: OverlayEntry }): ReactElem
       return (
         <span className="dt-ov-pic">
           <span className="dt-ov-pair">
-            <Chip node={here} tone="gone" tag="REMOVED" />
-            <Arrow words="replaced by" tone="same" />
-            <Chip node={{ name: e.to ?? '?', where: e.to_is_new ? 'new in this plan' : null }} tone={e.to_is_new ? 'add' : 'same'} tag={e.to_is_new ? 'NEW' : undefined} />
+            <Chip node={here} tone="gone" tag="− remove" />
+            <Arrow words="replaced by" tone="add" />
+            <Chip node={{ name: e.to ?? '?', where: e.to_is_new ? 'new in this plan' : null }} tone={e.to_is_new ? 'add' : 'same'} tag={e.to_is_new ? '+ add' : undefined} />
           </span>
         </span>
       );

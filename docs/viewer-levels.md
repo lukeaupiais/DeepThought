@@ -197,23 +197,28 @@ listed beside plan files when the panel opens (`/api/plans?repo=`), named
 `graph:PLAN_ID`. Nothing is written: the viewer reads the plan's commits and
 replays its steps in memory once per head commit.
 
-A picked plan is read first, as a page:
+A picked plan is read first, as a page, one question at a time (words,
+colours and marks: [plan-vocabulary.md](plan-vocabulary.md)):
 
-- the plan drawn as the tree it is in the graph: the plan, its steps, and
-  under each step the parts of the system (components) it reaches first,
-  each saying in words what was decided there (`3 open · 1 change`); a part
-  a later step also reaches says so, so no line crosses another;
-- every place the plan reaches, grouped by decision, **open** first, then
-  **will change**, **already handled by a step** and **not affected**, each
-  with its file and line, why the plan reaches it (the step's own target,
-  must change with it, part of what it takes away, or uses what it changes)
-  and the reason for its decision. A place opens its code.
+1. **What is this plan?** Its intent in one line, one sentence saying how
+   many steps reach how many places in how many parts of the system, and
+   up to four large numbers: **open**, **change**, and, when the plan
+   proposes code, **add** and **remove**. One button leads on: decide the
+   open places when there are any, otherwise go through the steps.
+2. **What does each step do?** The steps as a numbered list, one line each
+   with its status (`3 open` in red, or `all decided`). A step opens to the
+   parts of the system it reaches (`4 places · 1 open`), a part to its
+   places, and a place to its code.
+3. **What happens to this code?** On the code level, one card under the
+   declaration: the decision as one word, its reason, why the plan reaches
+   it (`planned · step 2`, `must change · step 2`, `re-test · step 3`), and
+   any proposed code there drawn as a before and after.
 
-Then "see where this sits" draws it on every level: parts the plan touches
-stay dark with their decisions in words on the box's edge, the rest fade.
-The code level shows the decision on the declaration in the middle, with
-its reason and the steps that reach it. A plan made on an older snapshot is
-still drawn; the page says so.
+The map shows nothing about plans until "Show it on the map" is picked.
+Then only the parts the plan touches stay dark, each saying `N open` or
+`in the plan` on its edge, and the rest fade; a slim bar on top says the
+plan is shown and leads back to it. A plan made on an older snapshot is
+still drawn; the page says it is stale.
 
 ### Proposed code
 
@@ -221,24 +226,18 @@ A plan also says what the code should become, with five moves: add a node,
 remove one, modify one (its name, location, signature or behaviour), and
 link or unlink two (`plan_overlay`; replace, rename and the like are
 shorthands). The export carries these as `overlay`, and the viewer draws
-each move the same way at every level, for any language:
+each move the same way at every level, for any language, all in the one
+colour that means "the plan changes it":
 
-- new code in a dashed teal box, code taken away struck through in crimson,
-  code changed in place in amber naming what changes;
-- on the plan page, under **Proposed code**, each change as a small before
-  and after picture with its step (`_carry` struck through; `Sum` replaced
-  by a new `SumCents`; `convert` - calls -> a new `roundToCents`). A change
-  opens its code;
-- on the system, area and service levels, a tag on the top edge of each box
-  counts the proposed code in it (`plan: +1 new · −1 removed`; by sign
-  alone on a narrow box), and each proposed link is a line between the boxes
-  its ends fall in: dashed teal when the plan adds it, said on the line
-  (`− requests · …`) when the plan takes a link away from a line that may
-  hold others. Boxes at either end never fade;
+- **+ add** in a dashed box, **− remove** struck through, **~ modify**
+  naming what changes;
+- a planned link is one dashed line labelled `link: calls`, and the same
+  line labelled `unlink: calls` when the plan takes it away; on the system,
+  area and service levels it joins the boxes its ends fall in, and boxes at
+  either end never fade;
 - on the code level, the change on the declaration in the middle and on
-  the code drawn around it, and the links the plan adds or takes away there,
-  to a box of their own when the other end is not drawn yet (new code in
-  teal).
+  the code drawn around it, with a box of its own for the other end of a
+  link when that end is not drawn yet.
 
 The server places every change by the file it is about; new code by the
 file or folder it goes in (the first file under a folder), or by the file

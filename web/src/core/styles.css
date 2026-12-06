@@ -368,17 +368,17 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-pg-part.is-bad .dt-pg-words { fill: #c62828 !important; }
 .dt-pg-also { fill: var(--dt-muted) !important; font-weight: 400 !important; }
 
-/* A plan's proposed code: new in teal, taken away in crimson, changed in amber. */
+/* A plan's proposed code: one accent for every change (docs/plan-vocabulary.md). */
 .dt-f-box .dt-f-planned rect { stroke-width: 1.5; stroke-dasharray: 4 3; fill: #fff; }
 .dt-f-box .dt-f-planned text { font-weight: 600; }
-.dt-f-box .dt-f-planned.is-add rect { stroke: #00796b; } .dt-f-box .dt-f-planned.is-add text { fill: #00796b; }
-.dt-f-box .dt-f-planned.is-gone rect { stroke: #ad1457; } .dt-f-box .dt-f-planned.is-gone text { fill: #ad1457; }
-.dt-f-box .dt-f-planned.is-change rect { stroke: #b26a00; } .dt-f-box .dt-f-planned.is-change text { fill: #b26a00; }
-.dt-f-line.is-plan-adds polyline { stroke: #00796b; stroke-width: 2.2; stroke-dasharray: 7 5; }
-.dt-f-line.is-plan-adds .dt-f-words { fill: #00796b; font-weight: 600; }
-.dt-f-line.is-plan-removes polyline { stroke: #ad1457; stroke-width: 2.2; stroke-dasharray: 2 5; }
-.dt-f-line.is-plan-removes .dt-f-words { fill: #ad1457; font-weight: 600; text-decoration: line-through; }
-.dt-f-line.is-plan-extends .dt-f-words { fill: #00796b; font-weight: 600; }
+.dt-f-box .dt-f-planned.is-add rect { stroke: #3949ab; } .dt-f-box .dt-f-planned.is-add text { fill: #3949ab; }
+.dt-f-box .dt-f-planned.is-gone rect { stroke: #3949ab; } .dt-f-box .dt-f-planned.is-gone text { fill: #3949ab; }
+.dt-f-box .dt-f-planned.is-change rect { stroke: #3949ab; } .dt-f-box .dt-f-planned.is-change text { fill: #3949ab; }
+.dt-f-line.is-plan-adds polyline { stroke: #3949ab; stroke-width: 2.2; stroke-dasharray: 7 5; }
+.dt-f-line.is-plan-adds .dt-f-words { fill: #3949ab; font-weight: 600; }
+.dt-f-line.is-plan-removes polyline { stroke: #3949ab; stroke-width: 2.2; stroke-dasharray: 7 5; }
+.dt-f-line.is-plan-removes .dt-f-words { fill: #3949ab; font-weight: 600; }
+.dt-f-line.is-plan-extends .dt-f-words { fill: #3949ab; font-weight: 600; }
 /* The plan's proposed code, drawn as small before and after boxes. */
 .dt-ov-list { display: flex; flex-direction: column; gap: 10px; margin: 6px 0; }
 .dt-ov-row { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--dt-line); border-radius: 8px; background: var(--dt-surface, #fff); font: inherit; color: inherit; cursor: pointer; }
@@ -388,23 +388,62 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-ov-pair { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .dt-ov-node { display: inline-flex; flex-direction: column; padding: 4px 8px; border: 1.6px solid var(--dt-fg); border-radius: 6px; font-size: 13px; line-height: 1.3; max-width: 100%; overflow-wrap: anywhere; }
 .dt-ov-node small { font-size: 11px; color: var(--dt-muted); }
-.dt-ov-tag { font-size: 10px; font-weight: 700; letter-spacing: .05em; }
-.dt-ov-node.is-add { border-style: dashed; border-color: #00796b; background: #e0f2f1; } .dt-ov-node.is-add .dt-ov-tag { color: #00796b; }
-.dt-ov-node.is-gone { border-color: #ad1457; background: #fce4ec; } .dt-ov-node.is-gone b { text-decoration: line-through; text-decoration-thickness: 2px; } .dt-ov-node.is-gone .dt-ov-tag { color: #ad1457; }
-.dt-ov-node.is-change { border-color: #b26a00; background: #fff3e0; } .dt-ov-node.is-change .dt-ov-tag { color: #b26a00; }
+.dt-ov-tag { font-size: 12px; font-weight: 700; }
+.dt-ov-node.is-add { border-style: dashed; border-color: #3949ab; background: #e8eaf6; } .dt-ov-node.is-add .dt-ov-tag { color: #3949ab; }
+.dt-ov-node.is-gone { border-color: #3949ab; background: #f5f5f5; } .dt-ov-node.is-gone b { text-decoration: line-through; text-decoration-thickness: 2px; } .dt-ov-node.is-gone .dt-ov-tag { color: #3949ab; }
+.dt-ov-node.is-change { border-color: #3949ab; background: #e8eaf6; } .dt-ov-node.is-change .dt-ov-tag { color: #3949ab; }
 .dt-ov-arrow { display: inline-flex; flex-direction: column; align-items: center; min-width: 64px; font-size: 11px; }
 .dt-ov-arrow small { font-weight: 600; }
 .dt-ov-shaft { display: block; width: 100%; height: 0; border-top: 2px solid var(--dt-fg); position: relative; margin-top: 2px; }
 .dt-ov-shaft::after { content: ''; position: absolute; right: -1px; top: -6px; border: 5px solid transparent; border-left: 8px solid var(--dt-fg); }
-.dt-ov-arrow.is-add small { color: #00796b; } .dt-ov-arrow.is-add .dt-ov-shaft { border-top: 2px dashed #00796b; } .dt-ov-arrow.is-add .dt-ov-shaft::after { border-left-color: #00796b; }
-.dt-ov-arrow.is-gone small { color: #ad1457; text-decoration: line-through; } .dt-ov-arrow.is-gone .dt-ov-shaft { border-top: 2px dotted #ad1457; } .dt-ov-arrow.is-gone .dt-ov-shaft::after { border-left-color: #ad1457; }
+.dt-ov-arrow.is-add small { color: #3949ab; } .dt-ov-arrow.is-add .dt-ov-shaft { border-top: 2px dashed #3949ab; } .dt-ov-arrow.is-add .dt-ov-shaft::after { border-left-color: #3949ab; }
+.dt-ov-arrow.is-gone small { color: #3949ab; } .dt-ov-arrow.is-gone .dt-ov-shaft { border-top: 2px dashed #3949ab; } .dt-ov-arrow.is-gone .dt-ov-shaft::after { border-left-color: #3949ab; }
 .dt-ov-key { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--dt-muted); margin: 4px 0 8px; }
 .dt-ov-key .dt-ov-node { padding: 0 6px; font-size: 11px; }
-.dt-f-box.is-planned rect { stroke: #00796b; stroke-dasharray: 6 4; fill: #e0f2f1; }
-.dt-f-line.is-plan-trims .dt-f-words { fill: #ad1457; font-weight: 600; }
+.dt-f-box.is-planned rect { stroke: #3949ab; stroke-dasharray: 6 4; fill: #e8eaf6; }
+.dt-f-line.is-plan-trims .dt-f-words { fill: #3949ab; font-weight: 600; }
 .dt-planbar-key { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; font-size: 12px; color: var(--dt-muted); }
-.dt-planbar-key .dt-ov-node { padding: 0 6px; font-size: 11px; font-weight: 600; color: #00796b; }
-.dt-planbar-line { display: inline-block; width: 28px; height: 0; border-top: 2px dashed #00796b; margin-left: 6px; }
-.dt-planbar-line.is-gone { border-top: 2px dotted #ad1457; }
+.dt-planbar-key .dt-ov-node { padding: 0 6px; font-size: 11px; font-weight: 600; color: #3949ab; }
+.dt-planbar-line { display: inline-block; width: 28px; height: 0; border-top: 2px dashed #3949ab; margin-left: 6px; }
+.dt-planbar-line.is-gone { border-top: 2px dotted #3949ab; }
 .dt-planbar-key > span { white-space: nowrap; }
 .dt-planbar-line { margin-left: 0; vertical-align: middle; }
+/* Plans, one idea at a time: red = needs a decision, the accent = what the plan changes. */
+.dt-plan { --dt-plan-accent: #3949ab; --dt-plan-open: #c62828; }
+.dt-plan-title { margin: 4px 0 6px; font-size: 22px; line-height: 1.25; font-weight: 700; }
+.dt-plan-sentence { margin: 0 0 16px; font-size: 16px; line-height: 1.45; }
+.dt-plan-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 16px; }
+.dt-plan-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px; border: 1.5px solid var(--dt-line); border-radius: 12px; background: var(--dt-surface, #fff); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.dt-plan-tile b { font-size: 34px; line-height: 1; font-weight: 700; }
+.dt-plan-tile span { font-size: 14px; color: var(--dt-muted); }
+.dt-plan-tile.is-open { border-color: var(--dt-plan-open); } .dt-plan-tile.is-open b { color: var(--dt-plan-open); }
+.dt-plan-tile.is-plan b { color: var(--dt-plan-accent); }
+.dt-plan-tile.is-none b { color: var(--dt-muted); }
+.dt-plan-next { display: block; width: 100%; padding: 14px; border: 0; border-radius: 10px; background: var(--dt-plan-accent); color: #fff; font: inherit; font-size: 16px; font-weight: 600; cursor: pointer; }
+.dt-plan-more { display: flex; justify-content: space-between; margin: 12px 0 0; font-size: 15px; }
+.dt-plan-back { margin: 4px 0 4px; padding: 0; border: 0; background: none; color: var(--dt-accent); font: inherit; font-size: 14px; cursor: pointer; }
+.dt-plan-group h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--dt-muted); }
+.dt-plan-place { display: flex; width: 100%; align-items: center; gap: 10px; padding: 12px; margin: 0 0 8px; border: 1px solid var(--dt-line); border-radius: 10px; background: var(--dt-surface, #fff); font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.dt-plan-place.is-open { border-left: 4px solid var(--dt-plan-open); }
+.dt-plan-place-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.dt-plan-place-t b { font-size: 15px; font-weight: 600; }
+.dt-plan-place-t small { font-size: 13px; color: var(--dt-muted); }
+.dt-plan-stepl { list-style: none; margin: 8px 0; padding: 0; }
+.dt-plan-stepl > li { border-bottom: 1px solid var(--dt-line); }
+.dt-plan-steprow { display: flex; width: 100%; align-items: center; gap: 12px; padding: 14px 2px; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.dt-plan-num { flex: none; width: 26px; height: 26px; border-radius: 13px; background: var(--dt-accent-soft); color: var(--dt-plan-accent); font-size: 13px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.dt-plan-steptext { flex: 1; min-width: 0; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.dt-plan-left { flex: none; font-size: 13px; color: var(--dt-muted); white-space: nowrap; }
+.dt-plan-left.is-open { color: var(--dt-plan-open); font-weight: 600; }
+.dt-plan-stepbody { padding: 0 0 12px 38px; }
+.dt-plan-note { margin: 0 0 8px; font-size: 14px; color: var(--dt-muted); }
+.dt-plan-partrow { display: flex; width: 100%; justify-content: space-between; gap: 8px; padding: 10px 12px; margin: 0 0 6px; border: 1px solid var(--dt-line); border-radius: 8px; background: var(--dt-surface, #fff); font: inherit; font-size: 15px; font-weight: 600; color: inherit; cursor: pointer; }
+.dt-plan-places { padding: 2px 0 6px 12px; }
+.dt-planbar-slim { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--dt-accent-soft); font-size: 14px; }
+.dt-planbar-slim span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.dt-planbar-slim b.is-open { color: #c62828; }
+.dt-planbar-slim button { border: 0; background: none; padding: 0; color: var(--dt-accent); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.dt-decision .dt-decision-v { font-size: 18px; font-weight: 700; }
+.dt-decision.is-bad .dt-decision-v { color: #c62828; }
+.dt-decision.is-edit .dt-decision-v { color: #3949ab; }
+.dt-decision.is-quiet .dt-decision-v { color: #6b7280; }
