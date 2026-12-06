@@ -75,7 +75,8 @@ class Owners(unittest.TestCase):
             self.assertEqual(owned["a"], (("@x",), 2, 2))
             # One file of four is owned: not the package's owner.
             self.assertNotIn("b", owned)
-            # Owner sets are sorted; a nested package counts its own files.
+            # A package holding another is owned by its manifest's owners;
+            # owner sets are sorted.
             self.assertEqual(owned["c"], (("@x", "@z"), 1, 1))
             self.assertEqual(owned["inner"], (("@x", "@z"), 2, 2))
 
@@ -90,6 +91,32 @@ class Owners(unittest.TestCase):
                 {e.properties["rule_id"] for e in edges}, {"areas.codeowners-owner"}
             )
             self.assertEqual(identity["areas"][0][0], "owner")
+
+    def test_workspace_root_is_owned_by_its_manifest_owners(self):
+        with tempfile.TemporaryDirectory() as root:
+            write(
+                root,
+                {
+                    "CODEOWNERS": "/app/ @app\n/mobile/ @mobile\n",
+                    "package.json": "{}",
+                    "app/package.json": "{}",
+                    "app/a.ts": "",
+                    # A folder without a manifest read here: not the root's own.
+                    "mobile/a.dart": "",
+                    "mobile/b.dart": "",
+                    "mobile/c.dart": "",
+                },
+            )
+            parts = [
+                Component("node_package", "package.json", "root"),
+                Component("node_package", "app/package.json", "app"),
+            ]
+            rules = codeowners.read_rules(root)[1]
+            owned = {c.name: v for c, v in package_owners(root, parts, rules).items()}
+            self.assertEqual(owned, {"app": (("@app",), 2, 2)})
+            rules.append(("/package.json", ("@platform",)))
+            owned = {c.name: v for c, v in package_owners(root, parts, rules).items()}
+            self.assertEqual(owned["root"], (("@platform",), 1, 1))
 
     def test_no_codeowners_no_owner_areas(self):
         with tempfile.TemporaryDirectory() as root:

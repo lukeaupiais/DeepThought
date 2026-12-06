@@ -14,7 +14,9 @@ group, each ``GROUPS`` the components it holds:
   (more than half of the files whose nearest package root is the package's,
   by the last matching CODEOWNERS rule) is in that set's area. Ownership is
   declared per path, so a package is put in an area only when one owner set
-  covers most of it.
+  covers most of it. A package holding other packages (a workspace root)
+  is owned by the owners of its manifest file instead: the files around its
+  members are not its own.
 - ``namespace``: a Kubernetes workload or Service with ``metadata.namespace``
   is in that namespace's area.
 - ``compose_profile``: a Compose service declared in profiles is in each
@@ -117,12 +119,31 @@ def _package_files(root, components, include, exclude):
     return roots, by_root
 
 
+def _holds_packages(package_root, roots):
+    """Whether other package roots lie below ``package_root``: it is a
+    workspace (npm/pnpm/yarn workspaces, go.work, a uv or Cargo workspace)."""
+    prefix = "" if package_root == "" else package_root + "/"
+    return any(other != package_root and other.startswith(prefix) for other in roots)
+
+
 def package_owners(root, components, rules, include=("*",), exclude=()):
-    """{package component: (owners, owned files, files)} for each package
-    one owner set owns more than half of."""
+    """{package component: (owners, owned files, files)}.
+
+    A package is owned by the owner set that owns more than half of the
+    files whose nearest package root is its root. A package holding other
+    packages (a workspace) also holds everything its members leave out
+    (folders of tools and languages without a manifest read here), so its
+    files say nothing about it: it is owned by the owners of its own
+    manifest file, when a rule names them."""
     roots, by_root = _package_files(root, components, include, exclude)
     found = {}
     for package_root, files in by_root.items():
+        if _holds_packages(package_root, roots):
+            for component in roots[package_root]:
+                named = codeowners.owners(rules, component.manifest)
+                if named:
+                    found[component] = (tuple(sorted(named)), 1, 1)
+            continue
         if not files:
             continue
         counted = Counter(codeowners.owners(rules, path) for path in files)
