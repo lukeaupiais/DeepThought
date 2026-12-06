@@ -1367,6 +1367,13 @@ the chat model. The port answers from stored edges only:
   (open, change, covered, not affected), proposed code (+ add, − remove,
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
   unplanned), and the warnings contradicted, stale and moved.
+  Proposed code also changes what classes hold, read from the graph's own
+  fields (`Field` nodes, `USES_TYPE`, `READS_FIELD`, `WRITES_FIELD`; the same
+  for Python, Go and TypeScript): a link from a member of a class to a
+  member of a type the class holds no field of, names in no signature and
+  calls nowhere makes the class (or what writes its fields) a must change,
+  "C holds no T: it must take one"; a field whose every reader the plan
+  removes, and what writes it, are must changes too.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and

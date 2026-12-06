@@ -1,5 +1,6 @@
 """Plans refined in rounds and kept in the graph like commits."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -119,6 +120,67 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["unmerged"]["steps_added"], [])
         listed = await views.graph_plans(repo)
         self.assertEqual(listed[0]["branch"], "main")
+
+    async def test_what_a_class_holds_changes_with_the_proposed_code(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "class Store:\n    def get(self, key):\n        return key\n",
+                "clock.py": "class Clock:\n    def now(self):\n        return 1\n",
+                "service.py": "from store import Store\n\nclass Service:\n"
+                "    def __init__(self, store: Store):\n        self.store = store\n\n"
+                "    def read(self, key):\n        return self.store.get(key)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Stamp reads", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        # Calling into a type the class already takes changes nothing it holds.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "link",
+                    "target": names["Service.read"],
+                    "to": names["Store.get"],
+                    "kind": "calls",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("holds no", json.dumps(report))
+        # A type it holds no way to reach: the class must take one.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "link",
+                    "target": names["Service.read"],
+                    "to": names["Clock.now"],
+                    "kind": "calls",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("Service holds no Clock", json.dumps(report), report)
+        # Removing a field's only reader leaves it read by nothing.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["Service.read"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn(
+            "Service.store [must change: Service.store is read by nothing",
+            report["open"],
+            report,
+        )
+        self.assertTrue(answer)
 
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
