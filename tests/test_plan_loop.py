@@ -237,6 +237,31 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         use = [p for p in exported["places"] if p["name"].endswith("use")]
         self.assertEqual(use[0]["verdict"], "open", use)
 
+    async def test_a_contract_changed_with_its_other_side_left_alone(self):
+        repo, snapshot, names = await self.write(
+            test_plan_check.SERVICES, contracts=True
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Retire the item endpoint",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service, plan=plan, steps=[{"op": "remove", "target": names["item"]}]
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        lines = report.get("contracts_changed") or []
+        self.assertTrue(
+            any("not in the plan" in c and "fetch" in c for c in lines), report
+        )
+
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
         plan_loop._plans(self.service).clear()

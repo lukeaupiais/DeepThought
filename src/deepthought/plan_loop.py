@@ -1406,6 +1406,7 @@ async def check_plan(
     items = _overlay(record)
     clash = ov.conflicts(items)
     broken_rules = [v["line"] for v in await _architecture(record)]
+    contract_lines = await _layer_contracts(record)
     if moved:
         # The plan's layer moves onto the newer snapshot with it.
         await _materialize(record, reached, decided)
@@ -1437,6 +1438,7 @@ async def check_plan(
         | {f"overlay:{c}" for c in clash}
         | {f"document:{d}" for d in stale_docs}
         | {f"rule:{v}" for v in broken_rules}
+        | {f"contract:{c}" for c in contract_lines}
         | {f"follow:{f}" for f in followed}
         | {f"start:{u}" for u in uncovered},
     }
@@ -1510,6 +1512,13 @@ async def check_plan(
     )
     if shown_rules:
         out["breaks_architecture_rules"] = shown_rules
+    shown_contracts = (
+        contract_lines
+        if report
+        else [c for c in contract_lines if f"contract:{c}" not in seen["flags"]]
+    )
+    if shown_contracts:
+        out["contracts_changed"] = shown_contracts
     if (diff or "").strip() or own_edits:
         out.update(await _contracts(record, diff))
     if report:
@@ -1538,6 +1547,39 @@ async def check_plan(
         )
     out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
+
+
+async def _layer_contracts(plan):
+    """Contracts the plan's layer changes (the contract itself, or a
+    handler or client link to it) whose other side the plan leaves alone:
+    one line each, with the users not in the plan."""
+    from . import layer_checks
+
+    try:
+        found = await layer_checks.contract_changes(
+            plan["service"], pl.layer_id(plan["plan_id"], plan["branch"])
+        )
+    except Exception:  # noqa: BLE001 - a check beside the plan, never a failure
+        return []
+    out = []
+    for c in found:
+        if not c["unplanned"]:
+            continue
+        users = ", ".join(
+            f"{u.get('file') or u['key']}"
+            + (f":{u['line']}" if u.get("line") else "")
+            + (f" {u['name']}" if u.get("name") else "")
+            for u in c["unplanned"][:6]
+        )
+        more = len(c["unplanned"]) - 6
+        out.append(
+            f"{c['kind'] or 'contract'} {c['name'] or c['contract']}: "
+            + "; ".join(c["why"])
+            + f"; {len(c['unplanned'])} user(s) on its other side not in the plan: "
+            + users
+            + (f" and {more} more" if more > 0 else "")
+        )
+    return out
 
 
 async def _architecture(plan):
