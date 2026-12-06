@@ -224,17 +224,18 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         use = [p for p in exported["places"] if p["name"].endswith("use")]
         self.assertTrue(use, exported["places"])
         self.assertEqual(use[0]["verdict"], "open", use)
-        # Decided by its own file:line, it is listed apart in the answer.
-        await plan_loop.edit_plan(
+        # Nor by its own file:line.
+        answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
             decide=[f"app.py:{use[0]['line']}"],
             verdict="not_affected",
             reason="reads only",
         )
-        text = plan_loop.places_text(await plan_loop.export_plan(self.service, plan))
-        overruled = text.partition("marks not affected")[2]
-        self.assertIn("use", overruled, text)
+        self.assertIn("kept_open", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["verdict"], "open", use)
 
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
@@ -368,8 +369,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             await plan_loop.edit_plan(
                 self.service, plan=plan, decide=["app.py"], verdict="not_affected"
             )
-        # Marking a place the step breaks as not affected, by its own
-        # file:line, is kept but contradicted.
+        # A place the step breaks is not marked not affected: the step
+        # says it changes, so the answer points at narrowing the step.
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
@@ -377,13 +378,16 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             verdict="not_affected",
             reason="only reads the result",
         )
-        self.assertTrue(
-            any("app.py" in c and "must change" in c for c in answer["contradicted"]),
-            answer,
+        self.assertIn("kept_open", answer, answer)
+        self.assertIn("step e1 forces 1", answer["kept_open"][0])
+        self.assertIn("narrow it", answer["kept_open"][1])
+        # A decision can be undone with a revert: a new commit, nothing erased.
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, decide=["app.py:4"], verdict="change"
         )
-        bad = answer["commit"]
-        # Undo it with a revert: a new commit, nothing erased.
-        answer = await plan_loop.edit_plan(self.service, plan=plan, revert=bad)
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, revert=answer["commit"]
+        )
         self.assertNotIn("contradicted", answer)
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py"], verdict="change"

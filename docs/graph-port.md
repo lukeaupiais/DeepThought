@@ -1350,9 +1350,11 @@ the chat model. The port answers from stored edges only:
   step covers is reached too, tagged "named by the intent: uses LIB", from
   the graph's `USES_PACKAGE` links of declarations. A file or component
   decided not affected as a whole leaves those places open (`kept_open`),
-  and so do the places a step makes a must change: only a decision on that
-  place by its own `file:line` (reported as contradicted) or a narrower step
-  settles them;
+  and a place a step makes a must change is never marked not affected, as
+  a whole or by its own `file:line`: the step says it changes, so the answer
+  names the forcing step and its mechanism and asks to narrow it
+  (`parts=[...]` or a weaker op) or remove it, after which what no longer
+  depends on it drops to re-test;
   a step for the library covers them all, and `decide=["library LIB"]`
   decides the library as a whole. The project's own libraries are left
   out: a library published under the same namespace as one of the

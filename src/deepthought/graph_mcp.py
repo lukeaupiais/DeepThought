@@ -69,7 +69,8 @@ PLAN_IN_ROUNDS = (
     "Add the preparations and consumer work that impact calls for as "
     "further steps, and decide the rest: change, covered (by a step) or "
     "not_affected with a reason. Decide by file or component when one "
-    "reason holds for all of them.\n"
+    "reason holds for all of them. A must change (forced by a step) is never "
+    "not_affected: if it does not change, narrow or remove the step.\n"
     "4. Repeat: each new step reaches further. checkPlan shows what is new "
     "since the last check. Stop when you judge the wider impact covered; "
     "whatever stays open is listed as undecided.\n"
@@ -733,7 +734,9 @@ def create_server(instructions=None):
             - a decision: ``decide`` (places as ``file:line``, whole files or
               component names), ``verdict`` change (needs its own work),
               covered (a step handles it; ``covered_by`` names the step) or
-              not_affected (``reason`` required: why it does not change).
+              not_affected (``reason`` required: why it does not change;
+              a place a step makes a must change stays open instead, and
+              the answer names the step to narrow).
             - a decision document: ``document`` with ``title``,
               ``rationale``, ``context``, ``constraints`` and ``acceptance``
               (lists), ``about`` (the code it concerns, named as for

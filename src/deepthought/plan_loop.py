@@ -1192,22 +1192,24 @@ async def edit_plan(
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
             one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
+            if verdict == "not_affected":
+                # A place a step makes a must change is not settled by a
+                # verdict: the step says it changes. Narrowing the step
+                # (parts=[...], or a weaker op) or removing it does.
+                for a in hit:
+                    if before[a]["kind"] in _MUST:
+                        kept.setdefault(_MUST_KEPT, set()).add(a)
             if verdict == "not_affected" and not one:
                 # A file or component decided as a whole does not settle
                 # what uses a library the intent names: a step for the
                 # library, or a decision on the library itself, does.
-                # Nor a place a step makes a must change: the step says it
-                # changes, so only a decision on that place itself (or a
-                # narrower step) can say it does not.
                 library = str(spec).removeprefix("library ")
                 for a in hit:
-                    if before[a]["kind"] in _MUST:
-                        kept.setdefault(_MUST_KEPT, set()).add(a)
-                        continue
                     named = before[a].get("named") or set()
                     if named and library not in named:
                         for name in named:
                             kept.setdefault(name, set()).add(a)
+            if kept:
                 hit = [a for a in hit if not any(a in v for v in kept.values())]
             if hit:
                 anchors.extend(a for a in hit if a not in anchors)
@@ -1244,14 +1246,33 @@ async def edit_plan(
         if must or kept:
             out["kept_open"] = []
         if must:
+            by_step = {}
+            for a in must:
+                for step in sorted(before[a]["steps"]) or ["?"]:
+                    by_step.setdefault(step, []).append(a)
             out["kept_open"] += [
-                f"{len(must)} place(s) a step makes a must change: "
-                + ", ".join(sorted(must)[:8])
-                + (" ..." if len(must) > 8 else ""),
-                "A file or component decided not affected as a whole does not "
-                "settle them. Decide each one by its file:line with its own "
-                "reason, or narrow the step (parts=[...]) so it no longer "
-                "breaks them.",
+                f"{len(must)} place(s) a step makes a must change were not "
+                "marked not affected: "
+                + "; ".join(
+                    f"step {step} forces {len(v)} ("
+                    + ", ".join(
+                        f"{a} {before[a]['place'].name}"
+                        + (
+                            f" [{before[a]['place'].mechanism}]"
+                            if before[a]["place"].mechanism
+                            else ""
+                        )
+                        for a in sorted(v)[:4]
+                    )
+                    + (" ..." if len(v) > 4 else "")
+                    + ")"
+                    for step, v in sorted(by_step.items())
+                ),
+                "The step says they change. If they do, decide them change or "
+                "covered. If they do not, the step is wider than the change: "
+                "narrow it (parts=[...] naming only the members that change, "
+                "or a weaker op such as behaviour instead of signature) or "
+                "remove it, and what no longer depends on it drops to re-test.",
             ]
         if kept:
             first = sorted(kept)[0]
