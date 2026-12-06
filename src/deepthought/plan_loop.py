@@ -616,8 +616,10 @@ async def _rebuild(plan):
     """Replay the plan's steps into a fresh session (after a revert, a
     removed step, a restart or a newer snapshot)."""
     service = plan["service"]
+    # The intent is read again so the replayed session keeps what it names
+    # (its start items, and the libraries no step covers yet).
     opened = await ps.open_plan(
-        service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=None
+        service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=plan["title"]
     )
     plan["session_id"] = opened["session_id"]
     await _follow_targets(plan)

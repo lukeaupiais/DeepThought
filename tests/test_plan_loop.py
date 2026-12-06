@@ -204,6 +204,15 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2 place(s) decided not affected", answer["says"], answer)
         self.assertNotIn("kept_open", answer)
 
+    async def test_a_reloaded_plan_reads_its_intent_again(self):
+        plan, names = await self.open()
+        plan_loop._plans(self.service).clear()
+        record = await plan_loop._load(self.service, plan)
+        session = plan_session._sessions(self.service)[record["session_id"]]
+        # The replayed session keeps the intent, so what the intent names
+        # (start items, libraries no step covers) survives a reload.
+        self.assertEqual(session["title"], "Make helper take a flag")
+
     async def test_a_person_merges_a_plan_from_the_viewer(self):
         from deepthought.system_view import SystemViews
 
