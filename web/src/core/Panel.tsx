@@ -8,6 +8,7 @@ import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
 import { PlanPage } from './PlanPage';
+import type { OverlayEntry } from './view';
 import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, DECISIONS } from './view';
 
 /**
@@ -481,6 +482,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           opening={loadingName}
           width={pictureWidth}
           places={plan && planView ? planView.places : undefined}
+          overlay={plan && planView ? ((planView.report as unknown as { overlay?: OverlayEntry[] }).overlay ?? []) : undefined}
           onName={(name) => learn([[codeKey(spot.lens!), name]])}
           goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)}
           onContract={(id, name) => {
@@ -620,6 +622,13 @@ function PlanBar({ view, error, onShow }: { view: PlanView | null; error: string
         <b>{view.report.title ?? view.name}</b>
         <br />
         <span className="dt-muted">{words}. Parts the plan touches are drawn dark and say what it decided there.</span>
+        {((view.report as unknown as { overlay?: unknown[] }).overlay ?? []).length > 0 && (
+          <span className="dt-planbar-key">
+            <span><span className="dt-ov-node is-add">plan: +new −removed ✎changed</span> code it proposes there</span>
+            <span><span className="dt-planbar-line is-add" aria-hidden="true" /> link it adds</span>
+            <span><span className="dt-planbar-line is-gone" aria-hidden="true" /> link it takes away</span>
+          </span>
+        )}
       </span>
       <button type="button" onClick={onShow}>
         Show the plan
@@ -716,6 +725,7 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         width={width}
         label={`The system in ${view.summary.areas} areas`}
         marks={view.marks}
+        planned={view.planned_lines}
         saveKey={`${repo}|system`}
         note={view.summary.built_in ? `${view.summary.built_in} ${view.summary.built_in === 1 ? 'library' : 'libraries'} not drawn` : undefined}
         onCentre={(b) => {
@@ -763,6 +773,7 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, openin
         frame={view.area?.name}
         label={`The area ${view.area?.name ?? ''}`}
         marks={view.marks}
+        planned={view.planned_lines}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
           onMiddle(to, name, { details: centreDetails(b, view.boxes, view.lines) });
@@ -859,6 +870,7 @@ function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle, openi
         note={testIds.size ? `${testIds.size} test ${testIds.size === 1 ? 'box' : 'boxes'} hidden` : undefined}
         label={`Inside ${view.scope.name}`}
         marks={view.marks as never}
+        planned={view.planned_lines}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
         onCentre={(b) => setCentre(b.id)}
         prefer={(b) => b.group === 'inside' && !!b.open}

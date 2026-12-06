@@ -302,3 +302,75 @@ def graph_plan_summary(name, export, places, snapshot_id):
         # one, places that moved may land in other boxes.
         "other_snapshot": export.get("snapshot") != snapshot_id,
     }
+
+
+# What a plan's proposed code does to the code that is there, drawn on the
+# box holding it: a new node, a node taken away, a node changed in place.
+PLANNED_ROLES = ("added", "removed", "changed")
+
+
+def _overlay_end(node, file):
+    node = node or {}
+    return {
+        "id": node.get("qualified_name"),
+        "file": file,
+        "name": node.get("name"),
+        "line": node.get("line"),
+        "is_file": not node.get("qualified_name"),
+    }
+
+
+def overlay_places(overlay):
+    """The proposed code of a graph plan (``plan_overlay.entries``, each with
+    an ``anchor`` file: where the code it is about lives, or for new code the
+    file or folder it goes in) as places drawn on the boxes holding them, and
+    the proposed links as lines between those boxes.
+
+    Every move reads the same way at any level: ``add`` puts new code where
+    it goes, ``remove`` takes code away, ``modify`` changes it in place,
+    ``replace`` takes one node away and puts another in its place (new, or
+    code that is there already), ``link``/``unlink`` add or take away a link.
+    """
+    places, lines = [], []
+    by_name = {e.get("name"): e for e in overlay if e.get("op") == "add"}
+    for entry in overlay:
+        op, file, node = entry.get("op"), entry.get("anchor"), entry.get("node")
+        roles = {
+            "add": ["added"],
+            "remove": ["removed"],
+            "modify": ["changed"],
+            "replace": ["removed"] + (["added"] if entry.get("to_is_new") else []),
+        }.get(op, [])
+        if file:
+            for role in roles:
+                places.append(
+                    {
+                        "role": role,
+                        "step": entry.get("step"),
+                        "file": file,
+                        "endpoint": _overlay_end(node if op != "add" else None, file),
+                    }
+                )
+        for link in entry.get("links") or ():
+            resolved = link.get("resolved")
+            if resolved == "proposed":
+                new = by_name.get(link.get("to")) or {}
+                to_file, to_node = new.get("anchor"), None
+            elif isinstance(resolved, dict):
+                to_file, to_node = resolved.get("file"), resolved
+            else:
+                to_file, to_node = None, None
+            if not file or not to_file:
+                continue
+            lines.append(
+                {
+                    "step": entry.get("step"),
+                    "type": link.get("type"),
+                    "removes": op == "unlink",
+                    "new_from": op == "add",
+                    "new_to": resolved == "proposed",
+                    "from": _overlay_end(node if op != "add" else None, file),
+                    "to": _overlay_end(to_node, to_file),
+                }
+            )
+    return places, lines

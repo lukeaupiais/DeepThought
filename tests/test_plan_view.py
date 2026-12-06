@@ -13,6 +13,7 @@ from deepthought.plan_view import (  # noqa: E402
     graph_plan_entry,
     graph_plan_id,
     graph_plan_places,
+    overlay_places,
     graph_plan_summary,
     plan_files,
     plan_places,
@@ -393,3 +394,117 @@ REVIEWED_DIFF = """\
 -  public String read() { return rest.getForObject("http://stats/stats/latest", String.class); }
 +  public String read() { return rest.getForObject("http://stats/stats/latest?count=1", String.class); }
 """
+
+
+class OverlayPlacesTests(unittest.TestCase):
+    """A plan's proposed code reads the same for every move and language."""
+
+    NODE = {"name": "f", "qualified_name": "r::a/x.py::f", "file": "a/x.py", "line": 3}
+    OTHER = {"name": "g", "qualified_name": "r::b/y.go::g", "file": "b/y.go", "line": 9}
+
+    def test_each_move_is_drawn_where_its_code_lives(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "remove",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "modify",
+                "aspect": "signature",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [],
+            },
+            {
+                "step": "e3",
+                "op": "replace",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "to": "h",
+                "to_is_new": True,
+                "links": [],
+            },
+            {
+                "step": "e4",
+                "op": "add",
+                "name": "n",
+                "node": None,
+                "anchor": "a/z.py",
+                "links": [],
+            },
+            {
+                "step": "e5",
+                "op": "add",
+                "name": "lost",
+                "node": None,
+                "anchor": None,
+                "links": [],
+            },
+        ]
+        places, lines = overlay_places(overlay)
+        self.assertEqual(
+            [(p["role"], p["file"]) for p in places],
+            [
+                ("removed", "a/x.py"),
+                ("changed", "b/y.go"),
+                ("removed", "a/x.py"),
+                ("added", "a/x.py"),
+                ("added", "a/z.py"),
+            ],
+        )
+        self.assertTrue(places[-1]["endpoint"]["is_file"])
+        self.assertEqual(lines, [])
+
+    def test_links_join_code_and_proposed_code(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "add",
+                "name": "n",
+                "node": None,
+                "anchor": "a/z.py",
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "link",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [{"type": "CALLS", "to": "n", "resolved": "proposed"}],
+            },
+            {
+                "step": "e3",
+                "op": "unlink",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [{"type": "READS", "to": "f", "resolved": self.NODE}],
+            },
+            {
+                "step": "e4",
+                "op": "link",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [{"type": "CALLS", "to": "gone", "resolved": None}],
+            },
+        ]
+        _, lines = overlay_places(overlay)
+        self.assertEqual(
+            [
+                (
+                    x["from"]["file"],
+                    x["to"]["file"],
+                    x["type"],
+                    x["removes"],
+                    x["new_to"],
+                )
+                for x in lines
+            ],
+            [
+                ("b/y.go", "a/z.py", "CALLS", False, True),
+                ("b/y.go", "a/x.py", "READS", True, False),
+            ],
+        )

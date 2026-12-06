@@ -144,6 +144,7 @@ def assemble_inside(
     memberships=None,
     keep_links_of=None,
     marks=(),
+    planned_lines=(),
     ends=None,
 ):
     """Build the inside view of ``component`` from rows already read.
@@ -164,6 +165,9 @@ def assemble_inside(
     ``marks``: places a plan names (see ``plan_view``), as dicts with
     ``role`` and an ``endpoint`` like a link's; each is counted on the box it
     is drawn in, by role, under ``marks`` in the view.
+    ``planned_lines``: links a plan proposes to add or take away
+    (``plan_view.overlay_places``), each drawn between the boxes its two
+    ends fall in, under ``planned_lines``.
     ``ends``: contract id -> the drawn boxes at its other ends, as dicts with
     ``relation`` (their link to it), ``id``, ``name`` and ``kind``. Given,
     a request, message or route the component shares with other boxes is
@@ -547,6 +551,30 @@ def assemble_inside(
         counts = marked.setdefault(box_id, {})
         counts[mark["role"]] = counts.get(mark["role"], 0) + 1
 
+    planned = {}
+    for link in planned_lines:
+        if not link["from"].get("file") or not link["to"].get("file"):
+            continue
+        a, _ = place(link["from"])
+        b, _ = place(link["to"])
+        if a == b:
+            continue
+        key = (a, b, link["type"], link["removes"])
+        drawn = planned.setdefault(
+            key,
+            {
+                "from": a,
+                "to": b,
+                "type": link["type"],
+                "removes": link["removes"],
+                "new_from": link["new_from"],
+                "new_to": link["new_to"],
+                "steps": [],
+            },
+        )
+        if link.get("step") and link["step"] not in drawn["steps"]:
+            drawn["steps"].append(link["step"])
+
     for box in boxes.values():
         members = box.pop("members", None)
         if members is not None:
@@ -608,6 +636,11 @@ def assemble_inside(
     }
     if marks:
         view["marks"] = {key: marked[key] for key in sorted(marked)}
+    if planned:
+        view["planned_lines"] = [
+            planned[k]
+            for k in sorted(planned, key=lambda k: (k[0], k[1], k[2] or "", k[3]))
+        ]
     if keep_links_of is not None:
         line = next((x for x in ordered if x["id"] == keep_links_of), None)
         if line is None:

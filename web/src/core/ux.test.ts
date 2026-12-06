@@ -4,6 +4,8 @@ import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
 import { centreDetails } from './Panel';
+import { plannedWords, withPlanned } from './Focused';
+import { overlayWords, overlayAt } from './Overlay';
 import { pathParts } from './RequestPath';
 import { wrap } from './text';
 import type { LensImpact, Line, PathLeg } from './view';
@@ -126,5 +128,38 @@ describe('plans kept in the graph', () => {
     expect(decisionAt(places, { file: 'x.go', line: 3 })?.role).toBe('change');
     expect(decisionAt(places, { file: 'x.go', line: 9, name: 'b' })?.role).toBe('open');
     expect(decisionAt(places, { file: 'y.go', line: 3 })).toBeNull();
+  });
+});
+
+describe('a plan\'s proposed code', () => {
+  it('counts what it adds, removes and changes on a box, by sign when the box is narrow', () => {
+    expect(plannedWords({ added: 1, removed: 2, open: 3 })).toBe('plan: +1 new · −2 removed');
+    expect(plannedWords({ added: 1, removed: 2 }, 40)).toBe('plan: +1 −2');
+    expect(plannedWords({ open: 1 })).toBeNull();
+  });
+  it('draws a proposed link as its own line, or says it on a line already drawn', () => {
+    const lines = [line('a', 'b', 'calls')];
+    const out = withPlanned([{ id: 'a' }, { id: 'b' }, { id: 'c' }], lines, [
+      { from: 'a', to: 'b', type: 'CALLS', removes: true, new_from: false, new_to: false, steps: ['e1'] },
+      { from: 'c', to: 'b', type: 'REQUESTS', removes: false, new_from: false, new_to: false, steps: ['e2'] },
+      { from: 'x', to: 'b', type: 'CALLS', removes: false, new_from: false, new_to: false, steps: ['e3'] },
+    ]);
+    expect(out.lines.map((l) => [l.from, l.to, l.label])).toEqual([
+      ['a', 'b', '− calls · calls'],
+      ['c', 'b', '+ requests'],
+    ]);
+    expect([...out.kinds.values()]).toEqual(['trims', 'adds']);
+  });
+  it('reads every move in words and finds the changes about a declaration', () => {
+    const node = { name: 'f', file: 'a/x.ts', line: 3 };
+    const e = [
+      { step: 'e1', op: 'replace' as const, node, to: 'g', to_is_new: true, links: [] },
+      { step: 'e2', op: 'link' as const, node: { name: 'h', file: 'b/y.go', line: 1 }, links: [{ type: 'CALLS', to: 'f', resolved: node }] },
+      { step: 'e3', op: 'modify' as const, aspect: 'name' as const, node: { name: 'k', file: 'c.py', line: 1 }, to: 'kk', links: [] },
+    ];
+    expect(overlayWords(e[0])).toBe('Replace f with g (new code)');
+    expect(overlayWords(e[1])).toBe('h gets a new link: calls f');
+    expect(overlayWords(e[2])).toBe('Rename k to kk');
+    expect(overlayAt(e, { file: 'a/x.ts', line: 3 }).map((x) => x.step)).toEqual(['e1', 'e2']);
   });
 });

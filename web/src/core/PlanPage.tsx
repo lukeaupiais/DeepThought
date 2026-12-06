@@ -1,5 +1,7 @@
+import type { ReactElement } from 'react';
 import { textWidth, wrap } from './text';
-import { DECISIONS, type DecisionRole, type PlanPlace, type PlanView } from './view';
+import { OverlayPicture, overlayWords } from './Overlay';
+import { DECISIONS, PLANNED, type DecisionRole, type OverlayEntry, type PlanPlace, type PlanView } from './view';
 
 /** A step of a plan kept in the graph, as the planner wrote it. */
 interface PlanStep {
@@ -78,6 +80,72 @@ export function PlanGraph({ view, steps, width, onPart }: { view: PlanView; step
   const gap = 12;
   const columns = Math.max(1, stepIds.length);
   const sw = Math.min(260, (W - gap * (columns - 1)) / columns);
+  const title = view.report.title ?? view.name;
+  const tone = (c: Record<string, number>) => DECISIONS.find((d) => c[d.role])?.tone ?? 'quiet';
+  const proposedOf = new Map(((view.report as unknown as { overlay?: OverlayEntry[] }).overlay ?? []).map((e) => [e.step, overlayWords(e)]));
+  const stepWords = (st: PlanStep, id: string) => proposedOf.get(id) ?? st.target ?? '';
+  const partWords = (c: Record<string, number>) => DECISIONS.filter((d) => c[d.role]).map((d) => `${c[d.role]} ${d.words}`).join(' · ');
+  if (sw < 150) {
+    // Too many steps for columns side by side: the same tree as an outline,
+    // each step on its own row with the parts it reaches indented under it.
+    const planH = 48;
+    const rows: ReactElement[] = [];
+    const lines: ReactElement[] = [];
+    let y = planH + 16;
+    const stepXs = 22;
+    const partXs = 46;
+    let lastStepMid = planH;
+    stepIds.forEach((id, col) => {
+      const st = steps[col];
+      const sh = 44;
+      rows.push(
+        <g key={`s${id}`} className="dt-pg-step" transform={`translate(${stepXs} ${y})`}>
+          <rect width={W - stepXs} height={sh} rx={8} />
+          <text x={10} y={17} className="dt-pg-kind">STEP {id} · {(st.op ?? '').replace(/_/g, ' ')}</text>
+          <text x={10} y={34} className="dt-pg-name dt-pg-small">{wrap(stepWords(st, id), W - stepXs - 20, 12.5, 600, 1)[0]}</text>
+        </g>,
+      );
+      lines.push(<line key={`a${id}`} className="dt-pg-line" x1={8} y1={y + sh / 2} x2={stepXs} y2={y + sh / 2} markerEnd="url(#dt-pg-head)" />);
+      lastStepMid = y + sh / 2;
+      const top = y + sh;
+      y += sh + 8;
+      const mine = order.filter(([part]) => firstStep(part) === col);
+      let lastMid = 0;
+      for (const [part, c] of mine) {
+        const ph2 = 46;
+        const also = stepIds.filter((other, i) => i !== col && reach.get(other)?.has(part));
+        rows.push(
+          <g key={`p${part}`} className={`dt-pg-part is-${tone(c)}`} transform={`translate(${partXs} ${y})`} role="button" tabIndex={0} onClick={() => onPart?.(part)}>
+            <rect width={W - partXs} height={ph2} rx={8} />
+            <text x={10} y={19} className="dt-pg-name">{wrap(part, W - partXs - 20, 14, 600, 1)[0]}</text>
+            <text x={10} y={36} className="dt-pg-words">{wrap(`${partWords(c)}${also.length ? ` · also by ${also.join(', ')}` : ''}`, W - partXs - 20, 12, 600, 1)[0]}</text>
+          </g>,
+        );
+        lastMid = y + ph2 / 2;
+        lines.push(<line key={`b${part}`} className="dt-pg-line" x1={stepXs + 12} y1={lastMid} x2={partXs} y2={lastMid} markerEnd="url(#dt-pg-head)" />);
+        y += ph2 + 8;
+      }
+      if (mine.length) lines.push(<line key={`v${id}`} className="dt-pg-line" x1={stepXs + 12} y1={top} x2={stepXs + 12} y2={lastMid} />);
+      y += 6;
+    });
+    lines.push(<line key="spine" className="dt-pg-line" x1={8} y1={planH} x2={8} y2={lastStepMid} />);
+    return (
+      <svg className="dt-plan-graph" viewBox={`0 0 ${W} ${y}`} role="img" aria-label="The plan, its steps and the parts they reach">
+        <defs>
+          <marker id="dt-pg-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M0 0L10 5L0 10z" />
+          </marker>
+        </defs>
+        {lines}
+        <g className="dt-pg-plan">
+          <rect width={W} height={planH} rx={8} />
+          <text x={W / 2} y={19} textAnchor="middle" className="dt-pg-kind">PLAN</text>
+          <text x={W / 2} y={37} textAnchor="middle" className="dt-pg-name">{wrap(title, W - 20, 14, 600, 1)[0]}</text>
+        </g>
+        {rows}
+      </svg>
+    );
+  }
   const stepX = (i: number) => (W - (columns * sw + (columns - 1) * gap)) / 2 + i * (sw + gap);
   const planH = 48;
   const stepY = planH + 40;
@@ -94,8 +162,6 @@ export function PlanGraph({ view, steps, width, onPart }: { view: PlanView; step
   }
   const H = stepY + stepH + 24 + Math.max(1, ...depth) * (ph + 14);
   const spineX = (col: number) => stepX(col) + 8;
-  const title = view.report.title ?? view.name;
-  const tone = (c: Record<string, number>) => DECISIONS.find((d) => c[d.role])?.tone ?? 'quiet';
   return (
     <svg className="dt-plan-graph" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`The plan, its steps and the parts they reach`}>
       <defs>
@@ -128,7 +194,7 @@ export function PlanGraph({ view, steps, width, onPart }: { view: PlanView; step
         </text>
       </g>
       {steps.map((s, i) => {
-        const lines = wrap(s.target ?? '', sw - 16, 12.5, 600, 2);
+        const lines = wrap(stepWords(s, stepIds[i]), sw - 16, 12.5, 600, 2);
         return (
           <g key={stepIds[i]} className="dt-pg-step" transform={`translate(${stepX(i)} ${stepY})`}>
             <rect width={sw} height={stepH} rx={8} />
@@ -201,8 +267,12 @@ export function PlanPage({
     title?: string;
     branch?: string;
     steps?: PlanStep[];
-    summary?: { other_snapshot?: boolean };
+    summary?: { other_snapshot?: boolean; planned?: Record<string, number> };
+    overlay?: OverlayEntry[];
   };
+  const overlay = report.overlay ?? [];
+  const planned = report.summary?.planned ?? {};
+  const proposes = PLANNED.filter((p) => planned[p.role]).map((p) => `${planned[p.role]} ${p.role === 'added' ? 'new' : p.words}`);
   const steps = report.steps ?? [];
   const groups = DECISIONS.map((d) => ({ ...d, places: view.places.filter((p) => p.role === d.role) })).filter((g) => g.places.length);
   const open = view.places.filter((p) => p.role === 'open').length;
@@ -221,12 +291,51 @@ export function PlanPage({
           'Every place has a decision.'
         )}
       </p>
+      {proposes.length > 0 && (
+        <p className="dt-plan-lede">
+          It proposes code: <b>{proposes.join(', ')}</b>.
+        </p>
+      )}
       {report.summary?.other_snapshot && <p className="dt-muted dt-small">Made on an older snapshot of the code.</p>}
       <PlanGraph
         view={view}
         steps={steps}
         width={width ?? 360}
       />
+      {overlay.length > 0 && (
+        <section className="dt-code-section">
+          <h3>Proposed code · {overlay.length}</h3>
+          <p className="dt-ov-key">
+            <span className="dt-ov-node is-add">new</span>
+            <span className="dt-ov-node is-gone"><b>removed</b></span>
+            <span className="dt-ov-node is-change">changed</span>
+            <span>Nothing here is in the code yet: it is what the plan says the code should become.</span>
+          </p>
+          <div className="dt-ov-list">
+            {overlay.map((e, i) => {
+              const file = e.node?.file ?? e.anchor ?? null;
+              const line = e.node?.line ?? null;
+              return (
+                <button
+                  key={`${e.step}-${i}`}
+                  type="button"
+                  className="dt-ov-row"
+                  aria-label={overlayWords(e)}
+                  disabled={!file || !line}
+                  onClick={() => file && line && onPlace({ file, line, name: e.node?.name ?? null, role: 'change', kind: 'step', edits: [e.step], reason: '', evidence_type: null } as PlanPlace)}
+                >
+                  <div className="dt-ov-step">
+                    Step {e.step} · {overlayWords(e)}
+                    {e.component_name ? ` · in ${e.component_name.split('/').pop()}` : ''}
+                  </div>
+                  <OverlayPicture entry={e} />
+                  {e.name_taken_in && <div className="dt-muted dt-small">The name is already used in {e.name_taken_in}.</div>}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
       <section className="dt-code-section">
         <h3>Steps</h3>
         <ol className="dt-plan-steps">

@@ -83,6 +83,8 @@ export interface PlanSummary {
   steps?: number;
   /** Made on another snapshot than the one in view. */
   other_snapshot?: boolean;
+  /** A graph plan's proposed code, counted by what it does. */
+  planned?: Partial<Record<PlannedRole, number>>;
   /** When a diff sits beside the plan: that change reviewed against it. */
   review?: {
     verdict: string;
@@ -96,7 +98,9 @@ export type PlanRole = 'edit' | 'gap' | 'covered';
 export type ReviewRole = 'done' | 'not_done' | 'updated' | 'unplanned' | 'left';
 /** A graph plan's decision on a place it reaches (``open``: none yet). */
 export type DecisionRole = 'change' | 'covered' | 'not_affected' | 'open';
-export type PlaceRole = PlanRole | ReviewRole | DecisionRole;
+/** What a graph plan's proposed code does to the code drawn in a box. */
+export type PlannedRole = 'added' | 'removed' | 'changed';
+export type PlaceRole = PlanRole | ReviewRole | DecisionRole | PlannedRole;
 
 /** Places a plan names, counted on the box each is drawn in, by role. */
 export type Marks = Record<string, Partial<Record<PlaceRole, number>>>;
@@ -123,6 +127,42 @@ export const DECISIONS: { role: DecisionRole; words: string; tone: 'bad' | 'edit
   { role: 'covered', words: 'covered', tone: 'ok' },
   { role: 'not_affected', words: 'not affected', tone: 'quiet' },
 ];
+
+/** How a plan's proposed code reads on a box: what it adds, takes away, changes. */
+export const PLANNED: { role: PlannedRole; words: string; sign: string; tone: 'add' | 'gone' | 'change' }[] = [
+  { role: 'added', words: 'new', sign: '+', tone: 'add' },
+  { role: 'removed', words: 'removed', sign: '−', tone: 'gone' },
+  { role: 'changed', words: 'changed', sign: '✎', tone: 'change' },
+];
+
+/** A link a plan proposes to add or take away, between two drawn boxes. */
+export interface PlannedLine {
+  from: string;
+  to: string;
+  type: string | null;
+  removes: boolean;
+  /** The link starts or ends at code the plan adds. */
+  new_from: boolean;
+  new_to: boolean;
+  steps: string[];
+}
+
+/** One proposed change of a graph plan's overlay, placed in the code. */
+export interface OverlayEntry {
+  step: string;
+  op: 'add' | 'remove' | 'modify' | 'link' | 'unlink' | 'replace';
+  aspect?: 'name' | 'location' | 'signature' | 'behaviour' | null;
+  target?: string | null;
+  node?: { name?: string | null; qualified_name?: string | null; file?: string | null; line?: number | null } | null;
+  name?: string | null;
+  to?: string | null;
+  to_is_new?: boolean;
+  name_taken_in?: string;
+  note?: string;
+  anchor?: string | null;
+  component_name?: string | null;
+  links: { type: string; to: string; resolved?: 'proposed' | { name?: string | null; qualified_name?: string | null; file?: string | null; line?: number | null } | null; exists?: boolean; component_name?: string | null }[];
+}
 
 export function badgeTexts(marks: Partial<Record<PlaceRole, number>>): { text: string; tone: string }[] {
   return BADGES.filter((b) => marks[b.role]).map((b) => ({ text: `${marks[b.role]} ${b.words}`, tone: b.tone }));
@@ -196,6 +236,7 @@ export interface ServiceMap {
   level: 'services';
   plan?: PlanSummary;
   marks?: Marks;
+  planned_lines?: PlannedLine[];
   repo_url: string;
   snapshot_id: string;
   boxes: Box[];
@@ -216,6 +257,7 @@ export interface InsideView {
   level: 'inside';
   plan?: PlanSummary;
   marks?: Marks;
+  planned_lines?: PlannedLine[];
   repo_url: string;
   snapshot_id: string;
   scope: {
@@ -634,6 +676,7 @@ export interface ArchitectureView {
   /** With a plan: what it is and its places counted on each drawn box. */
   plan?: PlanSummary;
   marks?: Marks;
+  planned_lines?: PlannedLine[];
 }
 
 /** The view a line of code opens, and why. */

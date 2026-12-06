@@ -215,6 +215,36 @@ The code level shows the decision on the declaration in the middle, with
 its reason and the steps that reach it. A plan made on an older snapshot is
 still drawn; the page says so.
 
+### Proposed code
+
+A plan also says what the code should become, with five moves: add a node,
+remove one, modify one (its name, location, signature or behaviour), and
+link or unlink two (`plan_overlay`; replace, rename and the like are
+shorthands). The export carries these as `overlay`, and the viewer draws
+each move the same way at every level, for any language:
+
+- new code in a dashed teal box, code taken away struck through in crimson,
+  code changed in place in amber naming what changes;
+- on the plan page, under **Proposed code**, each change as a small before
+  and after picture with its step (`_carry` struck through; `Sum` replaced
+  by a new `SumCents`; `convert` - calls -> a new `roundToCents`). A change
+  opens its code;
+- on the system, area and service levels, a tag on the top edge of each box
+  counts the proposed code in it (`plan: +1 new · −1 removed`; by sign
+  alone on a narrow box), and each proposed link is a line between the boxes
+  its ends fall in: dashed teal when the plan adds it, said on the line
+  (`− requests · …`) when the plan takes a link away from a line that may
+  hold others. Boxes at either end never fade;
+- on the code level, the change on the declaration in the middle and on
+  the code drawn around it, and the links the plan adds or takes away there,
+  to a box of their own when the other end is not drawn yet (new code in
+  teal).
+
+The server places every change by the file it is about; new code by the
+file or folder it goes in (the first file under a folder), or by the file
+declaring the name it is put beside. A change it cannot place is listed on
+the plan page and not drawn.
+
 ## Why the rules are general
 
 Every rule reads only kinds the analysis tools write for every language:

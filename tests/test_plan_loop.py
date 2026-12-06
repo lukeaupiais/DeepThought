@@ -63,7 +63,48 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         roles = {(p["file"], p["role"]) for p in drawn["places"]}
         self.assertIn(("app.py", "change"), roles)
         self.assertEqual(len(drawn["places"]), len(exported["places"]), drawn["places"])
-        summary, _ = await views._plan_marks(repo, snapshot, f"graph:{plan}")
+        summary, marked, lines = await views._plan_marks(
+            repo, snapshot, f"graph:{plan}"
+        )
+        # Plans made before the overlay propose no code.
+        self.assertEqual(summary["planned"], {"added": 0, "removed": 0, "changed": 0})
+        self.assertEqual(lines, [])
+        self.assertEqual(len(marked), len(drawn["places"]))
+        # Proposed code is drawn where it goes: by the file it is about, by
+        # the first file under a folder, or by the file declaring a name.
+        anchored = await views._anchor_overlay(
+            repo,
+            snapshot,
+            [
+                {
+                    "step": "e1",
+                    "op": "add",
+                    "name": "n",
+                    "target": "app.py",
+                    "node": None,
+                    "links": [],
+                },
+                {
+                    "step": "e2",
+                    "op": "add",
+                    "name": "m",
+                    "target": names["helper"],
+                    "node": None,
+                    "links": [],
+                },
+                {
+                    "step": "e3",
+                    "op": "add",
+                    "name": "z",
+                    "target": "nowhere/",
+                    "node": None,
+                    "links": [],
+                },
+            ],
+        )
+        self.assertEqual(anchored[0]["anchor"], "app.py")
+        self.assertIsNotNone(anchored[1]["anchor"])
+        self.assertIsNone(anchored[2]["anchor"])
         self.assertEqual(summary["source"], "graph")
         self.assertEqual(sum(summary["places"].values()), len(drawn["places"]))
         self.assertFalse(summary["other_snapshot"])

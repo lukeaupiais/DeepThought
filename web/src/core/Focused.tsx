@@ -4,7 +4,7 @@ import { NO_PINS, applyPins, loadPins, savePins, type Pins } from './pins';
 import { drawnMeta } from './drawn';
 import { markOf, type Mark } from './marks';
 import { textWidth, wrap } from './text';
-import { DECISIONS, type Line, type Marks } from './view';
+import { DECISIONS, PLANNED, type Line, type Marks, type PlannedLine } from './view';
 
 type Shown = FocusBox & { role?: string; role_known?: boolean; area_name?: string; files?: number };
 
@@ -36,6 +36,8 @@ export interface FocusedProps {
   label: string;
   /** A plan's places counted on each box by decision: drawn as counts on its edge. */
   marks?: Marks;
+  /** Links a plan proposes to add or take away between the boxes drawn. */
+  planned?: PlannedLine[];
 }
 
 // Sizes in picture units: a phone shows the picture at about 0.85 of them.
@@ -217,7 +219,75 @@ function PlanChips({ counts, width, height }: { counts: Partial<Record<string, n
   );
 }
 
-export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks }: FocusedProps) {
+/** A plan's proposed code on one box in words: "+1 new · −1 removed · ✎2 changed". */
+export function plannedWords(counts: Partial<Record<string, number>> | undefined, room = Infinity): string | null {
+  if (!counts) return null;
+  const shown = PLANNED.filter((p) => counts[p.role]);
+  if (!shown.length) return null;
+  const full = `plan: ${shown.map((p) => `${p.sign}${counts[p.role]} ${p.words}`).join(' · ')}`;
+  if (textWidth(full, CHIP, 600) + 16 <= room) return full;
+  // Narrow boxes keep every count, by its sign alone.
+  return `plan: ${shown.map((p) => `${p.sign}${counts[p.role]}`).join(' ')}`;
+}
+
+/** How a proposed link reads beside its line. */
+export function plannedLineWords(l: Pick<PlannedLine, 'type' | 'removes'>): string {
+  const what = (l.type ?? 'link').toLowerCase().replace(/_/g, ' ');
+  return l.removes ? `− ${what}` : `+ ${what}`;
+}
+
+/**
+ * The picture's lines with a plan's proposed links: a link the code already
+ * draws between the same two boxes carries the plan's words, any other is a
+ * line of its own. Only links between boxes in the picture are drawn.
+ */
+export function withPlanned(
+  boxes: { id: string }[],
+  lines: (Line & { label?: string })[],
+  planned: PlannedLine[] | undefined,
+): { lines: (Line & { label?: string })[]; kinds: Map<string, 'adds' | 'removes' | 'extends' | 'trims'> } {
+  const kinds = new Map<string, 'adds' | 'removes' | 'extends' | 'trims'>();
+  if (!planned?.length) return { lines, kinds };
+  const ids = new Set(boxes.map((b) => b.id));
+  const out = lines.map((l) => ({ ...l }));
+  for (const p of planned) {
+    if (!ids.has(p.from) || !ids.has(p.to)) continue;
+    const words = plannedLineWords(p);
+    const same = out.find((l) => l.from === p.from && l.to === p.to);
+    if (same) {
+      // The link is drawn already: it carries the plan's words, and stays
+      // as it is unless the plan takes it away.
+      // A drawn line can hold other links, so a link the plan takes away
+      // is said on it rather than striking the whole line.
+      // The plan's words come first, so they stay when the line's are cut.
+      same.label = `${words} · ${same.label ?? same.reads_as ?? ''}`.replace(/ · $/, '');
+      kinds.set(same.id, p.removes ? 'trims' : 'extends');
+      continue;
+    }
+    const id = `plan:${p.from}>${p.to}:${p.type ?? ''}:${p.removes ? 'x' : '+'}`;
+    out.push({ id, from: p.from, to: p.to, kind: 'PLANNED', reads_as: words, label: words, links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] } as Line & { label: string });
+    kinds.set(id, p.removes ? 'removes' : 'adds');
+  }
+  return { lines: out, kinds };
+}
+
+/** The plan's proposed code on a box, on its top edge. */
+function PlannedTag({ counts, width }: { counts: Partial<Record<string, number>> | undefined; width: number }) {
+  const text = plannedWords(counts, width - 12);
+  if (!text) return null;
+  const tone = PLANNED.find((p) => counts?.[p.role])!.tone;
+  const w = Math.min(width - 8, textWidth(text, CHIP, 600) + 16);
+  return (
+    <g className={`dt-f-planned is-${tone}`} transform={`translate(${(width - w) / 2} -10)`}>
+      <rect width={w} height={20} rx={4} />
+      <text x={w / 2} y={14} textAnchor="middle" style={{ fontSize: CHIP }}>
+        {clip(text, Math.max(6, Math.floor((width - 20) / 6.6)))}
+      </text>
+    </g>
+  );
+}
+
+export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -229,6 +299,9 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
     if (saveKey) savePins(saveKey, next);
   };
   const boxes = useMemo(() => applyPins(given, pins), [given, pins]);
+  const { lines, kinds } = useMemo(() => withPlanned(boxes, drawnLines, planned), [boxes, drawnLines, planned]);
+  // Both ends of a link the plan adds or takes away are part of the plan.
+  const planEnds = new Set(lines.filter((l) => kinds.has(l.id)).flatMap((l) => [l.from, l.to]));
   useEffect(() => setPicked(null), [given, here]);
   const pinned = pins.centre && boxes.some((b) => b.id === pins.centre) ? pins.centre : null;
   const centre = picked ?? (here && boxes.some((b) => b.id === here) ? here : pinned ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
@@ -289,7 +362,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
         {placed.lines.map((l) => {
           const hot = !!toward && (l.from === toward || l.to === toward);
           return (
-            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}${marks && !(marks[l.from] && marks[l.to]) ? ' is-faded' : ''}`}>
+            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}${kinds.has(l.id) ? ` is-plan-${kinds.get(l.id)}` : marks && !(marks[l.from] && marks[l.to]) ? ' is-faded' : ''}`}>
               <polyline points={l.points.map((p) => `${p.x},${p.y}`).join(' ')} markerEnd={`url(#${hot ? 'dt-f-arrow-hot' : 'dt-f-arrow'})`} />
               {l.words && (
                 <text x={l.at.x} y={l.at.y} className="dt-f-words">
@@ -309,7 +382,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${marks && !marks[b.id] ? ' is-faded' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${b.kind === 'planned' ? ' is-planned' : ''}${marks && !marks[b.id] && b.kind !== 'planned' && !planEnds.has(b.id) ? ' is-faded' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}
@@ -320,6 +393,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
               {marks && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
+              {marks && <PlannedTag counts={marks[b.id]} width={at.width} />}
             </g>
           );
         })}
