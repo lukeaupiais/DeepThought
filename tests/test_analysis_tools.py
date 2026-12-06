@@ -341,20 +341,35 @@ class TreeSitterTests(unittest.TestCase):
                 "source_unreadable",
             )
             source.write_text("class Current: pass\n")
+            # A link to a file of the repository is read as that file.
             (path / "linked.py").symlink_to(source)
-            partial = asyncio.run(tool.analyze("fixture", {"python"}))
+            linked = asyncio.run(tool.analyze("fixture", {"python"}))
             self.assertEqual(
-                partial.metadata.custom_metrics["analysis_status"], "partial"
+                linked.metadata.custom_metrics["analysis_status"], "succeeded"
             )
             self.assertEqual(
-                [n.properties["name"] for n in partial.nodes if "Symbol" in n.labels],
+                sorted(
+                    (n.properties["file_path"], n.properties["name"])
+                    for n in linked.nodes
+                    if "Symbol" in n.labels
+                ),
+                [("linked.py", "Current"), ("sample.py", "Current")],
+            )
+            # One leaving the repository is not read, and only noted.
+            (path / "linked.py").unlink()
+            with tempfile.TemporaryDirectory() as other:
+                outside = Path(other) / "secret.py"
+                outside.write_text("class Secret: pass\n")
+                (path / "linked.py").symlink_to(outside)
+                noted = asyncio.run(tool.analyze("fixture", {"python"}))
+            self.assertEqual(
+                noted.metadata.custom_metrics["analysis_status"], "succeeded"
+            )
+            self.assertEqual(
+                [n.properties["name"] for n in noted.nodes if "Symbol" in n.labels],
                 ["Current"],
             )
-            self.assertTrue(partial.metadata.warnings)
-            self.assertIn(
-                "failed",
-                {c["status"] for c in partial.metadata.custom_metrics["coverage"]},
-            )
+            self.assertTrue(noted.metadata.warnings)
 
     def test_registry_instances_do_not_leak_cross_repository_state(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:

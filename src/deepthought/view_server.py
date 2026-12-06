@@ -29,9 +29,17 @@ endpoints over ``SystemViews``:
   the plans in the directory given with ``--plans`` (with ``repo``, also the
   plans kept in the graph for it, named ``graph:PLAN_ID``), and one checked
   against a snapshot. ``plan=`` on a view draws that plan's places on it.
+- ``GET /api/plan/history?repo=&plan=graph:PLAN_ID``: a graph plan's commits
+  and what its draft changes from what a person last merged.
+- ``POST /api/plan/merge`` with the JSON body ``{"repo", "plan", "person"}``:
+  a person accepts a graph plan's draft. Served only when the viewer was
+  started with ``--allow-merge``, and only to a JSON request from the
+  viewer's own page (its Origin and Host must be this loopback address), so
+  another site open in the same browser cannot merge.
 
-It listens on the loopback interface only, answers GET and HEAD, and uses no
-web framework, so it adds no dependency to the package. The database password
+It listens on the loopback interface only, answers GET and HEAD (and the one
+POST above), and uses no web framework, so it adds no dependency to the
+package. The database password
 stays in this process; the browser only ever sees views.
 """
 
@@ -44,6 +52,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 # Where the built viewer app is put (web/ builds into it; not in git).
 APP_DIR = Path(__file__).with_name("view_app")
 MAX_REQUEST_BYTES = 16384
+MAX_BODY_BYTES = 4096
+_LOOPBACK = ("127.0.0.1", "localhost", "[::1]")
 
 _MISSING_APP = (
     "<!doctype html><meta charset=utf-8><title>DeepThought viewer</title>"
@@ -65,12 +75,21 @@ class ViewServer:
             writer.close()
             return
         try:
-            status, headers, body = await self.respond(head)
+            body = b""
+            if head.startswith(b"POST "):
+                length = _headers(head).get("content-length", "0")
+                if not length.isdigit() or int(length) > MAX_BODY_BYTES:
+                    raise ValueError("request body too large")
+                body = await reader.readexactly(int(length))
+            status, headers, body = await self.respond(head, body)
+        except (asyncio.IncompleteReadError, ValueError) as error:
+            status, headers, body = _json(400, {"error": str(error)})
         except Exception as error:  # A failed read is the client's answer.
             status, headers, body = _json(500, {"error": str(error)})
         reason = {
             200: "OK",
             400: "Bad Request",
+            403: "Forbidden",
             404: "Not Found",
             405: "Method Not Allowed",
             500: "Internal Server Error",
@@ -92,15 +111,17 @@ class ViewServer:
         finally:
             writer.close()
 
-    async def respond(self, head):
+    async def respond(self, head, body=b""):
         request_line = head.split(b"\r\n", 1)[0].decode("latin-1")
         parts = request_line.split(" ")
         if len(parts) != 3:
             return _json(400, {"error": "malformed request"})
         method, target, _ = parts
+        url = urlsplit(target)
+        if method == "POST" and unquote(url.path) == "/api/plan/merge":
+            return await self.merge(_headers(head), body)
         if method not in ("GET", "HEAD"):
             return _json(405, {"error": "only GET and HEAD are served"})
-        url = urlsplit(target)
         query = {
             k: v[0] for k, v in parse_qs(url.query, keep_blank_values=True).items()
         }
@@ -141,6 +162,13 @@ class ViewServer:
                 if query.get("repo"):
                     plans = plans + await self.views.graph_plans(query["repo"])
                 return _json(200, {"plans": plans})
+            if path == "/api/plan/history":
+                return _json(
+                    200,
+                    await self.views.plan_history(
+                        _required(query, "repo"), _required(query, "plan")
+                    ),
+                )
             if path == "/api/plan":
                 return _json(
                     200,
@@ -234,6 +262,33 @@ class ViewServer:
             return _json(404, {"error": "no such endpoint"})
         return self.static(path)
 
+    async def merge(self, headers, body):
+        """A person at the viewer's own page merges a graph plan's draft."""
+        host = headers.get("host", "")
+        name = host.rsplit(":", 1)[0] if not host.endswith("]") else host
+        if name not in _LOOPBACK:
+            return _json(
+                403, {"error": "merges are taken on the loopback address only"}
+            )
+        if headers.get("origin") != f"http://{host}":
+            return _json(403, {"error": "merges are taken from the viewer's page only"})
+        if headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            return _json(400, {"error": "the merge request must be JSON"})
+        try:
+            request = json.loads(body or b"{}")
+            if not isinstance(request, dict):
+                raise ValueError("the merge request must be a JSON object")
+            merged = await self.views.merge_plan(
+                _required(request, "repo"),
+                _required(request, "plan"),
+                _required(request, "person"),
+            )
+        except PermissionError as error:
+            return _json(403, {"error": str(error)})
+        except ValueError as error:
+            return _json(400, {"error": str(error)})
+        return _json(200, merged)
+
     def static(self, path):
         if not (self.app_dir / "index.html").is_file():
             return (
@@ -250,6 +305,16 @@ class ViewServer:
         if kind.startswith("text/") or kind in ("application/javascript",):
             kind += "; charset=utf-8"
         return 200, {"Content-Type": kind}, file.read_bytes()
+
+
+def _headers(head):
+    """Request headers, names lower-cased."""
+    out = {}
+    for line in head.decode("latin-1").split("\r\n")[1:]:
+        name, sep, value = line.partition(":")
+        if sep:
+            out[name.strip().lower()] = value.strip()
+    return out
 
 
 def _plan(query):

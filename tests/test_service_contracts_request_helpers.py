@@ -77,6 +77,34 @@ FILES = {
         "  };\n"
         "}\n"
     ),
+    # Options handed through a method that copies them into a new object
+    # (``fetch(url, this.withHeaders(options))``), and an options object
+    # bound to a name before the call passes it.
+    "client/src/spread.ts": (
+        "export default class Api {\n"
+        "  base = 'http://api:6000';\n"
+        "  withHeaders(options: RequestInit) {\n"
+        "    const copied = {...options};\n"
+        "    copied.headers = {accept: 'json'};\n"
+        "    return {...copied, credentials: 'include'};\n"
+        "  }\n"
+        "  removeItem = (id: string) => this.send(`${this.base}/items/${id}`, "
+        "{method: 'delete'});\n"
+        "  upload = (id: string) => {\n"
+        "    const request = {method: 'post', body: id};\n"
+        "    return this.send(`${this.base}/files`, request);\n"
+        "  };\n"
+        "  list = () => this.send(`${this.base}/items`, {});\n"
+        "  patchItem = (id: string) => this.fresh(`${this.base}/items/${id}`, "
+        "{method: 'patch'});\n"
+        "  private fresh = (url: string, options: RequestInit) => "
+        "fetch(url, {...options, cache: 'no-store'});\n"
+        "  private send = async (url: string, options: RequestInit) => {\n"
+        "    const response = await fetch(url, this.withHeaders(options));\n"
+        "    return response.json();\n"
+        "  };\n"
+        "}\n"
+    ),
     "web/src/tags.js": (
         "import { requests as r } from './agent';\n"
         "export const tags = () => r.get('/tags');\n"
@@ -152,6 +180,25 @@ class ObjectMemberHelperTests(unittest.TestCase):
                     "http://api:5000/api/channels/{?}/patch",
                     ("client/src/client.ts:5",),
                 )
+            ],
+        )
+
+    def test_methods_through_copied_options(self):
+        _, _, requests, _, _ = self.tool.last_facts
+        found = sorted(
+            (q.method, q.url.replace(PLACEHOLDER, "{?}"))
+            for q in requests
+            if q.client == "fetch" and q.file == "client/src/spread.ts"
+        )
+        self.assertEqual(
+            found,
+            [
+                ("DELETE", "http://api:6000/items/{?}"),
+                # The options passed set no method.
+                ("GET", "http://api:6000/items"),
+                # Options spread into the literal fetch gets.
+                ("PATCH", "http://api:6000/items/{?}"),
+                ("POST", "http://api:6000/files"),
             ],
         )
 

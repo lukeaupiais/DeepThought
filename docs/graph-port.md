@@ -1337,11 +1337,31 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `followed_code`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
+  The viewer reads the same history (`GET /api/plan/history`), and with
+  `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
+  from the viewer's own loopback page only). Agents have no merge tool.
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
+
+- Plan overlay (`src/deepthought/plan_overlay.py`): a plan says what the code
+  should become with five general moves on any node the graph holds or any
+  link between two: add, remove, modify (name, location, signature or
+  behaviour), link and unlink. rename, move, change_signature,
+  change_behaviour, deprecate and replace are shorthands. The overlay never
+  edits the code graph: each proposed change is a `PlanChange` node (from its
+  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
+  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
+  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  overlay's own checks flag a new link to code the plan removes or renames, a
+  link to remove that the code does not have, and an added name already
+  taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
+  newer snapshot with the overlay: each change done or missing, plus the
+  declarations added or removed that the plan did not propose (tests left
+  out). A modification that leaves the node's graph facts unchanged is
+  reported as unchanged, since a body edit may not show.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
@@ -2017,7 +2037,7 @@ PART_OF every service built from it.
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package; a file under a subdirectory no package holds, such as a shared .proto, names no package, nor does a copied folder of the context holding no source file of a language the engine reads (a folder of schemas or config); an image of only such files deploys none. The service component keeps its `dockerfile` path) | resolved |
-| service -> DEPLOYS -> package component | `components.compose-mounted-run` (a service that builds nothing runs code of the repository from a bind mount: its entrypoint and command, a shell `-c` script split at its separators with its own variable assignments, `cd` and the working directory followed, run `go run PATH` (a Go module), `python -m MODULE`, `python FILE` or `uvicorn MODULE:app` (a Python project), `node FILE` or a package manager script such as `npm run dev` (a Node package); the container path maps back through the mount, and the nearest package of that kind within the mounted directory is deployed) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-mounted-run` (a service that builds nothing runs code of the repository from a bind mount: its entrypoint and command, a shell `-c` script split at its separators with its own variable assignments, `cd` and the working directory followed, run `go run PATH` (a Go module), `python -m MODULE`, `python FILE` or `uvicorn MODULE:app` (a Python project), `node FILE` or a package manager script such as `npm run dev` (a Node package); the container path maps back through the mount, and the nearest package of that kind within the mounted directory is deployed. A service that builds an image runs the image's own ENTRYPOINT and CMD (from the Dockerfile's last stage, as Compose's `entrypoint` and `command` replace them) in its WORKDIR, and the service's environment gives the variables; a file the command names that a mount or the image's `COPY` holds (an entrypoint script, a file watcher's configuration naming a start script) is read as a script in turn, up to 4 deep, so one image running whichever mounted directory a variable names (`cd $SERVICE && go run .`) deploys the one each service sets, and `python -m uvicorn app:api` runs its argument. A package the image also copies keeps its build rule. On an untuned Go example where one image runs 5 services from a mounted folder, each now deploys its own module (none before); a logistics project of the same shape likewise (2 services), and 24 other Compose repositories are unchanged) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.
@@ -2211,6 +2231,32 @@ instead of `environment_variable`, placed at the ConfigMap:
 |------|------|----------|
 | workload -> CONNECTS_TO -> Service | `components.kubernetes-config-service-name`: a string of a file a ConfigMap carries, the ConfigMap being of the same rendering, manifest or Go program and namespace and mounted by a container of the workload (as a volume or a projected source, only its listed items when it lists them), names the Service as for `kubernetes-service-name` | resolved |
 
+**A value written once for several units.** One `env_file` line every
+Compose service loads, one ConfigMap key several workloads mount, or one
+chart template or `values.yaml` entry several workloads render sets the
+variable for each of them, but it names a service only for the units whose
+code uses it: a project's shared `.env` holds every service's address, and
+a database image loading it does not connect to them. Such an edge carries
+`shared_by` (the number of units the place sets) and `setting` (the
+variable or key node). When the tool outputs are combined, it stays only if
+a `READS_ENV` (or `READS_CONFIG`) edge of that variable, outside tests, is
+written in a file under the unit or under a component the unit `DEPLOYS`;
+otherwise it is left out, and the variable's `NAMES_SERVICE` edge still
+leads the code that reads it to the service. A value only one unit's entry
+writes (its own `environment` item, its container's `env`) links as before.
+Without the service contracts tool (which finds the reads) nothing is left
+out. A unit is one workload whatever renders it (a kustomize base and the
+overlays building on it declare one), and a place known only by its file
+(an overlay patch not placed on a line) is no shared line. On untuned
+repositories: a Go example with one `.env` for 8 services lost all 21
+links (no service's code is under its unit: one image runs any service's
+mounted directory, so code reaches the services only through the
+variables); a Go object store kept the 6 links its services and migrators
+get from per-service env files, whose config structs read each variable by
+`env:` tag; a kustomize repository with three overlays, Google's
+microservices demo (155 links), Instana's robot shop and 8 other Compose
+projects are unchanged.
+
 The command line a unit runs names services too (a load generator's
 `--target=http://frontend:8080`, an init container's `rpk cluster info
 --brokers redpanda:9092`). Each argument of a Compose service's `command` or
@@ -2365,8 +2411,8 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
-| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone; otherwise, through a configuration type (below), the key path its decoder gives (one `mapstructure:"redis_addr"` field: `redis_addr`) | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`), or a field an env library sets from the variable its tag names (see "A Go value read from an environment variable through a struct"); the edge's `default` is the text the code uses when it is unset (`envDefault:"localhost:6379"`). Such a field's chain keys no configuration file unless a decoder also fills its type from one | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
 call to a Redis client constructor (ioredis's `new Redis(...)` or `new
@@ -2495,14 +2541,78 @@ decoders above or by a library that reads configuration files itself
 (viper `Unmarshal`/`UnmarshalKey`, koanf `Unmarshal`, cleanenv
 `ReadConfig`, go-zero `conf.Load`/`MustLoad`), keyed by the struct tag
 that decoder reads (`mapstructure`, `koanf`, `json`, `yaml`, `toml`, else
-the field name) from the document's root, through a nested type placed at
-one key path. The key path is looked up without case in the documents
+the field name; a viper decoder option written as a func literal setting
+`TagName` to a constant names the tag, and any other option but viper's
+own, such as `viper.DecodeHook`, leaves the keys unknown) from the
+document's root, through a nested type placed at one key path.
+
+The value a decoder or loader fills may come through the module's own
+functions: one that hands its parameter of interface type on to it (`func
+Load(path string, cfg any) error { ...; return viper.Unmarshal(cfg) }`, or
+`viper.Unmarshal(&cfg)` of that parameter), or names its type parameter
+(`func ReadJSON[T any](path string) (*T, error)` decoding into `var out
+T`), is a wrapper, and the type decoded is the one each call of it passes
+(`Load("config", &AppConfig{})`, `ReadJSON[FileConfig]("f.json")`), found
+by go/types at static calls and, for a wrapper method, at calls of an
+interface method of that name whose interface its receiver implements; a
+wrapper of a wrapper too, and a key prefix the wrapper takes as a
+parameter (`Scan(key string, to any)` around `UnmarshalKey(key, to)`) is
+the constant its caller passes. A JSON, YAML, TOML or XML decoder still
+counts only where the wrapper itself decodes text a file read gave. The key path is looked up without case in the documents
 nearest the reading file (the deepest directory that holds both); one text
 they agree on is the destination, and the PUBLISHES or CONSUMES edge
 carries `config_keys` and `config_files` with
 `service-contracts.config-document-value` (name_matched; `site_rule` names
 the call's own rule). Documents that disagree, or none, leave the site
 unread.
+
+JavaScript and TypeScript settings read from a configuration package fold
+the same way, wherever a value is folded (message, queue and Redis
+destinations, request URLs). The TypeScript compiler facts (`ts_facts`,
+`setting` lines) name each read and its key path: node-config's
+`config.get("a.b")`, `config.a.b` and `config["a"].b`, and convict's
+`conf.get("a.b")` and `conf.getProperties().a.b`. The package is the one
+the compiler resolves the name to: a default or namespace import,
+`import x = require()` or `require()` of `config` or `convict` that no
+repository file answers, through const names and the repository's own
+re-exports (`export default config`), never a name as written. The path
+continues through a const holding part of the configuration, an object
+destructuring of one, and a readonly field initialized with one or
+assigned once by its constructor (`this.config = config.get("rabbitmq")`
+then `this.config.queues.orders`).
+
+- node-config (`config_documents.NodeConfig`): the configuration
+  directory is `NODE_CONFIG_DIR`, by default `config` in the directory of
+  the nearest `package.json` around the reading file (where the process
+  starts). `default`, the deployment's files (`NODE_CONFIG_ENV`, else
+  `NODE_ENV`; comma-separated in order), `local` and `local-<deployment>`
+  override each other in that order, JSON before TOML before YAML; then
+  the JSON of `NODE_CONFIG`; then a variable `custom-environment-variables`
+  maps the setting to (a name, or `__name` without `__format`), where set.
+  Variables are what the deployments running the file set (as for
+  `process.env` reads). Where none sets the deployment name it is chosen
+  at runtime: only `default` and `local` are read, plus the mapped
+  variable. A file of a format not read here (`.js`, `.ts`, `.json5`,
+  ...) under one of those names leaves every setting unknown. Instance
+  (`NODE_APP_INSTANCE`) and host name files are not read. Keys are
+  case-sensitive, as node-config matches them.
+- convict: the setting is the schema entry at the key path (an object
+  with `default`, in the object literal given to `convict()`), whose
+  `env` variable where the deployments set it, else its `default`, is the
+  text. An instance whose declaring file calls `load`, `loadFile` (other
+  than of files named by a value chosen at runtime, `${env}.json`) or
+  `set` on it is not read.
+
+Edges carry `config_keys` and `config_files` (the document that set the
+text, or the schema's file) with the same rule; a value the deployments
+set carries none.
+
+| Repository | Before -> after | Note |
+|---|---|---|
+| Skydipper/doc-executor | 0 -> 2 amqplib publishes | `DOC-DATA`, `DOC-STATUS` from `config/default.json`; the queue held in a mutable field (`this.q`) stays unread |
+| Skydipper/doc-writer | 0 -> 1 | `DOC-STATUS`; a queue passed to a base class constructor stays unread |
+| DEFRA/fcp-sfd-comms-publisher-stub | 0 -> 2 (SNS publish, sqs-consumer) | convict defaults are null; the Compose service sets `AWS_SNS_TOPIC_ARN` and `AWS_SQS_QUEUE_URL`, read through `const { sns } = config.get('aws')` |
+| DEFRA/fcp-sfd-crm, ahwr-message-generator-backend, IgorAugust0/micro-comms | unchanged | Compose passes `${VAR}` through (not literal), sites behind wrappers, or channels the amqplib reader does not recognise |
 
 A client literal whose destination element is a parameter of the function
 around it (a wrapper building a writer or reader from what it is given)
@@ -2518,7 +2628,11 @@ variable its tag names (cleanenv `env`/`env-default`/`env-prefix`,
 caarlos0/env `env`/`envDefault`/`envPrefix`, kelseyhightower/envconfig
 `envconfig`/`default` under its prefix, sethvargo/go-envconfig
 `env:"NAME, default=x, prefix=P_"`), read through a type such a call is
-given the address of; a call of the module's own helper that passes a
+given the address of or the type argument (caarlos0/env
+`ParseAs[Config]()`), under the `Prefix` an options literal gives
+(`ParseWithOptions(&cfg, env.Options{Prefix: "APP_"})`; options from
+elsewhere leave the names unknown), also through the module's wrappers
+as above; a call of the module's own helper that passes a
 parameter to a lookup and returns the value, with the parameter it returns
 unchanged as the fallback (`getEnv("TOPIC", "orders")`); and a struct field
 the module's non-test code writes in exactly one place (a keyed literal
@@ -5920,7 +6034,10 @@ template, and the method must be accepted. A literal segment equal to a route
 literal beats a route variable, unknown text fits a route variable better than
 a route literal, `**` matches any rest, and an exact method beats a route that
 accepts any method; ranks are compared from the left, as Spring orders its own
-routes. A single best route is linked by `REQUESTS` from the calling
+routes. Unknown text closing the path right after literal text
+(`` `/api/events${buildQuery(params)}` ``, a query string built at run time)
+may be empty, so `/api/events` + unknown text fits the route literal
+`events` as well as equal text does. A single best route is linked by `REQUESTS` from the calling
 declaration (the Feign method, or the declaration around a call) or the file;
 a tie is ambiguous and a request with no route is unresolved. Neither gets an
 edge: File nodes list them in `ambiguous_http_requests` and
@@ -8045,7 +8162,12 @@ a slice's case reducer, and a `builder.addCase(creator, ...)` or
 `{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
 consume them. Calls are resolved through SCIP to Redux Toolkit, in every file of the package (one importing `createSlice` through a module of its own is read too), and through names an app binds to a Toolkit function (`const createAppSlice = buildCreateSlice(...)`, or a plain alias); a slice's
 `reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
-the store gives the slice its store key. scip-typescript gives a
+the store gives the slice its store key, also when the module exports it as
+its default (`export default slice.reducer`) and the store imports that
+default: a default import names the module's default export, since
+scip-typescript resolves it to the library's `Slice#reducer` property
+instead (untuned: the TypeScript Redux essentials app's `auth` and
+`notifications` slices, unread before). scip-typescript gives a
 destructured export, and an import renamed with `as`, only a local symbol,
 so both readers follow such names through the module's export of that name;
 local symbols are never compared across files (they repeat in every
@@ -8450,7 +8572,16 @@ instead, each value a call of that function passes:
   same way. An awaited call with type arguments (`await this.doFetch<T>(url,
   options)`) is read as the call it is. A `fetch` whose options are a
   helper's parameter takes the `method` each caller's options literal
-  gives, and `GET` when that literal has no `method`. A
+  gives, and `GET` when that literal has no `method`. The same holds when
+  the options reach `fetch` copied: spread into a literal (`fetch(url,
+  {...options, signal})`, the last part setting `method` wins), through a
+  name bound once to such an object that no code writes a property of by
+  that name, or through a `this.method(...)` returning one (`fetch(url,
+  this.getOptions(options))` with `const copy = {...options}; return
+  {...copy, headers}`). A part that is not known leaves the method unknown
+  rather than `GET`. An options object bound to a name before the call
+  (`const request = {method: 'post', body}; this.doFetch(url, request)`)
+  passes its literal like an inline one. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -8482,8 +8613,9 @@ instead, each value a call of that function passes:
 | simbolmina/nodejs-microservices-demo `7734f36` | 8 `publishEvent('...')` in the same module | 6 topics read from the 8 calls, all correct. A 9th call through a default-imported object passes a parameter, so it would be unknown anyway |
 | Rabin18Glan/gantabya `f90b2bc` | 2 `produceEvent('trip-events', ...)` in a controller | The send takes `trip-events` and meets the consumer |
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
-| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
+| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time; since a built query string may close the path they link too (`/api/devoluciones`, `/api/eventos`, `/api/lugares`, `/api/tickets/mis-entradas`, each the GET list route) |
 | outline, documenso, umami, immich, gin-vue-admin (untuned) | no request sent through an instance field helper | Unchanged (62, 67, 15, 9 and 208 request facts, the same as before) |
+| mattermost webapp `c4eb22c` (Client4) | 517 requests through `doFetch` → `doFetchWithResponse` → `fetch(url, this.getOptions(options))` | Method known for 515 (445 were unknown: 387 parked as ambiguous among the routes of their path) |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
 Python and Go HTTP request sites (requests, httpx, aiohttp and the other
@@ -9141,7 +9273,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.xorm-table-name` | resolved | the Go type checker finds a `TableName()` method of the type (on the value or its pointer) with one return of a constant string, in a module whose `go.mod` requires `xorm.io/xorm` or `github.com/go-xorm/xorm` and not GORM (GORM's call patterns never apply to these types) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.xorm-call` | resolved | a call gofacts resolves to a method xorm declares (`Session` or `Engine`, any major version path): `Get`, `Find`, `FindAndCount`, `Count`, `Exist`, `Iterate`, `Rows`, `Sum`, `Sums`, `SumInt`, `SumsInt` read, `Insert`, `InsertOne`, `InsertMulti`, `Update`, `Delete` write the table of an `xorm-table-name` model the go/types static type of one of the first three arguments names (through pointers, slices and arrays: `Get(&n)`, `Find(&[]*T{})`, `Update(&T{}, cond)`), with the `model` and `method` on the edge; `xorm_access_resolution` counts links and calls naming no model. On an untuned xorm task-management repository: 216 tables, 319 reads, 321 writes (before: no xorm table and 3 readers); a sample of 12 links all correct |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql-types` | pattern_matched | the Go type checker resolves a call to a method of the `go-sql` list declared in a database/sql, sqlx, pgx, GORM or bun package (also when promoted from an embedded field), or to an interface method returning one of their types (sqlc's `DBTX`), and computes SQL text for one of its first three arguments: a constant, a local whose value is followed through the function's statements (`=`, `:=`, `+=`, `if`/`switch`/`select` branches; each path's text kept), `+` joins (other operands unfixed) or sqlx's `Rebind`; one of its texts starts with a reading or writing verb, and the call links the tables of every such text |
-| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time, a subquery and an expression of the builder's own types (goqu's `T(...).As(...)`) give none. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create. A package with squirrel's API is the builder whatever its path or name (a fork, a copy): gofacts checks with go/types that it has package functions `Insert`, `Update` and `Delete` taking a string (or `...string`) and returning a named type of the package, and `Select(...string)` returning a named type whose `From(string)` returns that type (a `query_builder` fact); a package merely named like a builder is not one. An untuned log UI using a fork went from no builder link to 13 reads of 5 tables, each the table its `From` names (its writes go through the repository's own wrappers taking the table as a parameter: see below); a module using another fork (whose `Update` takes `...string`) links its `From`, `Insert` and `Delete` tables. A module function passing one of its string parameters on as a builder call's table (`func Update(table string) sq.UpdateBuilder { return sq.StatementBuilder.Update(table) }`) is a wrapper: each call of it giving a constant names the table there, read or written as the builder method does (gofacts `builder_table`, one level). The log UI's two `Update` calls through its wrapper now write their tables; ncarlier/readflow and a goqu media server are unchanged |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time and a subquery give none; goqu's `T(name)` (with or without `.As(...)`) names `name`. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create. A package with squirrel's API is the builder whatever its path or name (a fork, a copy): gofacts checks with go/types that it has package functions `Insert`, `Update` and `Delete` taking a string (or `...string`) and returning a named type of the package, and `Select(...string)` returning a named type whose `From(string)` returns that type (a `query_builder` fact); a package merely named like a builder is not one. An untuned log UI using a fork went from no builder link to 13 reads of 5 tables, each the table its `From` names (its writes go through the repository's own wrappers taking the table as a parameter: see below); a module using another fork (whose `Update` takes `...string`) links its `From`, `Insert` and `Delete` tables. A module function passing one of its string parameters on as a builder call's table (`func Update(table string) sq.UpdateBuilder { return sq.StatementBuilder.Update(table) }`) is a wrapper: each call of it giving a constant names the table there, read or written as the builder method does (gofacts `builder_table`, one level). The log UI's two `Update` calls through its wrapper now write their tables; ncarlier/readflow and a goqu media server are unchanged. A builder or table held elsewhere is followed too (gofacts `builder_table` without a callee): a builder kept in a struct field or package variable that a constructor builds (`s.postsQuery.Where(...)`), a table name or `T(...)` kept in a variable or field (`qb.table.table` set in a composite literal), and a module function returning a builder (`q.groupsQuery().Where(...)`) give their chain's `From`/`Join` tables at the call using them. A field or variable is followed only when every write sets one value (or the field is read off a literal of known value); parameters never resolve, so a generic `table.find` used with several tables names none. A goqu media server went from 2 to 251 builder links (13 sampled, all right), flatcar/nebraska from 38 to 55 reads (the new ones through functions returning queries), ncarlier/readflow and the log UI unchanged |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql` | pattern_matched | SQL starting with a reading or writing verb in one of the first three arguments of a database/sql, sqlx, pgx, GORM (`Raw`, `Exec`) or bun query method (`Query*`, `Exec*`, `Prepare*`, `Select`, `Get`, `Named*`, `MustExec*`, `NewRaw`), in a file importing one of those packages or a SQL driver: string literals, `+` joins (other operands unfixed) and `x.Rebind(literal)` |
 | File -[:DECLARES]-> DbTable | `data-contracts.laravel-migration-table` | resolved | `Schema::create('name', ...)` or the target of `Schema::rename(..., 'name')` (`Illuminate\Support\Facades\Schema`) with a fixed string, in PHP outside `test/`, `tests/` and `spec/` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.eloquent-table-name` | pattern_matched | an Eloquent model (a class whose `extends` chain, resolved through `namespace` and `use` statements, reaches `Illuminate\Database\Eloquent\Model` or `Illuminate\Foundation\Auth\User`) with a fixed `protected $table`, its own or the nearest ancestor's in the repository |
@@ -10268,6 +10400,25 @@ is listed to read, the line ends "A text search for 'name' finds nothing more
 than this"; otherwise "Every other line is accounted for". Files edited since
 analysis are not read and are named. The check stops on a name more than 400
 lines mention, and nothing is said without a working copy or a subject.
+A mention is code, a comment or a string; a keyword spelled like the name
+(`delete user.id`) is none of them. A declaration's header runs from its
+recorded first line down to the first line at or after it that names it, read
+from the file itself (a decorated Python function's recorded source starts at
+its decorators, its first line is the `def`). A link at a line to the subject
+accounts for it before anything else, so a string naming it (a variable read
+as `getenv("HOST")`) or a line that also declares another name
+(`HOST = getenv("HOST")`) is that link's use.
+
+`getBlastRadius` answers carry the same accounting as `text_search`, a
+sentence (`Text search for 'name' ...`), for a subject that is a declaration
+(by the last part of its name), an environment variable or a message
+destination (by its whole name). A link whose source is a place the walk
+reached is a use by a place the answer reached; links the walk does not
+follow are named with their type, source and line; with `exclude_tests`,
+links from tests are counted as tests the answer leaves out. When nothing is
+left to read, `completeness` ends "a text search for name finds nothing
+more", so an agent need not search the text again. A group listing (`group`)
+carries no text search.
 
 ## Verification and validation
 

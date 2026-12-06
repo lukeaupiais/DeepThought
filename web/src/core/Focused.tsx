@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import { FOCUS_WIDTH, framePath, layoutFocus, type FocusBox } from './focus';
-import { NO_PINS, applyPins, loadPins, savePins, type Pins } from './pins';
+import { NO_PINS, PINS_LOADED, applyPins, exportLayouts, importLayouts, keep, loadPins, savePins, unkeep, type Pins } from './pins';
 import { drawnMeta } from './drawn';
 import { markOf, type Mark } from './marks';
 import { textWidth, wrap } from './text';
@@ -329,6 +329,12 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const [listing, setListing] = useState(false);
   const [draft, setDraft] = useState('');
   useEffect(() => setPins(saveKey ? loadPins(saveKey) : NO_PINS), [saveKey]);
+  useEffect(() => {
+    const reload = () => setPins(saveKey ? loadPins(saveKey) : NO_PINS);
+    window.addEventListener(PINS_LOADED, reload);
+    return () => window.removeEventListener(PINS_LOADED, reload);
+  }, [saveKey]);
+  const [fileNote, setFileNote] = useState<string | null>(null);
   const change = (next: Pins) => {
     setPins(next);
     if (saveKey) savePins(saveKey, next);
@@ -368,9 +374,10 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
                 }
               : undefined,
             perRow: notes && W < 700 ? 2 : undefined,
+            kept: pins.kept,
           })
         : null,
-    [boxes, lines, centre, width, here, hereWords, side], // eslint-disable-line react-hooks/exhaustive-deps
+    [boxes, lines, centre, width, here, hereWords, side, pins.kept], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const centreBox = boxes.find((b) => b.id === centre);
   useEffect(() => {
@@ -396,6 +403,8 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
     return tapOpens || b.id === centre ? onOpen?.(b) : setPicked(b.id);
   };
   const chosen = editing ? boxes.find((b) => b.id === editing) : null;
+  // Only a box with a line to the middle can be kept in its rows.
+  const touchesCentre = (id: string) => lines.some((l) => (l.from === centre && l.to === id) || (l.to === centre && l.from === id));
   const hasRow = left.length > 0 || !!note || !!saveKey;
   // The plan's note on top, the picture under it, a box's note beside it.
   const titleLines = planTitle ? wrap(planTitle, W - 40, 15.5, 600, 3) : [];
@@ -522,6 +531,17 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           )}
         </div>
       )}
+      {saveKey && editing !== null && left.some((b) => touchesCentre(b.id)) && (
+        <ul className="dt-f-left">
+          {left.filter((b) => touchesCentre(b.id)).map((b) => (
+            <li key={b.id}>
+              <button type="button" onClick={() => change(keep(pins, b.id, 0))}>
+                Keep {b.name} in the picture
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {listing && left.length > 0 && editing === null && (
         <ul className="dt-f-left">
           {left.map((b) => (
@@ -559,8 +579,19 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
               <button type="button" onClick={() => change({ ...pins, centre: pins.centre === chosen.id ? null : chosen.id })}>
                 {pins.centre === chosen.id ? 'Unpin centre' : 'Pin as centre'}
               </button>
+              {chosen.id !== centre &&
+                (pins.kept.includes(chosen.id) ? (
+                  <>
+                    <button type="button" aria-label="Move left" onClick={() => change(keep(pins, chosen.id, -1))}>←</button>
+                    <button type="button" aria-label="Move right" onClick={() => change(keep(pins, chosen.id, 1))}>→</button>
+                    <button type="button" onClick={() => change(unkeep(pins, chosen.id))}>Let go</button>
+                  </>
+                ) : (
+                  <button type="button" onClick={() => change(keep(pins, chosen.id, 0))}>Keep here</button>
+                ))}
             </form>
           )}
+          {fileNote && <span className="dt-small dt-muted">{fileNote}</span>}
           <span className="dt-small">
             {pins.hidden.length > 0 && (
               <button type="button" className="dt-linkbtn" onClick={() => change({ ...pins, hidden: [] })}>
@@ -570,6 +601,23 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             <button type="button" className="dt-linkbtn" onClick={() => change(NO_PINS)}>
               Reset
             </button>{' '}
+            <button type="button" className="dt-linkbtn" onClick={() => saveLayoutsFile()}>
+              Save layouts to a file
+            </button>{' '}
+            <label className="dt-linkbtn dt-f-load">
+              Load layouts
+              <input
+                type="file"
+                accept="application/json,.json"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (!f) return;
+                  f.text()
+                    .then((t) => setFileNote(`Loaded ${importLayouts(t)} saved pictures.`))
+                    .catch((err: Error) => setFileNote(err.message));
+                }}
+              />
+            </label>{' '}
             <button type="button" className="dt-linkbtn" onClick={() => setEditing(null)}>
               Done
             </button>
@@ -578,6 +626,16 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
       )}
     </div>
   );
+}
+
+/** Every saved picture of this browser, as a file to share or keep beside the code. */
+function saveLayoutsFile() {
+  const blob = new Blob([JSON.stringify(exportLayouts(), null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'deepthought-layouts.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 /**

@@ -135,6 +135,44 @@ CONSTANTS = """package orders
 const refundsTopic = "refunds"
 """
 
+# Clients holding a topic their constructor reads from the configuration,
+# in a field written in that one place.
+HELD = """package orders
+
+import (
+\t"context"
+
+\t"example.com/orders/config"
+\t"github.com/IBM/sarama"
+)
+
+type producer struct {
+\tclient sarama.SyncProducer
+\ttopic  string
+}
+
+func newProducer(cfg *config.Config, client sarama.SyncProducer) *producer {
+\treturn &producer{client: client, topic: cfg.KafkaTopics.OrderCreated.TopicName}
+}
+
+func (p *producer) send() {
+\tp.client.SendMessage(&sarama.ProducerMessage{Topic: p.topic})
+}
+
+type group struct {
+\tclient sarama.ConsumerGroup
+\ttopic  string
+}
+
+func newGroup(cfg *config.Config, client sarama.ConsumerGroup) *group {
+\treturn &group{client: client, topic: cfg.KafkaTopics.OrderPaid.TopicName}
+}
+
+func (g *group) run(ctx context.Context) {
+\tg.client.Consume(ctx, []string{g.topic}, nil)
+}
+"""
+
 CONFIG_YAML = """serviceName: ""
 kafkaTopics:
   orderCreated:
@@ -147,12 +185,16 @@ kafkaTopics:
 FILES = {
     **go_stub_files(),
     "orders/go.mod": go_mod(
-        "example.com/orders", "github.com/segmentio/kafka-go", "github.com/spf13/viper"
+        "example.com/orders",
+        "github.com/IBM/sarama",
+        "github.com/segmentio/kafka-go",
+        "github.com/spf13/viper",
     ),
     "orders/config/config.go": VIPER_CONFIG,
     "orders/config/config.yaml": CONFIG_YAML,
     "orders/service.go": VIPER_PUBLISH,
     "orders/constants.go": CONSTANTS,
+    "orders/held.go": HELD,
 }
 
 
@@ -192,7 +234,23 @@ class GoConfigTopicTests(unittest.TestCase):
 
     def test_topic_from_configuration(self):
         edges = _edges(self.output)
-        self.assertEqual(sorted(edges), [("order_created", "PUBLISHES", 16)])
+        self.assertEqual(
+            sorted(edges),
+            [
+                ("order_created", "PUBLISHES", 16),
+                # Fields their constructors write once from the
+                # configuration: a message literal's, and a list's item.
+                ("order_created", "PUBLISHES", 20),
+                ("order_paid", "CONSUMES", 33),
+            ],
+        )
+        held = edges[("order_paid", "CONSUMES", 33)]
+        self.assertEqual(held["config_keys"], ["kafkatopics.orderpaid.topicname"])
+        self.assertEqual(held["config_files"], ["orders/config/config.yaml"])
+        self.assertEqual(
+            edges[("order_created", "PUBLISHES", 20)]["config_keys"],
+            ["kafkatopics.ordercreated.topicname"],
+        )
         published = edges[("order_created", "PUBLISHES", 16)]
         self.assertEqual(
             published["rule_id"], "service-contracts.config-document-value"
@@ -253,7 +311,9 @@ class GoWrapperLiteralTests(unittest.TestCase):
             sorted(edges),
             [
                 ("order_created", "PUBLISHES", 16),
+                ("order_created", "PUBLISHES", 20),
                 ("order_paid", "CONSUMES", 25),
+                ("order_paid", "CONSUMES", 33),
                 ("refunds", "CONSUMES", 25),
             ],
         )

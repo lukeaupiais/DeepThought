@@ -124,6 +124,24 @@ class ConsistencyTests(unittest.TestCase):
             self.assertEqual(result.bytes_read, 0)
             self.assertTrue(all(item.status == "unverified" for item in result.checks))
 
+    def test_a_link_inside_the_repository_is_checked_as_its_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "src").mkdir()
+            (workspace / "src" / "a.py").write_bytes(b"same")
+            (workspace / "b.py").symlink_to(Path("src/a.py"))
+            source = artifact({"src/a.py": b"same", "b.py": b"same"})
+            result = check_source_consistency(workspace, source)
+            self.assertEqual(result.status, "unchanged", result.checks)
+            (workspace / "src" / "a.py").write_bytes(b"edited")
+            self.assertEqual(
+                {
+                    c.file: c.status
+                    for c in check_source_consistency(workspace, source).checks
+                },
+                {"src/a.py": "changed", "b.py": "changed"},
+            )
+
     def test_budgets_cancellation_and_invalid_limits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

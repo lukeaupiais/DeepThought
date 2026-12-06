@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { framePath, layoutFocus, type FocusBox } from './focus';
-import { applyPins, NO_PINS } from './pins';
+import { applyPins, keep, NO_PINS, unkeep } from './pins';
 import type { Line } from './view';
 
 const box = (id: string, outside = false): FocusBox => ({ id, name: id, kind: 'go_module', group: 'drawn', root: null, manifest: null, files: 1, shared_name: false, outside });
@@ -69,3 +69,23 @@ describe('applyPins', () => {
   });
 });
 
+
+describe('boxes a person keeps', () => {
+  it('come first in their row, in the order kept, and are never left out', () => {
+    const boxes = ['api', 'a', 'b', 'c', 'd'].map((id) => box(id));
+    const lines = ['a', 'b', 'c', 'd'].map((t) => line('api', t));
+    const plain = layoutFocus(boxes, lines, 'api');
+    expect(plain.left).toEqual(['d']);
+    const kept = layoutFocus(boxes, lines, 'api', { kept: ['d', 'b'] });
+    expect(kept.left).toEqual(['c']);
+    const row = ['d', 'b', 'a'].map((id) => kept.boxes.get(id)!.x);
+    expect(row).toEqual([...row].sort((x, y) => x - y));
+  });
+  it('move left and right among the kept, and let go', () => {
+    let p = keep(keep(NO_PINS, 'a', 0), 'b', 0);
+    expect(p.kept).toEqual(['a', 'b']);
+    p = keep(p, 'b', -1);
+    expect(p.kept).toEqual(['b', 'a']);
+    expect(unkeep(p, 'b').kept).toEqual(['a']);
+  });
+});

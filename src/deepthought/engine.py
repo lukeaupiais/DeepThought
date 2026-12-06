@@ -13,6 +13,7 @@ from threading import Event
 from dataclasses import dataclass
 
 from .components import kept_directories
+from .repo_files import LINK_OUTSIDE, LinkOutsideRepository, open_repository_file
 from .models import (
     AnalysisResult,
     CallSite,
@@ -120,10 +121,8 @@ def _rust_item_macros(root, include, exclude, max_file_bytes):
             ):
                 continue
             try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=directory_fd,
+                fd = open_repository_file(
+                    root, relative, name=name, directory_fd=directory_fd
                 )
                 with os.fdopen(fd, "rb") as source:
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -399,11 +398,16 @@ def analyze_repository(
             processed += 1
             digest = None
             try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=directory_fd,
-                )
+                try:
+                    fd = open_repository_file(
+                        root, relative, name=name, directory_fd=directory_fd
+                    )
+                except LinkOutsideRepository as exc:
+                    # Not this repository's source: noted, not counted
+                    # against the run (grammar_gaps.settled).
+                    processed -= 1
+                    diagnostics.append(Diagnostic(LINK_OUTSIDE, exc.strerror, relative))
+                    continue
                 with os.fdopen(fd, "rb") as source:
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                         raise ValueError("Source must be a regular file")

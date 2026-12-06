@@ -15,6 +15,7 @@ from ...analysis_tools.declaration_binding import bind_declarations
 from ...analysis_tools.components import (
     bind_components,
     bind_contract_users,
+    bind_shared_settings,
 )
 from ...analysis_tools.contracts import (
     NodeData,
@@ -236,6 +237,16 @@ def _combine(outputs, repo_url, snapshot_id, config, failed_tools=()):
         ] = rel
     # Files from every tool belong to their enclosing components (resolved).
     part_of, membership = bind_components(nodes.values(), repo_url)
+    # A value several units share links only the units whose code reads
+    # it, when the tool reading the code contributed.
+    if "service-contracts" in names and not any(
+        f.get("tool") == "service-contracts" for f in failed_tools
+    ):
+        dropped = {
+            id(rel)
+            for rel in bind_shared_settings(nodes.values(), list(edges.values()))
+        }
+        edges = {k: rel for k, rel in edges.items() if id(rel) not in dropped}
     # Packages joined by the contracts between them (pattern matched).
     consumes, consumers = bind_contract_users(
         nodes.values(), list(edges.values()), repo_url
