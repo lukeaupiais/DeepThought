@@ -8,10 +8,9 @@ or **unlink** two nodes. The intent stays free text. ``rename``, ``move``,
 (remove one node, add or reuse another in its place) are shorthands for
 those moves.
 
-The overlay never edits the extracted code graph. It is kept as
-``PlanChange`` nodes on the plan's branch, linked to the code nodes they
-change (``CHANGES``) and to the nodes a proposed link points at
-(``PROPOSES_LINK``). Impact comes from the code graph: a removed or modified
+The overlay never edits the extracted code graph. It is written as the
+plan's layer (``plan_layer``): changed copies, new nodes, tombstones and
+their links beside the snapshot. Impact comes from the code graph: a removed or modified
 node forces or flags its users through the plan session walk, and the
 overlay's own checks flag what only the overlay can show (a new link to a
 node the plan removes, a link to remove that the code does not have, a new
@@ -527,88 +526,6 @@ async def holds(service, items, repo_url, snapshot_id):
             for r in rows
         ]
     return [r for r in out if r.get("file")]
-
-
-_CLEAR = """
-MATCH (n:PlanChange {plan_id: $plan_id, branch: $branch}) DETACH DELETE n
-"""
-
-_WRITE = """
-UNWIND $rows AS r
-CREATE (c:PlanChange {plan_id: $plan_id, branch: $branch, step_id: r.step,
-                      op: r.op, aspect: r.aspect, name: r.name, target: r.target,
-                      to: r.to, file: r.file, line: r.line,
-                      plan_snapshot: $snapshot})
-WITH c, r
-OPTIONAL MATCH (s:PlanStep {plan_id: $plan_id, branch: $branch, step_id: r.step})
-FOREACH (_ IN CASE WHEN s IS NULL THEN [] ELSE [1] END | MERGE (s)-[:PROPOSES]->(c))
-WITH c, r
-OPTIONAL MATCH (n:GraphNode {repo_url: $repo, snapshot_id: $snapshot_code,
-                             qualified_name: r.qualified_name})
-WHERE r.qualified_name IS NOT NULL
-FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END | MERGE (c)-[:CHANGES]->(n))
-"""
-
-_WRITE_LINKS = """
-UNWIND $rows AS r
-MATCH (c:PlanChange {plan_id: $plan_id, branch: $branch, step_id: r.step})
-OPTIONAL MATCH (n:GraphNode {repo_url: $repo, snapshot_id: $snapshot_code,
-                             qualified_name: r.qualified_name})
-WHERE r.qualified_name IS NOT NULL
-OPTIONAL MATCH (p:PlanChange {plan_id: $plan_id, branch: $branch, op: 'add',
-                              name: r.to})
-WITH c, r, coalesce(n, p) AS t
-FOREACH (_ IN CASE WHEN t IS NULL THEN [] ELSE [1] END |
-  CREATE (c)-[:PROPOSES_LINK {type: r.type, removes: r.removes, to: r.to}]->(t))
-"""
-
-
-async def write(service, plan, items):
-    """Write the overlay as ``PlanChange`` nodes beside the plan's steps."""
-    params = {
-        "plan_id": plan["plan_id"],
-        "branch": plan["branch"],
-        "snapshot": plan["snapshot_id"],
-        "snapshot_code": plan["snapshot_id"],
-        "repo": plan["repo_url"],
-    }
-    rows, links = [], []
-    for e in items:
-        node = e.get("node") or {}
-        rows.append(
-            {
-                "step": e["step"],
-                "op": e["op"],
-                "aspect": e.get("aspect"),
-                "name": e.get("name"),
-                "target": e.get("target"),
-                "to": e.get("to"),
-                "file": node.get("file"),
-                "line": node.get("line"),
-                "qualified_name": node.get("qualified_name"),
-            }
-        )
-        for link in e["links"]:
-            to = link.get("resolved")
-            links.append(
-                {
-                    "step": e["step"],
-                    "type": link.get("type"),
-                    "to": link["to"],
-                    "removes": e["op"] == "unlink",
-                    "qualified_name": to.get("qualified_name")
-                    if isinstance(to, dict)
-                    else None,
-                }
-            )
-    async with service.driver.session(
-        database=service.database, default_access_mode="WRITE"
-    ) as session:
-        await (await session.run(_CLEAR, params)).consume()
-        if rows:
-            await (await session.run(_WRITE, {**params, "rows": rows})).consume()
-        if links:
-            await (await session.run(_WRITE_LINKS, {**params, "rows": links})).consume()
 
 
 # --------------------------------------------------------------- merge gate

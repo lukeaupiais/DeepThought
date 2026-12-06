@@ -9,9 +9,8 @@ version is a plan commit (kind ``document``), so they share the plan's
 history: diff, revert, draft and main branches, and they stay after the plan
 is merged as the record of what was decided and why.
 
-Each document is also written as a ``DesignDecision`` node, linked to the
-plan (``IN_PLAN``), the steps it motivates (``MOTIVATES``) and the code it is
-about (``CONCERNS``), so queryGraph reads decisions next to the code.
+Each document is also written as a ``Decision`` of the plan's layer
+(``plan_layer``), ``ABOUT`` the code it names, with its markdown.
 
 Anchors outlive indexes. A document names code by its qualified name (a
 file by its path), never by a graph id or a line, and records a fingerprint
@@ -65,7 +64,7 @@ _POSITION = frozenset(
     }
 )
 # Links that place a node rather than say what it does.
-_PLACING = ["PART_OF", "DEFINES", "DECLARES", "IN_PLAN"]
+_PLACING = ["PART_OF", "DEFINES", "DECLARES"]
 _HOLDING = ["CONTAINS", "HAS_FIELD", "HAS_COLUMN"]
 
 
@@ -158,7 +157,7 @@ MATCH (n) WHERE elementId(n) = id
 CALL (n) {
   OPTIONAL MATCH (n)-[r]->(m)
   WHERE NOT type(r) IN $placing AND NOT type(r) IN $holding
-    AND NOT m:Plan AND NOT m:PlanStep AND NOT m:PlanChange
+    AND r.layer_id IS NULL
   RETURN collect(DISTINCT type(r) + '>' +
          coalesce(m.qualified_name, m.path, m.name, '')) AS out
 }
@@ -448,76 +447,6 @@ def stale(docs, located, steps):
 
 
 # ------------------------------------------------------------- the graph
-
-_CLEAR = """
-MATCH (d:DesignDecision {plan_id: $plan_id, branch: $branch})
-DETACH DELETE d
-"""
-
-_WRITE = """
-MATCH (p:Plan {plan_id: $plan_id})
-UNWIND $rows AS r
-CREATE (d:DesignDecision {plan_id: $plan_id, branch: $branch, doc_id: r.id,
-        title: r.title, status: r.status, context: r.context,
-        rationale: r.rationale, constraints: r.constraints,
-        acceptance: r.acceptance, about: r.about, version: r.version,
-        commit_id: r.commit_id, stale: r.stale, stale_reasons: r.reasons,
-        plan_snapshot: $snapshot})
-CREATE (d)-[:IN_PLAN]->(p)
-WITH d, r
-CALL (d, r) {
-  MATCH (s:PlanStep {plan_id: $plan_id, branch: $branch})
-  WHERE s.step_id IN r.steps
-  MERGE (d)-[:MOTIVATES]->(s)
-}
-CALL (d, r) {
-  MATCH (n) WHERE elementId(n) IN r.nodes
-  MERGE (d)-[:CONCERNS]->(n)
-}
-"""
-
-
-async def write(service, plan, docs, located, flagged):
-    """Write the documents in force as ``DesignDecision`` nodes of the plan's
-    branch, linked to its steps and to their code on the plan's snapshot."""
-    rows = []
-    for ident, doc in docs.items():
-        nodes = [
-            located[_key(a)]["id"]
-            for a in doc.get("anchors") or ()
-            if a.get("status") != "new"
-            and located.get(_key(a))
-            and located[_key(a)]["id"]
-        ]
-        rows.append(
-            {
-                "id": ident,
-                "title": doc.get("title"),
-                "status": doc.get("status"),
-                "context": doc.get("context"),
-                "rationale": doc.get("rationale"),
-                "constraints": doc.get("constraints") or [],
-                "acceptance": doc.get("acceptance") or [],
-                "about": doc.get("about") or [],
-                "steps": doc.get("steps") or [],
-                "version": doc["version"],
-                "commit_id": doc["commit_id"],
-                "stale": ident in flagged,
-                "reasons": flagged.get(ident) or [],
-                "nodes": nodes,
-            }
-        )
-    async with service.driver.session(
-        database=service.database, default_access_mode="WRITE"
-    ) as session:
-        params = {"plan_id": plan["plan_id"], "branch": plan["branch"]}
-        await (await session.run(_CLEAR, params)).consume()
-        if rows:
-            await (
-                await session.run(
-                    _WRITE, {**params, "rows": rows, "snapshot": plan["snapshot_id"]}
-                )
-            ).consume()
 
 
 def lines(docs, flagged):

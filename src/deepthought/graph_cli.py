@@ -440,8 +440,9 @@ def parser():
             sub.add_argument(
                 "--format",
                 default="json",
-                choices=("json", "markdown"),
-                help="markdown: a design document with the plan's decisions",
+                choices=("json", "markdown", "places"),
+                help="markdown: a design document with the plan's decisions; "
+                "places: every place the plan changes, then the places still open",
             )
         if name in ("plan-check", "plan-export"):
             if name == "plan-check":
@@ -888,6 +889,12 @@ async def _execute(args, scip_report, scip_indexes):
                         service, args.plan, args.branch
                     )
                 }
+            if args.command == "plan-export" and args.format == "places":
+                return {
+                    "places": plan_loop.places_text(
+                        await plan_loop.export_plan(service, args.plan, args.branch)
+                    )
+                }
             if args.command == "plan-export":
                 return await plan_loop.export_plan(
                     service,
@@ -1145,9 +1152,10 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         result = asyncio.run(execute(args))
-        if getattr(args, "format", None) == "markdown" and "markdown" in result:
-            # A design document is printed as itself, ready for a pull request.
-            sys.stdout.write(result["markdown"])
+        fmt = getattr(args, "format", None)
+        if fmt in ("markdown", "places") and fmt in result:
+            # A design document or place list is printed as itself.
+            sys.stdout.write(result[fmt])
             return 0
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, sort_keys=True))
         return 0

@@ -1,0 +1,214 @@
+"""Go routers a module writes itself: a type serving HTTP whose method
+callers pass an HTTP method and a path, and a registry keeping routes as
+records it hands to such a router later, grouped by func literals that add
+a prefix, called through interfaces. Known by what the code does with the
+values, not by any name."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+
+from go_stubs import go_mod, needs_go
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_go"
+)
+
+WEB = """package web
+
+import "net/http"
+
+type Handler any
+
+type Router struct {
+	routes map[string]map[string][]Handler
+}
+
+func New() *Router {
+	return &Router{routes: map[string]map[string][]Handler{}}
+}
+
+func (r *Router) Handle(method string, pattern string, handlers []Handler) {
+	if r.routes[method] == nil {
+		r.routes[method] = map[string][]Handler{}
+	}
+	r.routes[method][pattern] = handlers
+}
+
+func (r *Router) Get(pattern string, h ...Handler) { r.Handle("GET", pattern, h) }
+
+func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {}
+"""
+
+ROUTING = """package routing
+
+import (
+	"net/http"
+	"path"
+
+	"example.com/shop/web"
+)
+
+type Router interface {
+	Handle(method, pattern string, handlers []web.Handler)
+}
+
+type Registry interface {
+	Get(string, ...web.Handler)
+	Post(string, ...web.Handler)
+	Group(string, func(Registry), ...web.Handler)
+	Register(Router)
+}
+
+type entry struct {
+	method   string
+	pattern  string
+	handlers []web.Handler
+}
+
+type registry struct {
+	prefix  string
+	extra   []web.Handler
+	entries []entry
+	groups  []*registry
+}
+
+func NewRegistry() Registry { return &registry{prefix: ""} }
+
+func (rr *registry) Group(pattern string, fn func(Registry), handlers ...web.Handler) {
+	group := &registry{prefix: rr.prefix + pattern, extra: append(rr.extra, handlers...)}
+	fn(group)
+	rr.groups = append(rr.groups, group)
+}
+
+func (rr *registry) add(pattern, method string, handlers ...web.Handler) {
+	h := make([]web.Handler, 0)
+	h = append(h, rr.extra...)
+	h = append(h, handlers...)
+	full := path.Join(rr.prefix, pattern)
+	rr.entries = append(rr.entries, entry{method: method, pattern: full, handlers: h})
+}
+
+func (rr *registry) Get(pattern string, handlers ...web.Handler) {
+	rr.add(pattern, http.MethodGet, handlers...)
+}
+
+func (rr *registry) Post(pattern string, handlers ...web.Handler) {
+	rr.add(pattern, http.MethodPost, handlers...)
+}
+
+func (rr *registry) Register(router Router) {
+	for _, e := range rr.entries {
+		router.Handle(e.method, e.pattern, e.handlers)
+	}
+	for _, g := range rr.groups {
+		g.Register(router)
+	}
+}
+"""
+
+API = """package api
+
+import (
+	"net/http"
+
+	"example.com/shop/routing"
+	"example.com/shop/web"
+)
+
+type Server struct {
+	reg routing.Registry
+}
+
+func (s *Server) Routes() {
+	r := s.reg
+	r.Get("/login", Login)
+	r.Group("/api", func(api routing.Registry) {
+		api.Get("/orders/:id", Show)
+		api.Group("/admin", func(admin routing.Registry) {
+			admin.Post("/orders", Auth, Create)
+		}, Auth)
+	})
+}
+
+func Main() {
+	mux := web.New()
+	s := &Server{reg: routing.NewRegistry()}
+	s.Routes()
+	s.reg.Register(mux)
+	mux.Get("/health", Health)
+	mux.Handle("SET", "not a route", nil)
+	_ = http.ListenAndServe(":80", mux)
+}
+
+func Auth(w http.ResponseWriter, r *http.Request)   {}
+func Login(w http.ResponseWriter, r *http.Request)  {}
+func Show(w http.ResponseWriter, r *http.Request)   {}
+func Create(w http.ResponseWriter, r *http.Request) {}
+func Health(w http.ResponseWriter, r *http.Request) {}
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter-go is not installed")
+@needs_go
+class OwnRouterTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        root = Path(self.directory.name)
+        files = {
+            "shop/go.mod": go_mod("example.com/shop"),
+            "shop/web/router.go": WEB,
+            "shop/routing/registry.go": ROUTING,
+            "shop/api/routes.go": API,
+        }
+        for name, text in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.tool = ServiceContractTool(root)
+        self.output = asyncio.run(self.tool.analyze("r"))
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def test_routes_are_read_where_they_are_written(self):
+        result, routes, _, unread, _ = self.tool.last_facts
+        names = {d.id: d.symbol.rpartition(".")[2] for d in result.definitions}
+        found = sorted(
+            (r.file, r.line, r.methods, r.path, r.base_unknown, names.get(r.handler_id))
+            for r in routes
+        )
+        api = "shop/api/routes.go"
+        self.assertEqual(
+            found,
+            [
+                # The registry the server is given is not followed: an
+                # unknown base before each path.
+                (api, 16, ("GET",), "/login", True, "Login"),
+                # A group's func literal gets the group's prefix.
+                (api, 18, ("GET",), "/api/orders/{id}", True, "Show"),
+                (api, 20, ("POST",), "/api/admin/orders", True, "Create"),
+                # The router type's own method, its prefix not known.
+                (api, 30, ("GET",), "/health", True, "Health"),
+            ],
+        )
+        self.assertEqual([u for u in unread if u.kind == "route"], [])
+
+    def test_route_middleware_comes_from_the_call(self):
+        found = sorted(
+            (
+                r.properties["line"],
+                tuple(m.split("::")[2] for m in r.properties.get("middleware", ())),
+            )
+            for r in self.output.relationships
+            if r.type == "HANDLES"
+        )
+        self.assertEqual(found, [(16, ()), (18, ()), (20, ("Auth",)), (30, ())])
+
+
+if __name__ == "__main__":
+    unittest.main()

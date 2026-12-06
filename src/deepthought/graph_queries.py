@@ -13,6 +13,7 @@ import time
 from hashlib import sha256
 from pathlib import Path
 
+from . import checkout_cypher
 from .components import PACKAGE_KINDS
 from .source_roles import GENERATED_ROLE, ROLE_PATTERNS, exclusion_pattern
 from .text_check import CODE, COMMENT, declaration_lines, mentions
@@ -794,13 +795,17 @@ class GraphQueryService:
                         "Selected snapshot does not provide " + required_capability
                     )
                 if database_scope:
-                    # Plans kept in the graph (nodes with a plan_id) are
-                    # this repository's own when their Plan names it, on any
-                    # snapshot; a plan of another repository still counts.
+                    # Plans and layers kept in the graph (nodes with a
+                    # plan_id or layer_id) are this repository's own when
+                    # their Plan or Layer names it, on any snapshot; those of
+                    # another repository still count.
                     check = await tx.run(
-                        "MATCH (n) WHERE CASE WHEN n.plan_id IS NULL"
-                        " THEN NOT (n.repo_url=$repo_url AND n.snapshot_id=$snapshot_id) OR n.repo_url IS NULL OR n.snapshot_id IS NULL"
-                        " ELSE NOT EXISTS { MATCH (p:Plan {plan_id: n.plan_id}) WHERE p.plan_repo = $repo_url } END"
+                        "MATCH (n) WHERE CASE"
+                        " WHEN n.layer_id IS NOT NULL"
+                        " THEN NOT EXISTS { MATCH (l:Layer {layer_id: n.layer_id}) WHERE l.repo_url = $repo_url }"
+                        " WHEN n.plan_id IS NOT NULL"
+                        " THEN NOT EXISTS { MATCH (p:Plan {plan_id: n.plan_id}) WHERE p.plan_repo = $repo_url }"
+                        " ELSE NOT (n.repo_url=$repo_url AND n.snapshot_id=$snapshot_id) OR n.repo_url IS NULL OR n.snapshot_id IS NULL END"
                         " RETURN count(n) AS other_nodes",
                         repo_url=repo_url,
                         snapshot_id=snapshot_id,
@@ -808,6 +813,19 @@ class GraphQueryService:
                     if (await check.single())["other_nodes"]:
                         raise ValueError(
                             "Raw Cypher requires a dedicated single-snapshot database"
+                        )
+                    layered = await tx.run(
+                        "MATCH (l:Layer {repo_url: $repo_url}) RETURN count(l) AS n",
+                        repo_url=repo_url,
+                    )
+                    if (await layered.single())["n"]:
+                        # Plans kept as layers sit beside the snapshot: read
+                        # the snapshot alone, as its checkout.
+                        query = checkout_cypher.rewrite(query)
+                        parameters.update(
+                            checkout_cypher.checkout_params(
+                                repo_url, snapshot_id, [], []
+                            )
                         )
                     explained = await tx.run("EXPLAIN " + query, parameters)
                     summary = await explained.consume()

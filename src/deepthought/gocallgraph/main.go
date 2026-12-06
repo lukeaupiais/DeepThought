@@ -50,13 +50,16 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/callgraph/rta"
@@ -79,6 +82,7 @@ func init() {
 }
 
 func main() {
+	go loosenMemoryLimit(debug.SetMemoryLimit(-1))
 	if len(os.Args) < 3 {
 		fmt.Fprintln(os.Stderr, "usage: gocallgraph ROOT PACKAGE...")
 		os.Exit(2)
@@ -86,6 +90,39 @@ func main() {
 	if err := run(os.Args[1], os.Args[2:]); err != nil {
 		fmt.Fprintf(os.Stderr, "gocallgraph: %s\n", err)
 		os.Exit(1)
+	}
+}
+
+// loosenMemoryLimit lets the heap grow a quarter of the live heap between
+// collections (GOGC=25, without the memory limit) while that would take it
+// past the Go memory limit (GOMEMLIMIT), and restores the limit when it
+// would not. Near the limit the collector runs again as soon as it
+// finishes; with the live heap at or above it, it never stops: a
+// prometheus batch (4.4 to 4.9 GB live under a 4 GB limit) spent four
+// fifths of its CPU collecting, and the heap stood above the limit anyway.
+func loosenMemoryLimit(limit int64) {
+	if limit == math.MaxInt64 {
+		return
+	}
+	percent := debug.SetGCPercent(-1)
+	debug.SetGCPercent(percent)
+	sample := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+	loose := false
+	for range time.Tick(100 * time.Millisecond) {
+		metrics.Read(sample)
+		if sample[0].Value.Kind() != metrics.KindUint64 {
+			return
+		}
+		live := int64(sample[0].Value.Uint64())
+		switch over := live+live/4 > limit; {
+		case over && !loose:
+			debug.SetGCPercent(25)
+			debug.SetMemoryLimit(math.MaxInt64)
+		case !over && loose:
+			debug.SetMemoryLimit(limit)
+			debug.SetGCPercent(percent)
+		}
+		loose = live+live/4 > limit
 	}
 }
 

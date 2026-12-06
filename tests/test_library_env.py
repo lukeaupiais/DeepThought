@@ -87,6 +87,16 @@ PYTHON_DISTRIBUTION = {
 }
 
 
+class DescriptorTests(unittest.TestCase):
+    def test_an_empty_backticked_name_is_read(self):
+        from deepthought.library_env import _split
+
+        self.assertEqual(
+            _split("`lib/index.d.ts`/``#run()."),
+            ("lib/index.d.ts", [("", "#"), ("run", "().")]),
+        )
+
+
 class PythonPackageTests(unittest.TestCase):
     def test_reads_the_symbols_function_reaches_inside_the_distribution(self):
         with tempfile.TemporaryDirectory() as site:
@@ -99,7 +109,11 @@ class PythonPackageTests(unittest.TestCase):
                         "`example_client.client`/Client#debug().",
                         "`example_client`/connect().",
                         "`example_client.names`/EMULATOR.",
-                    }
+                    },
+                    # scip-python files a name it read from a type-checking
+                    # stub under the workspace: the installed module that
+                    # defines it is read.
+                    "workspace": {"`example_client.client`/connect#"},
                 },
             )
         constructed = [
@@ -118,7 +132,8 @@ class PythonPackageTests(unittest.TestCase):
                         ["CLIENT_DEBUG", "example_client/client.py:12", "call"]
                     ],
                     "`example_client`/connect().": constructed,
-                }
+                },
+                "workspace": {"`example_client.client`/connect#": constructed},
             },
         )
 

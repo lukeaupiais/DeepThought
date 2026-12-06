@@ -18,12 +18,29 @@ documented APIs:
 
 Which name is the library's is read from the file's imports. The queue name
 is folded with the values of imported constants the TypeScript compiler
-gives (``externals``). A queue held in a name another file defines is not
-read.
+gives (``externals``); a name a parameter gives (a helper that makes the
+worker or the queue) takes each value the helper's callers pass.
+
+A queue held in a name another file defines (an exported queue, a
+singleton's field, a function or method that returns it) is read through
+scip-typescript (``IndexedQueues``): a call the index resolves to the
+library's ``Queue#add``/``addBulk`` publishes to the queue each ``new``
+expression its receiver may hold was made with (``value_origins``), when
+the index resolves that constructor to the same library.
 """
 
-from .folding import PLACEHOLDER, Folder, text
+import re
+
+from .folding import PLACEHOLDER, Folder, alternatives, alternatives_fold, text
+from .script_constants import fold_through_calls
+from .value_origins import ValueOrigins
 from .web import _js_modules
+
+# The library a queue method or class is declared in, as scip-typescript
+# names it: "scip-typescript npm bullmq 5.7.0 dist/esm/classes/`queue.d.ts`/
+# Queue#add()." (Bull's types come from @types/bull).
+_PACKAGE = re.compile(r"^scip-typescript npm (bullmq|bull|@types/bull) \S+ ")
+_PUBLISH_METHOD = re.compile(r"Queue#(add|addBulk)\(\)\.$")
 
 # module -> broker.
 _MODULES = {
@@ -104,7 +121,7 @@ def _decorator_call(decorator, content, modules, export):
     return broker, arguments[0] if arguments else None
 
 
-def extract(sites, language, externals=None):
+def extract(sites, language, externals=None, calls_of=None, publishes=None):
     """Publish and consume sites of one JavaScript or TypeScript file's job
     queues into ``sites`` (a messaging ``_Sites``)."""
     content, root = sites.content, sites.root
@@ -113,6 +130,10 @@ def extract(sites, language, externals=None):
         origin and (origin in _MODULES or origin.rpartition(".")[0] in _MODULES)
         for origin in modules.values()
     ):
+        if publishes is not None:
+            for node in _walk(root):
+                if node.type == "call_expression":
+                    _indexed_publish(sites, node, publishes)
         return
     folder = Folder(language, root, content, externals)
 
@@ -121,6 +142,15 @@ def extract(sites, language, externals=None):
             return PLACEHOLDER
         value = folder.evaluate(node)
         return value if isinstance(value, str) and value else PLACEHOLDER
+
+    def add_named(node, role, broker, argument, through_calls=True):
+        # A name a parameter gives folds through the calls of its function
+        # only at the construction itself (a worker): a queue used elsewhere
+        # was not made by those calls.
+        for value, calls in names_of(
+            folder, argument, calls_of if through_calls else None
+        ):
+            sites.add(node, role, broker, value, broker, argument_from=calls)
 
     # Names bound to a constructed queue: local or this.<field> = new Queue().
     queues = {}
@@ -162,7 +192,7 @@ def extract(sites, language, externals=None):
         if node.type == "new_expression":
             found = _constructed(node, content, modules)
             if found and found[1] == "Worker":
-                sites.add(node, "consume", found[0], name(found[2]), found[0])
+                add_named(node, "consume", found[0], found[2])
         elif node.type == "class_declaration" or node.type == "class":
             decorators = [c for c in node.children if c.type == "decorator"]
             parent = node.parent
@@ -206,18 +236,142 @@ def extract(sites, language, externals=None):
                 else queues.get(written)
             )
             if held is None:
+                if publishes is not None:
+                    _indexed_publish(sites, node, publishes)
                 continue
             broker, queue = held
             if verb in _PUBLISH:
-                sites.add(node, "publish", broker, name(queue), broker)
+                add_named(node, "publish", broker, queue, through_calls=False)
             elif verb == "process" and broker == "bull":
-                sites.add(node, "consume", broker, name(queue), broker)
+                add_named(node, "consume", broker, queue, through_calls=False)
 
 
-def endpoints(tree, content, repository_id, file, definitions, language, externals):
-    """(MessageEndpoints, MessageUnreads) of one file's job queues."""
+def names_of(folder, argument, calls_of):
+    """[(name, calls)] a queue's name ``argument`` may have: folded in its
+    file, a parameter through the calls of its function; a name not fixed
+    is PLACEHOLDER."""
+    if argument is None:
+        return [(PLACEHOLDER, ())]
+    with alternatives_fold():
+        found = fold_through_calls(
+            folder, lambda f: f.evaluate(argument), calls_of, _unknown
+        )
+    named = []
+    for value, calls in found:
+        for item in alternatives(value) if isinstance(value, str) else [value]:
+            named.append(
+                (item if isinstance(item, str) and item else PLACEHOLDER, calls)
+            )
+    return named
+
+
+def _unknown(value):
+    return not isinstance(value, str) or not value or PLACEHOLDER in value
+
+
+def _indexed_publish(sites, node, publishes):
+    found = publishes(node)
+    if found is None:
+        return
+    broker, named = found
+    if not named:
+        named = [(PLACEHOLDER, ())]
+    for value, calls in named:
+        sites.add(node, "publish", broker, value, broker, argument_from=calls)
+
+
+class IndexedQueues:
+    """Publishes through queues another file makes, read through the
+    scip-typescript index. ``trees``: {file: (tree, content)};
+    ``language_of``: {file: language}; ``externals(file)`` gives a file's
+    folded constants. A queue's name is read where it is made: a name a
+    parameter gives is not followed, since the calls of that function are
+    not the ones that reached this publish."""
+
+    def __init__(self, trees, indexed, language_of, externals):
+        self.indexed = indexed
+        self.trees = trees
+        self.language_of = language_of
+        self.externals = externals
+        self.origins = ValueOrigins(trees, indexed)
+        self.folders = {}
+
+    def _package(self, file, node):
+        for symbol in (
+            self.indexed.symbols(file, node.start_point[0] + 1, node.start_point[1])
+            or ()
+        ):
+            match = _PACKAGE.match(symbol)
+            if match:
+                return match.group(1), symbol
+        return None, None
+
+    def _folder(self, file):
+        if file not in self.folders:
+            tree, content = self.trees[file]
+            self.folders[file] = Folder(
+                self.language_of[file], tree.root_node, content, self.externals(file)
+            )
+        return self.folders[file]
+
+    def publish(self, file, call):
+        """(broker, [(name, calls)]) of a call the index resolves to a
+        queue library's ``Queue#add``/``addBulk``, else None."""
+        function = call.child_by_field_name("function")
+        if function is None or function.type != "member_expression":
+            return None
+        method = function.child_by_field_name("property")
+        if method is None or text(method, self.trees[file][1]) not in _PUBLISH:
+            return None
+        package, symbol = self._package(file, method)
+        if package is None or not _PUBLISH_METHOD.search(symbol):
+            return None
+        broker = "bullmq" if package == "bullmq" else "bull"
+        named = []
+        for made_in, made in self.origins.made(
+            file, function.child_by_field_name("object")
+        ):
+            constructor = made.child_by_field_name("constructor")
+            if constructor is None:
+                continue
+            if (
+                self._package(made_in, self.origins._named(constructor) or constructor)[
+                    0
+                ]
+                != package
+            ):
+                continue
+            arguments = _arguments(made)
+            named.extend(
+                names_of(
+                    self._folder(made_in), arguments[0] if arguments else None, None
+                )
+            )
+        return broker, list(dict.fromkeys(named))
+
+
+def endpoints(
+    tree,
+    content,
+    repository_id,
+    file,
+    definitions,
+    language,
+    externals,
+    calls_of=None,
+    queues=None,
+):
+    """(MessageEndpoints, MessageUnreads) of one file's job queues;
+    ``queues`` (an ``IndexedQueues``) reads publishes through queues other
+    files make."""
     from .messaging import _Sites
 
     sites = _Sites(tree, content, repository_id, file, definitions)
-    extract(sites, language, externals)
+    extract(
+        sites,
+        language,
+        externals,
+        calls_of,
+        None if queues is None else (lambda node: queues.publish(file, node)),
+    )
     return sites.endpoints, sites.unread

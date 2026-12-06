@@ -122,3 +122,128 @@ class ScriptJobTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# A queue another file makes: a singleton's field, an exported queue, and
+# a queue another library's ``add`` is not.
+QUEUE_FILE = """import { Queue } from 'bullmq';
+
+export class Emails {
+  private static instance: Queue | null = null;
+
+  static getInstance(): Queue | null {
+    if (Emails.instance) return Emails.instance;
+    Emails.instance = ready() ? new Queue('emails') : null;
+    return Emails.instance;
+  }
+}
+
+export const audits = new Queue(AUDIT);
+
+export function pick(name: string) {
+  switch (name) {
+    case "audit":
+      return audits;
+    default:
+      return Emails.getInstance();
+  }
+}
+"""
+
+USE_FILE = """import { Emails, audits } from './queue';
+
+export async function send() {
+  const q = Emails.getInstance();
+  await q?.add('welcome', {});
+  await audits.add('entry', {});
+  await Emails.getInstance()?.addBulk([]);
+  await other.add(1);
+  await pick(kind).add('chosen', {});
+}
+"""
+
+QUEUE_SYMBOL = "scip-typescript npm bullmq 5.7.0 dist/esm/classes/`queue.d.ts`/Queue#"
+
+
+class _Index:
+    """symbols and definition_sites of a few names, by position."""
+
+    def __init__(self, files):
+        self.files = files
+        self.at_symbols, self.at_sites = {}, {}
+
+    def position(self, file, needle, nth=0, offset=0):
+        text = self.files[file]
+        index = -1
+        for _ in range(nth + 1):
+            index = text.index(needle, index + 1)
+        index += offset
+        line = text.count("\n", 0, index) + 1
+        return line, index - (text.rfind("\n", 0, index) + 1)
+
+    def symbol(self, file, needle, symbol, nth=0, offset=0):
+        self.at_symbols[(file, *self.position(file, needle, nth, offset))] = [symbol]
+
+    def site(self, file, needle, target, target_needle, nth=0, offset=0, at=0):
+        self.at_sites[(file, *self.position(file, needle, nth, offset))] = (
+            (target, *self.position(target, target_needle, at)),
+        )
+
+    def symbols(self, file, line, column):
+        return self.at_symbols.get((file, line, column), [])
+
+    def definition_sites(self, file, line, column):
+        return self.at_sites.get((file, line, column), ())
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class IndexedQueueTests(unittest.TestCase):
+    def test_queues_another_file_makes(self):
+        from deepthought.syntax import make_parser
+
+        files = {"queue.ts": QUEUE_FILE, "use.ts": USE_FILE}
+        index = _Index(files)
+        index.symbol("use.ts", "add(", QUEUE_SYMBOL + "add().")
+        index.symbol("use.ts", "add(", QUEUE_SYMBOL + "add().", nth=1)
+        index.symbol("use.ts", "addBulk(", QUEUE_SYMBOL + "addBulk().")
+        index.symbol(
+            "use.ts", "add(", "scip-typescript npm other 1.0 `o.d.ts`/O#add().", nth=2
+        )
+        for nth in (0, 1):
+            index.symbol("queue.ts", "Queue(", QUEUE_SYMBOL, nth=nth)
+        index.site("use.ts", "q?.add", "use.ts", "q =")
+        index.site("use.ts", "getInstance", "queue.ts", "getInstance")
+        index.site("use.ts", "getInstance", "queue.ts", "getInstance", nth=1)
+        index.site("use.ts", "audits.add", "queue.ts", "audits")
+        index.symbol("use.ts", "add(", QUEUE_SYMBOL + "add().", nth=3)
+        index.site("use.ts", "pick(", "queue.ts", "pick")
+        index.site("queue.ts", "audits;", "queue.ts", "audits")
+        index.site("queue.ts", "getInstance();", "queue.ts", "getInstance", offset=0)
+        for nth in range(4):
+            index.site(
+                "queue.ts", "Emails.instance", "queue.ts", "instance", nth=nth, offset=7
+            )
+        parser = make_parser("typescript", ".ts")
+        trees = {
+            f: (parser.parse(text.encode()), text.encode()) for f, text in files.items()
+        }
+        queues = script_jobs.IndexedQueues(
+            trees,
+            index,
+            {f: "typescript" for f in files},
+            lambda file: {"AUDIT": "audit"} if file == "queue.ts" else None,
+        )
+        tree, content = trees["use.ts"]
+        found, unread = script_jobs.endpoints(
+            tree, content, "r", "use.ts", [], "typescript", None, queues=queues
+        )
+        self.assertEqual(
+            sorted((e.role, e.broker, e.destination, e.line) for e in found),
+            [
+                ("publish", "bullmq", "audit", 6),
+                ("publish", "bullmq", "emails", 5),
+                ("publish", "bullmq", "emails", 7),
+            ],
+        )
+        # pick() chooses the queue by its argument: not read.
+        self.assertIn((9, "publish"), [(u.line, u.role) for u in unread])

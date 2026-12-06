@@ -8,6 +8,7 @@ from deepthought.service_contracts.http import PLACEHOLDER
 from deepthought.service_contracts.model import HttpRequest, HttpRoute
 from deepthought.service_contracts.resolve import (
     HTTP_PATH,
+    HTTP_REQUEST_BASE,
     HTTP_UNKNOWN_BASE,
     resolve_requests,
 )
@@ -154,6 +155,77 @@ class PathOnlyRequestTests(unittest.TestCase):
                 "two": ("unresolved", None, None),
                 "root": ("unresolved", None, None),
                 "health": ("linked", "health", HTTP_PATH),
+            },
+        )
+
+
+class RequestBaseTests(unittest.TestCase):
+    def test_a_request_under_its_own_unknown_base(self):
+        def route(identifier, path, file="server/app.py", methods=("GET",)):
+            # Each route its own declaration and handler.
+            return HttpRoute(
+                identifier,
+                file,
+                next(_LINES),
+                0,
+                "h." + identifier,
+                methods,
+                path,
+                "fastapi",
+            )
+
+        def request(identifier, url, file="web/api.ts"):
+            return HttpRequest(identifier, file, 1, 0, None, "GET", url, "fetch")
+
+        routes = [
+            route("version", "/api/voice/config"),
+            route("latest", "/api/latest"),
+            route("item", "/api/v1/items/{id}"),
+            route("reset", "/api/wf/{id}/reset"),
+            route("x-reset", "/api/wf/{id}/x/reset"),
+            route("login", "/api/auth/login/{kind}"),
+            route("admin-login", "/api/admin/auth/login/{kind}"),
+            route("own", "/web/health/live", file="web/server.ts"),
+        ]
+        requests = [
+            request("version", PLACEHOLDER + "/voice/config"),
+            # One literal segment fits an outside API as well.
+            request("latest", PLACEHOLDER + "/latest"),
+            # Any number of segments may stand for the base.
+            request("item", PLACEHOLDER + "/v1/items/" + PLACEHOLDER),
+            # Literal text of the path never stands for a route variable.
+            request("literal", PLACEHOLDER + "/rag/" + PLACEHOLDER + "/reset"),
+            # The path's first segment must be a literal of the route.
+            request("open", PLACEHOLDER + "/" + PLACEHOLDER + "/x/reset"),
+            # Two routes fit with different numbers of segments skipped.
+            request("login", PLACEHOLDER + "/auth/login/" + PLACEHOLDER),
+            # The request's own program, or an outside API, may be the base.
+            request("own", PLACEHOLDER + "/health/live"),
+            request("unknown-project", PLACEHOLDER + "/voice/config", file="x.ts"),
+            # A relative path names no unknown base.
+            request("relative", "/voice/config"),
+        ]
+        projects = {"server": "server", "web": "web"}
+        found = {
+            r.request_id: (r.status, r.route_id or r.candidates, r.rule_id)
+            for r in resolve_requests(
+                routes,
+                requests,
+                project=lambda file: projects.get(file.partition("/")[0]),
+            )
+        }
+        self.assertEqual(
+            found,
+            {
+                "version": ("linked", "version", HTTP_REQUEST_BASE),
+                "latest": ("unresolved", (), None),
+                "item": ("linked", "item", HTTP_REQUEST_BASE),
+                "literal": ("unresolved", (), None),
+                "open": ("unresolved", (), None),
+                "login": ("ambiguous", ("admin-login", "login"), None),
+                "own": ("unresolved", (), None),
+                "unknown-project": ("unresolved", (), None),
+                "relative": ("unresolved", (), None),
             },
         )
 

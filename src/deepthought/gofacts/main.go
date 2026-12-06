@@ -116,6 +116,484 @@ type resultField struct {
 	Field  string `json:"field"`
 }
 
+// rangeVar is the value variable of a range over a function's parameter:
+// for _, path := range paths.
+type builtField struct {
+	Field string `json:"field"`
+	Param int    `json:"param"`
+	From  string `json:"from,omitempty"`
+}
+
+// part is one piece of a value a route is built from: "s" a constant
+// string, "p" a parameter of the function (Index; Spread when passed as
+// xs...), "f" a struct field (Value its reference), "fn" a module function
+// (Value its reference), "?" anything else.
+type part struct {
+	Kind   string `json:"kind"`
+	Value  string `json:"value,omitempty"`
+	Index  int    `json:"index,omitempty"`
+	Spread bool   `json:"spread,omitempty"`
+}
+
+type recordField struct {
+	Field string `json:"field"`
+	Parts []part `json:"parts"`
+}
+
+// paramKind is what a parameter of type t can be in a route: "s" a
+// string, "h" a handler (a func or interface, or a slice or map of them),
+// "" neither.
+func paramKind(t types.Type) string {
+	if s, ok := t.Underlying().(*types.Slice); ok {
+		t = s.Elem()
+	} else if m, ok := t.Underlying().(*types.Map); ok {
+		t = m.Elem()
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		if u.Kind() == types.String {
+			return "s"
+		}
+	case *types.Signature, *types.Interface:
+		return "h"
+	}
+	return ""
+}
+
+// recordShaped says whether a struct can hold a route: a string field and
+// a handler field (a func or interface, or a slice or map of them).
+func recordShaped(st *types.Struct) bool {
+	text, handler := false, false
+	for i := 0; i < st.NumFields(); i++ {
+		switch paramKind(st.Field(i).Type()) {
+		case "s":
+			text = true
+		case "h":
+			handler = true
+		}
+	}
+	return text && handler
+}
+
+// servesHTTP says whether values of t (or pointers to it) are net/http
+// Handlers: a ServeHTTP(http.ResponseWriter, *http.Request) method.
+func servesHTTP(t types.Type) bool {
+	set := types.NewMethodSet(types.NewPointer(t))
+	sel := set.Lookup(nil, "ServeHTTP")
+	if sel == nil {
+		return false
+	}
+	sig, ok := sel.Type().(*types.Signature)
+	if !ok || sig.Params().Len() != 2 || sig.Results().Len() != 0 {
+		return false
+	}
+	return types.TypeString(sig.Params().At(0).Type(), nil) == "net/http.ResponseWriter" &&
+		types.TypeString(sig.Params().At(1).Type(), nil) == "*net/http.Request"
+}
+
+type rangeVar struct {
+	Ref   string `json:"ref"`
+	Param int    `json:"param"`
+}
+
+// builtFields emits a "built" fact for a module function returning a
+// struct literal (T{...} or &T{...}) whose fields of library types are set
+// from the function's parameters or its receiver's fields
+// (&group{grp: grp}, &group{grp: a.grp}): which value of such a field (a
+// router a wrapper type holds) a call's result holds.
+func builtFields(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, where func(token.Pos) (string, int, int), emit func(fact)) {
+	sig := fn.Type().(*types.Signature)
+	index := map[types.Object]int{}
+	for i := 0; i < sig.Params().Len(); i++ {
+		index[sig.Params().At(i)] = i
+	}
+	var receiver types.Object
+	if sig.Recv() != nil {
+		receiver = sig.Recv()
+	}
+	out := fact{Kind: "built", Callee: functionRef(fn)}
+	if out.Callee == "" {
+		return
+	}
+	seen := map[string]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if _, ok := n.(*ast.FuncLit); ok {
+			return false
+		}
+		ret, ok := n.(*ast.ReturnStmt)
+		if !ok {
+			return true
+		}
+		for _, result := range ret.Results {
+			e := ast.Unparen(result)
+			if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.AND {
+				e = ast.Unparen(u.X)
+			}
+			literal, ok := e.(*ast.CompositeLit)
+			if !ok {
+				continue
+			}
+			for _, element := range literal.Elts {
+				kv, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				field, ok := info.Uses[key].(*types.Var)
+				if !ok || !field.IsField() {
+					continue
+				}
+				t := field.Type()
+				if p, ok := t.(*types.Pointer); ok {
+					t = p.Elem()
+				}
+				named, ok := types.Unalias(t).(*types.Named)
+				if !ok || named.Obj().Pkg() == nil {
+					continue
+				}
+				if f, _, _ := where(named.Obj().Pos()); f != "" {
+					continue // a module type: not a library's router
+				}
+				ref := objectRef(field)
+				if ref == "" || seen[ref] {
+					continue
+				}
+				switch v := ast.Unparen(kv.Value).(type) {
+				case *ast.Ident:
+					if i, ok := index[info.Uses[v]]; ok {
+						seen[ref] = true
+						out.Built = append(out.Built, builtField{Field: ref, Param: i})
+					}
+				case *ast.SelectorExpr:
+					x, ok := ast.Unparen(v.X).(*ast.Ident)
+					s := info.Selections[v]
+					if ok && receiver != nil && info.Uses[x] == receiver && s != nil && s.Kind() == types.FieldVal {
+						if from := objectRef(s.Obj()); from != "" {
+							seen[ref] = true
+							out.Built = append(out.Built, builtField{Field: ref, Param: -1, From: from})
+						}
+					}
+				}
+			}
+		}
+		return true
+	})
+	if len(out.Built) > 0 {
+		emit(out)
+	}
+}
+
+// routeRecords emits a "record" fact for each struct literal, in a module
+// function, of a module type shaped like a route record (recordShaped):
+// the parts each field's value is made of, in terms of the function's
+// parameters, fields, constants and module functions. A router that keeps
+// its routes as such records and registers them later (for _, r := range
+// rr.routes { router.Handle(r.method, r.pattern, r.handlers) }) registers
+// a route wherever such a literal is made from a caller's arguments.
+func routeRecords(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, function func(ast.Expr) string, where func(token.Pos) (string, int, int), emit func(fact)) {
+	sig := fn.Type().(*types.Signature)
+	index := map[types.Object]int{}
+	for i := 0; i < sig.Params().Len(); i++ {
+		index[sig.Params().At(i)] = i
+	}
+	// Each local variable's assignments, in order.
+	assigned := map[types.Object][]ast.Node{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for i, left := range x.Lhs {
+				id, ok := left.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				obj := info.Defs[id]
+				if obj == nil {
+					obj = info.Uses[id]
+				}
+				if obj == nil {
+					continue
+				}
+				if len(x.Rhs) == len(x.Lhs) {
+					assigned[obj] = append(assigned[obj], &ast.AssignStmt{Lhs: []ast.Expr{left}, Tok: x.Tok, Rhs: []ast.Expr{x.Rhs[i]}})
+				} else {
+					assigned[obj] = append(assigned[obj], nil)
+				}
+			}
+		case *ast.ValueSpec:
+			for i, name := range x.Names {
+				obj := info.Defs[name]
+				if obj == nil {
+					continue
+				}
+				if i < len(x.Values) {
+					assigned[obj] = append(assigned[obj], &ast.AssignStmt{Lhs: []ast.Expr{name}, Tok: token.DEFINE, Rhs: []ast.Expr{x.Values[i]}})
+				} else {
+					assigned[obj] = append(assigned[obj], &ast.AssignStmt{Lhs: []ast.Expr{name}, Tok: token.DEFINE})
+				}
+			}
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				if id, ok := ast.Unparen(x.X).(*ast.Ident); ok && info.Uses[id] != nil {
+					assigned[info.Uses[id]] = append(assigned[info.Uses[id]], nil)
+				}
+			}
+		}
+		return true
+	})
+	unknown := []part{{Kind: "?"}}
+	var partsOf func(e ast.Expr, depth int) []part
+	local := func(obj types.Object, depth int) []part {
+		steps := assigned[obj]
+		if len(steps) == 0 || depth > 6 {
+			return unknown
+		}
+		var found []part
+		for i, step := range steps {
+			a, ok := step.(*ast.AssignStmt)
+			if !ok {
+				return unknown
+			}
+			if len(a.Rhs) == 0 {
+				continue // var x T: empty
+			}
+			rhs := ast.Unparen(a.Rhs[0])
+			if i == 0 && a.Tok != token.ADD_ASSIGN {
+				found = partsOf(rhs, depth+1)
+				continue
+			}
+			switch a.Tok {
+			case token.ADD_ASSIGN:
+				found = append(found, partsOf(rhs, depth+1)...)
+				continue
+			case token.ASSIGN:
+				// x = append(x, items...) adds to x.
+				if call, ok := rhs.(*ast.CallExpr); ok && len(call.Args) > 0 {
+					if b, ok := info.Uses[identOf(call.Fun)].(*types.Builtin); ok && b.Name() == "append" {
+						if id, ok := ast.Unparen(call.Args[0]).(*ast.Ident); ok && info.Uses[id] == obj {
+							found = append(found, appended(call, partsOf, depth+1)...)
+							continue
+						}
+					}
+				}
+			}
+			return unknown
+		}
+		return found
+	}
+	partsOf = func(e ast.Expr, depth int) []part {
+		e = ast.Unparen(e)
+		if depth > 8 {
+			return unknown
+		}
+		if tv, ok := info.Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+			return []part{{Kind: "s", Value: constant.StringVal(tv.Value)}}
+		}
+		switch x := e.(type) {
+		case *ast.Ident:
+			obj := info.Uses[x]
+			if i, ok := index[obj]; ok {
+				return []part{{Kind: "p", Index: i}}
+			}
+			if f, ok := obj.(*types.Func); ok {
+				if ref := functionRef(f); ref != "" {
+					return []part{{Kind: "fn", Value: ref}}
+				}
+				return unknown
+			}
+			if v, ok := obj.(*types.Var); ok && !v.IsField() && v.Parent() != nil && v.Parent() != v.Pkg().Scope() {
+				return local(obj, depth)
+			}
+		case *ast.BinaryExpr:
+			if x.Op == token.ADD {
+				return append(partsOf(x.X, depth+1), partsOf(x.Y, depth+1)...)
+			}
+		case *ast.SelectorExpr:
+			if sel := info.Selections[x]; sel != nil && sel.Kind() == types.FieldVal {
+				if ref := objectRef(sel.Obj()); ref != "" {
+					return []part{{Kind: "f", Value: ref}}
+				}
+			}
+			if ref := function(x); ref != "" {
+				return []part{{Kind: "fn", Value: ref}}
+			}
+		case *ast.CallExpr:
+			if b, ok := info.Uses[identOf(x.Fun)].(*types.Builtin); ok {
+				switch b.Name() {
+				case "append":
+					if len(x.Args) == 0 {
+						return unknown
+					}
+					return append(partsOf(x.Args[0], depth+1), appended(x, partsOf, depth+1)...)
+				case "make":
+					return nil
+				}
+				return unknown
+			}
+			// The standard library's path.Join joins its arguments with
+			// slashes (the reader collapses doubled ones).
+			if f, ok := info.Uses[identOf(x.Fun)].(*types.Func); ok && f.Pkg() != nil && f.Pkg().Path() == "path" && f.Name() == "Join" && !x.Ellipsis.IsValid() {
+				var found []part
+				for i, arg := range x.Args {
+					if i > 0 {
+						found = append(found, part{Kind: "s", Value: "/"})
+					}
+					found = append(found, partsOf(arg, depth+1)...)
+				}
+				return found
+			}
+			if ref := function(x); ref != "" {
+				return []part{{Kind: "fn", Value: ref}}
+			}
+		case *ast.CompositeLit:
+			if _, ok := info.TypeOf(x).Underlying().(*types.Slice); ok {
+				var found []part
+				for _, element := range x.Elts {
+					found = append(found, partsOf(element, depth+1)...)
+				}
+				return found
+			}
+		}
+		return unknown
+	}
+	out := fact{Kind: "record", Callee: functionRef(fn)}
+	if out.Callee == "" {
+		return
+	}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		literal, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		t := info.TypeOf(literal)
+		if t == nil {
+			return true
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil {
+			return true
+		}
+		if f, _, _ := where(named.Obj().Pos()); f == "" {
+			return true
+		}
+		st, ok := named.Underlying().(*types.Struct)
+		if !ok || !recordShaped(st) {
+			return true
+		}
+		record := fact{Kind: "record", Callee: out.Callee}
+		record.File, record.Line, record.Column = where(literal.Pos())
+		for i, element := range literal.Elts {
+			// Keyed (Route{Path: p}) or positional (Route{"GET", p, h}).
+			var field *types.Var
+			value := element
+			if kv, ok := element.(*ast.KeyValueExpr); ok {
+				key, ok := kv.Key.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				field, _ = info.Uses[key].(*types.Var)
+				value = kv.Value
+			} else if i < st.NumFields() {
+				field = st.Field(i)
+			}
+			if field == nil || !field.IsField() || paramKind(field.Type()) == "" {
+				continue
+			}
+			if ref := objectRef(field); ref != "" {
+				record.Record = append(record.Record, recordField{ref, partsOf(value, 0)})
+			}
+		}
+		if len(record.Record) > 0 {
+			emit(record)
+		}
+		return true
+	})
+}
+
+// appended is the parts of the items an append call adds (its arguments
+// after the first), a spread parameter marked as such.
+func appended(call *ast.CallExpr, partsOf func(ast.Expr, int) []part, depth int) []part {
+	var found []part
+	for i, arg := range call.Args[1:] {
+		got := partsOf(arg, depth)
+		if call.Ellipsis.IsValid() && i == len(call.Args)-2 {
+			for j := range got {
+				got[j].Spread = true
+			}
+		}
+		found = append(found, got...)
+	}
+	return found
+}
+
+// holdsLibraryValue says whether a function takes a value of a library's
+// named type and returns one of the module's struct types, which may hold
+// it (a constructor of a wrapper around a router, see builtFields).
+func holdsLibraryValue(sig *types.Signature, where func(token.Pos) (string, int, int)) bool {
+	module := func(t types.Type) (bool, bool) {
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		if !ok || named.Obj().Pkg() == nil {
+			return false, false
+		}
+		f, _, _ := where(named.Obj().Pos())
+		_, isStruct := named.Underlying().(*types.Struct)
+		return f != "", isStruct
+	}
+	if sig.Results().Len() == 0 {
+		return false
+	}
+	if own, isStruct := module(sig.Results().At(0).Type()); !own || !isStruct {
+		return false
+	}
+	for i := 0; i < sig.Params().Len(); i++ {
+		if own, _ := module(sig.Params().At(i).Type()); !own {
+			if t := sig.Params().At(i).Type(); t != nil {
+				if _, ok := types.Unalias(t).(*types.Basic); ok {
+					continue
+				}
+				if p, ok := t.(*types.Pointer); ok {
+					t = p.Elem()
+				}
+				if _, ok := types.Unalias(t).(*types.Named); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// routeShaped says whether a function's parameters can register a route:
+// a string (or []string) parameter, for the path, and a parameter of a
+// func or interface type, or a slice or map of them, for the handlers. The
+// shape, not the name, picks the functions whose forwarding of their
+// parameters to a router is followed.
+func routeShaped(sig *types.Signature) bool {
+	text, handler := false, false
+	for i := 0; i < sig.Params().Len(); i++ {
+		t := sig.Params().At(i).Type()
+		if s, ok := t.Underlying().(*types.Slice); ok {
+			t = s.Elem()
+		} else if m, ok := t.Underlying().(*types.Map); ok {
+			t = m.Elem()
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Basic:
+			if u.Kind() == types.String {
+				text = true
+			}
+		case *types.Signature, *types.Interface:
+			handler = true
+		}
+	}
+	return text && handler
+}
+
 type argument struct {
 	Texts   []string     `json:"texts,omitempty"`
 	Strings [][]string   `json:"strings,omitempty"`
@@ -1518,6 +1996,28 @@ type fact struct {
 	// constant_value: the string constant a name stands for (see
 	// configReads).
 	Value string `json:"value,omitempty"`
+	// params: the reference of each parameter of a module function shaped
+	// like a route registration (routeShaped), whether the last is
+	// variadic, and the range variables over them; a call's: whether its
+	// last argument is spread (f(xs...)).
+	Params   []string   `json:"params,omitempty"`
+	Variadic bool       `json:"variadic,omitempty"`
+	Ranges   []rangeVar `json:"ranges,omitempty"`
+	Ellipsis bool       `json:"ellipsis,omitempty"`
+	// built: the fields of library types a module function's returned
+	// struct literal sets from one of its parameters or from a field of
+	// its receiver.
+	Built []builtField `json:"built,omitempty"`
+	// params: what each parameter can be in a route ("s" a string, "h" a
+	// handler: a func or interface, or a slice or map of them).
+	Kinds []string `json:"kinds,omitempty"`
+	// record: the fields a struct literal of a route-record shaped module
+	// type sets, each as the parts its value is made of.
+	Record []recordField `json:"record,omitempty"`
+	// serves_http: the route-shaped methods of a module type serving HTTP.
+	Methods []string `json:"methods,omitempty"`
+	// params: the method's receiver.
+	Recv string `json:"recv,omitempty"`
 	// constant_items: the elements of the []string literal of constants
 	// a field holds (see configReads).
 	Items []string `json:"items,omitempty"`
@@ -1712,6 +2212,7 @@ func main() {
 	fset := token.NewFileSet()
 	resolveImports()
 	source := importer.ForCompiler(fset, "source", nil)
+	libraryImporter = source
 	parsed := map[string]map[string][]*ast.File{}
 	parse := func(dir string) map[string][]*ast.File {
 		if groups, ok := parsed[dir]; ok {
@@ -4345,7 +4846,15 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out.Operand = reference(selector.X)
 		out.Assigned = assigned[call]
 		out.Self = reference(call)
+		out.Ellipsis = call.Ellipsis.IsValid()
 		described := 3
+		if method, ok := selection.Obj().(*types.Func); ok {
+			if out.Callee = functionRef(method); out.Callee != "" && routeShaped(method.Type().(*types.Signature)) {
+				// A module method that may register routes: every argument
+				// (the paths a helper takes as variadic strings).
+				described = len(call.Args)
+			}
+		}
 		if recv := named(selection.Recv()); recv != nil {
 			if n, ok := widerCalls[recv.Package+"."+recv.Name+"."+selector.Sel.Name]; ok {
 				described = n
@@ -4366,6 +4875,128 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				}
 				a.TypeParameter = typeParameter(info.TypeOf(arg))
 			}
+			a.Ref = reference(arg)
+			a.Function = function(arg)
+			a.Wrapped = wrappedFunction(arg)
+			a.Literal = literalParameter(arg)
+			a.Callback = callbackParameter(arg)
+			out.Arguments = append(out.Arguments, a)
+		}
+		emit(out)
+		return true
+	})
+	// The module's functions shaped like a route registration: their
+	// parameters (and the range variables over them), and the calls of
+	// such package functions (method calls are "call" facts above), so a
+	// route a helper registers from its parameters is read where the
+	// helper is called.
+	for _, decl := range file.Decls {
+		fd, ok := decl.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		fn, _ := info.Defs[fd.Name].(*types.Func)
+		if fn == nil {
+			continue
+		}
+		sig := fn.Type().(*types.Signature)
+		builtFields(fd, fn, info, objectRef, functionRef, where, emit)
+		routeRecords(fd, fn, info, objectRef, functionRef, function, where, emit)
+		if !routeShaped(sig) {
+			continue
+		}
+		out := fact{Kind: "params", Callee: functionRef(fn), Variadic: sig.Variadic()}
+		if out.Callee == "" {
+			continue
+		}
+		if sig.Recv() != nil {
+			out.Recv = objectRef(sig.Recv())
+		}
+		index := map[types.Object]int{}
+		for i := 0; i < sig.Params().Len(); i++ {
+			index[sig.Params().At(i)] = i
+			out.Params = append(out.Params, objectRef(sig.Params().At(i)))
+			out.Kinds = append(out.Kinds, paramKind(sig.Params().At(i).Type()))
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			r, ok := n.(*ast.RangeStmt)
+			if !ok || r.Value == nil {
+				return true
+			}
+			id, ok := ast.Unparen(r.X).(*ast.Ident)
+			if !ok {
+				return true
+			}
+			i, ok := index[info.Uses[id]]
+			if !ok {
+				return true
+			}
+			if v, ok := r.Value.(*ast.Ident); ok {
+				if ref := objectRef(info.Defs[v]); ref != "" {
+					out.Ranges = append(out.Ranges, rangeVar{ref, i})
+				}
+			}
+			return true
+		})
+		emit(out)
+	}
+	// The module's types serving HTTP, with their methods that may register
+	// a route on them.
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok || ts.TypeParams != nil {
+				continue
+			}
+			obj, ok := info.Defs[ts.Name].(*types.TypeName)
+			if !ok || types.IsInterface(obj.Type()) || !servesHTTP(obj.Type()) {
+				continue
+			}
+			out := fact{Kind: "serves_http"}
+			out.File, out.Line, out.Column = where(ts.Name.Pos())
+			set := types.NewMethodSet(types.NewPointer(obj.Type()))
+			for i := 0; i < set.Len(); i++ {
+				method, ok := set.At(i).Obj().(*types.Func)
+				if !ok || !routeShaped(method.Type().(*types.Signature)) {
+					continue
+				}
+				if ref := functionRef(method); ref != "" {
+					out.Methods = append(out.Methods, ref)
+				}
+			}
+			if len(out.Methods) > 0 {
+				emit(out)
+			}
+		}
+	}
+	ast.Inspect(file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		fn := called(call.Fun)
+		if fn == nil {
+			return true
+		}
+		sig, ok := fn.Type().(*types.Signature)
+		if !ok || sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where)) {
+			return true
+		}
+		ref := functionRef(fn)
+		if ref == "" {
+			return true
+		}
+		f, line, column := where(call.Pos())
+		out := fact{Kind: "module_call", File: f, Line: line, Column: column, Method: fn.Name(), Callee: ref, Self: reference(call), Assigned: assigned[call], Ellipsis: call.Ellipsis.IsValid()}
+		if fn.Pkg() != nil {
+			out.Declared = fn.Pkg().Path()
+		}
+		for _, arg := range call.Args {
+			a := describe(arg)
 			a.Ref = reference(arg)
 			a.Function = function(arg)
 			a.Wrapped = wrappedFunction(arg)
@@ -8437,6 +9068,10 @@ func (p *libraryPackage) reach(key string) []libraryRead {
 
 var libraryReadsCache = map[string]*libraryPackage{}
 
+// libraryImporter imports a library package's dependencies when it is
+// type-checked (libraryReads); nil leaves its calls resolved by name.
+var libraryImporter types.Importer
+
 // libraryNames is the package name libraryReads read each package as.
 var libraryNames = map[string]string{}
 
@@ -8511,6 +9146,76 @@ func libraryReads(path, dir, name string) *libraryPackage {
 	}
 	library := &libraryPackage{functions: map[string]*libraryFunction{}, reached: map[string][]libraryRead{}}
 	hasReads := false
+	// The package type-checked from source, so a call resolves to the
+	// function or method it names: a method of a concrete type to that
+	// method, an interface method to the methods of the package's types
+	// that implement the interface. A call it cannot resolve goes by name
+	// as below.
+	looksUp := false
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Getenv" || sel.Sel.Name == "LookupEnv") {
+				looksUp = true
+			}
+			return !looksUp
+		})
+	}
+	if !looksUp {
+		return nil
+	}
+	var info *types.Info
+	var local *types.Package
+	if libraryImporter != nil && len(files) > 0 {
+		info = &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+		conf := types.Config{Importer: libraryImporter, FakeImportC: true, Error: func(error) {}}
+		local, _ = conf.Check(path, fset, files, info)
+	}
+	implementers := map[string][]string{}
+	typedCall := func(fun ast.Expr) ([]string, bool) {
+		if info == nil || local == nil {
+			return nil, false
+		}
+		switch f := fun.(type) {
+		case *ast.Ident:
+			if fn, ok := info.Uses[f].(*types.Func); ok && fn.Pkg() == local {
+				return []string{libraryKey(fn)}, true
+			}
+		case *ast.SelectorExpr:
+			selection := info.Selections[f]
+			if selection == nil || selection.Kind() == types.FieldVal {
+				return nil, false
+			}
+			fn, ok := selection.Obj().(*types.Func)
+			if !ok {
+				return nil, false
+			}
+			iface, ok := selection.Recv().Underlying().(*types.Interface)
+			if !ok {
+				if fn.Pkg() != local {
+					return nil, true
+				}
+				return []string{libraryKey(fn)}, true
+			}
+			cacheKey := types.TypeString(selection.Recv(), nil) + "." + fn.Name()
+			if found, ok := implementers[cacheKey]; ok {
+				return found, true
+			}
+			var found []string
+			scope := local.Scope()
+			for _, name := range scope.Names() {
+				object, ok := scope.Lookup(name).(*types.TypeName)
+				if !ok || types.IsInterface(object.Type()) {
+					continue
+				}
+				if types.Implements(object.Type(), iface) || types.Implements(types.NewPointer(object.Type()), iface) {
+					found = append(found, name+"."+fn.Name())
+				}
+			}
+			implementers[cacheKey] = found
+			return found, true
+		}
+		return nil, false
+	}
 	for _, file := range files {
 		osName := ""
 		for _, spec := range file.Imports {
@@ -8533,6 +9238,10 @@ func libraryReads(path, dir, name string) *libraryPackage {
 			ast.Inspect(n, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
+					return true
+				}
+				if keys, ok := typedCall(call.Fun); ok {
+					calls = append(calls, keys...)
 					return true
 				}
 				switch fun := call.Fun.(type) {

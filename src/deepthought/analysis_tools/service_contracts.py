@@ -34,7 +34,7 @@ from ..data_contracts import (
 from .. import ts_modules
 from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
-from .. import go_callgraph, go_facts, js_callgraph, ts_facts
+from .. import go_callgraph, go_facts, js_callgraph, js_dependencies, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs
@@ -444,6 +444,16 @@ FIELD_TYPE_RULES = {
     ),
 }
 
+_GO_FORWARDED_ROUTES = (
+    " A module function or method whose parameters the router call takes as "
+    "its path (and method, handlers or router) declares the route where it "
+    "is called, with the literal path and the handlers that call passes, "
+    "through functions passing their own parameters on (a route group type, "
+    "a helper looping over paths); a router a wrapper value holds is the one "
+    "the function making the value set its field from."
+)
+
+
 ROUTE_RULES = {
     "aspnet-controller": register_rule(
         EvidenceRule(
@@ -798,7 +808,7 @@ ROUTE_RULES = {
             "Handle/Handler/HandlerFunc call (method, path, handler) on a "
             "julienschmidt/httprouter Router declares this path. The Go type "
             "checker types the receiver as the library's Router, so the "
-            "router is known by its type, not its name.",
+            "router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
         )
     ),
     "gin": register_rule(
@@ -816,7 +826,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "echo": register_rule(
@@ -833,7 +843,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "chi": register_rule(
@@ -852,7 +862,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "fiber": register_rule(
@@ -872,7 +882,26 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
+        )
+    ),
+    "go-own-router": register_rule(
+        EvidenceRule(
+            "service-contracts.go-own-router-route",
+            "pattern_matched",
+            "A router the module writes itself: a method of a module type "
+            "serving HTTP (a ServeHTTP(http.ResponseWriter, *http.Request) "
+            "method, as the Go type checker reads it) taking two strings and "
+            "handlers, one string an HTTP method wherever a caller writes "
+            "one and the other a path; or routes kept as struct records "
+            "whose fields such a call or a known router call registers "
+            "later, read where each record is made from what its fields are "
+            "made of (the making function's parameters, constants, the "
+            "fields of the value it is called on). A group's func literal "
+            "gets the prefix the record the group makes sets; calls through "
+            "an interface reach each module method the type checker says "
+            "implements it. The router's own prefix is not known: an unknown "
+            "base before each path." + _GO_FORWARDED_ROUTES,
         )
     ),
     "grpc-http-annotation": register_rule(
@@ -2099,6 +2128,17 @@ REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            contract_rules.HTTP_REQUEST_BASE,
+            "pattern_matched",
+            "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_LOCAL_PORT: register_rule(
         EvidenceRule(
             contract_rules.HTTP_LOCAL_PORT,
@@ -2315,6 +2355,18 @@ OPENAPI_REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_CLIENT
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_GATEWAY: register_rule(
         EvidenceRule(
             "service-contracts.openapi-client-gateway",
@@ -2356,6 +2408,18 @@ OPENAPI_FEIGN_REQUEST_RULES = {
             "settings or a variable, so its path is stored without it). The "
             "request's path, after one or more leading literal segments that "
             "stand for that base, fits this route, and no other such route fits.",
+        )
+    ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-feign-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_FEIGN
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
         )
     ),
     contract_rules.HTTP_GATEWAY: register_rule(
@@ -2839,7 +2903,9 @@ ENV_READ_RULES = {
                 " or a module- or class-level string constant of the distribution",
                 "names its module defines or imports, self/cls/super() "
                 "methods of the class and its bases, functions of imported "
-                "modules, and functions a module-level name is bound to",
+                "modules, and functions a module-level name is bound to; a "
+                "symbol the index only sees as a stub in the workspace is "
+                "read in the installed distribution owning its module",
             ),
             (
                 "library process.env",
@@ -2866,11 +2932,13 @@ ENV_READ_RULES = {
             "literal or a constant the package declares) in the called "
             "function, in a function of the package it reaches through calls "
             "(f() to the package's function, recv.M() on a method's own "
-            "receiver to the type's method), or when the package loads (init "
-            "functions, package-level variables). Placed at the first such "
-            "call in each function; via names the package and where it reads "
-            "the variable. Code in other packages and methods of other values "
-            "are not followed.",
+            "receiver to the type's method, any call the type checker "
+            "resolves to the package, and an interface call to the method of "
+            "each type of the package implementing it), or when the package "
+            "loads (init functions, package-level variables). Placed at the "
+            "first such call in each function; via names the package and "
+            "where it reads the variable. Code in other packages and methods "
+            "of unresolved values are not followed.",
         )
     ),
     **{
@@ -3692,7 +3760,9 @@ def _script_constants(root, sources):
         except OSError:
             continue
         defines.extend(angular_defines(path, content))
-    facts = ts_facts.collect(root, list(scripts), defines)
+    facts = ts_facts.collect(
+        root, list(scripts), defines, unbuilt=js_dependencies.unbuilt_entries(root)
+    )
     return ScriptConstants(scripts, facts, defines)
 
 
@@ -4563,7 +4633,13 @@ def _go_messaging_facts(root, sources):
         if c.language == "go"
         and go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
     ]
-    if not routers:
+    # Or a type of the module serving HTTP itself (a ServeHTTP method),
+    # which may be a router the module writes.
+    serving = any(
+        c.language == "go" and b"ServeHTTP(" in content and b'"net/http"' in content
+        for c, content, _ in sources
+    )
+    if not routers and not serving:
         routing = []
     # protoc-gen-go output: its TypeBuilder names the Go type of each
     # message and enum of the .proto file.
@@ -6463,11 +6539,15 @@ class ServiceContractTool(AnalysisTool):
                     return {}
                 if target not in axios_exported:
                     t, c, language = scripts.sources[target]
-                    axios_exported[target] = (
-                        axios_exports(t, c, language, scripts.externals(target))
-                        if b"axios" in c or b"openapi-fetch" in c
-                        else {}
-                    )
+                    if b"axios" in c or b"openapi-fetch" in c:
+                        # The client's base URL reads the environment in
+                        # its own module (``VITE_API_URL || "/api"``).
+                        with environment_scope(target, language, t, c):
+                            axios_exported[target] = axios_exports(
+                                t, c, language, scripts.externals(target)
+                            )
+                    else:
+                        axios_exported[target] = {}
                 return axios_exported[target]
 
             return axios_imports(tree, content, exports_of)
@@ -6528,6 +6608,25 @@ class ServiceContractTool(AnalysisTool):
                 return values
 
             return found
+
+        indexed_queues = (
+            script_jobs.IndexedQueues(
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in [*sources, *test_sources]
+                    if c.language in ("javascript", "typescript")
+                },
+                indexed,
+                {c.file: c.language for c, _, _ in [*sources, *test_sources]},
+                lambda file: (
+                    scripts.externals(file)
+                    if scripts is not None and file in scripts.sources
+                    else None
+                ),
+            )
+            if indexed is not None
+            else None
+        )
 
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
@@ -6813,6 +6912,7 @@ class ServiceContractTool(AnalysisTool):
                 messaging_unread.extend(found[1])
             if coverage.language in ("javascript", "typescript") and (
                 b"bull" in content
+                or (indexed_queues is not None and b".add" in content)
             ):
                 found = script_jobs.endpoints(
                     tree,
@@ -6824,6 +6924,8 @@ class ServiceContractTool(AnalysisTool):
                     scripts.externals(coverage.file)
                     if scripts is not None and coverage.file in scripts.sources
                     else None,
+                    calls_of=script_calls_of(coverage.file),
+                    queues=indexed_queues,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])

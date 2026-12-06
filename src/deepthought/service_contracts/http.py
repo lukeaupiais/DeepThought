@@ -189,22 +189,40 @@ def match_rank(request: tuple[str, ...], route: tuple[Segment, ...]):
     """Per-segment ranks of a compatible match, or None.
 
     A ``rest`` segment matches any remaining segments and ranks 0 for each.
+
+    A match that guesses both ways is none: unknown request text standing
+    for a route literal while literal request text stands for a route
+    variable (``/{x}/import/github`` against ``/files/{id}/{name}``). Each
+    guess alone is common (``/users/me`` for ``/users/{id}``, a folded
+    ``/${kind}/list`` for ``/issues/list``); together they only show that
+    the two paths have the same length.
     """
     ranks = []
+    guessed_literal = guessed_value = False
     for index, segment in enumerate(route):
         if segment.kind == "rest":
             # Only a trailing rest segment is supported; others never match.
             if index != len(route) - 1:
                 return None
             ranks.extend(0 for _ in request[index:])
-            return tuple(ranks)
+            guessed_value = guessed_value or any(
+                PLACEHOLDER not in part for part in request[index:]
+            )
+            break
         if index >= len(request):
             return None
         rank = _segment_rank(request[index], segment, last=index == len(request) - 1)
         if rank is None:
             return None
+        if rank == 1 and segment.kind == "literal":
+            guessed_literal = True
+        elif segment.kind == "variable" and PLACEHOLDER not in request[index]:
+            guessed_value = True
         ranks.append(rank)
-    return tuple(ranks) if len(request) == len(route) else None
+    else:
+        if len(request) != len(route):
+            return None
+    return None if guessed_literal and guessed_value else tuple(ranks)
 
 
 def method_compatible(request_method: str | None, route_methods) -> bool:

@@ -21,6 +21,7 @@ No other colour carries plan meaning.
 | planned | a step names it |
 | must change | it changes because a step changes something it is part of or depends on |
 | re-test | it uses what a step changes; it may keep working unchanged |
+| named by the intent | it uses a library the intent names that no step covers yet; a file or component decided not affected as a whole does not settle it, a step for the library or a decision on the library does. The project's own libraries (same namespace as one of its modules) are left out |
 
 ## What was decided about a place
 
@@ -35,14 +36,32 @@ No other colour carries plan meaning.
 
 | Word | Mark | Drawn as |
 | --- | --- | --- |
-| add | + | dashed indigo box |
-| remove | − | indigo box, name struck through |
-| modify | ~ | indigo box, naming what changes (name, place, signature, behaviour) |
+| add | + | dashed box with a green gutter stripe |
+| remove | − | box with a red gutter stripe, name struck through |
+| modify | ~ | box with a blue gutter stripe |
 | link | → | one dashed indigo line, labelled `link: <kind>` |
 | unlink | ↛ | the same dashed indigo line, labelled `unlink: <kind>` |
 
 A planned link is always the same line style. Replace, rename and move are
 written with these five words (remove + add, modify · name, modify · place).
+
+## A plan on a picture reads like a diff
+
+The viewer draws only what the plan does to code, in the colours an editor's
+gutter uses: green added, blue changed, red removed. A decision to `change` a
+place counts as changed. A box gets one stripe: red only when everything the
+plan does there is a removal, green only when everything is an addition, blue
+otherwise. Its note counts pieces of code (functions, classes, fields, files; not
+lines), in words and the same colours (`8 new · 40 deleted · 600 to change
+(150 written)`), each counted once. A change the plan already has proposed code
+for is `written`; one only decided is `to change`; when every change is written
+the words are just `changed`. and names the code it is most about; tapping the note opens that code. Boxes the plan does not change are
+faded (wide screens) or left out (phones).
+
+Decisions still to make (`open`) are not drawn on boxes: the plan's note says
+how many are left (`12 to decide`). Covered and not affected places are not
+drawn either. These colours belong to pictures only; tool answers keep the
+words below.
 
 ## After the code exists
 

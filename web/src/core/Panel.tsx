@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
-import { splitNotes, Focused, Skeleton } from './Focused';
+import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
 import { shortName } from './names';
@@ -156,6 +156,15 @@ export interface Details {
   serves: { words: string; other: string }[];
   calls: { words: string; other: string }[];
   data: { words: string; other: string }[];
+}
+
+/** What the system picture leaves out: libraries, and parts that are test or example code. */
+export function notDrawn(libraries: number, tests: number): string | undefined {
+  const parts = [
+    libraries ? `${libraries} ${libraries === 1 ? 'library' : 'libraries'}` : '',
+    tests ? `${tests} test or example ${tests === 1 ? 'part' : 'parts'}` : '',
+  ].filter(Boolean);
+  return parts.length ? `${parts.join(' and ')} not drawn` : undefined;
 }
 
 export function centreDetails(b: Box, boxes: (Box & { layer?: string })[], lines: (Line & { label?: string })[]): Details {
@@ -584,7 +593,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
             <option value="">None drawn</option>
             {plans.map((p) => (
               <option key={p.name} value={p.name} disabled={p.error !== null}>
-                {p.title ?? p.name}
+                {p.title ? headline(p.title) : p.name}
                 {p.source === 'graph' ? ` · ${p.branch}${p.commits ? `, ${p.commits} commits` : ''}` : p.edits ? ` (${p.edits} edits)` : ''}
               </option>
             ))}
@@ -754,7 +763,7 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         newBoxes={view.planned_boxes}
         onNote={openPlace}
         saveKey={`${repo}|system`}
-        note={view.summary.built_in ? `${view.summary.built_in} ${view.summary.built_in === 1 ? 'library' : 'libraries'} not drawn` : undefined}
+        note={notDrawn(view.summary.built_in, view.summary.test_parts ?? 0)}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
           onMiddle(to, name, { details: centreDetails(b, view.boxes, view.lines) });

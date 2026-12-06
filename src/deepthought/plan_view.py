@@ -358,7 +358,12 @@ def overlay_places(overlay):
                         "role": role,
                         "step": entry.get("step"),
                         "file": file,
+                        # The existing code it is about, so a tap opens it.
+                        "line": (node or {}).get("line")
+                        if op != "add" and node and node.get("file") == file
+                        else None,
                         "name": name,
+                        "reason": entry.get("note") or None,
                         "endpoint": _overlay_end(node if op != "add" else None, file),
                     }
                 )
@@ -404,12 +409,43 @@ def overlay_places(overlay):
     return places, lines
 
 
+def one_change_each(places, planned):
+    """Decision places and proposed code as one list, counting each piece
+    of code once: a decision that a place must change and a proposed edit
+    of that same code are one change (the proposed edit says more)."""
+
+    def tail(name):
+        return (name or "").replace("/", ".").split(".")[-1]
+
+    edited = set()
+    for p in planned:
+        if p.get("role") in ("changed", "removed") and p.get("file"):
+            if p.get("line"):
+                edited.add((p["file"], p["line"]))
+            edited.add((p["file"], tail(p.get("name"))))
+    kept = [
+        p
+        for p in places
+        if not (
+            p.get("role") == "change"
+            and p.get("file")
+            and (
+                (p["file"], p.get("line")) in edited
+                or (p["file"], tail(p.get("name"))) in edited
+            )
+        )
+    ]
+    return kept + list(planned)
+
+
+# A picture reads like a diff: what the plan removes, adds and changes
+# first; decisions still to make after.
 NOTE_ORDER = (
-    "open",
     "removed",
     "added",
     "changed",
     "change",
+    "open",
     "covered",
     "not_affected",
 )
@@ -459,8 +495,23 @@ def plan_notes(placed):
         keyed = sorted(((order(n), n) for n in items), key=lambda x: x[0])
         out[box] = {
             "total": len(items),
-            "notes": [n for _, n in keyed[:NOTES_PER_BOX]],
+            "notes": _mixed([n for _, n in keyed], NOTES_PER_BOX),
         }
+    return out
+
+
+def _mixed(notes, limit):
+    """Up to ``limit`` notes taking turns across kinds (removed, added,
+    changed, ...), each kind in its own order, so one kind cannot fill
+    the list."""
+    by_role = {}
+    for n in notes:
+        by_role.setdefault(n["role"], []).append(n)
+    out = []
+    while len(out) < limit and any(by_role.values()):
+        for role in list(by_role):
+            if by_role[role] and len(out) < limit:
+                out.append(by_role[role].pop(0))
     return out
 
 

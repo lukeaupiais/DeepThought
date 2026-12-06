@@ -111,7 +111,10 @@ def _split(descriptors):
     for match in _DESCRIPTOR.finditer(descriptors, i):
         names.append(
             (
-                (match.group(1) or match.group(2)).replace("``", "`"),
+                # An empty backticked name (``) is a name too.
+                (
+                    match.group(1) if match.group(1) is not None else match.group(2)
+                ).replace("``", "`"),
                 "()." if match.group(3).startswith("(") else match.group(3)[0],
             )
         )
@@ -566,7 +569,10 @@ class _PythonPackage:
             if len(names) == 1:
                 return self._constructors(*resolved)
             return []
-        if suffix == "()." and len(names) == 1:
+        if suffix in {"().", "#"} and len(names) == 1:
+            # A name the type checker sees as a class (a stub under
+            # ``if TYPE_CHECKING:``) that the module binds at run time to a
+            # function, or a value naming one: calling it runs that.
             return self._named(module, first)
         return []
 
@@ -936,39 +942,54 @@ def _first_per_name(found):
 
 
 def python_symbol_env(site, packages):
-    """{distribution: {descriptors: [[name, at]]}} for the installed
-    distributions in ``site`` the index names (``packages``: scip-python's
-    names, each with the descriptors of its symbols the index names): the
-    variables each symbol's function reaches inside its distribution
-    (``_PythonPackage``), first place of each."""
+    """{package: {descriptors: [[name, at, how]]}} for the symbols of
+    installed distributions in ``site`` the index names (``packages``:
+    scip-python's package names, each with the descriptors of its symbols
+    the index names): the variables each symbol's function reaches inside
+    its distribution (``_PythonPackage``), first place of each.
+
+    A symbol is read in the distribution its package names; when that
+    names none installed (scip-python files a declaration it read from a
+    type-checking stub under the workspace), in the installed distribution
+    whose files define the symbol's module."""
     from importlib import metadata
 
-    wanted = {_normalized(p): p for p in packages}
     site = Path(site)
     found = {}
-    if not wanted or not site.is_dir():
+    if not packages or not site.is_dir():
         return found
+    distributions, owners = {}, {}
     for distribution in metadata.distributions(path=[str(site)]):
-        name = distribution.metadata.get("Name") or ""
-        named = wanted.get(_normalized(name))
-        if named is None or named in found:
+        name = _normalized(distribution.metadata.get("Name") or "")
+        if not name or name in distributions:
             continue
         files = sorted(
             site / f
             for f in distribution.files or ()
             if f.suffix == ".py" and ".." not in f.parts and not _test_path(f.parts[1:])
         )
+        distributions[name] = files
+        for path in files:
+            owners.setdefault(_python_module(path.relative_to(site)), name)
+    wanted = {}  # distribution -> [(package, descriptors)]
+    for package, symbols in packages.items():
+        own = _normalized(package)
+        for descriptors in symbols:
+            distribution = own if own in distributions else None
+            if distribution is None:
+                distribution = owners.get(_split(descriptors)[0])
+            if distribution is not None:
+                wanted.setdefault(distribution, []).append((package, descriptors))
+    for distribution, symbols in sorted(wanted.items()):
+        files = distributions[distribution]
         if not any(_mentions(f, b"environ") or _mentions(f, b"getenv") for f in files):
             continue
-        package = _PythonPackage(files, site)
-        symbols = {}
-        for descriptors in sorted(packages[named]):
+        model = _PythonPackage(files, site)
+        for package, descriptors in sorted(symbols):
             module, names = _split(descriptors)
-            reads = _first_per_name(package.reads(module, names))
+            reads = _first_per_name(model.reads(module, names))
             if reads:
-                symbols[descriptors] = reads
-        if symbols:
-            found[named] = symbols
+                found.setdefault(package, {})[descriptors] = reads
     return found
 
 

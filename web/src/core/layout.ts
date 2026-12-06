@@ -128,7 +128,7 @@ async function layoutOnce(
     layoutOptions: {
       'elk.algorithm': 'layered',
       'elk.direction': direction,
-      'elk.edgeRouting': 'ORTHOGONAL',
+      'elk.edgeRouting': 'POLYLINE',
       'elk.spacing.nodeNode': '32',
       'elk.layered.spacing.nodeNodeBetweenLayers': direction === 'DOWN' ? '64' : '96',
       'elk.layered.spacing.edgeNodeBetweenLayers': '24',

@@ -1326,19 +1326,53 @@ the chat model. The port answers from stored edges only:
   intent of any size, add a step (op and target, as for plan sessions), remove
   a step, decide places (`change`, `covered` by a step, or `not_affected` with
   a required reason, by `file:line`, file or component), or revert a commit.
-  Each change is a `PlanCommit` (append-only, `PARENT` chain; a revert is a
-  new commit and replay skips the reverted one). The current state is written
-  as `PlanStep` nodes (`TARGETS` the code node) and `PlanDecision` nodes
-  (`ABOUT` the place), on a `PlanBranch` (draft, main) with `HEAD`. Plan nodes
-  carry `plan_id`, `plan_repo` and `plan_snapshot`, never `repo_url`, so the
-  snapshot's facts are untouched. Each answer lists what the plan newly
+  Each change is a commit (append-only; a revert is a new commit and replay
+  skips the reverted one) in the history of the plan's layer
+  (`src/deepthought/plan_layer.py`, on `src/deepthought/layers.py`): the
+  draft is a `Layer` whose `layer_id` is the plan id, what a person merged is
+  `<plan id>@main`, and `Layer.log` holds the commits. The layer's code is
+  what the plan proposes: changed copies of the code steps change and of
+  places decided change or covered (`plan_change`, `plan_verdict`,
+  `plan_steps`, `reason`), tombstones (`deleted`) for what steps remove, new
+  nodes for what they add, the copies' links (stored as `LAYER_<type>`),
+  `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
+  `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
+  is never written. A checkout (`src/deepthought/checkout_cypher.py`) reads
+  the snapshot with a layer chain applied; raw queryGraph on a repository
+  that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
   the last check (newly open places, newly contradicted or stale decisions,
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
   longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
-  CLI: `plan-export` (every reached place with its verdict or "open"),
+  What uses a library the intent names (the plan start's libraries) and no
+  step covers is reached too, tagged "named by the intent: uses LIB", from
+  the graph's `USES_PACKAGE` links of declarations. A file or component
+  decided not affected as a whole leaves those places open (`kept_open`),
+  and a place a step makes a must change is never marked not affected, as
+  a whole or by its own `file:line`: the step says it changes, so the answer
+  names the forcing step and its mechanism and asks to narrow it
+  (`parts=[...]` or a weaker op) or remove it, after which what no longer
+  depends on it drops to re-test;
+  a step for the library covers them all, and `decide=["library LIB"]`
+  decides the library as a whole. The project's own libraries are left
+  out: a library published under the same namespace as one of the
+  repository's own modules (`host/owner` of a Go module or git path,
+  `@scope` of an npm package) holds the project's own domain words, so the
+  intent naming its words does not make it the library being changed. On
+  hatchet this leaves out its six `hatchet-dev` packages and keeps
+  `google.golang.org/grpc`; on twenty, `@twentyhq/last-contact`. Bare
+  names (PyPI, unscoped npm) do not say their publisher and are never left
+  out. On grafana it leaves out 40 of 225 packages, all `github.com/grafana/*`
+  (alerting, prometheus-alertmanager, grafana-app-sdk, dskit, the repo's own
+  submodules). Limit: the project's own forks of other libraries (grafana's
+  go-mysql-server, cue, vitess) are left out too, so an intent replacing a
+  forked library gets no named-library rows.
+  CLI: `plan-export` (every reached place with its verdict or "open";
+  `--format places` prints the plan as its answer: what its layer adds,
+  changes or deletes and the places decided change or covered, then the
+  places still open, grouped by file),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   The viewer reads the same history (`GET /api/plan/history`), and with
   `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
@@ -1351,10 +1385,8 @@ the chat model. The port answers from stored edges only:
   link between two: add, remove, modify (name, location, signature or
   behaviour), link and unlink. rename, move, change_signature,
   change_behaviour, deprecate and replace are shorthands. The overlay never
-  edits the code graph: each proposed change is a `PlanChange` node (from its
-  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
-  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
-  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  edits the code graph: the proposed changes are the plan's layer (a changed
+  copy, a new node or a tombstone, with the links a step adds or removes). Impact comes from the plan-session walk of each change; the
   overlay's own checks flag a new link to code the plan removes or renames, a
   link to remove that the code does not have, and an added name already
   taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
@@ -1383,9 +1415,9 @@ the chat model. The port answers from stored edges only:
   rejected). Each version is a plan commit of kind `document`, so documents
   share the plan's history, revert and branches; a revision names the
   document's `id` and changes only the fields given. The documents in force
-  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
-  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
-  merge they are written on main too and stay as decision history. An
+  are written as `Decision` nodes of the branch's layer (markdown, status,
+  `steps`, `stale`), `ABOUT` the code on the plan's snapshot; on merge they
+  are written on main too and stay as decision history. An
   anchor is the code's qualified name (a file's path) plus a fingerprint:
   the digest of its own text where the index recorded one
   (`source_sha256`, `file_sha256`), otherwise its properties other than
@@ -2429,8 +2461,8 @@ set it to the code that reads it:
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 | Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
 | Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
-| Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares) in code the called function reaches inside the package (`f()` to the package's function, `recv.M()` on a method's own receiver to the type's method; calls into other packages and methods of other values are not followed) or when the package loads (`init` functions, package-level variables); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` where its services call `NewClient`, so the services loading the shared `.env` keep their link to the emulator; an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK | `service-contracts.env-go-library` | pattern_matched |
-| Python and JavaScript libraries | a reference, outside an import line, to a function or class the scip-python or scip-typescript index resolves to an installed distribution or npm package, whose own non-test files read the variable (Python `os.environ[...]`, `os.environ.get`, `os.getenv`, or `environ`/`getenv` imported from `os`, with a literal or a string constant the distribution binds at module or class level; JavaScript `process.env.NAME` or `process.env['NAME']`) when the file that declares it loads, or in code the function reaches inside the package. Python follows a call to the name its module defines or imports, `self`/`cls`/`super()` methods of the class and its bases, functions of imported modules and functions a module-level name is bound to (`init = wrap(_init)`); calling a class runs its `__init__`, `__new__` and `__post_init__`; `if TYPE_CHECKING:` blocks are skipped. JavaScript follows functions the file defines or imports by name from another of its files (relative `require`/`import`), functions of a module so imported, and `this.method()`; a declaration file's symbol starts at the JavaScript file beside it. Calls on values of unknown type and code in other packages are not followed. The packages are read while the index's install is on disk and the reads of each symbol the index names are kept in its receipt (`library_env`). What the declaring file reads when it loads is read where the code imports the symbol (once per file); what the function reaches, at the first other reference in each function. One edge per variable, `function` `library os.environ` or `library process.env`, `via` the package and the line that reads it; as for Go, only variables a deployment sets count | `service-contracts.env-python-library`, `service-contracts.env-javascript-library` | pattern_matched |
+| Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares) in code the called function reaches inside the package (`f()` to the package's function, `recv.M()` on a method's own receiver to the type's method; when go/types checks the package against its imports, any call it resolves to a function or method of the package, and a call through an interface to the method of every type of the package implementing it; calls into other packages and methods of unresolved values are not followed) or when the package loads (`init` functions, package-level variables); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` where its services call `NewClient`, so the services loading the shared `.env` keep their link to the emulator; an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK (its resource detectors are called through an interface) | `service-contracts.env-go-library` | pattern_matched |
+| Python and JavaScript libraries | a reference, outside an import line, to a function or class the scip-python or scip-typescript index resolves to an installed distribution or npm package, whose own non-test files read the variable (Python `os.environ[...]`, `os.environ.get`, `os.getenv`, or `environ`/`getenv` imported from `os`, with a literal or a string constant the distribution binds at module or class level; JavaScript `process.env.NAME` or `process.env['NAME']`) when the file that declares it loads, or in code the function reaches inside the package. Python follows a call to the name its module defines or imports, `self`/`cls`/`super()` methods of the class and its bases, functions of imported modules and functions a module-level name is bound to (`init = wrap(_init)`); calling a class runs its `__init__`, `__new__` and `__post_init__`; `if TYPE_CHECKING:` blocks are skipped. JavaScript follows functions the file defines or imports by name from another of its files (relative `require`/`import`), functions of a module so imported, and `this.method()`; a declaration file's symbol starts at the JavaScript file beside it. A symbol scip-python places in the workspace because it only sees a stub (a class declared under `if TYPE_CHECKING:`) is read in the installed distribution that owns its module, and a stub class bound at run time to a function or alias follows that binding. Calls on values of unknown type and code in other packages are not followed. The packages are read while the index's install is on disk and the reads of each symbol the index names are kept in its receipt (`library_env`). What the declaring file reads when it loads is read where the code imports the symbol (once per file); what the function reaches, at the first other reference in each function. One edge per variable, `function` `library os.environ` or `library process.env`, `via` the package and the line that reads it; as for Go, only variables a deployment sets count | `service-contracts.env-python-library`, `service-contracts.env-javascript-library` | pattern_matched |
 
 Code also sets variables for the processes it starts: a Go keyed literal
 that go/types resolves to `k8s.io/api/core/v1.EnvVar` with a `Name` gofacts
@@ -3590,6 +3622,12 @@ On argo-cd (281 packages, 4 cores, 14.3 GB) one of three runs was killed
 before it printed anything, and its programs, run one by one at 3 to 15
 minutes each, left the step unfinished after 52 minutes with 154 programs
 done; run together again it finished in 28 minutes.
+A program whose live heap comes within a quarter of its Go memory limit
+(4 GB) collects at GOGC=25 without the limit until the live heap falls
+back: at the limit the collector runs back to back, and a prometheus batch
+of 4.4 to 4.9 GB live spent four fifths of its CPU collecting while its
+heap stood above the limit anyway. The batch went from 223 to 148 s (peak
+6.3 to 6.9 GB) and argo-cd's step from 28 to 17 minutes, same edges.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
@@ -5880,9 +5918,46 @@ which only client requests are read:
   `Router`, with the methods of a `Methods(...)` call on the `Route` they
   return (any method without one); a `PathPrefix`/`Path(prefix)` route's
   `Subrouter()` is a router under the prefix, followed through the
-  variables and struct fields it is held in. In every framework, a handler
-  argument that is a call given exactly one module function or method as a
-  value (`auth(handler, false)`, `api.SessionRequired(handler)`) has that
+  variables and struct fields it is held in. A route registered through
+  the module's own functions is read where they are called: a function or
+  method shaped like a registration (a string parameter, and a func or
+  interface parameter or a slice or map of them) whose parameters a router
+  call takes as its path (or the range variable over one), and as its
+  method, handlers or router, registers a route at each call passing a
+  literal path, with what the call passes; a function passing its own
+  parameters to such a function is one too, up to four levels (a route
+  group type's `GET(rel, h...)` calling its `handle(http.MethodGet, rel,
+  h...)` calling the group's `Handle`; a helper looping over `paths
+  ...string`). The router a wrapper value holds in a field is the one the
+  function that made the value set the field from (`wrap(v1.Group("/x"))`,
+  through copies such as `g.With(policy)`), else unknown unless the module
+  sets the field to one value only. The router calls inside such functions
+  are not reported as unreadable. On WeKnora (a route group type and a
+  helper over Gin) this reads 415 more routes, on vikunja's CalDAV helper
+  6; 11 other Go repositories read the same routes as before. A router
+  the module writes itself (`go-own-router`) is read the same way: a
+  method of a module type serving HTTP (a `ServeHTTP(http.ResponseWriter,
+  *http.Request)` method) taking two strings and handlers, where the
+  calls writing an HTTP method (or a comma-separated list) to one string
+  write a path or nothing to the other, registers a route at each call
+  (and through its wrappers, `Get(p, h...)` calling `Handle("GET", p,
+  h)`). Routes kept as struct records and registered later (`for _, r :=
+  range rr.routes { router.Handle(r.method, r.pattern, r.handlers) }`) are
+  read where each record literal is made, from what its fields are made
+  of: the making function's parameters, constants, `path.Join`, and the
+  fields of the value it is called on. Such a field of a func literal's
+  parameter is what the record the call's function makes sets it to (a
+  group `Group("/api", func(api R) {...})` whose function makes
+  `{prefix: rr.prefix + pattern}`). A call through an interface method
+  reaches each module method the type checker says implements it; the
+  router that method holds is then not known. The own router's prefix is
+  never known (gitea keeps it on a stack), so each path gets an unknown
+  base. On gitea this reads 1,223 routes (none before, its chi calls
+  take built paths); pocketbase (records turned into `ServeMux` patterns
+  in loops) reads none, and 13 other Go repositories read the same routes
+  as before. In every
+  framework, a handler argument that is a call given exactly one module
+  function or method as a value (`auth(handler, false)`, `api.SessionRequired(handler)`) has that
   function as its handler. On statping's 70 gorilla routes all 70 get a
   handler (its five `pprof` routes on a `ServeMux` name library functions
   and keep none). Fiber

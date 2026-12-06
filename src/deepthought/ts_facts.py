@@ -141,7 +141,7 @@ def typescript(timeout=600):
     return package
 
 
-def collect(root, files, defines=(), *, timeout=1800):
+def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
     """TsFacts of the JavaScript/TypeScript ``files`` (relative paths) of
     ``root``; ``defines`` is [(directory, {global: string value})] of the
     globals a build defines (``script_constants.angular_defines``)."""
@@ -158,6 +158,7 @@ def collect(root, files, defines=(), *, timeout=1800):
                 str(typescript()),
                 str(Path(root).resolve()),
                 json.dumps([[d, dict(v)] for d, v in defines]),
+                json.dumps(unbuilt or {}),
             ],
             input="\n".join(files) + "\n",
             capture_output=True,

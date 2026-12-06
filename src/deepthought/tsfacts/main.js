@@ -87,6 +87,25 @@ const wanted = new Set(
     .filter((line) => line.length > 0),
 );
 const defines = JSON.parse(process.argv[4] || "[]");
+// {"package/subpath": absolute source file} of workspace packages whose
+// entry points name build output that does not exist
+// (js_dependencies.unbuilt_entries): an import of one reads its source, as
+// it would read the built declarations, through each program's paths.
+const unbuilt = JSON.parse(process.argv[5] || "{}");
+
+function withUnbuilt(options) {
+  const names = Object.keys(unbuilt);
+  if (names.length === 0) return options;
+  const paths = { ...(options.paths || {}) };
+  for (const name of names) {
+    if (!(name in paths)) paths[name] = [unbuilt[name]];
+  }
+  return {
+    ...options,
+    paths,
+    pathsBasePath: options.pathsBasePath || options.baseUrl || root,
+  };
+}
 const PLACEHOLDER = "\u0000";
 
 function defined(file, name) {
@@ -172,7 +191,7 @@ function programs() {
     const names = parsed.fileNames.filter((f) => wanted.has(relative(f)));
     if (names.length === 0) continue;
     names.forEach((f) => covered.add(relative(f)));
-    made.push([relative(config), names, { ...parsed.options, ...QUIET }]);
+    made.push([relative(config), names, withUnbuilt({ ...parsed.options, ...QUIET })]);
   }
   const rest = [...wanted]
     .filter((f) => !covered.has(f))
@@ -181,14 +200,14 @@ function programs() {
     made.push([
       "",
       rest,
-      {
+      withUnbuilt({
         allowJs: true,
         jsx: ts.JsxEmit.Preserve,
         module: ts.ModuleKind.ESNext,
         moduleResolution: ts.ModuleResolutionKind.Bundler,
         target: ts.ScriptTarget.ESNext,
         ...QUIET,
-      },
+      }),
     ]);
   }
   return made;
