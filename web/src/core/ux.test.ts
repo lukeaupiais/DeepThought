@@ -25,6 +25,14 @@ describe('names in full', () => {
     expect(lines.join('')).toBe('services/billing/handlers');
     expect(lines[0].endsWith('/')).toBe(true);
   });
+  it('wraps a very long text quickly, cut to what the lines can show', () => {
+    const start = Date.now();
+    const lines = wrap('x'.repeat(200000), 40, 13, 600, 3);
+    expect(lines.length).toBe(3);
+    expect(lines[2].endsWith('…')).toBe(true);
+    expect(wrap('y'.repeat(5000), -10, 13).length).toBeLessThanOrEqual(3);
+    expect(Date.now() - start).toBeLessThan(500);
+  });
 
   it('makes a row as tall as the box whose name needs most lines', () => {
     const boxes = [box('f'), box('a'), box('b')];
