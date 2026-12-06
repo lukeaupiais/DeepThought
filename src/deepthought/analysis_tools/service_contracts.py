@@ -42,6 +42,8 @@ from ..service_contracts.config_documents import (
     ConfigDocuments,
     FileConfig,
     GoValueReads,
+    NodeConfig,
+    ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -2529,8 +2531,15 @@ CONFIG_VALUE_RULE = register_rule(
         "the one the repository's configuration documents (YAML, JSON and "
         "TOML files that are not package, build, deployment or API "
         "manifests) nearest the reading file (the deepest directory holding "
-        "both) set at that key path, matched without case. site_rule is "
-        "the call's own rule.",
+        "both) set at that key path, matched without case. TypeScript "
+        "compiler (JavaScript/TypeScript): the destination is a setting "
+        "read by key path from node-config (the npm package config) or "
+        "convict, as the compiler resolves the name to the package; the "
+        "text is the one node-config's documents in the configuration "
+        "directory of the reading file's package set at that path (default "
+        "and local, and the deployment's files where the deployments set "
+        "NODE_ENV), or convict's schema default, unless the deployments set "
+        "the variable mapped to it. site_rule is the call's own rule.",
     )
 )
 # A broker that is also a datastore read here: its channels live on it.
@@ -6045,6 +6054,26 @@ class ServiceContractTool(AnalysisTool):
                         for file, (_, content, _) in scripts.sources.items()
                         if file in scripts.compiler.environment
                     },
+                )
+            )
+        if scripts is not None and scripts.compiler.settings:
+            # Configuration package settings (node-config, convict) fold
+            # wherever their files' values are read, as the deployments
+            # running each file set the variables they read.
+            node_config = NodeConfig(root)
+            self._compiler_stack.enter_context(
+                config_values(
+                    {
+                        content: ScriptSettings(
+                            node_config,
+                            file,
+                            scripts.compiler.settings[file],
+                            environment_of(file),
+                            config_used,
+                        )
+                        for file, (_, content, _) in scripts.sources.items()
+                        if file in scripts.compiler.settings
+                    }
                 )
             )
         # Mount prefixes fold where each file runs: a prefix the code reads

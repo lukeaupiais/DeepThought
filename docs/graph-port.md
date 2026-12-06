@@ -2490,6 +2490,54 @@ carries `config_keys` and `config_files` with
 the call's own rule). Documents that disagree, or none, leave the site
 unread.
 
+JavaScript and TypeScript settings read from a configuration package fold
+the same way, wherever a value is folded (message, queue and Redis
+destinations, request URLs). The TypeScript compiler facts (`ts_facts`,
+`setting` lines) name each read and its key path: node-config's
+`config.get("a.b")`, `config.a.b` and `config["a"].b`, and convict's
+`conf.get("a.b")` and `conf.getProperties().a.b`. The package is the one
+the compiler resolves the name to: a default or namespace import,
+`import x = require()` or `require()` of `config` or `convict` that no
+repository file answers, through const names and the repository's own
+re-exports (`export default config`), never a name as written. The path
+continues through a const holding part of the configuration, an object
+destructuring of one, and a readonly field initialized with one or
+assigned once by its constructor (`this.config = config.get("rabbitmq")`
+then `this.config.queues.orders`).
+
+- node-config (`config_documents.NodeConfig`): the configuration
+  directory is `NODE_CONFIG_DIR`, by default `config` in the directory of
+  the nearest `package.json` around the reading file (where the process
+  starts). `default`, the deployment's files (`NODE_CONFIG_ENV`, else
+  `NODE_ENV`; comma-separated in order), `local` and `local-<deployment>`
+  override each other in that order, JSON before TOML before YAML; then
+  the JSON of `NODE_CONFIG`; then a variable `custom-environment-variables`
+  maps the setting to (a name, or `__name` without `__format`), where set.
+  Variables are what the deployments running the file set (as for
+  `process.env` reads). Where none sets the deployment name it is chosen
+  at runtime: only `default` and `local` are read, plus the mapped
+  variable. A file of a format not read here (`.js`, `.ts`, `.json5`,
+  ...) under one of those names leaves every setting unknown. Instance
+  (`NODE_APP_INSTANCE`) and host name files are not read. Keys are
+  case-sensitive, as node-config matches them.
+- convict: the setting is the schema entry at the key path (an object
+  with `default`, in the object literal given to `convict()`), whose
+  `env` variable where the deployments set it, else its `default`, is the
+  text. An instance whose declaring file calls `load`, `loadFile` (other
+  than of files named by a value chosen at runtime, `${env}.json`) or
+  `set` on it is not read.
+
+Edges carry `config_keys` and `config_files` (the document that set the
+text, or the schema's file) with the same rule; a value the deployments
+set carries none.
+
+| Repository | Before -> after | Note |
+|---|---|---|
+| Skydipper/doc-executor | 0 -> 2 amqplib publishes | `DOC-DATA`, `DOC-STATUS` from `config/default.json`; the queue held in a mutable field (`this.q`) stays unread |
+| Skydipper/doc-writer | 0 -> 1 | `DOC-STATUS`; a queue passed to a base class constructor stays unread |
+| DEFRA/fcp-sfd-comms-publisher-stub | 0 -> 2 (SNS publish, sqs-consumer) | convict defaults are null; the Compose service sets `AWS_SNS_TOPIC_ARN` and `AWS_SQS_QUEUE_URL`, read through `const { sns } = config.get('aws')` |
+| DEFRA/fcp-sfd-crm, ahwr-message-generator-backend, IgorAugust0/micro-comms | unchanged | Compose passes `${VAR}` through (not literal), sites behind wrappers, or channels the amqplib reader does not recognise |
+
 A client literal whose destination element is a parameter of the function
 around it (a wrapper building a writer or reader from what it is given)
 takes, like a call argument, each value the function's callers pass
