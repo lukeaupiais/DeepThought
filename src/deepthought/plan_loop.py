@@ -31,6 +31,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
+import re
 from uuid import uuid4
 
 from . import answer_format as fmt
@@ -654,7 +655,8 @@ async def _rebuild(plan):
         service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=None
     )
     plan["session_id"] = opened["session_id"]
-    changes = [_change(step) for step in _steps(plan).values()]
+    await _follow_targets(plan)
+    changes = _changes(plan)
     for c in changes:
         edit = ov.session_edit(c, ov.proposed_names(changes))
         if edit:
@@ -676,9 +678,109 @@ def _change(step):
     return c
 
 
+def _changes(plan):
+    """The plan's steps in the general form, each on the code it names on
+    the plan's snapshot (see ``_follow_targets``)."""
+    moved = plan.get("target_moves") or {}
+    out = []
+    for step in _steps(plan).values():
+        c = _change(step)
+        if c["id"] in moved:
+            c["target"] = moved[c["id"]][1]
+        out.append(c)
+    return out
+
+
+_CODE_OF = """
+MATCH (n:GraphNode {repo_url: $repo_url, snapshot_id: $then,
+                    qualified_name: $qn})
+RETURN n.source_code AS code, n.name AS name, labels(n) AS labels
+LIMIT 1
+"""
+
+_NEW_OF_KIND = """
+MATCH (n:`{kind}` {{repo_url: $repo_url, snapshot_id: $snapshot_id}})
+WHERE n.source_code IS NOT NULL
+  AND NOT EXISTS {{
+    MATCH (o:GraphNode {{repo_url: $repo_url, snapshot_id: $then,
+                         qualified_name: n.qualified_name}})
+  }}
+RETURN n.qualified_name AS qn, n.name AS name, n.source_code AS code
+"""
+
+
+async def _same_code(plan, qualified_name, then):
+    """The qualified name, on the plan's snapshot, of the declaration
+    ``qualified_name`` named on snapshot ``then``: the same qualified name
+    if it is still there, else the one declaration of the same kind, new
+    since ``then``, holding the same code (renamed or moved). None when
+    there is none or more than one."""
+    service, repo = plan["service"], plan["repo_url"]
+    found, _ = await ov.lookup(service, qualified_name, repo, plan["snapshot_id"])
+    if found and found.get("qualified_name") == qualified_name:
+        return qualified_name
+    rows = await _read(service, _CODE_OF, repo_url=repo, then=then, qn=qualified_name)
+    if not rows:
+        return None
+    code = ci.fingerprint(rows[0]["code"], rows[0]["name"])
+    own = sorted(set(rows[0]["labels"] or ()) - {"GraphNode", "Symbol", "Contract"})
+    if not code or not own or not re.fullmatch(r"\w+", own[0]):
+        return None
+    cache = plan.setdefault("kind_codes", {})
+    memo = (own[0], then, plan["snapshot_id"])
+    if memo not in cache:
+        found_rows = await _read(
+            service,
+            _NEW_OF_KIND.format(kind=own[0]),
+            repo_url=repo,
+            snapshot_id=plan["snapshot_id"],
+            then=then,
+        )
+        by_code = {}
+        for r in found_rows:
+            fp = ci.fingerprint(r["code"], r["name"])
+            if fp:
+                by_code.setdefault(fp, []).append(r["qn"])
+        cache[memo] = by_code
+    hits = cache[memo].get(code) or []
+    return hits[0] if len(hits) == 1 else None
+
+
+async def _follow_targets(plan):
+    """Steps follow their code to a newer snapshot. A step added on another
+    snapshot whose target names code that is no longer there under that
+    name (renamed, moved, or a ``file:line`` now holding other code) is
+    pointed, in memory, at the same declaration on the plan's snapshot (see
+    ``_same_code``); the stored step keeps its target. ``target_moves`` is
+    ``{step id: (old target, new target)}``."""
+    added = {
+        s["id"]: c.get("snapshot")
+        for c in plan["commits"]
+        if c["change"].get("kind") == "add_step"
+        for s in c["change"]["steps"]
+    }
+    service, repo, now = plan["service"], plan["repo_url"], plan["snapshot_id"]
+    moves = {}
+    for step in _steps(plan).values():
+        c = _change(step)
+        then, target = added.get(c["id"]), c.get("target")
+        if not target or not then or then == now:
+            continue
+        old, _ = await ov.lookup(service, target, repo, then)
+        if not old or not old.get("qualified_name"):
+            continue  # code the plan adds, or not code
+        new, _ = await ov.lookup(service, target, repo, now)
+        if new and new.get("qualified_name") == old["qualified_name"]:
+            continue
+        to = await _same_code(plan, old["qualified_name"], then)
+        if to and (not new or new.get("qualified_name") != to):
+            moves[c["id"]] = (target, to)
+    plan["target_moves"] = moves
+
+
 def _overlay(plan):
     session = ps._session(plan["service"], plan["session_id"])
-    return ov.entries([_change(s) for s in _steps(plan).values()], session["edits"])
+    return ov.entries(_changes(plan), session["edits"])
 
 
 def _bump(ident, plan):
@@ -1073,7 +1175,7 @@ async def edit_plan(
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
         added, refused, lines = [], [], []
-        earlier = [_change(s) for s in _steps(record).values()]
+        earlier = _changes(record)
         for edit in given:
             c = ov.normal(edit)
             c["id"] = _new_id(record) if not added else _bump(added[-1]["id"], record)
@@ -1310,6 +1412,9 @@ async def check_plan(
         + ")"
         for a, d in decided.items()
         if d.get("moved_from")
+    ] + [
+        f"step {ident}: {old} -> {fmt.short_name(new) or new}"
+        for ident, (old, new) in sorted((record.get("target_moves") or {}).items())
     ]
     session = ps._sessions(service).get(record["session_id"]) or {}
     uncovered = [i["says"] for i in ps._start_uncovered(session)] if session else []

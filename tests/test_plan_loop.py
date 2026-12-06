@@ -668,6 +668,40 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             any(d.get("renamed_from") == "use" for d in followed.values()), followed
         )
 
+    async def test_a_step_follows_its_renamed_target(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service, plan=plan, decide=["app.py", "base.py"], verdict="change"
+        )
+        before = await plan_loop.check_plan(self.service, plan, report=True)
+        record = await plan_loop._load(self.service, plan)
+        # helper renamed to compute everywhere, its code otherwise the same.
+        renamed = {
+            path: text.replace("helper", "compute") for path, text in SOURCES.items()
+        }
+        later = await self.snapshot_of(record["repo_url"], renamed)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        moved = report.get("moved") or []
+        self.assertTrue(
+            any(m.startswith("step e1: ") and "compute" in m for m in moved), report
+        )
+        # The step still reaches the callers, and their decisions hold.
+        self.assertEqual(
+            len(report["plan_places"].splitlines()),
+            len(before["plan_places"].splitlines()),
+            report,
+        )
+        self.assertFalse(
+            [s for s in report.get("stale", []) if "no longer reached" in s], report
+        )
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
