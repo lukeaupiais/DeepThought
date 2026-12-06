@@ -555,7 +555,7 @@ SHARED_ENV = {
     "  worker:\n    build: ./worker\n    env_file: .env\n"
     "  db:\n    image: postgres:16\n    env_file: .env\n"
     "    environment:\n      REPLICA_OF: http://api:8000\n",
-    ".env": "DB_HOST=db\nAPI_URL=http://api:8000\n",
+    ".env": "DB_HOST=db:5432\nAPI_URL=http://api:8000\n",
     "api/requirements.txt": "flask\n",
     "api/main.py": "import os\n\nHOST = os.environ['DB_HOST']\n",
     "worker/requirements.txt": "requests\n",
