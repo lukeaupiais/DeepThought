@@ -498,14 +498,20 @@ def bind_shared_settings(nodes, relationships):
     for several units (``shared_by``) where none of the unit's code reads
     it.
 
-    A unit's code is the files under it (as bind_components finds them)
-    and under the components it DEPLOYS; it reads the setting where a
-    READS_ENV or READS_CONFIG edge from outside tests, written in one of
-    those files, reaches the setting's node. The setting still NAMES_SERVICE
-    the service, so the code reading it reaches the service. Run when tool
+    A unit's own code is the files under it (as bind_components finds
+    them) and under the components it DEPLOYS. It reads the setting where a
+    READS_ENV or READS_CONFIG edge from outside tests reaches the setting's
+    node from: a function or method its own code declares or calls (CALLS,
+    DISPATCHES_TO, REFERENCES_FUNCTION, in turn); else, for a read outside
+    any function (a package variable, a config struct's tag), a file its own
+    code imports (IMPORTS, in turn), so a shared client package reading
+    every service's address counts only the clients each unit calls. The setting still NAMES_SERVICE the
+    service, so the code reading it reaches the service. Run when tool
     outputs are combined, as the reads come from another tool.
     """
-    by_component = {}
+    from ..source_roles import source_roles
+
+    by_component, paths, functions = {}, {}, {}
     for node in nodes:
         p = node.properties
         if "Component" in node.labels and p.get("kind") in COMPONENT_KINDS:
@@ -517,30 +523,86 @@ def bind_shared_settings(nodes, relationships):
                 context=p.get("root") if compose else None,
             )
             by_component[component] = p["qualified_name"]
-    readers, deploys = set(), {}
+        elif "File" in node.labels and p.get("path"):
+            paths[p["qualified_name"]] = p["path"]
+        elif node.labels and ({"Function", "Method"} & set(node.labels)):
+            if p.get("file_path"):
+                functions[p["qualified_name"]] = p["file_path"]
+
+    def test(path):
+        return "test" in source_roles(path)
+
+    files, deploys, imports, reads, calls = {}, {}, {}, {}, {}
+    declared = {}
+    for name, path in functions.items():
+        declared.setdefault(path, []).append(name)
+    for path in paths.values():
+        if test(path):
+            continue
+        for component in enclosing_components(path, by_component):
+            files.setdefault(by_component[component], set()).add(path)
     for rel in relationships:
         if rel.type == "DEPLOYS":
             deploys.setdefault(rel.source_match["qualified_name"], set()).add(
                 rel.target_match["qualified_name"]
             )
-        if rel.type not in ("READS_ENV", "READS_CONFIG"):
-            continue
-        path = rel.properties.get("file_path")
-        if not path or rel.properties.get("test_source"):
-            continue
-        for component in enclosing_components(path, by_component):
-            readers.add((by_component[component], rel.target_match["qualified_name"]))
-    left_out = []
-    for rel in relationships:
-        if rel.type != "CONNECTS_TO" or "shared_by" not in rel.properties:
-            continue
-        unit = rel.source_match["qualified_name"]
-        setting = rel.properties["setting"]
-        if not any(
-            (code, setting) in readers for code in (unit, *deploys.get(unit, ()))
-        ):
-            left_out.append(rel)
-    return left_out
+        elif rel.type == "IMPORTS":
+            source = paths.get(rel.source_match["qualified_name"])
+            target = paths.get(rel.target_match["qualified_name"])
+            if source and target and not test(target):
+                imports.setdefault(source, set()).add(target)
+        elif rel.type in ("CALLS", "DISPATCHES_TO", "REFERENCES_FUNCTION"):
+            calls.setdefault(rel.source_match["qualified_name"], set()).add(
+                rel.target_match["qualified_name"]
+            )
+        elif rel.type in ("READS_ENV", "READS_CONFIG"):
+            path = rel.properties.get("file_path")
+            if path and not rel.properties.get("test_source") and not test(path):
+                source = rel.source_match["qualified_name"]
+                reads.setdefault(path, []).append(
+                    (
+                        source if source in functions else None,
+                        rel.target_match["qualified_name"],
+                    )
+                )
+    code = {}
+
+    def closure(start, step):
+        seen, pending = set(), list(start)
+        while pending:
+            item = pending.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            pending.extend(step.get(item, ()))
+        return seen
+
+    def read_by(unit):
+        if unit not in code:
+            own = {
+                path
+                for component in (unit, *deploys.get(unit, ()))
+                for path in files.get(component, ())
+            }
+            imported = closure(own, imports)
+            called = closure(
+                [name for path in own for name in declared.get(path, ())], calls
+            )
+            code[unit] = {
+                setting
+                for path in imported
+                for function, setting in reads.get(path, ())
+                if function is None or path in own or function in called
+            }
+        return code[unit]
+
+    return [
+        rel
+        for rel in relationships
+        if rel.type == "CONNECTS_TO"
+        and "shared_by" in rel.properties
+        and rel.properties["setting"] not in read_by(rel.source_match["qualified_name"])
+    ]
 
 
 CONTRACT_RULE = register_rule(
