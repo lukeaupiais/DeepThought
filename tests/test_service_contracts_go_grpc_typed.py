@@ -54,6 +54,12 @@ type CartServiceServer interface {
 
 type Registrar interface{}
 
+// protoc-gen-go-grpc writes each rpc's wire name into the client's package.
+const (
+\tCartService_Add_FullMethodName = "/shop.v1.CartService/Add"
+\tCartService_Get_FullMethodName = "/shop.v1.CartService/Get"
+)
+
 type CartServiceClient interface {
 \tAdd(ctx context.Context, in *Req) (*Res, error)
 \tGet(ctx context.Context, in *Req) (*Res, error)
@@ -173,8 +179,24 @@ func Peek(ctx context.Context, cart pb.CartServiceClient) {
 }
 """
 
+# A type that only shares the generated client's name, in a package that is
+# not the go_package of shop.proto: its calls are not rpcs.
+LOOKALIKE = """package legacy
+
+import "context"
+
+type CartServiceClient struct{}
+
+func (CartServiceClient) Add(ctx context.Context) {}
+
+func Use(ctx context.Context, c CartServiceClient) {
+\tc.Add(ctx)
+}
+"""
+
 FILES = {
     "server/client/client.go": CLIENT,
+    "server/legacy/legacy.go": LOOKALIKE,
     "proto/shop.proto": PROTO,
     **{f"{stub_directory('example.test/gen')}/{k}": v for k, v in GEN.items()},
     "server/go.mod": go_mod("example.test/server", "example.test/gen"),
