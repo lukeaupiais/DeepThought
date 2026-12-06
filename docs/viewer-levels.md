@@ -238,15 +238,15 @@ A picked plan is drawn in place, on the pictures themselves (words,
 colours and marks: [plan-vocabulary.md](plan-vocabulary.md)). Picking one
 opens the system picture, centred on what the plan changes most:
 
-- the plan's intent as a note above the picture;
-- a note beside each box the plan decides something on, joined to it by a
-  thin line: the verdict in one word (`open` in red first) and its reason
-  in a line, `+N more` when the box has more; tapping a note opens the code
-  it is about;
-- parts the plan adds as dashed boxes (`+ add`), parts it removes struck
-  through, planned links as one dashed line (`link: requests`,
-  `unlink: requests`); boxes it does not touch fade on a wide screen and are
-  left out on a phone.
+- the plan's headline as a note above the picture, with how many decisions
+  are still to make (`12 to decide`);
+- the plan read like a diff: each box it changes gets a gutter stripe (green
+  added, blue changed, red removed, name struck through) and a note joined to
+  it by a thin line, with the box's diff stat (`+8 −40 ~600`) and the code it
+  is most about; tapping a note opens that code;
+- parts the plan adds as dashed boxes, planned links as one dashed line
+  (`link: requests`, `unlink: requests`); boxes it does not change fade on a
+  wide screen and are left out on a phone.
 
 Opening a box repeats the same picture one level down, to the code level,
 where the declaration's note gives its decision and the links the plan adds

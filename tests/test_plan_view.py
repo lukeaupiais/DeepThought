@@ -455,7 +455,7 @@ class OverlayPlacesTests(unittest.TestCase):
         # New code has no line yet.
         self.assertIsNone(added["line"])
 
-    def test_notes_on_a_box_put_open_decisions_first(self):
+    def test_notes_on_a_box_put_changes_before_decisions(self):
         notes = plan_notes(
             [
                 (
@@ -469,11 +469,13 @@ class OverlayPlacesTests(unittest.TestCase):
                     },
                 ),
                 ("b", {"role": "open", "name": "pkg.Svc/Get", "file": "y", "line": 2}),
+                ("b", {"role": "changed", "name": "pkg.edit", "file": "z", "line": 3}),
                 (None, {"role": "open", "name": "z"}),
             ]
         )
-        self.assertEqual(notes["b"]["total"], 2)
-        listed = notes["b"]["notes"]
+        self.assertEqual(notes["b"]["total"], 3)
+        listed = notes["b"]["notes"][1:]
+        self.assertEqual(notes["b"]["notes"][0]["role"], "changed")
         self.assertEqual([n["role"] for n in listed], ["open", "covered"])
         self.assertEqual(listed[0]["name"], "Get")
         self.assertEqual(listed[1]["reason"], "handled")

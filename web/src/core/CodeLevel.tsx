@@ -227,6 +227,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
   // on its box, and the links it adds or takes away, drawn as lines (to a
   // box of their own when the other end is not drawn yet).
   const proposed = overlay ? overlayAt(overlay, here) : [];
+  if (!decided && proposed.length) planMarks[hereId] = { changed: 1 };
   const planned: PlannedLine[] = [];
   const ghosts: typeof boxes = [];
   const boxFor = (name: string, isNew: boolean): string => {
@@ -280,7 +281,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
         label={`${here.name}, who calls it and what it calls`}
         tapOpens
         marks={places || overlay ? planMarks : undefined}
-        notes={places || overlay ? { [hereId]: decided ? [{ role: decided.role, reason: decided.reason || null }] : proposed.length ? [{ role: 'changed', name: overlayWords(proposed[0]) }] : [] } : undefined}
+        notes={places || overlay ? { [hereId]: decided ? [{ role: decided.role, reason: decided.reason || null }] : proposed.length ? [{ role: 'changed', reason: overlayWords(proposed[0]) }] : [] } : undefined}
         note={tests > 0 ? `${tests} test${tests === 1 ? '' : 's'} call it` : undefined}
         onOpen={(b) => {
           const p = b as unknown as { file?: string | null; line?: number | null; name: string };

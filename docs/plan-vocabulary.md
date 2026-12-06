@@ -35,14 +35,29 @@ No other colour carries plan meaning.
 
 | Word | Mark | Drawn as |
 | --- | --- | --- |
-| add | + | dashed indigo box |
-| remove | − | indigo box, name struck through |
-| modify | ~ | indigo box, naming what changes (name, place, signature, behaviour) |
+| add | + | dashed box with a green gutter stripe |
+| remove | − | box with a red gutter stripe, name struck through |
+| modify | ~ | box with a blue gutter stripe |
 | link | → | one dashed indigo line, labelled `link: <kind>` |
 | unlink | ↛ | the same dashed indigo line, labelled `unlink: <kind>` |
 
 A planned link is always the same line style. Replace, rename and move are
 written with these five words (remove + add, modify · name, modify · place).
+
+## A plan on a picture reads like a diff
+
+The viewer draws only what the plan does to code, in the colours an editor's
+gutter uses: green added, blue changed, red removed. A decision to `change` a
+place counts as changed. A box gets one stripe: red only when everything the
+plan does there is a removal, green only when everything is an addition, blue
+otherwise. Its note is a diff stat (`+8 −40 ~600`) and the code it is most
+about; tapping the note opens that code. Boxes the plan does not change are
+faded (wide screens) or left out (phones).
+
+Decisions still to make (`open`) are not drawn on boxes: the plan's note says
+how many are left (`12 to decide`). Covered and not affected places are not
+drawn either. These colours belong to pictures only; tool answers keep the
+words below.
 
 ## After the code exists
 

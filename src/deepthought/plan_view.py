@@ -409,12 +409,14 @@ def overlay_places(overlay):
     return places, lines
 
 
+# A picture reads like a diff: what the plan removes, adds and changes
+# first; decisions still to make after.
 NOTE_ORDER = (
-    "open",
     "removed",
     "added",
     "changed",
     "change",
+    "open",
     "covered",
     "not_affected",
 )
