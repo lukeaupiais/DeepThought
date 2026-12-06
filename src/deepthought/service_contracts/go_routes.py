@@ -210,6 +210,24 @@ def _joined(prefix, path):
     return prefix.rstrip("/") + "/" + path.lstrip("/") if prefix else path
 
 
+@dataclass(frozen=True)
+class _Registrar:
+    """What a module function registering routes from its parameters does:
+    the framework of the router call it reaches; the path, a parameter or
+    the elements of one ("param"/"element", index); the methods, fixed
+    ("fixed", methods) or a parameter ("param", index); the handlers in
+    the order the router call takes them (("param", index) or ("fn",
+    function reference or None)); and the router, a parameter ("param",
+    index), the router call inside it ("call", call), or a reference the
+    function's caller passes ("ref", reference)."""
+
+    framework: _Framework
+    path: tuple
+    methods: tuple
+    handlers: tuple
+    router: tuple
+
+
 class GoRouters:
     """The routes of every router call in ``facts`` (a GoFacts)."""
 
@@ -281,6 +299,25 @@ class GoRouters:
             for argument, parameter in passing.arguments:
                 if argument is not None and parameter is not None:
                     self.passed.setdefault(parameter, []).append(argument)
+        # The module's functions shaped like a route registration: which
+        # function and parameter each parameter reference (or range
+        # variable over a parameter) is.
+        self.params = getattr(facts, "params", {})
+        self.param_of, self.element_of = {}, {}
+        for function, params in self.params.items():
+            for index, reference in enumerate(params.params):
+                if reference is not None:
+                    self.param_of[reference] = (function, index)
+            for reference, index in params.ranges.items():
+                self.element_of[reference] = (function, index)
+        self.module_calls = list(getattr(facts, "module_calls", ()))
+        # The library-typed fields the values module functions return hold,
+        # and the calls of those functions by what they are assigned to.
+        self.built = getattr(facts, "built", {})
+        self.made = {}
+        for call in (*facts.calls, *self.module_calls):
+            if call.callee in self.built and call.assigned is not None:
+                self.made.setdefault(call.assigned, []).append(call)
 
     @staticmethod
     def _framework(call):
@@ -418,9 +455,26 @@ class GoRouters:
         """GoRoute of each route call; with the reason for each router call
         that registers a route the reader cannot read: (routes, unread)."""
         found, unread = [], []
+        registrars, forwarding = self._registrars()
         for call in self.calls.values():
             framework = self._framework(call)
             if framework is None:
+                continue
+            if call.reference in forwarding:
+                # Read where the function around it is called: a route with
+                # no paths here keeps the file's reader from reading it.
+                found.append(
+                    GoRoute(
+                        call.file,
+                        call.line,
+                        call.column,
+                        call.method,
+                        framework.name,
+                        (),
+                        (),
+                        None,
+                    )
+                )
                 continue
             route = self._route(call, framework)
             if route is None:
@@ -429,7 +483,313 @@ class GoRouters:
                 unread.append((call.file, call.line, route))
                 continue
             found.append(route)
+        for call in self._sites(registrars):
+            registrar = registrars[call.callee]
+            if call.reference in forwarding:
+                found.append(
+                    GoRoute(
+                        call.file,
+                        call.line,
+                        call.column,
+                        call.method,
+                        registrar.framework.name,
+                        (),
+                        (),
+                        None,
+                    )
+                )
+                continue
+            route = self._forwarded_route(call, registrar)
+            if isinstance(route, str):
+                unread.append((call.file, call.line, route))
+            elif route is not None:
+                found.append(route)
         return found, unread
+
+    # Routes registered through the module's own functions: a function
+    # whose parameters a router call takes as its path (and handlers,
+    # method, router) registers a route wherever it is called, with what
+    # that call passes (a route group type wrapping gin's, a helper
+    # registering one handler under several paths). The function is known
+    # by what it does with its parameters, followed through the module's
+    # functions calling it with theirs, not by its name.
+
+    def _sites(self, registrars):
+        """The calls of the module's functions that register routes."""
+        return [
+            call
+            for call in (*self.calls.values(), *self.module_calls)
+            if call.callee is not None and call.callee in registrars
+        ]
+
+    def _arguments(self, call, index, params):
+        """The argument indices of ``call`` that give parameter ``index``
+        of a function with ``params`` (GoParams): one, or each variadic
+        argument (the spread slice when the call spreads one)."""
+        count = len(call.refs)
+        if params.variadic and index == len(params.params) - 1 and not call.ellipsis:
+            return list(range(index, count))
+        return [index] if index < count else []
+
+    def _parameter(self, reference, function=None):
+        """("param" or "element", function, index) of a parameter reference
+        (or range variable over one), optionally of ``function``."""
+        for kind, table in (("param", self.param_of), ("element", self.element_of)):
+            found = table.get(reference)
+            if found is not None and (function is None or found[0] == function):
+                return kind, found[0], found[1]
+        return None
+
+    def _registrars(self):
+        """({function reference: _Registrar} of the module's functions that
+        register a route from their parameters; the references of the
+        router and helper calls inside them that are read where the
+        function is called)."""
+        registrars, forwarding = {}, set()
+        for call in self.calls.values():
+            framework = self._framework(call)
+            if framework is None or framework in (_GORILLA, _FIBER_V3):
+                continue
+            made = self._base_registrar(call, framework)
+            if made is not None:
+                function, registrar = made
+                registrars.setdefault(function, registrar)
+                forwarding.add(call.reference)
+        for _ in range(4):
+            grew = False
+            for call in self._sites(registrars):
+                made = self._derived_registrar(call, registrars[call.callee])
+                if made is None:
+                    continue
+                function, registrar = made
+                forwarding.add(call.reference)
+                if function not in registrars:
+                    registrars[function] = registrar
+                    grew = True
+            if not grew:
+                break
+        return registrars, forwarding
+
+    def _base_registrar(self, call, framework):
+        if call.method in framework.verbs:
+            methods, path_at, first = ("fixed", (framework.verbs[call.method],)), 0, 1
+        elif call.method in framework.any:
+            path_at, _ = framework.any[call.method]
+            methods, first = ("fixed", (ANY_METHOD,)), 1
+        elif call.method in framework.explicit:
+            path_at, first = framework.explicit[call.method]
+            methods = None
+        else:
+            return None
+        if path_at >= len(call.refs):
+            return None
+        place = self._parameter(call.refs[path_at])
+        if place is None:
+            return None
+        kind, function, index = place
+        if methods is None:
+            texts = call.texts[0] if call.texts else None
+            given = self._parameter(call.refs[0], function) if call.refs else None
+            if texts and all(m in HTTP_METHODS for m in texts):
+                methods = ("fixed", tuple(texts))
+            elif given is not None and given[0] == "param":
+                methods = ("param", given[2])
+            else:
+                return None
+        count = len(call.refs)
+        handlers = []
+        for at in range(first, count):
+            given = self._parameter(call.refs[at], function)
+            if given is not None and given[0] == "param":
+                handlers.append(("param", given[2]))
+            else:
+                handlers.append(("fn", self._handler(call, at)))
+        router = self._parameter(call.operand, function)
+        return function, _Registrar(
+            framework,
+            (kind, index),
+            methods,
+            tuple(handlers),
+            ("param", router[2]) if router and router[0] == "param" else ("call", call),
+        )
+
+    def _derived_registrar(self, call, registrar):
+        """The registrar a function calling ``registrar`` with its own
+        parameters as the path is, or None."""
+        params = self.params.get(call.callee)
+        if params is None:
+            return None
+        kind, index = registrar.path
+        at = self._arguments(call, index, params)
+        if len(at) != 1:
+            return None
+        place = self._parameter(call.refs[at[0]])
+        if place is None or place[1] == call.callee:
+            return None
+        path_kind, function, path_index = place
+        if kind == "element" and path_kind != "param":
+            return None
+        own = self.params.get(function)
+        if own is None:
+            return None
+        if kind == "element":
+            # The callee loops over the path parameter: the caller's
+            # variadic parameter passed on whole (paths...) loops the same.
+            if not (
+                call.ellipsis and own.variadic and path_index == len(own.params) - 1
+            ):
+                return None
+            path = ("element", path_index)
+        else:
+            path = (path_kind, path_index)
+        methods = registrar.methods
+        if methods[0] == "param":
+            given = self._arguments(call, methods[1], params)
+            if len(given) != 1:
+                return None
+            texts = call.texts[given[0]] if given[0] < len(call.texts) else None
+            mine = self._parameter(call.refs[given[0]], function)
+            if texts and all(m in HTTP_METHODS for m in texts):
+                methods = ("fixed", tuple(texts))
+            elif mine is not None and mine[0] == "param":
+                methods = ("param", mine[2])
+            else:
+                return None
+        handlers = []
+        for entry in registrar.handlers:
+            if entry[0] != "param":
+                handlers.append(entry)
+                continue
+            for argument in self._arguments(call, entry[1], params):
+                mine = self._parameter(call.refs[argument], function)
+                if mine is not None and mine[0] == "param":
+                    handlers.append(("param", mine[2]))
+                else:
+                    handlers.append(("fn", self._handler(call, argument)))
+        router = registrar.router
+        if router[0] == "param":
+            given = self._arguments(call, router[1], params)
+            if len(given) != 1:
+                return None
+            mine = self._parameter(call.refs[given[0]], function)
+            if mine is not None and mine[0] == "param":
+                router = ("param", mine[2])
+            else:
+                router = ("ref", call.refs[given[0]])
+        return function, _Registrar(
+            registrar.framework, path, methods, tuple(handlers), router
+        )
+
+    def _held(self, value, field, depth=0):
+        """The reference of what field ``field`` of the value ``value``
+        holds: the argument the one call making the value (assigned to it
+        once) sets the field from, through fields copied from the value it
+        is made on (g.With(policy) keeps g's router); None when not
+        known."""
+        if value is None or field is None or depth > 8:
+            return None
+        made = self.made.get(value, ())
+        if len(made) != 1:
+            return None
+        call = made[0]
+        source = self.built.get(call.callee, {}).get(field)
+        if source is None:
+            return None
+        if source[0] == "field":
+            return self._held(call.operand, source[1], depth + 1)
+        if source[1] >= len(call.refs):
+            return None
+        return call.refs[source[1]]
+
+    def _forwarded_route(self, call, registrar):
+        """The GoRoute a call of a route-registering function registers, the
+        reason it cannot be read, or None when its path is a parameter of
+        the function around it (read where that one is called)."""
+        params = self.params.get(call.callee)
+        if params is None:
+            return None
+        kind, index = registrar.path
+        at = self._arguments(call, index, params)
+        if not at:
+            return None
+        texts = set()
+        for argument in at:
+            found = call.texts[argument] if argument < len(call.texts) else None
+            if not found:
+                if self._parameter(call.refs[argument]) is not None:
+                    return None
+                return "path_not_literal"
+            texts |= set(found)
+        if kind == "param" and len(at) != 1:
+            return None
+        if registrar.methods[0] == "fixed":
+            methods = list(registrar.methods[1])
+        else:
+            given = self._arguments(call, registrar.methods[1], params)
+            found = (
+                call.texts[given[0]]
+                if len(given) == 1 and given[0] < len(call.texts)
+                else None
+            )
+            if not found or any(m not in HTTP_METHODS for m in found):
+                return "method_not_literal"
+            methods = list(found)
+        handlers = []
+        for entry in registrar.handlers:
+            if entry[0] == "fn":
+                handlers.append(entry[1])
+            else:
+                handlers.extend(
+                    self._handler(call, argument)
+                    for argument in self._arguments(call, entry[1], params)
+                )
+        if not handlers:
+            return None
+        endpoint = len(handlers) - 1 if registrar.framework.handler == -1 else 0
+        router = registrar.router
+        held = (
+            self._held(call.operand, router[1].operand) if router[0] == "call" else None
+        )
+        if held is not None:
+            # The router the value the call is made on holds, where that
+            # value was made (agents := g.group(r.Group("/agents"))).
+            router = ("ref", held)
+        if router[0] == "call":
+            # The router the function holds (a field of its receiver): each
+            # value of it the module makes may be the one this call's
+            # receiver holds, so only one known value says what it is.
+            parents = self._parents(router[1], frozenset())
+            inherited = self.middleware(router[1].operand)
+            if len(parents) != 1:
+                parents, inherited = {PLACEHOLDER}, set()
+        else:
+            if router[0] == "param":
+                given = self._arguments(call, router[1], params)
+                reference = call.refs[given[0]] if len(given) == 1 else None
+            else:
+                reference = router[1]
+            parents = self.prefixes(reference)
+            inherited = {
+                (f, file, line)
+                for f, file, line in self.middleware(reference)
+                if file != call.file or line is None or line < call.line
+            }
+        middleware = {
+            f for i, f in enumerate(handlers) if i != endpoint and f is not None
+        } | {f for f, _, _ in inherited}
+        return GoRoute(
+            call.file,
+            call.line,
+            call.column,
+            call.method,
+            registrar.framework.name,
+            tuple(methods),
+            tuple(sorted({_joined(p, t) for p in parents for t in texts})),
+            handlers[endpoint],
+            None,
+            (),
+            tuple(sorted(middleware, key=repr)),
+        )
 
     def _route(self, call, framework):
         count = len(call.refs)

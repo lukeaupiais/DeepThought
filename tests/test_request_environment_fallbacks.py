@@ -24,11 +24,21 @@ FILES = {
         "export const items = () => api.get('/items');\n"
         "export const raw = () => api.get(`${import.meta.env.VITE_RAW}/raw`);\n"
     ),
+    # An instance exported from its own module, used in another.
+    "web/src/client.ts": (
+        "import axios from 'axios';\n"
+        "export default axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api' });\n"
+    ),
+    "web/src/users.ts": (
+        "import client from './client';\n"
+        "export const users = () => client.get('/users/me');\n"
+    ),
     "server/package.json": "{}",
     "server/src/app.ts": (
         "import express from 'express';\n"
         "const app = express();\n"
         "app.get('/api/items', (req, res) => res.json([]));\n"
+        "app.get('/api/users/me', (req, res) => res.json({}));\n"
     ),
 }
 
@@ -45,12 +55,31 @@ class RequestEnvironmentFallbackTests(unittest.TestCase):
             tool = ServiceContractTool(root)
             asyncio.run(tool.analyze("r"))
             _, routes, requests, _, resolutions = tool.last_facts
-        found = sorted((q.line, q.url.replace(PLACEHOLDER, "{?}")) for q in requests)
+        found = sorted(
+            (q.file, q.line, q.url.replace(PLACEHOLDER, "{?}")) for q in requests
+        )
         # A read without a fallback stays unknown.
-        self.assertEqual(found, [(3, "/api/items"), (4, "/api/{?}/raw")])
+        self.assertEqual(
+            found,
+            [
+                ("web/src/api.ts", 3, "/api/items"),
+                ("web/src/api.ts", 4, "/api/{?}/raw"),
+                ("web/src/users.ts", 2, "/api/users/me"),
+            ],
+        )
         status = {r.request_id: r for r in resolutions}
-        linked = [q.line for q in requests if status[q.id].route_id]
-        self.assertEqual(linked, [3])
+        linked = sorted(
+            (q.file, q.line, status[q.id].rule_id)
+            for q in requests
+            if status[q.id].route_id
+        )
+        self.assertEqual(
+            linked,
+            [
+                ("web/src/api.ts", 3, "service-contracts.http-path"),
+                ("web/src/users.ts", 2, "service-contracts.http-path"),
+            ],
+        )
 
 
 if __name__ == "__main__":
