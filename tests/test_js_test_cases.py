@@ -163,9 +163,16 @@ class TestCaseTests(unittest.TestCase):
                 "other.test.ts": NOT_TESTS,
             }
         )
+        # Only the name bound to the call holding a function literal is
+        # declared, as a function (what the call builds from it), not as a
+        # test case.
         self.assertEqual(
-            [d.symbol for d in result.definitions if d.file == "other.test.ts"],
-            [],
+            [
+                (d.symbol, d.kind)
+                for d in result.definitions
+                if d.file == "other.test.ts"
+            ],
+            [("kept", "Function")],
         )
         sites = [
             s
@@ -173,7 +180,11 @@ class TestCaseTests(unittest.TestCase):
             if s.file == "other.test.ts" and s.callee == "add"
         ]
         self.assertEqual(len(sites), 8)
-        self.assertTrue(all(s.caller_id is None for s in sites))
+        kept = next(d.id for d in result.definitions if d.symbol == "kept")
+        self.assertEqual(
+            sorted((s.line, s.caller_id == kept) for s in sites if s.caller_id),
+            [(3, True)],
+        )
 
     def test_javascript_test_cases_too(self):
         result = analyze(
