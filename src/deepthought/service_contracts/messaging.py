@@ -37,7 +37,7 @@ import re
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import identifier
-from .folding import ITEMS, Folder, lists_fold, text
+from .folding import ITEMS, Folder, config_reader, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
@@ -131,9 +131,15 @@ class _Sites:
         # config.values(key path): the ConfigValues the configuration
         # documents nearest the file set at the key (config_documents.
         # FileConfig), None when not read; config_used holds the (key path,
-        # document, text) of the values read for the site being read.
+        # document, text) of the values read for the site being read: the
+        # record of the configuration reader in force for the file
+        # (``folding.config_values``), which folders of the file add to.
         self.config = None
-        self.config_used = []
+        reader = config_reader(content)
+        self.config_used = getattr(reader, "used", None)
+        if self.config_used is None:
+            self.config_used = []
+        self.config_used.clear()
 
     def declaration(self, node, exact=False):
         start = (node.start_point.row + 1, node.start_point.column)
@@ -275,8 +281,13 @@ class _Sites:
         takes, instead, each value that calls of the function give
         (``self.calls_of``)."""
         # A destination may be a list (topics split from one setting).
+        mark = len(self.config_used)
         with lists_fold():
             found = fold_through_calls(folder, compute, self.calls_of)
+        if len(self.config_used) > mark:
+            # The values this destination read, not those of an earlier
+            # site of the file.
+            self.config_used[:] = self.config_used[mark:]
         for destination, calls in found:
             self.add(
                 node,
@@ -700,6 +711,8 @@ def extract_python(sites, imports):
                 key = queue if key is None else value(key)
                 bindings.append((queue, key, exchange))
     for node in calls:
+        # Configuration values read for this call's sites only.
+        sites.config_used.clear()
         function = node.child_by_field_name("function")
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "argument_list":
@@ -930,6 +943,8 @@ def extract_python_clients(sites, imports):
             key = name if key is None or key.type == "none" else value(key)
             bindings.append((name, key, bound, queue[1].id))
     for node in calls:
+        # Configuration values read for this call's sites only.
+        sites.config_used.clear()
         function = node.child_by_field_name("function")
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "argument_list":

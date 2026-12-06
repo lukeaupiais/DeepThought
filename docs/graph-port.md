@@ -2490,6 +2490,29 @@ carries `config_keys` and `config_files` with
 the call's own rule). Documents that disagree, or none, leave the site
 unread.
 
+A Python message destination read from a configuration document the code
+loads itself takes its text from that one document. The loader is a call
+scip-python resolves to `yaml.safe_load`/`load`/`full_load`,
+`json.load`/`loads`, or `load`/`loads` of `tomllib`, `tomli` or `toml`,
+given a file opened for reading (`open`, `Path.open`), its contents
+(`.read()`, `Path.read_text`) or, for `toml.load`, its path. The path must
+be fixed in the code: text that folds (a default of an environment read
+included), `__file__`, and `pathlib`/`os.path` joins, `parent`/`parents`
+and `dirname` of them. A path anchored at `__file__` names one file; a
+relative path is read from the working directory, taken to be the reading
+file's directory or one above it, when exactly one of them holds the file.
+A path from argv, a request or an environment variable with no value
+where the file runs leaves the read unfolded. The mapping is followed
+through names bound once to it (in the function, the module, the module a
+name is imported from, or a module name assigned only to `None` at the top
+level and once in a function declaring it `global`), the one `return` of a
+function called with arguments that fold, subscripts with a key that folds
+and `.get(key, default)` (the default when the document does not set the
+key). Keys match with case, as a Python dict does; a scalar is its text as
+Python formats it, a list of strings each item. The edge carries the same
+`config_keys` (dotted, as written) and `config_files` with
+`service-contracts.config-document-value`.
+
 A client literal whose destination element is a parameter of the function
 around it (a wrapper building a writer or reader from what it is given)
 takes, like a call argument, each value the function's callers pass

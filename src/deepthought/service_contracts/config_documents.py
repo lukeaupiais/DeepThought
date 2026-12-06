@@ -14,6 +14,7 @@ configuration libraries match them.
 from __future__ import annotations
 
 import json
+import re
 import os
 import posixpath
 from dataclasses import dataclass
@@ -137,6 +138,7 @@ class ConfigDocuments:
     def __init__(self, root):
         self.root = os.fspath(root)
         self._documents = None  # [(relative path, {key path: value})]
+        self._parsed = {}  # {relative path: [parsed document]}
 
     def _load(self):
         found = []
@@ -158,13 +160,24 @@ class ConfigDocuments:
                 except OSError:
                     continue
                 keys = {}
-                for document in _parse(name, text):
+                parsed = _parse(name, text)
+                for document in parsed:
                     if not _manifest(document):
                         _flatten(document, "", keys)
+                relative = os.path.relpath(path, self.root).replace(os.sep, "/")
+                if parsed:
+                    self._parsed[relative] = parsed
                 if keys:
-                    relative = os.path.relpath(path, self.root).replace(os.sep, "/")
                     found.append((relative, keys))
         self._documents = found
+
+    def parsed(self, relative):
+        """The documents of the configuration file at the repository-relative
+        path ``relative`` as its parser gives them, None when the repository
+        holds no such configuration file (or it does not parse)."""
+        if self._documents is None:
+            self._load()
+        return self._parsed.get(relative)
 
     def values(self, key, file):
         """The ConfigValues the documents nearest ``file`` set at ``key``
@@ -312,3 +325,734 @@ class FileConfig:
 
     def values(self, key):
         return self.documents.values(key, self.file)
+
+
+# -- Python -------------------------------------------------------------------
+
+# The loaders that parse a whole configuration document into Python values,
+# as scip-python names them (the package field aside): {descriptor: kind}.
+# A YAML loader parses JSON documents too.
+_PYTHON_LOADERS = re.compile(
+    r" (?P<module>yaml|json|tomllib|tomli|toml)/"
+    r"(?P<name>safe_load|load|full_load|unsafe_load|loads)\(\)\.$"
+)
+_LOADER_KINDS = {
+    ("yaml", "safe_load"): "yaml",
+    ("yaml", "load"): "yaml",
+    ("yaml", "full_load"): "yaml",
+    ("yaml", "unsafe_load"): "yaml",
+    ("json", "load"): "json",
+    ("json", "loads"): "json",
+    ("tomllib", "load"): "toml",
+    ("tomllib", "loads"): "toml",
+    ("tomli", "load"): "toml",
+    ("tomli", "loads"): "toml",
+    ("toml", "load"): "toml",
+    ("toml", "loads"): "toml",
+}
+_KIND_SUFFIXES = {
+    "yaml": (".yaml", ".yml", ".json"),
+    "json": (".json",),
+    "toml": (".toml",),
+}
+# Functions that open a file for reading: builtins.open, io.open, codecs.open.
+_OPEN = re.compile(r" (?:builtins|io|codecs)/open\(\)\.$")
+# os.path's functions (scip-python names them in posixpath or ntpath).
+_OS_PATH = re.compile(r" (?:posixpath|ntpath|genericpath|os/path|os\.path)/\w+\(\)\.$")
+_OS_GETCWD = re.compile(r" os/getcwd\(\)\.$")
+# pathlib's path classes, and their members.
+_PATHLIB = re.compile(r" pathlib/(?:Pure)?(?:Posix|Windows)?Path#")
+_PATH_CLASS = re.compile(r" pathlib/(?:Pure)?(?:Posix|Windows)?Path#$")
+_MAX_DEPTH = 12
+# Expressions a path is built by, and those that fold to its text.
+_PATH_VALUES = ("call", "binary_operator", "attribute", "subscript", "identifier")
+_TEXT_VALUES = (
+    "string",
+    "concatenated_string",
+    "identifier",
+    "binary_operator",
+    "call",
+    "attribute",
+)
+
+
+class _Absent:
+    """A ``.get(key, default)`` of a key the document does not set: the
+    default node, folded where the read is."""
+
+    def __init__(self, default):
+        self.default = default
+
+
+class PythonConfigReads:
+    """Python reads of values from a configuration document the code loads
+    itself, for folding (``folding.config_values``).
+
+    A loader call (``yaml.safe_load``/``load``/``full_load``,
+    ``json.load``/``loads``, ``tomllib``/``tomli``/``toml``'s ``load``/
+    ``loads``, as the scip-python index resolves the call) given a file
+    opened for reading (``open``, ``Path.open``), its contents (``read()``,
+    ``Path.read_text``) or, for ``toml.load``, its path, holds the document
+    of that file when the path is fixed: text that folds, ``__file__``, or
+    ``pathlib``/``os.path`` joins, parents and dirnames of them. A path
+    anchored at ``__file__`` names one file; a relative one is read from
+    the working directory, which is taken to be the directory of the
+    reading file or one above it, when exactly one of those holds the
+    document. A path read where the program runs (argv, an environment
+    variable without a default, a request) is not fixed: the read is not
+    folded.
+
+    The mapping is followed through names bound once to it (in the
+    function, the module, a module that defines a name the reading file
+    imports, or a module name assigned only in functions that declare it
+    ``global`` besides ``None``), calls of functions whose only ``return``
+    gives it, subscripts with a key that folds (``cfg["mqtt"]["topic"]``)
+    and ``.get(key[, default])`` (the default when the document does not
+    set the key). A scalar folds to its text as Python formats it; a list
+    of strings to its items where lists fold. Each value read adds (key
+    path, document, text) to ``used``."""
+
+    def __init__(self, documents, indexed, sources, used):
+        self.documents = documents
+        self.indexed = indexed
+        self.sources = sources  # {file: (tree, content)}
+        self.used = used
+        self.file_of = {id(content): file for file, (_, content) in sources.items()}
+        self._folders = {}
+        self._loaded = {}
+
+    def value(self, node, folder):
+        if node.type == "call":
+            function = node.child_by_field_name("function")
+            if (
+                function is None
+                or function.type != "attribute"
+                or _text(function.child_by_field_name("attribute"), folder.content)
+                != "get"
+            ):
+                return None
+        elif node.type != "subscript":
+            return None
+        file = self.file_of.get(id(folder.content))
+        if file is None:
+            return None
+        found = self._reference(file, folder, node, 0, set())
+        if found is None:
+            return None
+        document, keys, value = found
+        if isinstance(value, _Absent):
+            return None if value.default is None else folder.evaluate(value.default)
+        key = ".".join(str(k) for k in keys)
+        scalar = _python_scalar(value)
+        if scalar is not None:
+            self.used.append((key, document, scalar))
+            return scalar
+        from .folding import ITEMS, lists_folding
+
+        if (
+            isinstance(value, list)
+            and value
+            and all(isinstance(v, str) for v in value)
+            and lists_folding()
+        ):
+            self.used.extend((key, document, v) for v in value)
+            return ITEMS.join(value)
+        return None
+
+    # -- the mapping ----------------------------------------------------------
+
+    def _folder(self, file):
+        """A folder of ``file`` under the readers in force (a folder takes
+        them when made)."""
+        from . import folding
+
+        tree, content = self.sources[file]
+        key = (
+            file,
+            id(folding._MODULES.get(id(content))),
+            id(folding._ENVIRONMENT.get(id(content))),
+        )
+        folder = self._folders.get(key)
+        if folder is None:
+            folder = self._folders[key] = folding.Folder(
+                "python", tree.root_node, content
+            )
+        return folder
+
+    def _reference(self, file, folder, node, depth, active):
+        """(document, key path, value) of the part of a loaded
+        configuration document ``node`` evaluates to, else None."""
+        if node is None or depth > _MAX_DEPTH:
+            return None
+        marker = (file, node.id, id(folder))
+        if marker in active:
+            return None
+        active = active | {marker}
+        kind = node.type
+        if kind == "parenthesized_expression" and len(node.named_children) == 1:
+            return self._reference(file, folder, node.named_children[0], depth, active)
+        if kind == "subscript":
+            subscripts = node.children_by_field_name("subscript")
+            if len(subscripts) != 1:
+                return None
+            owner = self._reference(
+                file, folder, node.child_by_field_name("value"), depth + 1, active
+            )
+            return self._item(folder, owner, subscripts[0], None, False)
+        if kind == "call":
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            if function is None or arguments is None:
+                return None
+            passed = [c for c in arguments.named_children if c.type != "comment"]
+            if (
+                function.type == "attribute"
+                and _text(function.child_by_field_name("attribute"), folder.content)
+                == "get"
+                and 1 <= len(passed) <= 2
+                and all(c.type != "keyword_argument" for c in passed)
+            ):
+                owner = self._reference(
+                    file,
+                    folder,
+                    function.child_by_field_name("object"),
+                    depth + 1,
+                    active,
+                )
+                if owner is None:
+                    return None
+                default = passed[1] if len(passed) == 2 else None
+                return self._item(folder, owner, passed[0], default, True)
+            loader = self._loader(file, function)
+            if loader is not None:
+                return self._load(file, folder, node, loader, passed, depth, active)
+            return self._returned(file, folder, node, function, passed, depth, active)
+        if kind in ("identifier", "attribute"):
+            found = self._name(file, folder, node, depth)
+            if found is None:
+                return None
+            file, folder, value = found
+            return self._reference(file, folder, value, depth + 1, active)
+        return None
+
+    def _item(self, folder, owner, key_node, default, get):
+        if owner is None:
+            return None
+        document, keys, value = owner
+        if isinstance(value, _Absent):
+            return None
+        if key_node.type == "integer":
+            try:
+                key = int(_text(key_node, folder.content), 0)
+            except ValueError:
+                return None
+        else:
+            from .http import PLACEHOLDER
+
+            key = folder.evaluate(key_node)
+            if not isinstance(key, str) or PLACEHOLDER in key:
+                return None
+        if isinstance(value, dict) and not isinstance(key, int):
+            if key in value:
+                return document, (*keys, key), value[key]
+        elif isinstance(value, list) and isinstance(key, int) and not get:
+            if -len(value) <= key < len(value):
+                return document, (*keys, key), value[key]
+            return None
+        else:
+            return None
+        # A key the document does not set: .get gives its default.
+        return (document, (*keys, key), _Absent(default)) if get else None
+
+    def _name(self, file, folder, node, depth):
+        """(file, folder, value node) of what a name or a module attribute
+        is bound to once: in the scopes around it, as a module-level name
+        assigned only in functions declaring it ``global`` (besides
+        ``None``), or in the module that defines it (the index resolving
+        the reference)."""
+        if node.type == "identifier":
+            found = folder.binding(node)
+            if found is not None:
+                return file, folder, found[1]
+            value = _global_value(folder, node)
+            if value is not None:
+                return file, folder, value
+            if _bound_in_file(folder, node):
+                return None
+            target = node
+        else:
+            owner = node.child_by_field_name("object")
+            if owner is None or _text(owner, folder.content) in ("self", "cls"):
+                return None
+            target = node.child_by_field_name("attribute")
+        sites = self.indexed.definition_sites(
+            file, target.start_point.row + 1, target.start_point.column
+        )
+        if not sites or len(sites) != 1:
+            return None
+        defined, line, column = sites[0]
+        if defined == file or defined not in self.sources:
+            return None
+        module = self._folder(defined)
+        name = module.root.descendant_for_point_range(
+            (line - 1, column), (line - 1, column)
+        )
+        if name is None or name.type != "identifier":
+            return None
+        if module.scope_of(name) is not module.root:
+            return None
+        found = module.binding(name)
+        if found is not None:
+            return defined, module, found[1]
+        value = _global_value(module, name)
+        return None if value is None else (defined, module, value)
+
+    def _returned(self, file, folder, node, function, passed, depth, active):
+        """The mapping a call of a function of the repository returns when
+        the function's one ``return`` gives it."""
+        if any(c.type in ("list_splat", "dictionary_splat") for c in passed):
+            return None
+        target = (
+            function.child_by_field_name("attribute")
+            if function.type == "attribute"
+            else function
+            if function.type == "identifier"
+            else None
+        )
+        if target is None:
+            return None
+        sites = self.indexed.definition_sites(
+            file, target.start_point.row + 1, target.start_point.column
+        )
+        if not sites or len(sites) != 1:
+            return None
+        defined, line, column = sites[0]
+        if defined not in self.sources:
+            return None
+        module = self._folder(defined)
+        name = module.root.descendant_for_point_range(
+            (line - 1, column), (line - 1, column)
+        )
+        definition = name.parent if name is not None else None
+        if (
+            definition is None
+            or definition.type != "function_definition"
+            or definition.child_by_field_name("name") != name
+        ):
+            return None
+        returns = _returns(definition)
+        if len(returns) != 1:
+            return None
+        values = [c for c in returns[0].named_children if c.type != "comment"]
+        if len(values) != 1:
+            return None
+        arguments = {}
+        for index, argument in enumerate(passed):
+            if argument.type == "keyword_argument":
+                return None
+            arguments[index] = folder.evaluate(argument)
+        if function.type == "attribute" and arguments:
+            return None  # a method's arguments start after its receiver
+        called = module.with_arguments(definition, arguments)
+        called.modules = module.modules
+        return self._reference(defined, called, values[0], depth + 1, active)
+
+    # -- the document ---------------------------------------------------------
+
+    def _symbols(self, file, node):
+        if node is None:
+            return ()
+        return (
+            self.indexed.symbols(
+                file, node.start_point.row + 1, node.start_point.column
+            )
+            or ()
+        )
+
+    def _loader(self, file, function):
+        """The kind of document the loader called is, None if not one."""
+        target = (
+            function.child_by_field_name("attribute")
+            if function.type == "attribute"
+            else function
+        )
+        for symbol in self._symbols(file, target):
+            match = _PYTHON_LOADERS.search(symbol)
+            if match is not None:
+                return _LOADER_KINDS.get((match["module"], match["name"]))
+        return None
+
+    def _load(self, file, folder, node, kind, passed, depth, active):
+        source = next(
+            (
+                c.child_by_field_name("value")
+                if c.type == "keyword_argument"
+                and _text(c.child_by_field_name("name"), folder.content)
+                in ("stream", "fp", "s", "f", "o")
+                else c
+                for c in passed[:1]
+            ),
+            None,
+        )
+        if source is None or source.type == "keyword_argument":
+            return None
+        cached = (file, node.id) if not folder.substitutions else None
+        if cached is not None and cached in self._loaded:
+            return self._loaded[cached]
+        found = None
+        located = self._stream(file, folder, source, 0, active)
+        if located is None and kind == "toml":
+            # toml.load takes a path too.
+            located = self._path(file, folder, source, 0)
+        relative = self._file(file, located)
+        if relative is not None and relative.lower().endswith(_KIND_SUFFIXES[kind]):
+            parsed = self.documents.parsed(relative)
+            if parsed is not None and len(parsed) == 1:
+                found = (relative, (), parsed[0])
+        if cached is not None:
+            self._loaded[cached] = found
+        return found
+
+    def _stream(self, file, folder, node, depth, active):
+        """The path (``_path``) of the file a stream or its contents comes
+        from: ``open(path)``, ``Path.open()``, ``.read()`` of a stream,
+        ``Path.read_text()``/``read_bytes()``, and names bound to them (by
+        ``with ... as name`` too)."""
+        if node is None or depth > _MAX_DEPTH:
+            return None
+        if node.type == "identifier":
+            value = _with_target(folder, node)
+            if value is None:
+                found = folder.binding(node)
+                value = None if found is None else found[1]
+            return (
+                None
+                if value is None
+                else self._stream(file, folder, value, depth + 1, active)
+            )
+        if node.type == "await" and node.named_children:
+            return None
+        if node.type != "call":
+            return None
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        passed = [
+            c
+            for c in (arguments.named_children if arguments is not None else ())
+            if c.type != "comment"
+        ]
+        if function is None:
+            return None
+        if function.type == "attribute":
+            method = _text(function.child_by_field_name("attribute"), folder.content)
+            owner = function.child_by_field_name("object")
+            symbols = self._symbols(file, function.child_by_field_name("attribute"))
+            if method == "read" and not passed:
+                return self._stream(file, folder, owner, depth + 1, active)
+            if method in ("open", "read_text", "read_bytes") and any(
+                _PATHLIB.search(s) for s in symbols
+            ):
+                if method == "open" and not self._reading(folder, passed, 0):
+                    return None
+                return self._path(file, folder, owner, depth + 1)
+        if any(_OPEN.search(s) for s in self._symbols(file, _callee(function))):
+            if not passed or passed[0].type == "keyword_argument":
+                return None
+            if not self._reading(folder, passed, 1):
+                return None
+            return self._path(file, folder, passed[0], depth + 1)
+        return None
+
+    def _reading(self, folder, passed, index):
+        """Whether the mode argument (positional ``index`` or ``mode=``)
+        opens the file for reading."""
+        from .http import PLACEHOLDER
+
+        mode = None
+        for i, argument in enumerate(passed):
+            if argument.type == "keyword_argument":
+                if _text(argument.child_by_field_name("name"), folder.content) == (
+                    "mode"
+                ):
+                    mode = argument.child_by_field_name("value")
+            elif i == index:
+                mode = argument
+        if mode is None:
+            return True
+        text = folder.evaluate(mode)
+        return PLACEHOLDER not in text and not set(text) & set("wax+")
+
+    def _path(self, file, folder, node, depth):
+        """A path an expression gives: ("file", repository-relative path)
+        when anchored at ``__file__``, ("cwd", text) for a path relative to
+        the working directory, else None."""
+        if node is None or depth > _MAX_DEPTH:
+            return None
+        from .http import PLACEHOLDER
+
+        kind = node.type
+        if kind == "parenthesized_expression" and len(node.named_children) == 1:
+            return self._path(file, folder, node.named_children[0], depth + 1)
+        if kind == "identifier":
+            if _text(node, folder.content) == "__file__":
+                return "file", file
+            bound = folder.binding(node)
+            if bound is not None:
+                bound = file, folder, bound[1]
+            elif not _bound_in_file(folder, node):
+                bound = self._name(file, folder, node, depth)
+            if bound is not None and bound[2].type in _PATH_VALUES:
+                found = self._path(bound[0], bound[1], bound[2], depth + 1)
+                if found is not None:
+                    return found
+        elif kind == "binary_operator":
+            operator = node.child_by_field_name("operator")
+            if operator is not None and _text(operator, folder.content) == "/":
+                left = self._path(
+                    file, folder, node.child_by_field_name("left"), depth + 1
+                )
+                right = self._path(
+                    file, folder, node.child_by_field_name("right"), depth + 1
+                )
+                return _join(left, right)
+        elif kind == "attribute":
+            name = node.child_by_field_name("attribute")
+            if _text(name, folder.content) == "parent" and any(
+                _PATHLIB.search(s) for s in self._symbols(file, name)
+            ):
+                return _parent(
+                    self._path(
+                        file, folder, node.child_by_field_name("object"), depth + 1
+                    )
+                )
+        elif kind == "subscript":
+            owner = node.child_by_field_name("value")
+            subscripts = node.children_by_field_name("subscript")
+            if (
+                owner is not None
+                and owner.type == "attribute"
+                and len(subscripts) == 1
+                and subscripts[0].type == "integer"
+                and _text(owner.child_by_field_name("attribute"), folder.content)
+                == "parents"
+                and any(
+                    _PATHLIB.search(s)
+                    for s in self._symbols(file, owner.child_by_field_name("attribute"))
+                )
+            ):
+                found = self._path(
+                    file, folder, owner.child_by_field_name("object"), depth + 1
+                )
+                for _ in range(int(_text(subscripts[0], folder.content)) + 1):
+                    found = _parent(found)
+                return found
+        elif kind == "call":
+            found = self._path_call(file, folder, node, depth)
+            if found is not False:
+                return found
+        if kind in _TEXT_VALUES:
+            # Text: a literal, a name of one, a join, a read of an
+            # environment variable that has a value where the file runs.
+            value = folder.evaluate(node)
+            if isinstance(value, str) and PLACEHOLDER not in value and value:
+                return "cwd", value
+        return None
+
+    def _path_call(self, file, folder, node, depth):
+        """``_path`` of a call; False when the call is none of the path
+        functions."""
+        function = node.child_by_field_name("function")
+        arguments = node.child_by_field_name("arguments")
+        if function is None or arguments is None:
+            return False
+        passed = [c for c in arguments.named_children if c.type != "comment"]
+        if any(c.type in ("keyword_argument", "list_splat") for c in passed):
+            return None
+        callee = _callee(function)
+        symbols = self._symbols(file, callee)
+        name = _text(callee, folder.content)
+        if any(_PATH_CLASS.search(s) for s in symbols):
+            found = ("cwd", ".")
+            for argument in passed:
+                found = _join(found, self._path(file, folder, argument, depth + 1))
+            return found
+        if any(_OS_GETCWD.search(s) for s in symbols):
+            return "cwd", "."
+        if any(_OS_PATH.search(s) for s in symbols):
+            if name == "join" and passed:
+                found = self._path(file, folder, passed[0], depth + 1)
+                for argument in passed[1:]:
+                    found = _join(found, self._path(file, folder, argument, depth + 1))
+                return found
+            if len(passed) != 1:
+                return None
+            inner = self._path(file, folder, passed[0], depth + 1)
+            if name == "dirname":
+                return _parent(inner)
+            if name in ("abspath", "realpath", "normpath"):
+                return inner
+            return None
+        if function.type == "attribute" and any(_PATHLIB.search(s) for s in symbols):
+            owner = function.child_by_field_name("object")
+            if name == "cwd" and not passed:
+                return "cwd", "."
+            if name in ("resolve", "absolute") and not passed:
+                return self._path(file, folder, owner, depth + 1)
+            if name == "joinpath":
+                found = self._path(file, folder, owner, depth + 1)
+                for argument in passed:
+                    found = _join(found, self._path(file, folder, argument, depth + 1))
+                return found
+            return None
+        return False
+
+    def _file(self, file, located):
+        """The repository-relative path of the configuration file a path
+        names, None when it names none (or more than one could be meant)."""
+        if located is None:
+            return None
+        anchor, path = located
+        if path.startswith("/") or path.startswith("~"):
+            return None
+        if anchor == "file":
+            relative = posixpath.normpath(path)
+            if relative.startswith("../") or relative == "..":
+                return None
+            return relative if self.documents.parsed(relative) is not None else None
+        # Relative to the working directory: the reading file's directory or
+        # one above it.
+        directory = posixpath.dirname(file)
+        found = set()
+        while True:
+            relative = posixpath.normpath(posixpath.join(directory or ".", path))
+            if (
+                not relative.startswith("../")
+                and relative != ".."
+                and self.documents.parsed(relative) is not None
+            ):
+                found.add(relative)
+            if not directory:
+                break
+            directory = posixpath.dirname(directory)
+        return found.pop() if len(found) == 1 else None
+
+
+def _text(node, content):
+    if node is None:
+        return ""
+    return content[node.start_byte : node.end_byte].decode("utf-8", "replace")
+
+
+def _callee(function):
+    if function.type == "attribute":
+        return function.child_by_field_name("attribute")
+    return function
+
+
+def _python_scalar(value):
+    """A value's text as Python formats it, None for a mapping, list or
+    None."""
+    if isinstance(value, bool):
+        return "True" if value else "False"
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return None
+
+
+def _join(base, part):
+    if base is None or part is None:
+        return None
+    if part[0] == "file":
+        return part
+    if part[1].startswith("/"):
+        return None  # an absolute path outside the repository
+    return base[0], posixpath.join(base[1], part[1])
+
+
+def _parent(path):
+    if path is None:
+        return None
+    anchor, text = path
+    return anchor, posixpath.normpath(posixpath.join(text or ".", ".."))
+
+
+def _returns(function):
+    """The ``return`` statements of a function, not of functions or
+    classes inside it."""
+    found, stack = [], list(function.named_children)
+    while stack:
+        node = stack.pop()
+        if node.type in ("function_definition", "lambda", "class_definition"):
+            continue
+        if node.type == "return_statement":
+            found.append(node)
+            continue
+        stack.extend(node.named_children)
+    return found
+
+
+def _with_target(folder, node):
+    """The context expression of the ``with ... as name`` that binds the
+    identifier ``node``, when it is the scope's one binding of the name."""
+    name = _text(node, folder.content)
+    scope = folder.scope_of(node)
+    bindings = folder._collect(scope).get(name)
+    if not bindings or len(bindings) != 1 or bindings[0][0].type != "with_item":
+        return None
+    value = bindings[0][0].child_by_field_name("value")
+    if value is None or value.type != "as_pattern":
+        return None
+    alias = value.child_by_field_name("alias")
+    target = (
+        alias.named_children[0] if alias is not None and alias.named_children else alias
+    )
+    if (
+        target is None
+        or target.type != "identifier"
+        or _text(target, folder.content) != name
+    ):
+        return None
+    expression = value.named_children[0] if value.named_children else None
+    return expression
+
+
+def _bound_in_file(folder, node):
+    """Some scope of the file around ``node`` binds its name."""
+    return folder._bound(node)
+
+
+def _global_value(folder, node):
+    """The value node of a module-level name the module binds only to None
+    at its top level (or not at all) and once to a value in a function that
+    declares it ``global``: a read through the name that a subscript or
+    ``.get`` needs to succeed can only see that value."""
+    from .folding import _FUNCTIONS, _declares_global
+
+    name = _text(node, folder.content)
+    root = folder.root
+    scope = folder.scope_of(node)
+    while scope is not root:
+        if folder._collect(scope).get(name):
+            if not _declares_global(scope, name, folder.content):
+                return None
+            break
+        scope = folder.scope_of(scope)
+    values = []
+    for _, value in folder._collect(root).get(name, ()):
+        if value is None:
+            return None
+        if value.type != "none":
+            values.append(value)
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        if current.type in _FUNCTIONS["python"]:
+            inner = folder._collect(current).get(name)
+            if inner and _declares_global(current, name, folder.content):
+                for _, value in inner:
+                    if value is None:
+                        return None
+                    if value.type != "none":
+                        values.append(value)
+        stack.extend(current.named_children)
+    return values[0] if len(values) == 1 else None
