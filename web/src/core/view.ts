@@ -83,6 +83,8 @@ export interface PlanSummary {
   steps?: number;
   /** Made on another snapshot than the one in view. */
   other_snapshot?: boolean;
+  /** A graph plan's proposed code, counted by what it does. */
+  planned?: Partial<Record<PlannedRole, number>>;
   /** When a diff sits beside the plan: that change reviewed against it. */
   review?: {
     verdict: string;
@@ -93,10 +95,12 @@ export interface PlanSummary {
 }
 
 export type PlanRole = 'edit' | 'gap' | 'covered';
-export type ReviewRole = 'done' | 'not_done' | 'updated' | 'unplanned' | 'left';
+export type ReviewRole = 'done' | 'missing' | 'unplanned';
 /** A graph plan's decision on a place it reaches (``open``: none yet). */
 export type DecisionRole = 'change' | 'covered' | 'not_affected' | 'open';
-export type PlaceRole = PlanRole | ReviewRole | DecisionRole;
+/** What a graph plan's proposed code does to the code drawn in a box. */
+export type PlannedRole = 'added' | 'removed' | 'changed';
+export type PlaceRole = PlanRole | ReviewRole | DecisionRole | PlannedRole;
 
 /** Places a plan names, counted on the box each is drawn in, by role. */
 export type Marks = Record<string, Partial<Record<PlaceRole, number>>>;
@@ -106,13 +110,11 @@ export type Marks = Record<string, Partial<Record<PlaceRole, number>>>;
  * what a reviewed change leaves out, then what was done.
  */
 export const BADGES: { role: PlaceRole; words: string; tone: 'bad' | 'warn' | 'edit' | 'ok' }[] = [
-  { role: 'gap', words: 'not planned', tone: 'bad' },
-  { role: 'left', words: 'left unchanged', tone: 'bad' },
-  { role: 'not_done', words: 'not done', tone: 'bad' },
-  { role: 'unplanned', words: 'unplanned', tone: 'warn' },
-  { role: 'edit', words: 'edited', tone: 'edit' },
-  { role: 'done', words: 'done', tone: 'edit' },
-  { role: 'updated', words: 'updated', tone: 'ok' },
+  { role: 'gap', words: 'open', tone: 'bad' },
+  { role: 'missing', words: 'missing', tone: 'bad' },
+  { role: 'unplanned', words: 'unplanned', tone: 'bad' },
+  { role: 'edit', words: 'planned', tone: 'edit' },
+  { role: 'done', words: 'done', tone: 'ok' },
   { role: 'covered', words: 'covered', tone: 'ok' },
 ];
 
@@ -120,9 +122,45 @@ export const BADGES: { role: PlaceRole; words: string; tone: 'bad' | 'warn' | 'e
 export const DECISIONS: { role: DecisionRole; words: string; tone: 'bad' | 'edit' | 'ok' | 'quiet' }[] = [
   { role: 'open', words: 'open', tone: 'bad' },
   { role: 'change', words: 'change', tone: 'edit' },
-  { role: 'covered', words: 'covered', tone: 'ok' },
+  { role: 'covered', words: 'covered', tone: 'quiet' },
   { role: 'not_affected', words: 'not affected', tone: 'quiet' },
 ];
+
+/** How a plan's proposed code reads on a box: what it adds, takes away, changes. */
+export const PLANNED: { role: PlannedRole; words: string; sign: string; tone: 'add' | 'gone' | 'change' }[] = [
+  { role: 'added', words: 'add', sign: '+', tone: 'change' },
+  { role: 'removed', words: 'remove', sign: '−', tone: 'change' },
+  { role: 'changed', words: 'modify', sign: '~', tone: 'change' },
+];
+
+/** A link a plan proposes to add or take away, between two drawn boxes. */
+export interface PlannedLine {
+  from: string;
+  to: string;
+  type: string | null;
+  removes: boolean;
+  /** The link starts or ends at code the plan adds. */
+  new_from: boolean;
+  new_to: boolean;
+  steps: string[];
+}
+
+/** One proposed change of a graph plan's overlay, placed in the code. */
+export interface OverlayEntry {
+  step: string;
+  op: 'add' | 'remove' | 'modify' | 'link' | 'unlink' | 'replace';
+  aspect?: 'name' | 'location' | 'signature' | 'behaviour' | null;
+  target?: string | null;
+  node?: { name?: string | null; qualified_name?: string | null; file?: string | null; line?: number | null } | null;
+  name?: string | null;
+  to?: string | null;
+  to_is_new?: boolean;
+  name_taken_in?: string;
+  note?: string;
+  anchor?: string | null;
+  component_name?: string | null;
+  links: { type: string; to: string; resolved?: 'proposed' | { name?: string | null; qualified_name?: string | null; file?: string | null; line?: number | null } | null; exists?: boolean; component_name?: string | null }[];
+}
 
 export function badgeTexts(marks: Partial<Record<PlaceRole, number>>): { text: string; tone: string }[] {
   return BADGES.filter((b) => marks[b.role]).map((b) => ({ text: `${marks[b.role]} ${b.words}`, tone: b.tone }));
@@ -196,6 +234,11 @@ export interface ServiceMap {
   level: 'services';
   plan?: PlanSummary;
   marks?: Marks;
+  planned_lines?: PlannedLine[];
+  /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
+  /** Parts the plan adds that are not in the code yet. */
+  planned_boxes?: { id: string; name: string }[];
   repo_url: string;
   snapshot_id: string;
   boxes: Box[];
@@ -216,6 +259,11 @@ export interface InsideView {
   level: 'inside';
   plan?: PlanSummary;
   marks?: Marks;
+  planned_lines?: PlannedLine[];
+  /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
+  /** Parts the plan adds that are not in the code yet. */
+  planned_boxes?: { id: string; name: string }[];
   repo_url: string;
   snapshot_id: string;
   scope: {
@@ -285,8 +333,10 @@ export interface FieldView {
   };
   complete: boolean;
   reading: string;
-  plan?: undefined;
-  marks?: undefined;
+  /** With a plan: its decisions on the fields, columns and parts drawn. */
+  plan?: PlanSummary;
+  marks?: Marks;
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
 }
 
 export type View = ServiceMap | InsideView | DataView | FieldView;
@@ -472,6 +522,8 @@ export interface LensView {
     other_components: number;
   }[];
   impact: LensImpact | null;
+  /** Its fields whose values travel to other fields or columns. */
+  fields?: { id: string; name: string; line: number | null; links: number }[];
   reading: string;
 }
 
@@ -615,7 +667,9 @@ export interface ArchitectureView {
   repo_url: string;
   snapshot_id: string;
   area: { id: string; name: string } | null;
-  areas: { id: string; name: string; boxes: number }[];
+  areas: { id: string; name: string; boxes: number; suggested?: boolean; declared?: boolean }[];
+  /** How the areas were chosen, and the other groupings a person can pick. */
+  grouping?: Grouping;
   layers: { id: Layer; name: string }[];
   boxes: DrawnBox[];
   lines: DrawnLine[];
@@ -627,6 +681,8 @@ export interface ArchitectureView {
     role_from_evidence: number;
     by_layer: Record<Layer, number>;
     built_in: number;
+    /** Parts whose own folder is test or example code, not drawn. */
+    test_parts?: number;
     folded_deploy_units: number;
     links_inside_boxes: number;
   };
@@ -634,6 +690,34 @@ export interface ArchitectureView {
   /** With a plan: what it is and its places counted on each drawn box. */
   plan?: PlanSummary;
   marks?: Marks;
+  planned_lines?: PlannedLine[];
+  /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
+  /** Parts the plan adds that are not in the code yet. */
+  planned_boxes?: { id: string; name: string }[];
+}
+
+/** One way to group the running parts into areas. */
+export interface GroupingChoice {
+  /** owner, namespace, compose_profile (declared), folder, links (suggested). */
+  by: string;
+  /** Where the groups come from, in words: "owners declared in CODEOWNERS". */
+  words: string;
+  declared: boolean;
+  /** Whether it groups the parts (a group per part, or few parts grouped, does not). */
+  groups_parts: boolean;
+  groups?: number;
+  grouped?: number;
+  /** Runtime lines between two parts, and of them how many stay inside one area. */
+  lines?: number;
+  lines_inside?: number;
+}
+
+export interface Grouping {
+  /** The grouping drawn; null when the system is small enough for one picture. */
+  by: string | null;
+  words: string | null;
+  choices: GroupingChoice[];
 }
 
 /** The view a line of code opens, and why. */

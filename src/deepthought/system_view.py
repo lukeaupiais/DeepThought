@@ -216,13 +216,20 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
 class SystemViews:
     """Whole-snapshot reads for viewers, over the same driver the tools use."""
 
-    def __init__(self, driver, database="neo4j", *, timeout=30, plans=None):
+    def __init__(
+        self, driver, database="neo4j", *, timeout=30, plans=None, merging=False
+    ):
         self.driver = driver
+        # Whether a person at this viewer may merge a graph plan's draft
+        # (``deepthought-graph view --allow-merge``). Off: every read only.
+        self.merging = bool(merging)
         self.database = _text(database, "database")
         self.timeout = timeout
         # The directory plans are read from (``plan_view``), if one was given.
         self.plans_dir = plans
         self._checked = {}
+        # A graph plan's proposed code, as places and lines, per plan.
+        self._planned = {}
         # Graph plans are replayed on one query service, which keeps their
         # sessions in memory between reads.
         self._plan_service = None
@@ -244,34 +251,71 @@ class SystemViews:
         from .plan_view import graph_plan_entry
 
         _text(repo_url, "repo_url")
-        async with self.driver.session(
-            database=self.database, default_access_mode="READ"
-        ) as session:
-            tx = await session.begin_transaction(timeout=self.timeout)
-            try:
-                result = await tx.run(
-                    "MATCH (p:Plan) WHERE p.plan_repo = $repo_url "
-                    "OPTIONAL MATCH (b:PlanBranch {plan_id: p.plan_id})"
-                    "-[:HEAD]->(h:PlanCommit) "
-                    "WITH p, collect({branch: b.name, head: h.commit_id, "
-                    "seq: h.seq}) AS branches "
-                    "RETURN p.plan_id AS plan_id, p.title AS title, "
-                    "p.plan_snapshot AS snapshot, branches, "
-                    "toString(p.created_at) AS created_at "
-                    "ORDER BY created_at DESC, plan_id",
-                    repo_url=repo_url,
-                )
-                rows = [record.data() async for record in result]
-            finally:
-                await tx.rollback()
+        from . import plan_layer
+
+        rows = await plan_layer.plans(self._plans_service(), repo_url)
         return [graph_plan_entry(row) for row in rows]
+
+    def _plans_service(self):
+        if self._plan_service is None:
+            self._plan_service = GraphQueryService(self.driver, self.database)
+        return self._plan_service
+
+    async def _graph_plan_in(self, repo_url, name):
+        from .plan_view import graph_plan_id
+
+        _text(repo_url, "repo_url")
+        plan_id = graph_plan_id(name)
+        entry = next(
+            (p for p in await self.graph_plans(repo_url) if p["name"] == name), None
+        )
+        if plan_id is None or entry is None:
+            raise ValueError("no such plan")
+        return plan_id
+
+    async def plan_history(self, repo_url, name):
+        """A graph plan's commits on its draft, and what the draft changes
+        from what a person last merged (``main``): steps added or removed and
+        decisions changed. Read only."""
+        from . import plan_loop
+
+        plan_id = await self._graph_plan_in(repo_url, name)
+        service = self._plans_service()
+        return {
+            "plan": name,
+            "commits": await plan_loop.log_plan(service, plan_id),
+            "unmerged": await plan_loop.diff_plan(service, plan_id),
+            "can_merge": self.merging,
+        }
+
+    async def merge_plan(self, repo_url, name, person):
+        """A person accepts the draft: the plan's ``main`` moves to the
+        draft's head, recorded with their name. Only when the viewer was
+        started with merging allowed; agents never reach this."""
+        from . import plan_loop
+
+        if not self.merging:
+            raise PermissionError(
+                "this viewer was started read only; start it with --allow-merge"
+            )
+        person = _text(person, "person").strip()
+        if not person or len(person) > 100:
+            raise ValueError("person must name who merges (at most 100 characters)")
+        plan_id = await self._graph_plan_in(repo_url, name)
+        merged = await plan_loop.merge_plan(self._plans_service(), plan_id, person)
+        return {**merged, "plan": name}
 
     async def _graph_plan(self, repo_url, snapshot_id, name, plan_id):
         """A graph plan's places with the decision in force for each. The
         plan's steps are replayed in memory once per head commit; nothing is
         written."""
         from . import plan_loop
-        from .plan_view import graph_plan_places, graph_plan_summary
+        from .plan_view import (
+            PLANNED_ROLES,
+            graph_plan_places,
+            graph_plan_summary,
+            overlay_places,
+        )
 
         entry = next(
             (p for p in await self.graph_plans(repo_url) if p["name"] == name), None
@@ -280,25 +324,111 @@ class SystemViews:
             raise ValueError("no such plan")
         key = (repo_url, snapshot_id, name, entry["branch"], entry["head"])
         if key not in self._checked:
-            if self._plan_service is None:
-                self._plan_service = GraphQueryService(self.driver, self.database)
-            service = self._plan_service
+            service = self._plans_service()
             # A newer head means new commits: read the plan again.
             plan_loop._plans(service).pop(plan_id, None)
             export = await plan_loop.export_plan(service, plan_id, entry["branch"])
             places = graph_plan_places(export)
+            await self._name_parts(repo_url, snapshot_id, places)
             summary = graph_plan_summary(name, export, places, snapshot_id)
+            overlay = await self._anchor_overlay(
+                repo_url, snapshot_id, export.get("overlay") or []
+            )
+            planned, planned_lines = overlay_places(overlay)
+            summary["planned"] = {role: 0 for role in PLANNED_ROLES}
+            for place in planned:
+                summary["planned"][place["role"]] += 1
             report = {
                 "title": export.get("intent"),
                 "plan": plan_id,
                 "branch": export.get("branch"),
                 "snapshot": export.get("snapshot"),
                 "steps": export.get("steps") or [],
+                "overlay": overlay,
                 "summary": summary,
             }
             self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
             self._checked[key] = (report, None, places)
+            self._planned[key[:3]] = (planned, planned_lines)
         return key
+
+    async def _anchor_overlay(self, repo_url, snapshot_id, overlay):
+        """Each proposed change with the file it is drawn at (``anchor``) and
+        the part of the system holding it: the code it is about, or, for new
+        code, the file or folder it goes in (the first file under a folder,
+        or the file declaring a name). A link's resolved end gets its part
+        the same way."""
+        from .scope_view import home_component
+
+        overlay = [dict(e) for e in overlay]
+        wanted = {
+            e["target"]
+            for e in overlay
+            if not (e.get("node") or {}).get("file") and e.get("target")
+        }
+        found = {}
+        for target in sorted(wanted):
+            folder = target.rstrip("/") + "/"
+            rows = await self._rows(
+                "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "WHERE f.file_path = $t OR f.file_path STARTS WITH $folder "
+                "RETURN f.file_path AS file ORDER BY size(f.file_path), file "
+                "LIMIT 1",
+                repo_url,
+                snapshot_id,
+                t=target,
+                folder=folder,
+            ) or await self._rows(
+                "MATCH (s:Symbol {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+                "WHERE s.qualified_name = $t OR s.name = $t "
+                "RETURN s.file_path AS file ORDER BY file LIMIT 1",
+                repo_url,
+                snapshot_id,
+                t=target,
+            )
+            if rows and rows[0]["file"]:
+                found[target] = rows[0]["file"]
+        for entry in overlay:
+            entry["anchor"] = (entry.get("node") or {}).get("file") or found.get(
+                entry.get("target")
+            )
+        files = {e["anchor"] for e in overlay if e["anchor"]} | {
+            link["resolved"]["file"]
+            for e in overlay
+            for link in e.get("links") or ()
+            if isinstance(link.get("resolved"), dict) and link["resolved"].get("file")
+        }
+        homes = await self._homes(repo_url, snapshot_id, files)
+
+        def part(file):
+            home = home_component(homes.get(file, [])) if file else None
+            return (home.get("display_name") or home.get("name")) if home else None
+
+        for entry in overlay:
+            entry["component_name"] = part(entry["anchor"])
+            links = []
+            for link in entry.get("links") or ():
+                link = dict(link)
+                if isinstance(link.get("resolved"), dict):
+                    link["component_name"] = part(link["resolved"].get("file"))
+                links.append(link)
+            entry["links"] = links
+        return overlay
+
+    async def _name_parts(self, repo_url, snapshot_id, places):
+        """Each place's part of the system (its file's component), by name,
+        so a plan can be read part by part."""
+        from .scope_view import home_component
+
+        homes = await self._homes(
+            repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
+        )
+        for place in places:
+            home = home_component(homes.get(place["file"], []))
+            place["component"] = home["qualified_name"] if home else None
+            place["component_name"] = (
+                (home.get("display_name") or home.get("name")) if home else None
+            )
 
     async def plan(self, repo_url, snapshot_id, name):
         """Plan ``name`` checked against the snapshot: the check's answer
@@ -377,8 +507,11 @@ class SystemViews:
             if k[:3] == (repo_url, snapshot_id, name)
         )
         if graph_plan_id(name) is not None:
-            return report["summary"], places
-        return plan_summary(name, report, review), places
+            planned, lines = self._planned.get((repo_url, snapshot_id, name), ([], []))
+            from .plan_view import one_change_each
+
+            return report["summary"], one_change_each(places, planned), lines
+        return plan_summary(name, report, review), places, []
 
     async def _homes(self, repo_url, snapshot_id, files):
         """Each file's components, for files drawn outside a component."""
@@ -442,18 +575,28 @@ class SystemViews:
             return view
         from .scope_view import home_component
 
-        summary, places = await self._plan_marks(repo_url, snapshot_id, plan)
-        homes = await self._homes(
-            repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
-        )
-        marks = {}
+        summary, places, lines = await self._plan_marks(repo_url, snapshot_id, plan)
+        homes = await self._homes(repo_url, snapshot_id, _plan_files(places, lines))
+        from .plan_view import new_part_id, plan_notes, planned_boxes
+
+        marks, placed = {}, []
         for place in places:
-            home = home_component(homes.get(place["file"], []))
-            key = home["qualified_name"] if home else "outside:none"
+            home = home_component(homes.get(place.get("file"), []))
+            key = (
+                new_part_id(place["new_part"])
+                if place.get("new_part")
+                else home["qualified_name"]
+                if home
+                else "outside:none"
+            )
             counts = marks.setdefault(key, {})
             counts[place["role"]] = counts.get(place["role"], 0) + 1
+            placed.append((key, place))
         view["plan"] = summary
         view["marks"] = {key: marks[key] for key in sorted(marks)}
+        view["planned_lines"] = _drawn_planned(lines, homes, {})
+        view["plan_notes"] = plan_notes(placed)
+        view["planned_boxes"] = planned_boxes(places, lines)
         return view
 
     async def _service_map(self, repo_url, snapshot_id):
@@ -499,7 +642,18 @@ class SystemViews:
                     "name": row["name"],
                     "kind": (sorted(row["kinds"]) or ["contract"])[0],
                 }
-        return assemble_service_map(
+        # The groups the repository declares above its parts (see
+        # declared_areas): owners, namespaces, Compose profiles.
+        groups = await self._rows(
+            "MATCH (g:Area {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:GROUPS]->(c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "RETURN g.grouped_by AS grouped_by, g.name AS name, "
+            "g.declared_in AS declared_in, c.qualified_name AS component "
+            "ORDER BY grouped_by, name, component",
+            repo_url,
+            snapshot_id,
+        )
+        service_map = assemble_service_map(
             repo_url,
             snapshot_id,
             [
@@ -517,6 +671,8 @@ class SystemViews:
             ],
             contracts,
         )
+        service_map["groups"] = groups
+        return service_map
 
     INSIDE_VIEWS_KEPT = 16
 
@@ -603,16 +759,18 @@ class SystemViews:
         contract_links = await self._contract_links(
             repo_url, snapshot_id, entries, detailed
         )
-        summary, marks = None, []
+        summary, marks, planned_lines = None, [], []
         if plan is not None:
-            summary, marks = await self._plan_marks(repo_url, snapshot_id, plan)
+            summary, marks, planned_lines = await self._plan_marks(
+                repo_url, snapshot_id, plan
+            )
         own = set(files)
         others = {
             link[side]["file"]
             for link in code_links
             for side in ("source", "target")
             if link[side]["file"] not in own
-        } | {m["file"] for m in marks if m["file"] and m["file"] not in own}
+        } | {f for f in _plan_files(marks, planned_lines) if f not in own}
         memberships = await self._homes(repo_url, snapshot_id, others)
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         ends = contract_ends(service_map, role_rows, component)
@@ -629,6 +787,7 @@ class SystemViews:
             memberships=memberships,
             keep_links_of=line,
             marks=marks,
+            planned_lines=planned_lines,
             ends=ends,
         )
         if summary is not None and line is None:
@@ -869,7 +1028,9 @@ class SystemViews:
         kept.move_to_end(key)
         return kept[key]
 
-    async def architecture(self, repo_url, snapshot_id, area=None, plan=None):
+    async def architecture(
+        self, repo_url, snapshot_id, area=None, plan=None, group_by=None
+    ):
         """The drawn architecture (see ``architecture_view``): the system's
         areas, or the boxes of one area. With ``plan``, the places it names
         counted by role on the drawn box each falls in."""
@@ -877,31 +1038,41 @@ class SystemViews:
 
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         view = assemble_architecture(
-            repo_url, snapshot_id, service_map, role_rows, area=area
+            repo_url, snapshot_id, service_map, role_rows, area=area, group_by=group_by
         )
         if plan is None:
             return view
         from .scope_view import home_component
 
-        summary, places = await self._plan_marks(repo_url, snapshot_id, plan)
-        homes = await self._homes(
-            repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
-        )
+        summary, places, lines = await self._plan_marks(repo_url, snapshot_id, plan)
+        homes = await self._homes(repo_url, snapshot_id, _plan_files(places, lines))
         drawn_of = {}
         for box in view["boxes"]:
             for member in box.get("members") or [box["id"]]:
                 drawn_of.setdefault(member, box["id"])
-        marks = {}
+        from .plan_view import new_part_id, plan_notes, planned_boxes
+
+        marks, placed = {}, []
         for place in places:
-            home = home_component(homes.get(place["file"], []))
-            key = drawn_of.get(home["qualified_name"]) if home else None
+            home = home_component(homes.get(place.get("file"), []))
+            key = (
+                new_part_id(place["new_part"])
+                if place.get("new_part")
+                else drawn_of.get(home["qualified_name"])
+                if home
+                else None
+            )
             counts = marks.setdefault(key or "outside:none", {})
             counts[place["role"]] = counts.get(place["role"], 0) + 1
+            placed.append((key, place))
         view["plan"] = summary
         view["marks"] = {key: marks[key] for key in sorted(marks)}
+        view["planned_lines"] = _drawn_planned(lines, homes, drawn_of)
+        view["plan_notes"] = plan_notes(placed)
+        view["planned_boxes"] = planned_boxes(places, lines)
         return view
 
-    async def open_at(self, repo_url, snapshot_id, path, line):
+    async def open_at(self, repo_url, snapshot_id, path, line, group_by=None):
         """The view the code at ``path:line`` opens (see
         ``architecture_view.choose_opening``)."""
         from .architecture_view import area_of, choose_opening, library_ids, toward_box
@@ -955,7 +1126,7 @@ class SystemViews:
             service_map, role_rows = await self._architecture_inputs(
                 repo_url, snapshot_id
             )
-            drawn, area = area_of(service_map, role_rows, home_id)
+            drawn, area = area_of(service_map, role_rows, home_id, group_by)
         answer = choose_opening(here, line, links, home_id, drawn, area)
         if home_id is not None and answer.get("level") == "area":
             called = answer.get("toward")
@@ -1026,6 +1197,21 @@ class SystemViews:
             snapshot_id,
             id=here["id"],
         )
+        # Fields of this code whose values travel elsewhere (copied into
+        # other fields, mapped to columns, or the same wire field): each can
+        # be followed as a field path.
+        fields = await self._rows(
+            scope + "UNWIND scope AS s "
+            "MATCH (s) WHERE s:Field "
+            "OPTIONAL MATCH (s)-[r:COPIES_FIELD|MAPS_COLUMN|SAME_FIELD]-() "
+            "WITH s, count(r) AS links WHERE links > 0 "
+            "RETURN s.qualified_name AS id, coalesce(s.display_name, s.name) AS name, "
+            "coalesce(s.start_line, s.line) AS line, links "
+            "ORDER BY links DESC, name LIMIT 12",
+            repo_url,
+            snapshot_id,
+            id=here["id"],
+        )
         contracts = await self._rows(
             scope + "UNWIND scope AS s "
             "MATCH (s)-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -1069,6 +1255,7 @@ class SystemViews:
             ],
             contracts=contracts,
             members=members[0]["members"] if members else 0,
+            fields=fields,
         )
 
     async def lens_impact(self, repo_url, snapshot_id, path, line):
@@ -1279,9 +1466,40 @@ class SystemViews:
         "line: coalesce(d.start_line, d.line, t.line)}"
     )
 
-    async def field_path(self, repo_url, snapshot_id, start, line=None):
+    async def field_path(self, repo_url, snapshot_id, start, line=None, plan=None):
         """The path of one field or column (see ``field_view``); with
-        ``line``, the stored links behind that line of it."""
+        ``line``, the stored links behind that line of it. With ``plan``,
+        the plan's decisions sit on the fields, columns and parts drawn."""
+        view = await self._field_path(repo_url, snapshot_id, start, line)
+        if plan is None or line is not None:
+            return view
+        from .plan_view import plan_notes
+        from .scope_view import home_component
+
+        summary, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
+        drawn = {box["id"] for box in view["boxes"]}
+        homes = await self._homes(
+            repo_url, snapshot_id, {p["file"] for p in places if p.get("file")}
+        )
+        marks, placed = {}, []
+        for place in places:
+            # The field or column itself, else the part its code is in.
+            key = place.get("id") if place.get("id") in drawn else None
+            if key is None:
+                home = home_component(homes.get(place.get("file"), []))
+                if home and home["qualified_name"] in drawn:
+                    key = home["qualified_name"]
+            if key is None:
+                continue
+            counts = marks.setdefault(key, {})
+            counts[place["role"]] = counts.get(place["role"], 0) + 1
+            placed.append((key, place))
+        view["plan"] = summary
+        view["marks"] = {key: marks[key] for key in sorted(marks)}
+        view["plan_notes"] = plan_notes(placed)
+        return view
+
+    async def _field_path(self, repo_url, snapshot_id, start, line=None):
         from .field_view import MAX_PLACES, MAX_STEPS, assemble_field_path
 
         _text(start, "field")
@@ -1540,3 +1758,52 @@ def _shown_files(files, scope_path, detailed):
         head = rest.split("/", 1)[0]
         entries.append({"path": f, "shown": first.setdefault(head, f)})
     return entries
+
+
+def _plan_files(places, lines):
+    """The files a plan's places and proposed links are drawn at."""
+    return {p["file"] for p in places if p.get("file")} | {
+        end["file"]
+        for line in lines
+        for end in (line["from"], line["to"])
+        if end.get("file")
+    }
+
+
+def _drawn_planned(lines, homes, drawn_of):
+    """A plan's proposed links between the boxes drawn: one line per pair,
+    direction, link type and whether it is added or taken away. Links within
+    one box are not drawn."""
+    from .scope_view import home_component
+
+    from .plan_view import new_part_id
+
+    def box(end):
+        if end.get("new_part"):
+            return new_part_id(end["new_part"])
+        home = home_component(homes.get(end["file"], []))
+        if not home:
+            return None
+        return drawn_of.get(home["qualified_name"], home["qualified_name"])
+
+    out = {}
+    for line in lines:
+        a, b = box(line["from"]), box(line["to"])
+        if not a or not b or a == b:
+            continue
+        key = (a, b, line["type"], line["removes"])
+        drawn = out.setdefault(
+            key,
+            {
+                "from": a,
+                "to": b,
+                "type": line["type"],
+                "removes": line["removes"],
+                "new_from": line["new_from"],
+                "new_to": line["new_to"],
+                "steps": [],
+            },
+        )
+        if line.get("step") and line["step"] not in drawn["steps"]:
+            drawn["steps"].append(line["step"])
+    return [out[k] for k in sorted(out, key=lambda k: (k[0], k[1], k[2] or "", k[3]))]

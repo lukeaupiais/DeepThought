@@ -156,23 +156,30 @@ class TestCaseTests(unittest.TestCase):
         }
         self.assertEqual(targets, {"Function"})
 
-    def test_other_calls_with_callbacks_declare_nothing(self):
+    def test_other_calls_with_callbacks_declare_no_test_case(self):
         result = analyze(
             {
                 "add.ts": "export function add(a: number, b: number) { return a + b }\n",
                 "other.test.ts": NOT_TESTS,
             }
         )
-        # Only the name bound to the call holding a function literal is
-        # declared, as a function (what the call builds from it), not as a
-        # test case.
+        # A function passed after a string written out whole is a function
+        # literal named by its call (syntax.function_literal), not a test;
+        # the name bound to the call holding one is declared as a function
+        # (what the call builds from it), holding the literal.
         self.assertEqual(
             [
-                (d.symbol, d.kind)
+                (d.kind, d.symbol, d.function_value)
                 for d in result.definitions
                 if d.file == "other.test.ts"
             ],
-            [("kept", "Function")],
+            [
+                ("Function", "kept", None),
+                ("Function", 'kept.test("assigned")', True),
+                ("Function", 'runner.it("member")', True),
+                ("Function", 'it.sometimes("unknown modifier")', True),
+                ("Function", 'check("other function")', True),
+            ],
         )
         sites = [
             s
@@ -180,11 +187,7 @@ class TestCaseTests(unittest.TestCase):
             if s.file == "other.test.ts" and s.callee == "add"
         ]
         self.assertEqual(len(sites), 8)
-        kept = next(d.id for d in result.definitions if d.symbol == "kept")
-        self.assertEqual(
-            sorted((s.line, s.caller_id == kept) for s in sites if s.caller_id),
-            [(3, True)],
-        )
+        self.assertEqual(sum(s.caller_id is None for s in sites), 4)
 
     def test_javascript_test_cases_too(self):
         result = analyze(

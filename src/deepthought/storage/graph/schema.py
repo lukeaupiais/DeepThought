@@ -87,6 +87,7 @@ RELATIONSHIP_SENTENCES = {
     "READS": "reads",
     "WRITES": "writes",
     "SELECTS": "selects from",
+    "GROUPS": "groups",
     "SETS_ENV": "sets the environment variable",
     "READS_ENV": "reads the environment variable",
     "SETS_METADATA": "sets the Kubernetes metadata key",

@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { impactRows } from './CodeLevel';
+import { diffKind, diffStat, headline, noteWords } from './Focused';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
-import { centreDetails } from './Panel';
+import { centreDetails, componentWords } from './Panel';
+import { plannedWords, withPlanned } from './Focused';
+import { overlayWords, overlayAt } from './Overlay';
 import { pathParts } from './RequestPath';
 import { wrap } from './text';
 import type { LensImpact, Line, PathLeg } from './view';
@@ -22,6 +25,14 @@ describe('names in full', () => {
     const lines = wrap('services/billing/handlers', 90, 13, 600);
     expect(lines.join('')).toBe('services/billing/handlers');
     expect(lines[0].endsWith('/')).toBe(true);
+  });
+  it('wraps a very long text quickly, cut to what the lines can show', () => {
+    const start = Date.now();
+    const lines = wrap('x'.repeat(200000), 40, 13, 600, 3);
+    expect(lines.length).toBe(3);
+    expect(lines[2].endsWith('…')).toBe(true);
+    expect(wrap('y'.repeat(5000), -10, 13).length).toBeLessThanOrEqual(3);
+    expect(Date.now() - start).toBeLessThan(500);
   });
 
   it('makes a row as tall as the box whose name needs most lines', () => {
@@ -126,5 +137,86 @@ describe('plans kept in the graph', () => {
     expect(decisionAt(places, { file: 'x.go', line: 3 })?.role).toBe('change');
     expect(decisionAt(places, { file: 'x.go', line: 9, name: 'b' })?.role).toBe('open');
     expect(decisionAt(places, { file: 'y.go', line: 3 })).toBeNull();
+  });
+});
+
+describe('a plan\'s proposed code', () => {
+  it('counts what it adds, removes and changes on a box, by sign when the box is narrow', () => {
+    expect(plannedWords({ added: 1, removed: 2, open: 3 })).toBe('plan: +1 add · −2 remove');
+    expect(plannedWords({ added: 1, removed: 2 }, 40)).toBe('plan: +1 −2');
+    expect(plannedWords({ open: 1 })).toBeNull();
+  });
+  it('draws a proposed link as its own line, or says it on a line already drawn', () => {
+    const lines = [line('a', 'b', 'calls')];
+    const out = withPlanned([{ id: 'a' }, { id: 'b' }, { id: 'c' }], lines, [
+      { from: 'a', to: 'b', type: 'CALLS', removes: true, new_from: false, new_to: false, steps: ['e1'] },
+      { from: 'c', to: 'b', type: 'REQUESTS', removes: false, new_from: false, new_to: false, steps: ['e2'] },
+      { from: 'x', to: 'b', type: 'CALLS', removes: false, new_from: false, new_to: false, steps: ['e3'] },
+    ]);
+    expect(out.lines.map((l) => [l.from, l.to, l.label])).toEqual([
+      ['a', 'b', 'unlink: calls · calls'],
+      ['c', 'b', 'link: requests'],
+    ]);
+    expect([...out.kinds.values()]).toEqual(['trims', 'adds']);
+  });
+  it('reads every move in words and finds the changes about a declaration', () => {
+    const node = { name: 'f', file: 'a/x.ts', line: 3 };
+    const e = [
+      { step: 'e1', op: 'replace' as const, node, to: 'g', to_is_new: true, links: [] },
+      { step: 'e2', op: 'link' as const, node: { name: 'h', file: 'b/y.go', line: 1 }, links: [{ type: 'CALLS', to: 'f', resolved: node }] },
+      { step: 'e3', op: 'modify' as const, aspect: 'name' as const, node: { name: 'k', file: 'c.py', line: 1 }, to: 'kk', links: [] },
+    ];
+    expect(overlayWords(e[0])).toBe('− remove f, + add g');
+    expect(overlayWords(e[1])).toBe('→ link h to f (calls)');
+    expect(overlayWords(e[2])).toBe('~ modify name of k → kk');
+    expect(overlayAt(e, { file: 'a/x.ts', line: 3 }).map((x) => x.step)).toEqual(['e1', 'e2']);
+  });
+});
+
+describe('crumb names before a picture names a box', () => {
+  it('reads a component id as the folder its manifest sits in', () => {
+    expect(componentWords('r::internal/trainings/go.mod::component')).toBe('trainings');
+    expect(componentWords(null)).toBe('Service');
+  });
+});
+
+
+describe('plan headline', () => {
+  it('keeps the intent up to its first colon or sentence end', () => {
+    expect(headline('Move pricing into its own service: split the tables, then the calls.')).toBe('Move pricing into its own service');
+    expect(headline('Retire the old queue. Then drop its table.')).toBe('Retire the old queue');
+    expect(headline('Short: x')).toBe('Short: x');
+    expect(headline('Rename the user id field')).toBe('Rename the user id field');
+  });
+});
+
+describe('a plan reads like a diff', () => {
+  it('counts decisions to change as changed code and leaves the rest out', () => {
+    expect(diffStat({ added: 1, removed: 2, changed: 3, change: 4, open: 9, covered: 5 })).toEqual({ added: 1, removed: 2, changed: 7, written: 3 });
+  });
+  it('strikes a box out only when everything there is removed', () => {
+    expect(diffKind({ added: 0, removed: 2, changed: 0, written: 0 })).toBe('removed');
+    expect(diffKind({ added: 0, removed: 40, changed: 600, written: 0 })).toBe('changed');
+    expect(diffKind({ added: 3, removed: 0, changed: 0, written: 0 })).toBe('added');
+    expect(diffKind({ added: 0, removed: 0, changed: 0, written: 0 })).toBeNull();
+  });
+  it('notes a box with its stat and the code it is most about', () => {
+    const w = noteWords(
+      [
+        { role: 'open', name: 'undecided' },
+        { role: 'changed', name: 'upsertToCore' },
+        { role: 'removed', name: 'OldHook' },
+      ],
+      400,
+      { open: 4, changed: 600, removed: 40 },
+    )!;
+    expect(w.stat.map((x) => x.n)).toEqual(['40 deleted', '600 changed']);
+    expect(w.lines).toEqual(['OldHook']);
+    expect(noteWords([{ role: 'open', name: 'x' }], 400, { open: 1 })).toBeNull();
+    const one = noteWords([{ role: 'change', reason: '3. Use the open transaction' }], 400, { change: 1 })!;
+    expect(one.stat.map((x) => x.n)).toEqual(['1 to change']);
+    const both = noteWords([{ role: 'change', name: 'a' }], 400, { change: 151, changed: 40 })!;
+    expect(both.stat.map((x) => x.n)).toEqual(['191 to change (40 written)']);
+    expect(one.lines).toEqual(['Use the open transaction']);
   });
 });

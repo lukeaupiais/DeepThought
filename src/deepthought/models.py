@@ -136,6 +136,12 @@ class Definition:
     # the repository, as ``deepthought.python_protocols`` records it). None
     # elsewhere, or when there is none.
     implemented_by: tuple[str, ...] | None = None
+    # Go, JavaScript, TypeScript and Python: True for a function literal
+    # named by where it is written (``syntax.function_literal``): passed to
+    # a call after a string (``t.Run("x", func...)``, ``app.get("/x",
+    # (req, res) => ...)``) or returned (``return func...``). The
+    # declaration (or file) around it holds it as a value. None elsewhere.
+    function_value: bool | None = None
 
     def __post_init__(self):
         if self.underlying_type is not None and (
@@ -208,6 +214,8 @@ class Definition:
             raise ValueError("overload must be True or None")
         if self.prototype is not None and self.prototype is not True:
             raise ValueError("prototype must be True or None")
+        if self.function_value not in (None, True):
+            raise ValueError("function_value must be True or None")
         if self.macro_export is not None and type(self.macro_export) is not bool:
             raise ValueError("macro_export must be a boolean or None")
         if self.parameters is not None and (
@@ -870,6 +878,11 @@ class AnalysisResult:
     # whole workspace rather than parsed from one file, so it is not part of
     # the artifact.
     compiler_modules: object = field(default=None, compare=False, repr=False)
+    # The environment variables the symbols of installed packages the index
+    # names reach in their own package, from the index's receipt
+    # (``deepthought.library_env``): {(manager, package, descriptors):
+    # ((variable, where), ...)}.
+    library_env: object = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.status not in {"succeeded", "partial", "failed", "cancelled"}:
@@ -951,8 +964,11 @@ class AnalysisResult:
             )
 
     def to_dict(self) -> dict:
-        data = json.loads(json.dumps(asdict(replace(self, compiler_modules=None))))
+        data = json.loads(
+            json.dumps(asdict(replace(self, compiler_modules=None, library_env=None)))
+        )
         del data["compiler_modules"]
+        del data["library_env"]
         # Arity is recorded for Java only; other facts keep their serialized
         # identity.
         for item in data["definitions"]:
@@ -990,6 +1006,8 @@ class AnalysisResult:
                 del item["embeds"]
             if item["implements"] is None:
                 del item["implements"]
+            if item["function_value"] is None:
+                del item["function_value"]
         for item in data["call_sites"]:
             if item["arguments"] is None:
                 del item["arguments"]

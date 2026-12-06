@@ -701,7 +701,9 @@ def score(
         # A test case's symbol is its runner call written out
         # (`describe("x").it.each("y")`), not the oracle's label
         # (`it.each([...])("y")`); both key it by the line of its call.
-        if d.kind in TEST_KINDS and (d.file, d.line) in known:
+        # A named function literal (models.Definition.function_value) is the
+        # oracle's anonymous callable on the same line, where it has one.
+        if (d.kind in TEST_KINDS or d.function_value) and (d.file, d.line) in known:
             return (d.file, d.line, known[(d.file, d.line)])
         name = name_of(d)
         candidates = named.get((d.file, name), ())
@@ -737,6 +739,30 @@ def score(
     definitions = {d.id: d for d in result.definitions}
     node_of = {i: oracle_node(d) for i, d in definitions.items()}
     folded = set()
+    # A function literal the oracle has no node for (scip-go has no symbol
+    # for one) holds calls the oracle counts as its enclosing callable's.
+    literals = sorted(
+        (d for d in definitions.values() if d.function_value),
+        key=lambda d: (d.line - d.end_line, d.id),
+    )
+    in_file = defaultdict(list)
+    for e in definitions.values():
+        in_file[e.file].append(e)
+    for d in literals:
+        if node_of[d.id][:2] in known:
+            continue
+        enclosing = [
+            e
+            for e in in_file[d.file]
+            if e.id != d.id
+            and e.line <= d.line
+            and d.end_line <= e.end_line
+            and (e.line, e.end_line) != (d.line, d.end_line)
+        ]
+        if enclosing:
+            inner = min(enclosing, key=lambda e: (e.end_line - e.line, -e.line))
+            node_of[d.id] = node_of[inner.id]
+            folded.add(d.id)
     if fold_nested:
         # Outermost first, so an enclosing declaration is already read.
         order = sorted(definitions.values(), key=lambda d: (d.line - d.end_line, d.id))

@@ -80,6 +80,22 @@ class GoValue:
 
 
 @dataclass(frozen=True)
+class GoBuilderTable:
+    """A call of a module function that passes a query builder call's table
+    on (a wrapper of the builder): where the call is, the builder method and
+    package, the builder method's receiver type name ("" for a package
+    function), and the table text the call gives."""
+
+    file: str
+    line: int
+    column: int  # 0-based
+    method: str
+    declared: str
+    receiver: str
+    text: str
+
+
+@dataclass(frozen=True)
 class GoLiteral:
     file: str
     line: int
@@ -157,6 +173,40 @@ class GoCall:
     # The one module function or method a call argument is given as a value
     # (auth(handler, false)), by its reference.
     wrapped: tuple = ()
+    # The module function or method called (its "f" reference), when the
+    # module declares it; whether the last argument is spread (f(xs...)).
+    callee: tuple | None = None
+    ellipsis: bool = False
+
+
+@dataclass(frozen=True)
+class GoParams:
+    """The parameters of a module function shaped like a route registration
+    (a string parameter and a func or interface one): their references, in
+    order, whether the last is variadic, and {range variable reference:
+    parameter index} of the loops over them."""
+
+    params: tuple
+    variadic: bool
+    ranges: dict
+    # What each parameter can be in a route: "s" a string, "h" a handler.
+    kinds: tuple = ()
+    # The reference of a method's receiver.
+    receiver: tuple | None = None
+
+
+@dataclass(frozen=True)
+class GoRecord:
+    """A struct literal of a module type shaped like a route record (a
+    string field and a handler field), made in the module function
+    ``function``: {field reference: parts}, each part ("s", text), ("p",
+    parameter index, spread), ("f", field reference), ("fn", function
+    reference) or ("?",)."""
+
+    file: str
+    line: int
+    function: tuple
+    fields: dict
 
 
 # A reference gofacts gives: ("o", file, line, column) of a variable or field
@@ -416,6 +466,23 @@ class GoFacts:
     # (file, line, 0-based column, name, fallback text or None, whether
     # the expression is a call).
     env_values: list[tuple] = field(default_factory=list)
+    # Calls into a package outside the module and the standard library
+    # that reads an environment variable in its own code (gofacts
+    # library_env): (file, line, 0-based column, import path, variable,
+    # where the package reads it).
+    library_env: list[tuple] = field(default_factory=list)
+    # {import path: (package name, {function: ((variable, where read),
+    # ...)})} of the libraries the module imports that read a variable:
+    # what each exported function reaches, "" what loading the package
+    # reads (gofacts package_env).
+    package_env: dict = field(default_factory=dict)
+    # Fields the module writes once with a []string literal of constants,
+    # where read: (file, line, 0-based column, (element, ...)).
+    constant_items: list[tuple] = field(default_factory=list)
+    # Calls of a concrete type's method without parameters whose body is
+    # one return of a string or []string: (file, line, 0-based column of
+    # the call, the method (kind, file, line, 0-based column of its name)).
+    method_returns: list[tuple] = field(default_factory=list)
     # Reads of struct fields a constructor sets from one of its parameters:
     # (file, line, 0-based column, constructor (kind, file, line, 0-based
     # column of its name), parameter index).
@@ -436,6 +503,18 @@ class GoFacts:
     # (function reference, returned reference) of the module's functions
     # that return a library-typed variable (a router they build).
     returns: list[tuple] = field(default_factory=list)
+    # {function reference: GoParams} of the module's functions shaped like a
+    # route registration, and the calls of such package functions.
+    params: dict = field(default_factory=dict)
+    module_calls: list = field(default_factory=list)
+    # {function reference: {field reference: ("param", index) or ("field",
+    # receiver field reference)}} of the library-typed fields a module
+    # function's returned struct literal sets (gofacts builtFields).
+    built: dict = field(default_factory=dict)
+    # Route-record literals (GoRecord), and the route-shaped methods of the
+    # module's types serving HTTP.
+    records: list = field(default_factory=list)
+    serves_http: set = field(default_factory=set)
     structs: list[GoStruct] = field(default_factory=list)
     proto_files: list[GoProtoFile] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
@@ -444,6 +523,10 @@ class GoFacts:
     servers: list[GoServer] = field(default_factory=list)
     wire_calls: list[GoWireCall] = field(default_factory=list)
     implementations: set = field(default_factory=set)  # of GoImplements
+    # Import paths of packages with a SQL query builder's API (gofacts
+    # queryBuilderShape: a fork or copy of one, whatever it is called).
+    query_builders: set = field(default_factory=set)
+    builder_tables: list = field(default_factory=list)  # of GoBuilderTable
     instances: list[GoInstance] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
@@ -770,6 +853,17 @@ def build(go, timeout=300, program="gofacts", package=None):
         shutil.copy2(output, staged)
         os.replace(staged, binary)
     return binary, version[3]
+
+
+def _part(item, ref):
+    kind = item.get("kind", "?")
+    if kind == "s":
+        return ("s", item.get("value", ""))
+    if kind == "p":
+        return ("p", item.get("index", 0), bool(item.get("spread")))
+    if kind in ("f", "fn"):
+        return (kind, ref(item.get("value")))
+    return ("?",)
 
 
 def _type(value):
@@ -1227,7 +1321,11 @@ def _read(text, directory, members, facts):
 
     errors = {}
     seen = set()
-    for line in text.splitlines():
+    # One JSON object a line: split on newlines only (splitlines also
+    # splits on U+0085, which encoding/json leaves in strings).
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
         item = json.loads(line)
         kind = item["kind"]
         if kind == "error":
@@ -1237,7 +1335,55 @@ def _read(text, directory, members, facts):
             file = relative(item["file"])
             if file in members:
                 facts.checked.add(file)
-        elif kind == "call":
+        elif kind == "params":
+            callee = ref(item.get("callee"))
+            if callee is not None:
+                facts.params[callee] = GoParams(
+                    tuple(ref(p) if p else None for p in item.get("params") or ()),
+                    bool(item.get("variadic")),
+                    {
+                        ref(r["ref"]): r["param"]
+                        for r in item.get("ranges") or ()
+                        if r.get("ref")
+                    },
+                    tuple(item.get("kinds") or ()),
+                    ref(item.get("recv")),
+                )
+        elif kind == "serves_http":
+            facts.serves_http.update(ref(m) for m in item.get("methods") or ())
+        elif kind == "record":
+            function = ref(item.get("callee"))
+            if function is None:
+                continue
+            key = (relative(item["file"]), item["line"], item["column"], "record")
+            if key in seen:
+                continue
+            seen.add(key)
+            facts.records.append(
+                GoRecord(
+                    relative(item["file"]),
+                    item["line"],
+                    function,
+                    {
+                        ref(f["field"]): tuple(
+                            _part(p, ref) for p in f.get("parts") or ()
+                        )
+                        for f in item.get("record") or ()
+                    },
+                )
+            )
+        elif kind == "built":
+            callee = ref(item.get("callee"))
+            if callee is not None:
+                facts.built[callee] = {
+                    ref(b["field"]): (
+                        ("field", ref(b["from"]))
+                        if b.get("from")
+                        else ("param", b.get("param", 0))
+                    )
+                    for b in item.get("built") or ()
+                }
+        elif kind in ("call", "module_call"):
             file = relative(item["file"])
             arguments = item.get("arguments") or ()
             # The calls of one chain all start where it starts: the name
@@ -1253,7 +1399,7 @@ def _read(text, directory, members, facts):
             if file not in members or key in seen:
                 continue  # a package checked with and without its tests
             seen.add(key)
-            facts.calls.append(
+            (facts.calls if kind == "call" else facts.module_calls).append(
                 GoCall(
                     file,
                     item["line"],
@@ -1291,6 +1437,8 @@ def _read(text, directory, members, facts):
                         _type(a.get("type")) for a in item.get("type_arguments") or ()
                     ),
                     tuple(ref(a.get("wrapped")) for a in arguments),
+                    ref(item.get("callee")),
+                    bool(item.get("ellipsis")),
                 )
             )
         elif kind == "constant_method":
@@ -1564,6 +1712,24 @@ def _read(text, directory, members, facts):
             facts.constant_values.append(
                 (file, item["line"], item["column"] - 1, item.get("value", ""))
             )
+        elif kind == "constant_items":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "constant_items")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.constant_items.append(
+                (file, item["line"], item["column"] - 1, tuple(item.get("items") or ()))
+            )
+        elif kind == "method_return":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "method_return")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.method_returns.append(
+                (file, item["line"], item["column"] - 1, ref(item.get("callee")))
+            )
         elif kind == "env_value":
             file = relative(item["file"])
             key = (file, item["line"], item["column"], "env_value")
@@ -1579,6 +1745,32 @@ def _read(text, directory, members, facts):
                     item.get("default"),
                     item.get("path") == "call",
                 )
+            )
+        elif kind == "library_env":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], item.get("value"), "library_env")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.library_env.append(
+                (
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item.get("package", ""),
+                    item.get("value", ""),
+                    item.get("path", ""),
+                )
+            )
+        elif kind == "package_env":
+            name, functions = facts.package_env.get(item.get("package", ""), ("", {}))
+            read = (item.get("value", ""), item.get("path", ""))
+            reads = functions.setdefault(item.get("method", ""), ())
+            if read not in reads:
+                functions[item.get("method", "")] = (*reads, read)
+            facts.package_env[item.get("package", "")] = (
+                item.get("declared") or name,
+                functions,
             )
         elif kind == "field_param":
             file = relative(item["file"])
@@ -1678,6 +1870,26 @@ def _read(text, directory, members, facts):
                         else ("type", _type(a.get("type")))
                         for a in item.get("type_arguments") or ()
                     ),
+                )
+            )
+        elif kind == "query_builder":
+            facts.query_builders.add(item["path"])
+        elif kind == "builder_table":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "builder_table", item["value"])
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            receiver = item.get("receiver")
+            facts.builder_tables.append(
+                GoBuilderTable(
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item["method"],
+                    item["declared"],
+                    receiver["name"] if receiver else "",
+                    item["value"],
                 )
             )
         elif kind == "table_name":

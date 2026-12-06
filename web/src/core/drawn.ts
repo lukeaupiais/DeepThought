@@ -112,6 +112,8 @@ export function drawnMeta(box: Box & { role?: string; role_known?: boolean; runs
     // An area says which parts it holds, busiest first.
     const names = box.part_names ?? [];
     if (names.length > 1) return names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', ');
+    // A declared area (an owner, a namespace) of one part names that part.
+    if (names.length === 1 && names[0] !== box.name) return names[0];
     return `${box.members.length} part${box.members.length === 1 ? '' : 's'}`;
   }
   if (box.outside && box.area_name) return `in ${box.area_name}`;
@@ -435,4 +437,9 @@ function properCross(
   const d3 = d(p1, p2, p3);
   const d4 = d(p1, p2, p4);
   return d1 * d2 < 0 && d3 * d4 < 0;
+}
+
+/** An SVG path through a route's points. */
+export function routePath(points: { x: number; y: number }[]): string {
+  return points.map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join(' ');
 }

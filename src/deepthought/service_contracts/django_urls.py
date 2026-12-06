@@ -173,6 +173,23 @@ def django_routes(python_sources, references, definitions, repository_id):
                 return found[0]
         return None
 
+    def urlconf_of(file, node):
+        """The other analysed file whose module-level ``urlpatterns`` the
+        name at ``node`` refers to, per the index, or None."""
+        line, column = node.start_point.row + 1, node.start_point.column
+        if not any(
+            symbol.endswith("`/urlpatterns.")
+            for symbol in references.symbols(file, line, column)
+        ):
+            return None
+        found = {
+            defined_in
+            for defined_in, _, _ in references.definition_sites(file, line, column)
+            or ()
+            if defined_in != file and defined_in in files
+        }
+        return found.pop() if len(found) == 1 else None
+
     content_of = {}
     for coverage, content, tree in python_sources:
         if b"urlpatterns" not in content:
@@ -193,11 +210,20 @@ def django_routes(python_sources, references, definitions, repository_id):
             right = assignment.child_by_field_name("right")
             if left is None or left.type != "identifier" or right is None:
                 continue
-            name = text(left, content)
-            if assignment.type == "assignment":
-                bound[name] = [right]
-            else:
-                bound.setdefault(name, []).append(right)
+            bound.setdefault(text(left, content), []).append(
+                (statement.end_byte, assignment.type == "assignment", right)
+            )
+
+        def values_at(name, position, bound=bound):
+            """The values ``name`` is bound to where the code at
+            ``position`` runs: its last assignment before it and the
+            additions since."""
+            values = []
+            for end, assigned, value in bound.get(name, ()):
+                if end > position:
+                    break
+                values = [value] if assigned else values + [value]
+            return values
 
         def entries_of(node, prefix, depth, file=file, content=content, folder=folder):
             if depth > 8 or node is None:
@@ -212,9 +238,20 @@ def django_routes(python_sources, references, definitions, repository_id):
                 yield from entries_of(
                     node.child_by_field_name("right"), prefix, depth + 1
                 )
+            elif node.type == "list_splat":
+                for element in node.named_children:
+                    yield from entries_of(element, prefix, depth + 1)
             elif node.type == "identifier":
-                for value in bound.get(text(node, content), ()):
-                    yield from entries_of(value, prefix, depth + 1)
+                name = text(node, content)
+                if name in bound:
+                    for value in values_at(name, node.start_byte):
+                        yield from entries_of(value, prefix, depth + 1)
+                    return
+                # A name imported from another URLconf: its ``urlpatterns``
+                # are mounted here, as an ``include`` of that module.
+                child = urlconf_of(file, node)
+                if child is not None:
+                    yield ("include", prefix, child, node, None, file, None)
             elif node.type == "attribute" and drf.is_urls(file, node):
                 for path, view, call, methods, site in drf.routes_of(file, node):
                     yield (
@@ -303,7 +340,7 @@ def django_routes(python_sources, references, definitions, repository_id):
                 yield ("view", prefix + path, handler, node, methods, file, "django")
 
         found = []
-        for value in bound.get("urlpatterns", ()):
+        for value in values_at("urlpatterns", len(content)):
             found.extend(entries_of(value, "", 0))
         if found:
             entries[file] = found

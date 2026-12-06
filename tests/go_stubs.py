@@ -1195,6 +1195,25 @@ func (b DeleteBuilder) From(from string) DeleteBuilder                    { retu
 """,
 }
 
+# A fork of squirrel under another path and package name.
+STUBS["github.com/acme/sqlbuild"] = {
+    "sqlbuild.go": STUBS["github.com/Masterminds/squirrel"]["squirrel.go"].replace(
+        "package squirrel", "package sqlbuild"
+    ),
+}
+
+# Named squirrel, but no query builder: no Insert, Update or Delete.
+STUBS["github.com/other/squirrel"] = {
+    "squirrel.go": """package squirrel
+
+type Nest struct{}
+
+func Select(names ...string) Nest { return Nest{} }
+
+func (n Nest) From(tree string) Nest { return n }
+""",
+}
+
 STUBS["github.com/doug-martin/goqu/v9"] = {
     "goqu.go": """package goqu
 
@@ -1213,6 +1232,14 @@ func (d *Database) From(from ...interface{}) *SelectDataset { return &SelectData
 func (d *Database) Insert(table interface{}) *InsertDataset { return &InsertDataset{} }
 
 func (s *SelectDataset) Where(expressions ...interface{}) *SelectDataset { return s }
+func (s *SelectDataset) LeftJoin(table interface{}, on interface{}) *SelectDataset {
+\treturn s
+}
+
+type IdentifierExpression struct{}
+
+func T(table string) IdentifierExpression                     { return IdentifierExpression{} }
+func (i IdentifierExpression) As(alias interface{}) IdentifierExpression { return i }
 """,
 }
 
@@ -1269,13 +1296,16 @@ STUBS["github.com/spf13/viper"] = {
 
 type Viper struct{}
 
+type DecoderConfig struct{ TagName string }
+type DecoderConfigOption func(*DecoderConfig)
+
 func New() *Viper                                     { return &Viper{} }
 func ReadInConfig() error                             { return nil }
-func Unmarshal(rawVal any) error                      { return nil }
-func UnmarshalKey(key string, rawVal any) error       { return nil }
+func Unmarshal(rawVal any, opts ...DecoderConfigOption) error { return nil }
+func UnmarshalKey(key string, rawVal any, opts ...DecoderConfigOption) error { return nil }
 func (v *Viper) ReadInConfig() error                  { return nil }
-func (v *Viper) Unmarshal(rawVal any) error           { return nil }
-func (v *Viper) UnmarshalKey(key string, rawVal any) error { return nil }
+func (v *Viper) Unmarshal(rawVal any, opts ...DecoderConfigOption) error { return nil }
+func (v *Viper) UnmarshalKey(key string, rawVal any, opts ...DecoderConfigOption) error { return nil }
 """,
 }
 
@@ -1321,6 +1351,50 @@ func (c *Client) Subscribe(ctx context.Context, s *Subscribe) (interface{}, erro
 STUBS["github.com/caarlos0/env/v11"] = {
     "env.go": """package env
 
+type Options struct{ Prefix string }
+
 func Parse(v interface{}) error { return nil }
+func ParseWithOptions(v interface{}, opts Options) error { return nil }
+func ParseAs[T any]() (T, error) { var t T; return t, nil }
+""",
+}
+
+STUBS["github.com/zeromicro/go-zero"] = {
+    "core/conf/config.go": """package conf
+
+func MustLoad(path string, v any) {}
+""",
+}
+
+STUBS["github.com/zeromicro/go-queue"] = {
+    "kq/kq.go": """package kq
+
+import "context"
+
+type KqConf struct {
+\tBrokers []string
+\tGroup   string
+\tTopic   string
+\tOffset  string `json:",options=first|last,default=last"`
+}
+
+type ConsumeHandler interface {
+\tConsume(ctx context.Context, key, value string) error
+}
+
+type MessageQueue interface {
+\tStart()
+\tStop()
+}
+
+type Pusher struct{}
+
+func NewPusher(addrs []string, topic string) *Pusher { return &Pusher{} }
+
+func (p *Pusher) Push(ctx context.Context, v string) error { return nil }
+
+func MustNewQueue(c KqConf, handler ConsumeHandler) MessageQueue { return nil }
+
+func NewQueue(c KqConf, handler ConsumeHandler) (MessageQueue, error) { return nil, nil }
 """,
 }

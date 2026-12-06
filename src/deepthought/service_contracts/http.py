@@ -148,17 +148,28 @@ def request_target(url: str) -> RequestTarget:
     return RequestTarget(host, segments, port=port if host else None)
 
 
-def _segment_rank(request: str, route: Segment) -> int | None:
+def _segment_rank(request: str, route: Segment, last: bool = False) -> int | None:
     """How well one request segment fits one route segment; None if not.
 
     3: equal literal text. 2: unknown request text against a route variable.
     1: literal request text against a route variable or pattern, or unknown
     text that a route literal or pattern could hold.
+
+    Unknown text closing the last segment right after literal text
+    (``/thread`` + a built query string) may be empty: the literal before
+    it equal to the route literal ranks 3.
     """
     unknown = PLACEHOLDER in request
     if route.kind == "literal":
         if not unknown:
             return 3 if request == route.text else None
+        if (
+            last
+            and request.endswith(PLACEHOLDER)
+            and request.count(PLACEHOLDER) == 1
+            and request[:-1] == route.text
+        ):
+            return 3
         pattern = "".join(
             ".+" if part == PLACEHOLDER else re.escape(part)
             for part in re.split(f"({PLACEHOLDER})", request)
@@ -178,22 +189,40 @@ def match_rank(request: tuple[str, ...], route: tuple[Segment, ...]):
     """Per-segment ranks of a compatible match, or None.
 
     A ``rest`` segment matches any remaining segments and ranks 0 for each.
+
+    A match that guesses both ways is none: unknown request text standing
+    for a route literal while literal request text stands for a route
+    variable (``/{x}/import/github`` against ``/files/{id}/{name}``). Each
+    guess alone is common (``/users/me`` for ``/users/{id}``, a folded
+    ``/${kind}/list`` for ``/issues/list``); together they only show that
+    the two paths have the same length.
     """
     ranks = []
+    guessed_literal = guessed_value = False
     for index, segment in enumerate(route):
         if segment.kind == "rest":
             # Only a trailing rest segment is supported; others never match.
             if index != len(route) - 1:
                 return None
             ranks.extend(0 for _ in request[index:])
-            return tuple(ranks)
+            guessed_value = guessed_value or any(
+                PLACEHOLDER not in part for part in request[index:]
+            )
+            break
         if index >= len(request):
             return None
-        rank = _segment_rank(request[index], segment)
+        rank = _segment_rank(request[index], segment, last=index == len(request) - 1)
         if rank is None:
             return None
+        if rank == 1 and segment.kind == "literal":
+            guessed_literal = True
+        elif segment.kind == "variable" and PLACEHOLDER not in request[index]:
+            guessed_value = True
         ranks.append(rank)
-    return tuple(ranks) if len(request) == len(route) else None
+    else:
+        if len(request) != len(route):
+            return None
+    return None if guessed_literal and guessed_value else tuple(ranks)
 
 
 def method_compatible(request_method: str | None, route_methods) -> bool:

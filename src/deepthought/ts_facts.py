@@ -35,7 +35,8 @@ class TypeScriptMissing(RuntimeError):
 
 @dataclass
 class TsFacts:
-    # {file: {(start byte, end byte): value}}
+    # {file: {(start byte, end byte): value}}; a tuple of the string
+    # literals a name holds where the checker narrowed it to several.
     values: dict = field(default_factory=dict)
     # {file: {(start byte, end byte): (variable, fallback or None)}}: names,
     # member accesses and calls whose value an environment variable gives
@@ -65,6 +66,23 @@ class TsFacts:
     # that another file declares by assignment (CommonJS ``exports.name =
     # ...``), with the line of that assignment.
     assigned: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): Setting}}: reads of a configuration
+    # package's setting by key path (node-config, convict).
+    settings: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A read of a configuration package's setting: ``package`` "config"
+    (node-config, whose documents give the value) or "convict", whose
+    schema gives ``variable`` (its env) and ``fallback`` (its default),
+    in the file ``declared``."""
+
+    package: str
+    key: str
+    variable: str = None
+    fallback: str = None
+    declared: str = None
 
 
 def _cache_directory():
@@ -123,7 +141,7 @@ def typescript(timeout=600):
     return package
 
 
-def collect(root, files, defines=(), *, timeout=1800):
+def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
     """TsFacts of the JavaScript/TypeScript ``files`` (relative paths) of
     ``root``; ``defines`` is [(directory, {global: string value})] of the
     globals a build defines (``script_constants.angular_defines``)."""
@@ -140,6 +158,7 @@ def collect(root, files, defines=(), *, timeout=1800):
                 str(typescript()),
                 str(Path(root).resolve()),
                 json.dumps([[d, dict(v)] for d, v in defines]),
+                json.dumps(unbuilt or {}),
             ],
             input="\n".join(files) + "\n",
             capture_output=True,
@@ -189,8 +208,25 @@ def collect(root, files, defines=(), *, timeout=1800):
                 item["assigned"]["file"],
                 item["assigned"]["line"],
             )
+        elif "setting" in item:
+            facts.settings.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = Setting(
+                item["package"],
+                item["setting"],
+                item.get("variable"),
+                item.get("fallback"),
+                item.get("declared"),
+            )
         elif "program" in item:
             facts.programs[item["file"]] = item["program"]
+        elif "alternatives" in item:
+            # The string literals the checker narrowed a name to: a tuple,
+            # which a folder takes only where a value may be one of several
+            # (``folding.alternatives_fold``).
+            facts.values.setdefault(item["file"], {})[(item["start"], item["end"])] = (
+                tuple(item["alternatives"])
+            )
         elif "env" in item:
             facts.environment.setdefault(item["file"], {})[
                 (item["start"], item["end"])

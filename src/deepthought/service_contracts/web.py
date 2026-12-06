@@ -16,12 +16,12 @@ scip-python index resolves the receiver name to; URLs are folded by
 from collections import defaultdict
 import re
 
-from ..syntax import identifier
-from .folding import MISSING, Folder, text
+from ..syntax import decorated_members, identifier
+from .folding import MISSING, Folder, alternatives, alternatives_fold, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
-from .script_constants import fold_through_calls
+from .script_constants import fold_through_calls, script_callee
 from .stomp_clients import stomp_names, value_kind
 
 _VERBS = {m.lower(): m for m in HTTP_METHODS}
@@ -167,6 +167,9 @@ class _Context:
         self.python_router_of = None
         self.script_route_of = None
         self.fastify_route_of = None
+        # ``ts_rest.TsRest.routes(file, call)``: the routes a ts-rest
+        # server's router(contract, implementation) call implements.
+        self.ts_rest_routes = None
         self.client_of = None
         # Python and Express: {router name: full prefixes} of the file's
         # mounted routers.
@@ -229,6 +232,7 @@ class _Context:
         receiver_indexed=False,
         middleware=(),
         handler_node=None,
+        found_by=None,
     ):
         """``middleware`` holds the ids of declarations in the file and the
         (line, column, name) of names it does not declare (``written_name``);
@@ -255,6 +259,7 @@ class _Context:
                 base_written=base_unknown,
                 payloads=tuple(payloads),
                 receiver_indexed=receiver_indexed,
+                found_by=found_by,
                 middleware=tuple(m for m in middleware if isinstance(m, str)),
                 handler_written=(
                     written_name(handler_node, self.content)
@@ -283,19 +288,46 @@ class _Context:
             )
         )
 
+    def paths(self, node):
+        """The texts a route's path argument ``node`` has: when it is built
+        from parameters of the function around the registration, each text
+        the calls of that function give (``self.calls_of``; a call leaving a
+        parameter out gives its default), else its one text."""
+        found = [
+            value
+            for value, _ in fold_through_calls(
+                self.folder, lambda folder: folder.evaluate(node), self.calls_of
+            )
+        ]
+        known = [value for value in found if PLACEHOLDER not in value]
+        return known or found[:1]
+
     def request_folded(self, node, compute, client):
         """Add the requests ``compute(folder)`` gives as (method, URL). A
         request whose method or URL is built from parameters of the
         module-level function around the site takes, instead, each one that
         calls of the function give (``self.calls_of``)."""
-        found = fold_through_calls(
-            self.folder,
-            compute,
-            self.calls_of,
-            lambda value: value[0] is None or PLACEHOLDER in value[1],
-        )
+        with alternatives_fold():
+            found = fold_through_calls(
+                self.folder,
+                compute,
+                self.calls_of,
+                lambda value: value[0] is None or PLACEHOLDER in value[1],
+            )
+        seen = set()
         for (method, url), calls in found:
-            self.request(node, method, url, client, calls)
+            # A URL that is one of several texts (a conditional, a variable
+            # written in a branch) is a request for each.
+            methods = alternatives(method) if method is not None else [None]
+            for verb in methods:
+                for each in alternatives(url):
+                    # Texts differing only after ``?`` or ``#`` reach one
+                    # resource.
+                    resource = re.split(r"[?#]", each, maxsplit=1)[0]
+                    if (verb, resource, tuple(calls)) in seen:
+                        continue
+                    seen.add((verb, resource, tuple(calls)))
+                    self.request(node, verb, each, client, calls)
 
 
 def _walk(node):
@@ -363,6 +395,34 @@ def _aiohttp_route(context, kind, positional, keywords):
             return None
         methods = [ANY_METHOD] if kind == "view" else [_VERBS[kind]]
     return methods, path_node, handler
+
+
+def _ts_rest_routes(context, implemented):
+    """Routes of a ts-rest implementation (``ts_rest.TsRest.routes``): each
+    member handling a contract route, handled by the member's own
+    declaration (the index defines ``key:`` members), the named function, or
+    the declaration around it."""
+    content = context.content
+    for member, value, method, path in implemented:
+        key = (
+            member
+            if member.type == "shorthand_property_identifier"
+            else member.child_by_field_name("key") or member.child_by_field_name("name")
+        )
+        handler = None
+        if value.type in ("identifier", "shorthand_property_identifier"):
+            handler = context.named_function(text(value, content))
+        if handler is None and key is not None:
+            handler = context.definition_of(key)
+        context.route(
+            member,
+            [method],
+            _express_path(path),
+            "ts-rest",
+            handler,
+            receiver_indexed=True,
+            handler_node=value,
+        )
 
 
 def _express_path(path):
@@ -954,10 +1014,11 @@ def extract_python(context):
         if handler_node is not None and handler_node.type == "identifier":
             handler = context.named_function(text(handler_node, content))
         for prefix in prefixes:
-            path, base_unknown = _unknown_base(
-                _python_path(prefix + context.folder.evaluate(path_node), "aiohttp")
-            )
-            context.route(node, methods, path, "aiohttp", handler, base_unknown)
+            for written in context.paths(path_node):
+                path, base_unknown = _unknown_base(
+                    _python_path(prefix + written, "aiohttp")
+                )
+                context.route(node, methods, path, "aiohttp", handler, base_unknown)
 
     def aiohttp_routes(node, verb, owner_node, keywords, positional):
         """Read ``app.router.add_*(...)`` and ``app.add_routes([...])`` of an
@@ -1065,23 +1126,23 @@ def extract_python(context):
                     if framework == "fastapi"
                     else ()
                 )
+                written = context.paths(path_node)
                 for prefix in prefixes:
-                    path = _python_path(
-                        prefix + context.folder.evaluate(path_node), framework
-                    )
-                    # A prefix the code does not fix (a setting) leaves the
-                    # route, with its base marked unknown.
-                    path, base_unknown = _unknown_base(path)
-                    context.route(
-                        call,
-                        methods,
-                        path,
-                        framework,
-                        handler,
-                        base_unknown,
-                        payloads=payloads,
-                        receiver_indexed=indexed,
-                    )
+                    for declared in written:
+                        path = _python_path(prefix + declared, framework)
+                        # A prefix the code does not fix (a setting) leaves
+                        # the route, with its base marked unknown.
+                        path, base_unknown = _unknown_base(path)
+                        context.route(
+                            call,
+                            methods,
+                            path,
+                            framework,
+                            handler,
+                            base_unknown,
+                            payloads=payloads,
+                            receiver_indexed=indexed,
+                        )
         elif node.type == "call":
             function = node.child_by_field_name("function")
             if function.type != "attribute":
@@ -1150,17 +1211,20 @@ def _method(folder, node, default="GET"):
 
 
 def _fetch_method(folder, method, default, init):
-    """fetch's method: the options literal's ``method``, else, for options
-    a parameter takes (``fetch(url, options)`` in a request helper), the
-    ``method`` of the object literal the helper's caller passes (GET when
-    it has none)."""
-    if method is not None or init is None or init.type != "identifier":
+    """fetch's method: the options literal's ``method``, else the ``method``
+    of the object the options fold to: a parameter given an object literal
+    by the helper's caller (``fetch(url, options)``), or an object built
+    from one through spreads and methods returning it
+    (``fetch(url, {...options, signal})``,
+    ``fetch(url, this.withHeaders(options))``); GET when it has none, None
+    when a part of it is not known."""
+    if method is not None or init is None:
         return _method(folder, method, default)
-    given = folder.parameter_field(init, "method")
+    given = folder.object_field(init, "method")
     if given is MISSING:
         return "GET"
     if not isinstance(given, str) or PLACEHOLDER in given:
-        return default
+        return None
     given = given.upper()
     return given if given in HTTP_METHODS else None
 
@@ -1638,6 +1702,22 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
             arguments = node.child_by_field_name("arguments").named_children
             if arguments and arguments[0].type == "string":
                 return ("import", text(arguments[0], content)[1:-1])
+            return None
+        if node.type == "call_expression":
+            # A call of a function that builds and returns a router
+            # (``app.use("/api", makeRouter(db))``): the router it returns,
+            # found by the definition of the called name.
+            called = node.child_by_field_name("function")
+            if called is not None and called.type == "member_expression":
+                called = called.child_by_field_name("property")
+            if called is not None and called.type in (
+                "identifier",
+                "property_identifier",
+            ):
+                return (
+                    "member",
+                    (called.start_point.row + 1, called.start_point.column),
+                )
         return None
 
     for node in _walk(root):
@@ -1757,11 +1837,26 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
     }
     members = {}
     for node in _walk(root):
-        if node.type not in ("method_definition", "function_declaration"):
-            continue
-        name = node.child_by_field_name("name")
-        body = node.child_by_field_name("body")
-        if name is None or body is None:
+        if node.type == "variable_declarator":
+            # const makeRouter = () => { ...; return router; }
+            name = node.child_by_field_name("name")
+            value = node.child_by_field_name("value")
+            if (
+                name is None
+                or name.type != "identifier"
+                or value is None
+                or value.type not in ("arrow_function", "function_expression")
+            ):
+                continue
+            body = value.child_by_field_name("body")
+            if body is None or body.type != "statement_block":
+                continue
+        elif node.type in ("method_definition", "function_declaration"):
+            name = node.child_by_field_name("name")
+            body = node.child_by_field_name("body")
+            if name is None or body is None:
+                continue
+        else:
             continue
         key = _returned_router(body, routers, folder, content)
         if key is not None:
@@ -2115,25 +2210,35 @@ def _fastify_route(context, node, positional, verb, prefixes):
         if handler_node is not None and handler_node.type == "identifier"
         else None
     )
-    declared = context.folder.evaluate(url)
-    for prefix in prefixes:
-        path, base_unknown = _express_path(prefix + declared), False
-        if path.startswith(PLACEHOLDER):
-            rest = path.lstrip(PLACEHOLDER)
-            path, base_unknown = (rest if rest.startswith("/") else "/" + rest), True
-        context.route(
-            node,
-            methods,
-            path,
-            "fastify",
-            handler,
-            base_unknown,
-            handler_node=handler_node,
-        )
+    for declared in context.paths(url):
+        for prefix in prefixes:
+            path, base_unknown = _express_path(prefix + declared), False
+            if path.startswith(PLACEHOLDER):
+                rest = path.lstrip(PLACEHOLDER)
+                path, base_unknown = (
+                    (rest if rest.startswith("/") else "/" + rest),
+                    True,
+                )
+            context.route(
+                node,
+                methods,
+                path,
+                "fastify",
+                handler,
+                base_unknown,
+                handler_node=handler_node,
+            )
 
 
 def _typed_script_route(
-    context, node, function, positional, framework, method, run_before=None
+    context,
+    node,
+    function,
+    positional,
+    framework,
+    method,
+    run_before=None,
+    found_by=None,
 ):
     """A route registered by a call whose method the SCIP index resolves to
     a router library's registration method (``script_route_of``). The path
@@ -2141,7 +2246,9 @@ def _typed_script_route(
     first (``router.get("user", "/users/:id", ...)``), or, on an Express
     route chain (``router.route("/x").get(h).post(h)``), the argument of
     ``route``; the handler is the last argument. A call with no handler
-    argument (Express's ``app.get("port")`` setting getter) is no route."""
+    argument (Express's ``app.get("port")`` setting getter) is no route.
+    ``found_by`` names how the receiver was found when not by the index
+    ("access-path": Jelly's access-path patterns)."""
     content = context.content
     if len(positional) < (1 if framework == "express-route" else 2):
         return
@@ -2197,17 +2304,6 @@ def _typed_script_route(
             outer = outer.parent
         if outer.parent is not None and outer.parent.type == "variable_declarator":
             named = outer.parent.child_by_field_name("name")
-    written = context.folder.evaluate(path_node)
-    if (
-        framework == "koa-router"
-        and written
-        and not written.startswith(("/", PLACEHOLDER))
-    ):
-        # koa-router joins a route path to the prefix its router is used
-        # under (``use("/", router.routes())``) as written: "a.b" under "/"
-        # serves "/a.b".
-        written = "/" + written
-    declared = _own_prefix(context, owner) + written
     mounted = (
         router_key(context.folder, named, content)
         if named.type == "identifier"
@@ -2216,21 +2312,33 @@ def _typed_script_route(
     middleware = (
         run_before(node, mounted, own, handler) if run_before is not None else ()
     )
-    for prefix in context.mounts.get(mounted, [""]):
-        path, base_unknown = _express_path(prefix + declared), False
-        if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
-            path, base_unknown = _unknown_base(path)
-        context.route(
-            node,
-            [method],
-            path,
-            framework,
-            handler,
-            base_unknown,
-            receiver_indexed=True,
-            middleware=middleware,
-            handler_node=handler_node,
-        )
+    for written in context.paths(path_node):
+        if (
+            framework == "koa-router"
+            and written
+            and not written.startswith(("/", PLACEHOLDER))
+        ):
+            # koa-router joins a route path to the prefix its router is
+            # used under (``use("/", router.routes())``) as written: "a.b"
+            # under "/" serves "/a.b".
+            written = "/" + written
+        declared = _own_prefix(context, owner) + written
+        for prefix in context.mounts.get(mounted, [""]):
+            path, base_unknown = _express_path(prefix + declared), False
+            if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
+                path, base_unknown = _unknown_base(path)
+            context.route(
+                node,
+                [method],
+                path,
+                framework,
+                handler,
+                base_unknown,
+                receiver_indexed=True,
+                middleware=middleware,
+                handler_node=handler_node,
+                found_by=found_by,
+            )
 
 
 def extract_javascript(context, nest=None, axios_imports=None):
@@ -2441,7 +2549,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
             continue
         if node.type != "call_expression":
             continue
-        function = node.child_by_field_name("function")
+        function = script_callee(node)
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "arguments":
             continue
@@ -2455,6 +2563,11 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 socket,
             )
             continue
+        if context.ts_rest_routes is not None and len(positional) > 1:
+            implemented = context.ts_rest_routes(context.file, node)
+            if implemented:
+                _ts_rest_routes(context, implemented)
+                continue
         if function.type == "member_expression":
             owner = text(function.child_by_field_name("object"), content)
             verb = text(function.child_by_field_name("property"), content)
@@ -2476,7 +2589,13 @@ def extract_javascript(context, nest=None, axios_imports=None):
             )
             if typed is not None:
                 _typed_script_route(
-                    context, node, function, positional, *typed, run_before
+                    context,
+                    node,
+                    function,
+                    positional,
+                    *typed[:2],
+                    run_before,
+                    found_by=typed[2] if len(typed) > 2 else None,
                 )
                 continue
             if (
@@ -2491,26 +2610,26 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     else None
                 )
                 methods = [ANY_METHOD] if verb == "all" else [_VERBS[verb]]
-                declared = context.folder.evaluate(positional[0])
                 mounted = router_key(
                     context.folder, function.child_by_field_name("object"), content
                 )
                 middleware = run_before(node, mounted, positional[1:-1], handler)
-                for prefix in context.mounts.get(mounted, [""]):
-                    path, base_unknown = _express_path(prefix + declared), False
-                    if prefix.startswith(PLACEHOLDER):
-                        # Mounted at a path that is not literal.
-                        path, base_unknown = _unknown_base(path)
-                    context.route(
-                        node,
-                        methods,
-                        path,
-                        "express",
-                        handler,
-                        base_unknown,
-                        middleware=middleware,
-                        handler_node=handler_node,
-                    )
+                for declared in context.paths(positional[0]):
+                    for prefix in context.mounts.get(mounted, [""]):
+                        path, base_unknown = _express_path(prefix + declared), False
+                        if prefix.startswith(PLACEHOLDER):
+                            # Mounted at a path that is not literal.
+                            path, base_unknown = _unknown_base(path)
+                        context.route(
+                            node,
+                            methods,
+                            path,
+                            "express",
+                            handler,
+                            base_unknown,
+                            middleware=middleware,
+                            handler_node=handler_node,
+                        )
                 continue
             if owner == "$http" and verb in _VERBS and positional:
                 context.request_folded(
@@ -3044,15 +3163,9 @@ def extract_nest(context, modules, nest):
             for base in _nest_paths(context, first)
         ]
         body = node.child_by_field_name("body")
-        pending = []
-        for member in [] if body is None else body.named_children:
-            if member.type == "decorator":
-                pending.append(member)
-                continue
+        for member, decorators in decorated_members(body):
             if member.type != "method_definition":
-                pending = []
                 continue
-            decorators, pending = pending, []
             method_name = text(member.child_by_field_name("name"), content)
             handler = context.definition_of(member) or context.named_function(
                 f"{class_name}.{method_name}"
@@ -3164,6 +3277,14 @@ def _go_router_path(path, framework=None):
     )
 
 
+def _go_known_route(context, node, route, handler):
+    for full in route.paths:
+        path, base_unknown = _unknown_base(_go_router_path(full, route.framework))
+        context.route(
+            node, list(route.methods), path, route.framework, handler, base_unknown
+        )
+
+
 def extract_go(context, package, go_routes):
     """``package`` is (functions, methods): function and method names mapped
     to the declarations of that name in the file's package directory, to
@@ -3186,6 +3307,19 @@ def extract_go(context, package, go_routes):
             continue
         function = node.child_by_field_name("function")
         arguments = node.child_by_field_name("arguments")
+        if function.type == "identifier" and arguments is not None:
+            # A package function of the module registering routes from its
+            # arguments (go_routes: a helper over a router).
+            known = go_routes.get(
+                (
+                    node.start_point.row + 1,
+                    node.start_point.column,
+                    text(function, content),
+                )
+            )
+            if known is not None:
+                _go_known_route(context, node, *known)
+            continue
         if function.type != "selector_expression" or arguments is None:
             continue
         positional = arguments.named_children
@@ -3196,19 +3330,7 @@ def extract_go(context, package, go_routes):
             (node.start_point.row + 1, node.start_point.column, field)
         )
         if known is not None:
-            route, handler = known
-            for full in route.paths:
-                path, base_unknown = _unknown_base(
-                    _go_router_path(full, route.framework)
-                )
-                context.route(
-                    node,
-                    list(route.methods),
-                    path,
-                    route.framework,
-                    handler,
-                    base_unknown,
-                )
+            _go_known_route(context, node, *known)
             continue
         if routing and field in ("HandleFunc", "Handle") and len(positional) >= 2:
             path = context.folder.evaluate(positional[0])
@@ -3394,6 +3516,7 @@ def extract_web(
     client_of=None,
     spec_operations=None,
     typed_routers=None,
+    ts_rest_routes=None,
 ):
     """Routes, requests and unread facts of one non-Java source file.
 
@@ -3416,6 +3539,8 @@ def extract_web(
     the called name to (``_script_route_resolver``), or None;
     ``fastify_route_of(file, call, member)`` the (verb, prefixes) of a
     Fastify route call (``fastify.FastifyPlugins.route_of``), or None;
+    ``ts_rest_routes(file, call)`` the routes a ts-rest server's router call
+    implements (``ts_rest.TsRest.routes``), or None;
     ``client_of(file, name node)`` the HTTP client library (``requests``,
     ``httpx``, ``aiohttp``, ``axios``) whose request method the index
     resolves a called name to (``_client_resolver``), or None;
@@ -3433,6 +3558,7 @@ def extract_web(
     context.typed_routers = typed_routers or {}
     context.script_route_of = script_route_of
     context.fastify_route_of = fastify_route_of
+    context.ts_rest_routes = ts_rest_routes
     context.client_of = client_of
     if language == "python":
         extract_python(context)

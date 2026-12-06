@@ -104,9 +104,23 @@ impact walk reaches as a row (⇄ a route or RPC handler with what it serves,
 one opens that code. Data the declaration shares with code it never imports
 is listed the same way; tapping one shows who else uses it.
 
-People can rename, hide and pin a box as the picture's centre; the change
-is kept per picture in the browser and the picture looks the same the next
-time it opens.
+Fields the declaration holds whose value travels (copied into another
+field, mapped to a column, or the same field of a message on both sides of
+a wire) are listed under **Fields whose value travels**, busiest first.
+Tapping one opens the field level below code: the field in the middle and
+the places its value reaches within four steps, each line worded by how
+the value moves (`is copied to`, `is read by`, `maps to column`). It reads
+`/api/view/field` and is drawn like every other focused picture.
+
+People can rename, hide and pin a box as the picture's centre, and keep a
+box in the picture: a kept box comes first in its row, in the order the
+person set with the arrows, and never moves to "more" (only a box with a
+line to the middle can be kept). The change is kept per picture in the
+browser and the picture looks the same the next time it opens. "Save
+layouts to a file" writes every saved picture to `deepthought-layouts.json`
+(format `deepthought-layouts/1`, pictures keyed by repository, level and
+scope), which can be kept beside the code or passed to a colleague; "Load
+layouts" reads one back, replacing the pictures it holds.
 
 On a wide screen the same picture is drawn larger, spread over the width
 it has at the same text size. Beside it sit where it is in the system (the
@@ -160,17 +174,40 @@ map and the contract roles of the code inside each component:
    running outside images. A box with runtime links but no role is drawn with
    the services and says so. At the system level an area sits in the layer
    of its busiest box, the one with the most lines.
-3. **Areas** from folders: the boxes' folders, split while an area holds more
-   than twelve boxes and a deeper folder still tells them apart. Units
-   running outside images form their own area. A system of at most fifteen
-   boxes is one picture. When the folders give more than eight areas (many
-   sibling folders of one or two boxes), folders with no line to the rest
-   form one area, and the most strongly linked folders are merged, greatest
-   gain in modularity first, until eight remain. Merged areas are marked
-   suggested, since they come from the links rather than declared structure.
-   Every area is named after its busiest part (most lines, then most
-   files), never after a folder, and its box lists its parts busiest first
-   (`api, worker, mailer +3`); an area of one box is named by that box.
+3. **Areas** from what the repository declares, else its folders. The
+   parts are grouped by the first of these that groups them: the owners
+   CODEOWNERS names (a package is in an owner set's area when that set owns
+   more than half of its files; a workspace root by its manifest's owners),
+   the Kubernetes namespaces other than `default` its deploy units
+   declare, the Compose profiles its services are declared in. A deploy
+   unit's groups go with the package it is drawn as. A grouping groups the
+   parts when it puts at least half of them in exactly one group, in at
+   least two groups, and some group holds more than one part; the parts
+   left over form one area ("No single owner", "In several namespaces").
+   When nothing declared groups the parts, the boxes' folders do: split
+   while an area holds more than twelve boxes and a deeper folder still
+   tells them apart. Units running outside images form their own area. A
+   system of at most fifteen boxes is one picture unless a grouping is
+   picked. When a grouping gives more than eight areas (many sibling
+   folders of one or two boxes), areas with no line to the rest form one
+   area, and the most strongly linked are merged, greatest gain in
+   modularity first, until eight remain. Merged areas are marked
+   suggested, since they come from the links rather than declared
+   structure. A merged area is named after its busiest part (most lines,
+   then most files), never after a folder, and its box lists its parts
+   busiest first (`api, worker, mailer +3`); an area of one box is named by
+   that box, unless a declaration names it.
+
+   Under the system picture one line says where the areas come from and
+   how many of the runtime lines between parts stay inside one area
+   (`Areas by owners declared in CODEOWNERS; 64% of lines stay inside an
+   area.`), and **Group by** offers the other groupings that group the
+   parts: owners, namespaces, Compose profiles, folders, and the runtime
+   links alone (areas found by modularity over the lines, every one marked
+   suggested). Comparing the share of lines inside shows where the declared
+   structure and the running code part ways. The pick is kept per
+   repository in the browser (`/api/view/architecture?group_by=`,
+   `/api/open?group_by=`).
 4. **Lines**: one per pair of boxes and direction, with what flows along it
    in words (`calls · 3 HTTP routes`, `sends · order.created`; one method
    called reads as the method and how it is called, `PlaceOrder · gRPC`,
@@ -194,29 +231,59 @@ always reads from the clients at the top to the data at the bottom.
 Plans the planner keeps in the graph (`plan_loop`: refined in rounds, every
 change a commit on a `draft` branch, `main` once a person accepts it) are
 listed beside plan files when the panel opens (`/api/plans?repo=`), named
-`graph:PLAN_ID`. Picking one draws it on every level; nothing is written.
-The viewer reads the plan's commits, replays its steps in memory once per
-head commit and draws each place the plan reaches with the decision in
-force for it: **open** (reached, nothing decided yet), **change**,
-**covered** or **not affected**.
+`graph:PLAN_ID`. Nothing is written: the viewer reads the plan's commits and
+replays its steps in memory once per head commit.
 
-- System and area levels count the places on the drawn box each falls in
-  (by the file's component), shown as counts on the box's top edge, open
-  first. The bar above the picture names the plan, its branch, its steps
-  and the totals, and doubles as the key to the colours.
-- Service and folder levels count them on the folder or file box.
-- The code level shows the decision on the declaration in the middle (with
-  its reason and the steps that reach it) and marks the callers and callees
-  the plan decides on.
+A picked plan is drawn in place, on the pictures themselves (words,
+colours and marks: [plan-vocabulary.md](plan-vocabulary.md)). Picking one
+opens the system picture, centred on what the plan changes most:
 
-A plan made on an older snapshot is still drawn; the bar says so, since
-places that moved may land in other boxes.
+- the plan's headline as a note above the picture, with how many decisions
+  are still to make (`12 to decide`);
+- the plan read like a diff: each box it changes gets a gutter stripe (green
+  added, blue changed, red removed, name struck through) and a note joined to
+  it by a thin line, with how many pieces of code it adds, deletes and changes
+  (`8 new · 40 deleted · 600 changed`) and the code it
+  is most about; tapping a note opens that code;
+- parts the plan adds as dashed boxes, planned links as one dashed line
+  (`link: requests`, `unlink: requests`); boxes it does not change fade on a
+  wide screen and are left out on a phone.
+
+Opening a box repeats the same picture one level down, to the code level,
+where the declaration's note gives its decision and the links the plan adds
+or takes away are drawn to their boxes (new code dashed).
+
+### Proposed code
+
+A plan also says what the code should become, with five moves: add a node,
+remove one, modify one (its name, location, signature or behaviour), and
+link or unlink two (`plan_overlay`; replace, rename and the like are
+shorthands). The export carries these as `overlay`, and the viewer draws
+each move the same way at every level, for any language, all in the one
+colour that means "the plan changes it":
+
+- **+ add** in a dashed box, **− remove** struck through, **~ modify**
+  naming what changes;
+- a planned link is one dashed line labelled `link: calls`, and the same
+  line labelled `unlink: calls` when the plan takes it away; on the system,
+  area and service levels it joins the boxes its ends fall in, and boxes at
+  either end never fade;
+- on the code level, the change on the declaration in the middle and on
+  the code drawn around it, with a box of its own for the other end of a
+  link when that end is not drawn yet.
+
+The server places every change by the file it is about; new code by the
+file or folder it goes in (the first file under a folder), or by the file
+declaring the name it is put beside. A change it cannot place is listed on
+the plan page and not drawn.
 
 ## Why the rules are general
 
 Every rule reads only kinds the analysis tools write for every language:
-components and the folders they live in, deploy links, contract kinds, and
-the relationship types from code to contracts. No rule reads a name for its
+components and the folders they live in, deploy links, contract kinds, the
+relationship types from code to contracts, and the groups declared in files
+every language shares (CODEOWNERS, Kubernetes namespaces, Compose
+profiles). No rule reads a name for its
 meaning: deploy declarations are matched only on the kind and name the
 orchestrator itself identifies them by. Ties are
 broken by sorting ids, so the same graph always gives the same picture.

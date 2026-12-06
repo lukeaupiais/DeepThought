@@ -162,7 +162,10 @@ run repository scripts, invoke models or contact external services. Selected
 extras must already be installed; missing grammars produce unavailable coverage.
 The SDK accepts file/byte budgets, include/exclude globs and a cancellation
 event. Cancellation is cooperative between files, not a hard per-parse deadline.
-Outputs go to stdout; source files are not modified and symlinks are not followed.
+Outputs go to stdout; source files are not modified. A tracked symlink whose
+target is a regular file inside the repository is read as that target; one that
+leaves the repository, dangles or names anything else is not read and is reported
+as a `symlink_outside_repository` warning, which does not make the run partial.
 Byte budgets count rejected oversized inputs too; one additional byte is read
 to detect exhaustion. Snapshot identity includes completeness and diagnostics.
 Definition IDs survive relocation and line shifts while symbol identity remains
@@ -231,7 +234,8 @@ assignment, complete capture, source navigation authorization, isolation and har
 deadlines. The checker neither executes an indexer nor reads repository config.
 
 The first implementation supports Linux descriptor-relative reads. Every source
-path component is opened without following symlinks; only regular files are read.
+path component is opened without following symlinks; only regular files are read
+(a recorded symlink to a regular file inside the workspace is checked as its target).
 The workspace root is pinned for the check and must be a directory, not a symlink;
 its parent path and authorization are the host's responsibility. Invalid limits
 or an inaccessible eligible workspace root raise `ValueError`/`OSError`.

@@ -13,6 +13,7 @@ from threading import Event
 from dataclasses import dataclass
 
 from .components import kept_directories
+from .repo_files import LINK_OUTSIDE, LinkOutsideRepository, open_repository_file
 from .models import (
     AnalysisResult,
     CallSite,
@@ -62,8 +63,9 @@ _SCRIPT_MANIFESTS = frozenset({"tsconfig.json", "jsconfig.json", "package.json"}
 DEFAULT_MAX_FILES = 250_000
 DEFAULT_MAX_TOTAL_BYTES = 1_000_000_000
 # Bumped when the parser reads more from a file than earlier facts hold
-# (2: what a catch handler does, Go error checks included), so a warm re-index parses again.
-FACTS_REVISION = "2"
+# (2: what a catch handler does, Go error checks included; 3: function
+# literals named by where they are written), so a warm re-index parses again.
+FACTS_REVISION = "3"
 # Fact kinds this engine records; part of snapshot identity, and an earlier
 # analysis is reused only if it recorded all of them.
 CAPABILITIES = (
@@ -120,10 +122,8 @@ def _rust_item_macros(root, include, exclude, max_file_bytes):
             ):
                 continue
             try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=directory_fd,
+                fd = open_repository_file(
+                    root, relative, name=name, directory_fd=directory_fd
                 )
                 with os.fdopen(fd, "rb") as source:
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
@@ -399,11 +399,16 @@ def analyze_repository(
             processed += 1
             digest = None
             try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=directory_fd,
-                )
+                try:
+                    fd = open_repository_file(
+                        root, relative, name=name, directory_fd=directory_fd
+                    )
+                except LinkOutsideRepository as exc:
+                    # Not this repository's source: noted, not counted
+                    # against the run (grammar_gaps.settled).
+                    processed -= 1
+                    diagnostics.append(Diagnostic(LINK_OUTSIDE, exc.strerror, relative))
+                    continue
                 with os.fdopen(fd, "rb") as source:
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                         raise ValueError("Source must be a regular file")

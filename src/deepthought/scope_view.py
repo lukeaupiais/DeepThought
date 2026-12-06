@@ -144,6 +144,7 @@ def assemble_inside(
     memberships=None,
     keep_links_of=None,
     marks=(),
+    planned_lines=(),
     ends=None,
 ):
     """Build the inside view of ``component`` from rows already read.
@@ -164,6 +165,9 @@ def assemble_inside(
     ``marks``: places a plan names (see ``plan_view``), as dicts with
     ``role`` and an ``endpoint`` like a link's; each is counted on the box it
     is drawn in, by role, under ``marks`` in the view.
+    ``planned_lines``: links a plan proposes to add or take away
+    (``plan_view.overlay_places``), each drawn between the boxes its two
+    ends fall in, under ``planned_lines``.
     ``ends``: contract id -> the drawn boxes at its other ends, as dicts with
     ``relation`` (their link to it), ``id``, ``name`` and ``kind``. Given,
     a request, message or route the component shares with other boxes is
@@ -538,14 +542,48 @@ def assemble_inside(
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
 
-    marked = {}
+    from .plan_view import new_part_id, plan_notes, planned_boxes
+
+    marked, placed = {}, []
     for mark in marks:
         endpoint = mark["endpoint"]
-        if not endpoint.get("file"):
+        if endpoint.get("new_part"):
+            box_id = new_part_id(endpoint["new_part"])
+        elif not endpoint.get("file"):
             continue
-        box_id, _ = place(endpoint)
+        else:
+            box_id, _ = place(endpoint)
         counts = marked.setdefault(box_id, {})
         counts[mark["role"]] = counts.get(mark["role"], 0) + 1
+        placed.append((box_id, mark))
+
+    def planned_end(end):
+        if end.get("new_part"):
+            return new_part_id(end["new_part"])
+        return place(end)[0] if end.get("file") else None
+
+    planned = {}
+    for link in planned_lines:
+        a, b = planned_end(link["from"]), planned_end(link["to"])
+        if not a or not b:
+            continue
+        if a == b:
+            continue
+        key = (a, b, link["type"], link["removes"])
+        drawn = planned.setdefault(
+            key,
+            {
+                "from": a,
+                "to": b,
+                "type": link["type"],
+                "removes": link["removes"],
+                "new_from": link["new_from"],
+                "new_to": link["new_to"],
+                "steps": [],
+            },
+        )
+        if link.get("step") and link["step"] not in drawn["steps"]:
+            drawn["steps"].append(link["step"])
 
     for box in boxes.values():
         members = box.pop("members", None)
@@ -608,6 +646,13 @@ def assemble_inside(
     }
     if marks:
         view["marks"] = {key: marked[key] for key in sorted(marked)}
+        view["plan_notes"] = plan_notes(placed)
+        view["planned_boxes"] = planned_boxes(marks, planned_lines)
+    if planned:
+        view["planned_lines"] = [
+            planned[k]
+            for k in sorted(planned, key=lambda k: (k[0], k[1], k[2] or "", k[3]))
+        ]
     if keep_links_of is not None:
         line = next((x for x in ordered if x["id"] == keep_links_of), None)
         if line is None:

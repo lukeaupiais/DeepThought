@@ -17,7 +17,7 @@ function takes, in turn, what calls of that function pass, up to
 
 from .folding import Folder, Methods, lists_folding, python_parameters, text
 from .http import PLACEHOLDER
-from .script_constants import fold_through_calls
+from .script_constants import fold_through_calls, script_function_name
 
 _CALL_DEPTH = 3
 
@@ -140,6 +140,7 @@ class IndexedCalls:
         language="python",
         dynamic=None,
         argument_methods=None,
+        function_files=None,
     ):
         self.language = language
         self.indexed = indexed
@@ -153,9 +154,14 @@ class IndexedCalls:
         # argument of the call starting there has.
         self.dynamic = dynamic
         self.argument_methods = argument_methods
+        # Go: {function node id: file} of the functions declared in another
+        # file than the call folding through them (a constructor whose
+        # field the call's argument reads; config_documents.GoValueReads).
+        self.function_files = function_files if function_files is not None else {}
         self._dynamic = None
         self._by_paren = None
         self._by_name = None
+        self._renamed = None
         self._folders = {}
         self._found = {}
 
@@ -182,6 +188,28 @@ class IndexedCalls:
                         (file, node, callee)
                     )
         return self._by_name.get(name, ())
+
+    def _renames(self, name):
+        """The names a script binds the property ``name`` to by renaming it
+        in a destructuring pattern (``const { name: other } = make()``)."""
+        if self._renamed is None:
+            self._renamed = {}
+            for file, (tree, content) in self.sources.items():
+                for node in _walk(tree.root_node):
+                    if node.type != "pair_pattern":
+                        continue
+                    key = node.child_by_field_name("key")
+                    value = node.child_by_field_name("value")
+                    if (
+                        key is not None
+                        and value is not None
+                        and key.type == "property_identifier"
+                        and value.type == "identifier"
+                    ):
+                        self._renamed.setdefault(text(key, content), set()).add(
+                            text(value, content)
+                        )
+        return sorted(self._renamed.get(name, ()))
 
     def _folder(self, file):
         if file not in self._folders:
@@ -211,14 +239,18 @@ class IndexedCalls:
                 return []
             offset, index_of = 0, {}
         elif self.language != "python":
-            if function.type not in _SCRIPT_FUNCTIONS:
+            if script_function_name(function) is None:
                 return []
             offset, index_of = 0, _script_parameters(function, content)
         else:
             offset = _receiver_offset(function, content)
             parameters = python_parameters(function, content)
             index_of = {p[0]: i for i, p in enumerate(parameters) if p is not None}
-        name = function.child_by_field_name("name")
+        name = (
+            function.child_by_field_name("name")
+            if self.language in ("python", "go")
+            else script_function_name(function)
+        )
         if offset is None or name is None:
             return []
         site = (file, name.start_point.row + 1, name.start_point.column)
@@ -244,12 +276,20 @@ class IndexedCalls:
         ``name`` the index resolves, then of each dynamic call the call
         graph gives for ``site``."""
         seen = set()
-        for caller, call, callee in (
-            self._calls_named(name) if self.indexed is not None else ()
-        ):
+        names = [name]
+        if self.indexed is not None and self.language not in ("python", "go"):
+            names.extend(n for n in self._renames(name) if n != name)
+        named = (
+            [c for each in names for c in self._calls_named(each)]
+            if self.indexed is not None
+            else ()
+        )
+        for caller, call, callee in named:
             resolved = self.indexed.definition_sites(
                 caller, callee.start_point.row + 1, callee.start_point.column
             )
+            if resolved and self.language not in ("python", "go"):
+                resolved = self._through_properties(resolved)
             if resolved and site in resolved:
                 seen.add((caller, call.id))
                 yield caller, call, True
@@ -269,6 +309,47 @@ class IndexedCalls:
             if call is not None and (caller, call.id) not in seen:
                 seen.add((caller, call.id))
                 yield caller, call, True
+
+    def _through_properties(self, sites, hops=4):
+        """``sites`` and, for a site that names an object property (a
+        destructured ``const { get } = make()`` or a shorthand ``return {
+        get }``), the sites the index defines that property or value at, in
+        turn: what ``get(...)`` calls after ``const { get } = make()``."""
+        found, pending = list(sites), list(sites)
+        for _ in range(hops):
+            following = []
+            for file, line, column in pending:
+                source = self.sources.get(file)
+                if source is None:
+                    continue
+                node = source[0].root_node.named_descendant_for_point_range(
+                    (line - 1, column), (line - 1, column)
+                )
+                if node is None:
+                    continue
+                if (
+                    node.parent is not None
+                    and node.parent.type == "pair_pattern"
+                    and node.parent.child_by_field_name("value") == node
+                ):
+                    # ``const { get: fetchIt } = make()``: the key names it.
+                    node = node.parent.child_by_field_name("key")
+                elif node.type not in (
+                    "shorthand_property_identifier_pattern",
+                    "shorthand_property_identifier",
+                ):
+                    continue
+                if node is None:
+                    continue
+                at = (node.start_point.row + 1, node.start_point.column)
+                for more in self.indexed.definition_sites(file, *at) or ():
+                    if more not in found:
+                        found.append(more)
+                        following.append(more)
+            if not following:
+                break
+            pending = following
+        return tuple(found)
 
     def _only_implementation(self, caller, callee, site):
         """Whether ``site`` is the one method of the code a call through an
@@ -368,15 +449,20 @@ class IndexedCalls:
                 or {}
             )
 
-        def compute(f):
+        def one(f, i):
             # A value passed with methods that return one string keeps
             # them: the callee may call them on its parameter.
-            return tuple(
-                Methods(f.evaluate(arguments[i]), methods[i])
-                if i in methods
-                else f.evaluate(arguments[i])
-                for i in indexes
-            )
+            if i in methods:
+                return Methods(f.evaluate(arguments[i]), methods[i])
+            if self.language == "go":
+                # A struct literal: its fields, which the callee reads.
+                fields = f.go_struct(arguments[i])
+                if fields is not None:
+                    return fields
+            return f.evaluate(arguments[i])
+
+        def compute(f):
+            return tuple(one(f, i) for i in indexes)
 
         def unknown(values):
             return any(PLACEHOLDER in v for v in values)
@@ -391,10 +477,48 @@ class IndexedCalls:
                     if method is None:
                         return []
                     function = method
-                return self.calls(caller, function, depth + 1)
+                return self.calls(
+                    self.function_files.get(function.id, caller), function, depth + 1
+                )
 
         results = []
-        for values, calls in fold_through_calls(folder, compute, outer, unknown):
+        found = self._folded(folder, one, compute, outer, unknown, indexes)
+        for values, calls in found:
             for named in calls or (where,):
                 results.append((dict(zip(indexes, values)), named))
         return results
+
+    @staticmethod
+    def _folded(folder, one, compute, outer, unknown, indexes):
+        """[(values, calls)] of ``fold_through_calls`` for a call's
+        arguments. When they are built from parameters of more than one
+        function (a wrapper passing its own parameter beside a field its
+        constructor sets), which that folds no further, each argument is
+        folded on its own, through the calls of the function it reads; the
+        values are put together when at most one argument takes more than
+        one value, else they stay as they were."""
+        folder.parameters_seen = {}
+        compute(folder)
+        if outer is None or len(folder.parameters_seen) < 2:
+            return fold_through_calls(folder, compute, outer, unknown)
+        each = [
+            fold_through_calls(
+                folder,
+                lambda f, i=i: one(f, i),
+                outer,
+                lambda value: PLACEHOLDER in value,
+            )
+            for i in indexes
+        ]
+        varying = [i for i, found in enumerate(each) if len(found) > 1]
+        if len(varying) > 1:
+            return fold_through_calls(folder, compute, outer, unknown)
+        fixed = [found[0][0] for found in each]
+        if not varying:
+            calls = sorted({c for found in each for c in found[0][1]})
+            return [(tuple(fixed), tuple(calls))]
+        index = varying[0]
+        return [
+            (tuple(value if i == index else v for i, v in enumerate(fixed)), calls)
+            for value, calls in each[index]
+        ]

@@ -1,24 +1,38 @@
 """Requests to routes declared under a base the source does not fix: the
 request's leading literal segments may stand for that base."""
 
+import itertools
 import unittest
 
 from deepthought.service_contracts.http import PLACEHOLDER
 from deepthought.service_contracts.model import HttpRequest, HttpRoute
 from deepthought.service_contracts.resolve import (
     HTTP_PATH,
+    HTTP_REQUEST_BASE,
     HTTP_UNKNOWN_BASE,
     resolve_requests,
 )
 
 
-def _route(identifier, path, base_unknown=True, methods=("GET",), written=True):
+_LINES = itertools.count(1)
+
+
+def _route(
+    identifier,
+    path,
+    base_unknown=True,
+    methods=("GET",),
+    written=True,
+    handler=None,
+    line=None,
+):
+    # Each route its own declaration and handler unless a test says so.
     return HttpRoute(
         identifier,
         "app.py",
-        1,
+        next(_LINES) if line is None else line,
         0,
-        "h",
+        handler or "h." + identifier,
         methods,
         path,
         "fastapi",
@@ -85,8 +99,48 @@ class UnknownBaseRequestTests(unittest.TestCase):
         self.assertEqual(found["host"].status, "unresolved")
 
 
-if __name__ == "__main__":
-    unittest.main()
+class OneEndpointTests(unittest.TestCase):
+    def test_routes_tied_on_one_handler_are_one_endpoint(self):
+        routes = [
+            # One registration reached through two routers whose prefixes
+            # spell the same path (one of them read as an unknown base).
+            _route("posts-known", "/api/posts", False, ("POST",), line=7),
+            _route("posts-unknown", "/api/posts", True, ("POST",), line=7),
+            # One handler registered on two routers.
+            _route("get-main", "/api/c/{id}", False, handler="getChannel"),
+            _route("get-local", "/api/c/{id}", False, handler="getChannel"),
+            # Different handlers on one path stay tied.
+            _route("delete-main", "/api/c/{id}", False, ("DELETE",)),
+            _route("delete-local", "/api/c/{id}", False, ("DELETE",)),
+        ]
+        requests = [
+            _request("create", PLACEHOLDER + "/api/posts", "POST"),
+            _request("get", PLACEHOLDER + "/api/c/" + PLACEHOLDER),
+            _request("delete", PLACEHOLDER + "/api/c/" + PLACEHOLDER, "DELETE"),
+        ]
+        found = {r.request_id: r for r in resolve_requests(routes, requests)}
+        self.assertEqual(
+            {k: (r.status, r.route_id or r.candidates) for k, r in found.items()},
+            {
+                # The fully known path is chosen.
+                "create": ("linked", "posts-known"),
+                # The first declared.
+                "get": ("linked", "get-main"),
+                "delete": ("ambiguous", ("delete-local", "delete-main")),
+            },
+        )
+
+    def test_a_handler_known_only_as_the_declaration_around_stays_tied(self):
+        # Two versions of a path whose handlers the reader anchored to the
+        # function registering both: one handler id, but not one handler.
+        routes = [
+            _route("v1", "/api/items", False, handler="MapApi"),
+            _route("v2", "/api/items", False, handler="MapApi"),
+        ]
+        found = resolve_requests(routes, [_request("list", "/api/items")], handlers={})
+        self.assertEqual(
+            [(r.status, r.candidates) for r in found], [("ambiguous", ("v1", "v2"))]
+        )
 
 
 class PathOnlyRequestTests(unittest.TestCase):
@@ -115,3 +169,78 @@ class PathOnlyRequestTests(unittest.TestCase):
                 "health": ("linked", "health", HTTP_PATH),
             },
         )
+
+
+class RequestBaseTests(unittest.TestCase):
+    def test_a_request_under_its_own_unknown_base(self):
+        def route(identifier, path, file="server/app.py", methods=("GET",)):
+            # Each route its own declaration and handler.
+            return HttpRoute(
+                identifier,
+                file,
+                next(_LINES),
+                0,
+                "h." + identifier,
+                methods,
+                path,
+                "fastapi",
+            )
+
+        def request(identifier, url, file="web/api.ts"):
+            return HttpRequest(identifier, file, 1, 0, None, "GET", url, "fetch")
+
+        routes = [
+            route("version", "/api/voice/config"),
+            route("latest", "/api/latest"),
+            route("item", "/api/v1/items/{id}"),
+            route("reset", "/api/wf/{id}/reset"),
+            route("x-reset", "/api/wf/{id}/x/reset"),
+            route("login", "/api/auth/login/{kind}"),
+            route("admin-login", "/api/admin/auth/login/{kind}"),
+            route("own", "/web/health/live", file="web/server.ts"),
+        ]
+        requests = [
+            request("version", PLACEHOLDER + "/voice/config"),
+            # One literal segment fits an outside API as well.
+            request("latest", PLACEHOLDER + "/latest"),
+            # Any number of segments may stand for the base.
+            request("item", PLACEHOLDER + "/v1/items/" + PLACEHOLDER),
+            # Literal text of the path never stands for a route variable.
+            request("literal", PLACEHOLDER + "/rag/" + PLACEHOLDER + "/reset"),
+            # The path's first segment must be a literal of the route.
+            request("open", PLACEHOLDER + "/" + PLACEHOLDER + "/x/reset"),
+            # Two routes fit with different numbers of segments skipped.
+            request("login", PLACEHOLDER + "/auth/login/" + PLACEHOLDER),
+            # The request's own program, or an outside API, may be the base.
+            request("own", PLACEHOLDER + "/health/live"),
+            request("unknown-project", PLACEHOLDER + "/voice/config", file="x.ts"),
+            # A relative path names no unknown base.
+            request("relative", "/voice/config"),
+        ]
+        projects = {"server": "server", "web": "web"}
+        found = {
+            r.request_id: (r.status, r.route_id or r.candidates, r.rule_id)
+            for r in resolve_requests(
+                routes,
+                requests,
+                project=lambda file: projects.get(file.partition("/")[0]),
+            )
+        }
+        self.assertEqual(
+            found,
+            {
+                "version": ("linked", "version", HTTP_REQUEST_BASE),
+                "latest": ("unresolved", (), None),
+                "item": ("linked", "item", HTTP_REQUEST_BASE),
+                "literal": ("unresolved", (), None),
+                "open": ("unresolved", (), None),
+                "login": ("ambiguous", ("admin-login", "login"), None),
+                "own": ("unresolved", (), None),
+                "unknown-project": ("unresolved", (), None),
+                "relative": ("unresolved", (), None),
+            },
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -63,6 +63,12 @@ class BirdsController {
 class RootController {
   @Get('health')
   health() {}
+
+  @Post('validate')
+  // A comment among the decorators.
+  @HttpCode(200)
+  // TODO: and one before the method.
+  validate() {}
 }
 """
 
@@ -196,6 +202,7 @@ class NestRouteTests(unittest.TestCase):
                 ("cats.controller.ts", 22, ("*",), "/api/cats/files/{*rest}", True),
                 ("cats.controller.ts", 36, ("GET",), "/api/dogs", True),
                 ("cats.controller.ts", 48, ("GET",), "/api/health", True),
+                ("cats.controller.ts", 51, ("POST",), "/api/validate", True),
                 # The global prefix's exclusions are served without it.
                 ("orders.controller.ts", 6, ("GET",), "/v1/orders", True),
                 ("orders.controller.ts", 8, ("GET",), "/orders/status", True),
@@ -222,7 +229,7 @@ class NestRouteTests(unittest.TestCase):
             and get_rule(r.properties["rule_id"]).rule_id
             == "service-contracts.nestjs-route"
         ]
-        self.assertEqual(len(handles), 9)
+        self.assertEqual(len(handles), 10)
         self.assertIn(
             "CatsController.findOne",
             {h.source_match["qualified_name"].split("::")[2] for h in handles},

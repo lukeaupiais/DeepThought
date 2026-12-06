@@ -43,6 +43,10 @@ from .edge_coverage import EXTERNAL_REASONS
 from . import observability
 from .source_roles import source_roles
 
+# ``tree-sitter.function-literal-value``: code holding a named function
+# literal (``syntax.function_literal``) as a value.
+LITERAL_VALUE = "tree-sitter.function-literal-value"
+
 # From the dependent's side to what it depends on.
 BACKWARD = (
     "CALLS",
@@ -335,7 +339,11 @@ _STEP = (
     # beside them.
     "MATCH (c)-[k:CALLS]->(t) "
     "WITH t, c, collect(toString(k.line) + ':' + toString(k.column)) AS sites "
-    "MATCH (c)-[r:CALLS]->(i) "
+    # The calls may be in a function literal the caller holds as a value
+    # (``syntax.function_literal``), or in one held by that literal.
+    "MATCH p = (c)-[:REFERENCES_FUNCTION*0..8]->(h) "
+    "WHERE all(x IN relationships(p) WHERE x.rule_id = $literal_rule) "
+    "MATCH (h)-[r:CALLS]->(i) "
     "WHERE r.runs_in IS NOT NULL AND any(site IN r.runs_in WHERE site IN sites) "
     "MATCH (i)-[:DISPATCHES_TO]->(d) "
     "RETURN d, r, '" + RUNS + "' AS kind } "
@@ -346,11 +354,47 @@ _STEP = (
     "r.catch_handling AS handling, r.result_use AS result_use, "
     "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
     "r.scope AS scope, r.value_lines AS value_lines, "
+    "r.argument_from AS argument_from, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
     "ORDER BY target, node.qualified_name, type, line"
 )
+# Contract hops whose edge can say which calls of the function holding the
+# site give the endpoint (``argument_from``: "file:line" of each call): a
+# request or consume site in a shared helper whose address or topic comes
+# from its callers' arguments.
+_FOLDED_HOPS = ("REQUESTS", "CONSUMES")
+
+
+def _folded_sites(batch, depth):
+    """{dependent: the calls ("file:line") that give the endpoint it is
+    reached through, or None when one of its sites gives it itself} for the
+    dependents ``batch`` reaches first through a ``_FOLDED_HOPS`` hop."""
+    found = {}
+    for row in batch:
+        dependent = row["dependent"]
+        if row["type"] not in _FOLDED_HOPS or dependent in depth:
+            continue
+        calls = row.get("argument_from")
+        if not calls:
+            found[dependent] = None
+        elif found.get(dependent, ()) is not None:
+            found[dependent] = set(found.get(dependent, ())) | set(calls)
+    return found
+
+
+def _from_folded_call(row, folded):
+    """Whether a CALLS row into a helper reached through endpoints its
+    callers' arguments give (``folded``) is one of those calls: the
+    helper's other callers send to other endpoints."""
+    sites = folded.get(row["target"])
+    if sites is None or row["type"] != "CALLS":
+        return True
+    file = row["node"].get("file")
+    return isinstance(row["line"], int) and f"{file}:{row['line']}" in sites
+
+
 # Code reached because it calls or reads the changed code: what it
 # publishes changes with it only where the change reaches the publish (a
 # publish on a line the code calls or reads it on, an argument whose value
@@ -704,7 +748,8 @@ async def blast_radius(
                     exclude_tests,
                     failure,
                 )
-            return await _walk(
+            trace = {}
+            answer = await _walk(
                 tx,
                 subject,
                 repo_url,
@@ -719,9 +764,71 @@ async def blast_radius(
                 view,
                 failure,
                 stops,
+                trace=trace,
             )
+            if group is None:
+                await _text_search(
+                    service, tx, answer, trace, exclude_tests, repo_url, snapshot_id
+                )
+            return answer
         finally:
             await tx.rollback()
+
+
+# Contracts code names by a string it writes out whole: a text search for
+# that string finds their uses.
+_TEXT_CONTRACTS = ("EnvironmentVariable", "MessageDestination")
+
+
+async def _text_search(service, tx, answer, trace, exclude, repo_url, snapshot_id):
+    """Whether a text search for the subject's name would find more than
+    the answer: every line of the analyzed files naming a declaration
+    subject is accounted for (a link from a place the walk reached, the
+    declaration, an import, a comment, a string, another declaration of the
+    name, a call no resolver linked and why, a test the answer leaves out)
+    and what is left is named. Said in ``text_search``; when nothing is
+    left, ``completeness`` says a text search adds nothing. Needs the
+    service's workspace (the files as analyzed); it only adds to an answer
+    and never fails it."""
+    root = trace.get("root") or {}
+    named = root.get("contract_kind") in _TEXT_CONTRACTS
+    if (
+        getattr(service, "workspace", None) is None
+        or not isinstance(answer, dict)
+        or (root.get("contract") and not named)
+        or root.get("file_node")
+        or not root.get("name")
+    ):
+        return
+    # A declaration by the last part of its name; a variable or a message
+    # destination by its whole name, as code writes it in a string.
+    name = root["name"] if named else root["name"].rsplit(".", 1)[-1]
+    ids = {
+        id
+        for id, node in trace["seeds"].items()
+        if node is root or node.get("qualified_name") == root.get("qualified_name")
+    }
+    try:
+        check = await service.account_mentions(
+            tx, name, ids, set(trace["nodes"]), repo_url, snapshot_id
+        )
+    except Exception:  # noqa: BLE001 - an answer never fails for its check
+        return
+    if not check:
+        return
+    from .result_text import text_search_sentence
+
+    if exclude:
+        tests = [e for e in check.get("left_out") or () if _is_test(e["file"])]
+        check["left_out"] = [e for e in check["left_out"] if e not in tests]
+        check["excluded_tests"] = len(tests)
+    said, settled = text_search_sentence(check)
+    answer["text_search"] = said
+    if settled and isinstance(answer.get("completeness"), str):
+        answer["completeness"] = (
+            answer["completeness"].rstrip(".")
+            + f"; a text search for {name} finds nothing more."
+        )
 
 
 async def _rows(tx, query, **parameters):
@@ -1705,7 +1812,9 @@ class _Guard(dict):
 async def _guard_callers(tx, ids, repo_url, snapshot_id):
     """{caller id: name of what it calls} of the declarations that call
     one of ``ids``, directly or through an interface or base method that
-    dispatches to it, or inject it as a FastAPI dependency."""
+    dispatches to it, or inject it as a FastAPI dependency. A function
+    literal that calls it counts for the declarations that hold it (the
+    function that returns or defines that closure) as well."""
     rows = await _rows(
         tx,
         "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
@@ -1713,9 +1822,13 @@ async def _guard_callers(tx, ids, repo_url, snapshot_id):
         "WITH g, [g] + collect(i) AS targets UNWIND targets AS t "
         "MATCH (d)-[:CALLS|USES_DEPENDENCY]->(t) "
         "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
-        "RETURN DISTINCT elementId(d) AS id, g.name AS name "
+        "MATCH p = (o)-[:REFERENCES_FUNCTION*0..8]->(d) "
+        "WHERE NOT o:File "
+        "AND all(x IN relationships(p) WHERE x.rule_id = $literal_rule) "
+        "RETURN DISTINCT elementId(o) AS id, g.name AS name "
         "ORDER BY id, name",
         ids=list(ids),
+        literal_rule=LITERAL_VALUE,
         repo_url=repo_url,
         snapshot_id=snapshot_id,
     )
@@ -1938,6 +2051,7 @@ async def _walk(
     failure=None,
     stops=None,
     reached_only=False,
+    trace=None,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     if failure is None:
@@ -1946,6 +2060,10 @@ async def _walk(
     # reached from, not walked past.
     stopped = {}
     nodes = dict(seeds)
+    if trace is not None:
+        # What the answer reached, for its text search (``_text_search``):
+        # ``nodes`` loses what the answer drops as it goes.
+        trace.update(root=root, seeds=seeds, nodes=nodes)
     # A declaration (or a file) that changes changes what it produces: what
     # it and the declarations it calls write, publish and set, whose
     # readers and consumers depend on it though they never call it. They
@@ -2029,6 +2147,9 @@ async def _walk(
     # (a consume site's ``scope``): the (first, last) lines of those parts.
     scopes = {}
     stopped_passers, running = set(), []
+    # Helpers reached through a request or consume site whose endpoint
+    # their callers' arguments give: the calls that give it.
+    folded = {}
     level = 0
     cut = 0
     capped = False
@@ -2056,6 +2177,7 @@ async def _walk(
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
+                literal_rule=LITERAL_VALUE,
             )
         if level == 1 and not walking_behind:
             rows += produced
@@ -2111,8 +2233,14 @@ async def _walk(
             # dispatcher calling the handler it holds), so what passes it as
             # a value (a route registration) only stores it.
             invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
+            entered = _folded_sites(batch, depth)
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
+                if not _from_folded_call(row, folded):
+                    # A shared helper (a fetch wrapper) sends to this
+                    # endpoint only from the calls that give its address:
+                    # its other callers request other endpoints.
+                    continue
                 if row["type"] == "PUBLISHES":
                     handled = scopes.get(target) and any(
                         first <= row["line"] <= last for first, last in scopes[target]
@@ -2267,6 +2395,8 @@ async def _walk(
                     break
                 depth[dependent] = depth[target] + 1
                 nodes[dependent] = row["node"]
+                if row["type"] in _FOLDED_HOPS and entered.get(dependent):
+                    folded[dependent] = entered[dependent]
                 if _scope(row) is not None:
                     scopes[dependent] = [_scope(row)]
                 if row["type"] == SAME_FIELD or (
@@ -3481,24 +3611,57 @@ _CODE_LINES = (
 # reaching each.
 _SAME_DATA = (
     "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
-    "MATCH (c)-[:CALLS]->(s) "
+    "MATCH (c)-[:CALLS]->()-[:DISPATCHES_TO*0..1]->(s) "
     "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
     "AND NOT elementId(c) IN $ids "
     "WITH DISTINCT c "
-    "MATCH (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
-    "WHERE t:DbTable OR t:DbColumn "
+    # What a caller reads on its own, not through the subject.
+    "MATCH path = (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
+    "WHERE (t:DbTable OR t:DbColumn) "
+    "AND NONE(n IN nodes(path) WHERE elementId(n) IN $ids) "
     "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
     "WITH coalesce(table, t) AS table, c "
     "RETURN table.qualified_name AS table, table.name AS name, "
     "collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) AS callers"
 )
 _SAME_DATA_SHOWN = 3
+_SUBJECT_CALLERS = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (c)-[:CALLS]->()-[:DISPATCHES_TO*0..1]->(s) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND NOT elementId(c) IN $ids "
+    "RETURN DISTINCT elementId(c) AS id, coalesce(c.file_path, c.path) AS path"
+)
+# The data a check is about: the table of the model it is a method of (a
+# class holding it, or the Go type its receiver is), and the tables it
+# reads itself, through at most three calls.
+_CHECKED_DATA = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "CALL { WITH s "
+    "MATCH (owner)-[:CONTAINS]->(s) WHERE NOT owner:File "
+    "RETURN owner "
+    "UNION WITH s "
+    "MATCH (s)-[:SIGNATURE_USES]->(owner) "
+    "WHERE s.name = owner.name + '.' + split(s.name, '.')[-1] "
+    "RETURN owner } "
+    "MATCH (owner)-[:MAPS_TO]->(t:DbTable) "
+    "RETURN t.qualified_name AS table, t.name AS name, 0 AS hops "
+    "UNION "
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH path = (s)-[:CALLS|DISPATCHES_TO*0..3]->(x)-[:READS|READS_COLUMN]->(t) "
+    "WHERE (t:DbTable OR t:DbColumn) AND x.repo_url = $repo_url "
+    "AND x.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
+    "WITH coalesce(table, t) AS t, min(length(path)) AS hops "
+    "RETURN t.qualified_name AS table, t.name AS name, hops"
+)
 
 
 async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
-    """The data most of the subject's callers go on to read (``_SAME_DATA``),
-    most callers first, and how to list the code reaching the same data
-    without the subject: a guarded walk from each table. When the subject
+    """The data the subject checks (``_CHECKED_DATA``: its model's table,
+    what it reads itself) that its callers read too, and the data most of
+    its callers go on to read (``_SAME_DATA``), most callers first, and how
+    to list the code reaching the same data without the subject: a guarded walk from each table. When the subject
     is a check (a permission, a lookup scoped to a user), that is the code
     reading the data without it; tests are left out."""
     rows = await _rows(
@@ -3509,7 +3672,15 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
         snapshot_id=snapshot_id,
     )
     callers = {
-        ident for row in rows for ident, path in row["callers"] if not _is_test(path)
+        row["id"]
+        for row in await _rows(
+            tx,
+            _SUBJECT_CALLERS,
+            ids=sorted(seeds),
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        if not _is_test(row["path"])
     }
     found = []
     for row in rows:
@@ -3519,11 +3690,46 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
         if len(reach) > 1 and 2 * len(reach) >= len(callers):
             found.append((-len(reach), row["name"] or "", row["table"], len(reach)))
     found.sort()
+    short = _short_subject(subject)
+    said = {}
+    # What the subject checks comes first: its model's table, then what it
+    # reads itself, nearest first; then what most of its callers read.
+    checked = await _rows(
+        tx,
+        _CHECKED_DATA,
+        ids=sorted(seeds),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    # Only data two or more of its callers read on their own too: a check
+    # guards what is read after it.
+    read_after = {
+        row["table"]: {i for i, path in row["callers"] if not _is_test(path)}
+        for row in rows
+    }
+    best = {}
+    for row in checked:
+        if len(read_after.get(row["table"], ())) > 1 and (
+            row["table"] not in best or row["hops"] < best[row["table"]]["hops"]
+        ):
+            best[row["table"]] = row
+    for row in sorted(best.values(), key=lambda r: (r["hops"], r["name"] or "")):
+        count = len(read_after[row["table"]])
+        said[row["table"]] = (
+            row["name"],
+            (
+                f"the table of {short}'s model"
+                if row["hops"] == 0
+                else f"read by {short} itself"
+            )
+            + f", read by {count} of the {len(callers)} callers",
+        )
+    for _, name, table, count in found:
+        said.setdefault(table, (name, f"read by {count} of the {len(callers)} callers"))
     return [
-        f"{name}: read by {count} of the {len(callers)} callers; code reading it "
-        f"without {_short_subject(subject)}: getBlastRadius(subject={table!r}, "
-        f"guard={subject!r})"
-        for _, name, table, count in found[:_SAME_DATA_SHOWN]
+        f"{name}: {why}; code reading it without {short}: "
+        f"getBlastRadius(subject={table!r}, guard={subject!r})"
+        for table, (name, why) in list(said.items())[:_SAME_DATA_SHOWN]
     ]
 
 

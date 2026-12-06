@@ -757,9 +757,14 @@ def typescript_projects(workspace):
     """Workspace-relative directories below the root holding a tsconfig.json,
     outside node_modules and hidden directories: each is indexed from its own
     directory, so its compiler options (baseUrl, paths) apply. Empty when the
-    root indexes pnpm or yarn workspaces itself."""
+    root indexes pnpm or yarn workspaces itself, unless the root tsconfig.json
+    compiles every file below it: scip-typescript indexes the root package
+    first and then skips the files it has seen, so each workspace package
+    would be compiled with the root's options instead of its own."""
     root = Path(workspace).resolve(strict=True)
-    if pnpm_workspace(root) or _yarn_workspaces(root):
+    if (pnpm_workspace(root) or _yarn_workspaces(root)) and not _selects_everything(
+        root / "tsconfig.json"
+    ):
         return []
     found = []
     for directory, names, filenames in os.walk(root, followlinks=False):
@@ -803,6 +808,13 @@ class IndexRun:
     dependencies: dict | None = None
     fixture_probes: dict | None = None
     protocols: dict | None = None
+    # The environment variables the symbols of installed packages the index
+    # names reach in their own package (``deepthought.library_env``):
+    # {package: {descriptors: [[name, where]]}}. Kept in the receipt, not
+    # the report.
+    library_env: dict | None = None
+    # Files left out of the index because the indexer crashed on them.
+    crashed: tuple = ()
 
     def to_dict(self):
         return {
@@ -831,6 +843,7 @@ class IndexRun:
                 else {}
             ),
             **({"protocols": self.protocols} if self.protocols is not None else {}),
+            **({"crashed": list(self.crashed)} if self.crashed else {}),
         }
 
 
@@ -1095,6 +1108,7 @@ def run_indexer(
                 env.update(_corepack_environment(env))
                 env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         rerun_after_call_graph = True
+        crashed = []
         while True:
             try:
                 result = subprocess.run(
@@ -1123,6 +1137,34 @@ def run_indexer(
                 rerun_after_call_graph = False
                 wait_early(root)
                 run.dependencies["rerun_after_call_graph"] = True
+                continue
+            crash = (
+                _crashed_file(result.stdout + result.stderr, cwd, root, before)
+                if spec.name == "scip-python" and result.returncode
+                else None
+            )
+            if (
+                crash is not None
+                and crash not in crashed
+                and len(crashed) < CRASH_RETRIES
+            ):
+                # scip-python stops at the first file it crashes on and
+                # writes no index: index a copy of the workspace without
+                # that file, which is left to the parser.
+                crashed.append(crash)
+                copy = _copy_without(root, before, crashed, Path(scratch) / "crashed")
+                relative = Path(cwd).relative_to(root)
+                argv[argv.index("--cwd") + 1] = str(copy / relative)
+                cwd = copy / relative
+                env = _environment(
+                    spec,
+                    copy,
+                    environ,
+                    platform,
+                    dependencies,
+                    copy / base.relative_to(root),
+                    tags,
+                )
                 continue
             if spec.name != "scip-typescript" or indexed_root == root:
                 break
@@ -1164,8 +1206,21 @@ def run_indexer(
                 or any(d.relative_path.startswith(x + "/") for x in exclude_dirs)
             )
         ]
-        for document in outside + other:
+        # Declarations written into the copy for unbuilt package entry points
+        # are not the workspace's files.
+        stubs = set(
+            (run.dependencies or {}).get("entry_stubs", ())
+            if spec.name == "scip-typescript"
+            else ()
+        )
+        other += [d for d in parsed.documents if d.relative_path in stubs]
+        # A file the indexer crashed on is empty in the copy it indexed.
+        other += [d for d in parsed.documents if d.relative_path in crashed]
+        # A document can be dropped for more than one reason (a stub or a
+        # file the indexer crashed on that a pass did not choose): once.
+        for document in {d.relative_path: d for d in outside + other}.values():
             parsed.documents.remove(document)
+        run.crashed = tuple(crashed)
         if spec.name == "scip-python":
             run.fixture_probes = _probe_fixtures(
                 spec,
@@ -1182,6 +1237,10 @@ def run_indexer(
             )
             run.protocols = _link_protocols(
                 parsed, cwd, env, environ, Path(scratch), timeout
+            )
+        if spec.name in LIBRARY_ENV_INDEXERS:
+            run.library_env = _library_env(
+                spec, parsed, dependencies, [base, indexed_root]
             )
         # The indexers record the workspace's absolute URI; documents are
         # relative to it, and nothing reads it, so it is fixed to keep the
@@ -1240,6 +1299,15 @@ def run_indexer(
                 **({"protocols": run.protocols} if run.protocols is not None else {}),
                 **(
                     {
+                        "library_env": run.library_env,
+                        "library_env_version": LIBRARY_ENV_VERSION,
+                    }
+                    if run.library_env is not None
+                    else {}
+                ),
+                **({"crashed": list(crashed)} if crashed else {}),
+                **(
+                    {
                         "platform": platform or GO_PLATFORM,
                         **({"tags": list(tags)} if tags else {}),
                         "go_version": (
@@ -1261,6 +1329,46 @@ def run_indexer(
     run.documents = documents
     run.wall_seconds = time.monotonic() - started
     return run
+
+
+# Files scip-python may crash on in one run before the run is given up.
+CRASH_RETRIES = 5
+_CRASHED_FILE = re.compile(r"currentFilepath: '([^']+)'")
+
+
+def _crashed_file(log, cwd, root, inputs):
+    """The workspace-relative path of the input file scip-python reports a
+    fatal error on (``Experienced Fatal Error While Indexing``), or None."""
+    if "Experienced Fatal Error While Indexing" not in log:
+        return None
+    match = _CRASHED_FILE.search(log)
+    if match is None:
+        return None
+    path = Path(match.group(1))
+    for directory in (Path(cwd), root):
+        try:
+            relative = path.relative_to(directory).as_posix()
+        except ValueError:
+            continue
+        if relative in inputs:
+            return relative
+    return None
+
+
+def _copy_without(root, inputs, emptied, copy):
+    """A copy of the workspace's ``inputs`` at ``copy``, with the files
+    ``emptied`` empty."""
+    for path in inputs:
+        destination = copy / path
+        if destination.exists() and path not in emptied:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if path in emptied:
+            destination.unlink(missing_ok=True)
+            destination.write_text("", "utf-8")
+            continue
+        shutil.copyfile(root / path, destination)
+    return copy
 
 
 def _probe_fixtures(
@@ -1347,6 +1455,41 @@ def _probe_fixtures(
         "status": "indexed",
         "occurrences": merge(parsed, rewritten, rewrite, directory),
     }
+
+
+# The indexers whose installed packages are read for the environment
+# variables they read (Go's are read by gofacts, from the module cache).
+LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
+# Raised when what is read changes: a kept index is then made again.
+LIBRARY_ENV_VERSION = 5
+
+
+def _library_env(spec, parsed, dependencies, directories):
+    """{package: {descriptors: [[variable, where]]}} for the symbols of
+    installed packages the index names whose code reaches a read of a
+    variable inside its package, while the packages are on disk."""
+    from .library_env import (
+        javascript_symbol_env,
+        python_symbol_env,
+        referenced_symbols,
+    )
+
+    packages = referenced_symbols(parsed).get(LIBRARY_ENV_INDEXERS[spec.name], {})
+    try:
+        if spec.name == "scip-python":
+            site = (dependencies or {}).get("site")
+            return python_symbol_env(site, packages) if site else {}
+        from .js_dependencies import install_directories
+
+        # The project's own folder first, then each folder packages were
+        # installed in (a nested service's package.json installs beside it).
+        installed = Path(directories[-1])
+        return javascript_symbol_env(
+            [*directories, *(installed / d for d in install_directories(installed))],
+            packages,
+        )
+    except (OSError, ValueError, RecursionError):
+        return {}
 
 
 def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
@@ -1443,6 +1586,11 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
             or producer.get("executable_sha256") != _hash(executable.resolve())
             or (spec.name == "scip-go" and producer.get("go_version") != toolchain)
             or not _dependencies_complete(producer.get("dependencies"))
+            # Kept before the packages' reads were: made again to read them.
+            or (
+                spec.name in LIBRARY_ENV_INDEXERS
+                and producer.get("library_env_version") != LIBRARY_ENV_VERSION
+            )
         ):
             return False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1454,6 +1602,7 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
     run.documents = tuple(receipt.get("documents", ()))
     if "dependencies" in producer:
         run.dependencies = producer["dependencies"]
+    run.library_env = producer.get("library_env")
     return True
 
 
@@ -1587,6 +1736,21 @@ def _root_config(root):
         if (Path(root) / name).is_file():
             return name
     return None
+
+
+def _selects_everything(config):
+    """Whether a tsconfig.json compiles every file below its directory: it
+    names no ``files``, ``include`` or ``references``, and extends no other
+    configuration that could."""
+    from .syntax import _strip_jsonc
+
+    try:
+        data = json.loads(_strip_jsonc(Path(config).read_text(errors="replace")))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and not any(
+        key in data for key in ("files", "include", "references", "extends")
+    )
 
 
 def _selects_nothing(config):
@@ -2165,6 +2329,10 @@ def _index_workspace(
             }
         else:
             reason = run.reason if run.status != "indexed" else "not_in_index"
+            if run.status == "indexed" and path in run.crashed:
+                # The indexer crashed on this file: the rest was indexed
+                # without it, and the parser reads it.
+                reason = "indexer_crashed"
             if path in constrained:
                 # Excluded by build constraints on every platform tried, e.g.
                 # //go:build ignore or a custom tag.
@@ -2314,6 +2482,9 @@ def ingest_indexed(report, repository_id, workspace=None):
             ingested = with_diagnostic(ingested, missing)
         for name in left_out_packages(run):
             ingested = with_diagnostic(ingested, Diagnostic(DEPENDENCY_LEFT_OUT, name))
+        library_env = _receipt_library_env(run["index"])
+        if library_env:
+            ingested = dataclasses.replace(ingested, library_env=library_env)
         sources.append((ingested, run["receipt_sha256"]))
     return unify_workspace_versions(sources)
 
@@ -2398,6 +2569,24 @@ def unify_workspace_versions(sources):
 # without some of the project's dependencies: a reference into one of them
 # has no symbol, so the call binds nowhere (``scip_calls``).
 DEPENDENCIES_UNAVAILABLE = "dependencies_unavailable"
+
+
+def _receipt_library_env(index):
+    """The installed packages' environment reads an index's receipt keeps:
+    {(manager, package, descriptors): ((variable, where, how), ...)}."""
+    try:
+        receipt = json.loads(Path(str(index) + ".sources.json").read_text())
+        found = receipt["producer"].get("library_env") or {}
+        manager = LIBRARY_ENV_INDEXERS.get(receipt["producer"]["name"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if manager is None:
+        return None
+    return {
+        (manager, package, descriptors): tuple(tuple(read) for read in reads)
+        for package, symbols in found.items()
+        for descriptors, reads in symbols.items()
+    }
 
 
 def with_diagnostic(ingested, diagnostic):

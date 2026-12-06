@@ -5,7 +5,8 @@ import { contractMark } from './marks';
 import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
-import { DECISIONS, contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type PlanPlace, type RequestPathView } from './view';
+import { overlayAt, overlayWords } from './Overlay';
+import { contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
 
 const SHOWN = 3;
 
@@ -91,6 +92,8 @@ export interface CodeLevelProps {
   line: number;
   /** Move to another declaration (a caller or a callee). */
   goTo(path: string, line: number, name?: string): void;
+  /** Follow where one of this code's fields travels. */
+  onField?(id: string, name: string): void;
   /** Show who else uses a contract this code shares. */
   onContract?(id: string, name: string): void;
   /** Told the declaration's name, for the path trail. */
@@ -100,6 +103,8 @@ export interface CodeLevelProps {
   width?: number;
   /** The places a plan kept in the graph reaches, each with its decision. */
   places?: PlanPlace[];
+  /** The plan's proposed code (its overlay). */
+  overlay?: OverlayEntry[];
 }
 
 /** The plan's decision on a declaration: matched by file and line, else by file and name. */
@@ -109,35 +114,13 @@ export function decisionAt(places: PlanPlace[], at: { file: string | null; line:
   return inFile.find((p) => p.line != null && p.line === at.line) ?? (at.name ? inFile.find((p) => p.name === at.name) : undefined) ?? null;
 }
 
-function DecisionRow({ place }: { place: PlanPlace }) {
-  const d = DECISIONS.find((x) => x.role === place.role);
-  const words: Record<string, string> = {
-    open: 'Open: the plan reaches it and nothing is decided yet',
-    change: 'Change: it needs its own work',
-    covered: 'Covered: a step already handles it',
-    not_affected: 'Not affected',
-  };
-  return (
-    <div className={`dt-decision is-${d?.tone ?? 'quiet'}`}>
-      <div className="dt-decision-v">{words[place.role] ?? place.role}</div>
-      {place.reason && <div>{place.reason}</div>}
-      {place.edits.length > 0 && (
-        <div className="dt-muted dt-small">
-          reached by step{place.edits.length === 1 ? '' : 's'} {place.edits.join(', ')}
-          {place.kind ? ` · ${place.kind}` : ''}
-        </div>
-      )}
-    </div>
-  );
-}
-
 /**
  * The code level of the side panel: the declaration at the cursor in the
  * middle, who calls it above and what it calls below (calls leaving its
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
-export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places }: CodeLevelProps) {
+export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onField, onName, opening, width, places, overlay }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
@@ -230,7 +213,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
   ];
   // The plan's decisions on this code and on the code drawn around it.
   const decided = places ? decisionAt(places, here) : null;
-  const marks: Marks | undefined = places
+  const planMarks: Marks = places
     ? Object.fromEntries(
         [
           [hereId, decided],
@@ -239,8 +222,43 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
           .filter(([, p]) => p)
           .map(([id, p]) => [id, { [(p as PlanPlace).role]: 1 }]),
       )
-    : undefined;
-  const inFile = places ? places.filter((p) => p.file === here.file).length : 0;
+    : {};
+  // The plan's proposed code here: what it does to this declaration, drawn
+  // on its box, and the links it adds or takes away, drawn as lines (to a
+  // box of their own when the other end is not drawn yet).
+  const proposed = overlay ? overlayAt(overlay, here) : [];
+  // This one piece of code: one change, whatever said so (a decision, proposed code or both).
+  if (decided || proposed.length) planMarks[hereId] = { [decided?.role === 'change' || !decided ? 'changed' : decided.role]: 1 };
+  const planned: PlannedLine[] = [];
+  const ghosts: typeof boxes = [];
+  const boxFor = (name: string, isNew: boolean): string => {
+    const drawn = boxes.find((b) => b.name === name || b.name.endsWith(`.${name}`));
+    if (drawn) return drawn.id;
+    const id = `plan:${name}`;
+    if (!ghosts.some((g) => g.id === id)) ghosts.push({ id, name, kind: isNew ? 'planned' : 'function', group: 'outside', root: null, manifest: null, files: 1, shared_name: false });
+    // Drawn for the plan's sake, so never faded as untouched.
+    planMarks[id] ??= {};
+    return id;
+  };
+  const roleOf = (e: OverlayEntry) => (e.op === 'remove' || e.op === 'replace' ? 'removed' : e.op === 'modify' ? 'changed' : null);
+  if (overlay) {
+    // What the plan does to each declaration drawn, on its box.
+    for (const b of [{ ...here, id: hereId }, ...[...callers, ...callees].map((c) => ({ ...(c as unknown as { file: string | null; line: number | null; name: string }), id: c.id }))]) {
+      for (const e of overlayAt(overlay, b)) {
+        const role = e.node?.file === b.file ? roleOf(e) : null;
+        if (role) planMarks[b.id] = { ...(planMarks[b.id] ?? {}), [role]: (planMarks[b.id]?.[role as 'changed'] ?? 0) + 1 };
+      }
+    }
+    // The links the plan adds or takes away here, from this code or to it.
+    for (const e of proposed) {
+      const own = e.node?.file === here.file;
+      for (const l of e.links ?? []) {
+        const toHere = typeof l.resolved === 'object' && l.resolved?.file === here.file;
+        if (own) planned.push({ from: hereId, to: boxFor(l.to, l.resolved === 'proposed'), type: l.type, removes: e.op === 'unlink', new_from: false, new_to: l.resolved === 'proposed', steps: [e.step] });
+        else if (toHere) planned.push({ from: boxFor(e.node?.name ?? e.target ?? '?', e.op === 'add'), to: hereId, type: l.type, removes: e.op === 'unlink', new_from: e.op === 'add', new_to: false, steps: [e.step] });
+      }
+    }
+  }
   const plain = { kind: 'CALLS', reads_as: '', links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] };
   // What is not drawn is said on the last line of its row.
   const lines = [
@@ -256,32 +274,34 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
         {kindWords(here.kind ?? '').toLowerCase()} · {place(here.file, here.line)}
       </p>
       <Focused
-        boxes={boxes as never}
+        boxes={[...boxes, ...ghosts] as never}
         lines={lines as never}
+        planned={planned}
         here={hereId}
         width={width}
         label={`${here.name}, who calls it and what it calls`}
         tapOpens
-        marks={marks}
+        marks={places || overlay ? planMarks : undefined}
+        notes={places || overlay ? { [hereId]: decided || proposed.length ? [{ role: decided && decided.role !== 'change' ? decided.role : 'changed', reason: decided?.reason || (proposed.length ? overlayWords(proposed[0]) : null) }] : [] } : undefined}
         note={tests > 0 ? `${tests} test${tests === 1 ? '' : 's'} call it` : undefined}
         onOpen={(b) => {
           const p = b as unknown as { file?: string | null; line?: number | null; name: string };
           if (p.file && p.line) goTo(p.file, p.line, p.name);
         }}
       />
-      {places && (
+      {(lens.fields?.length ?? 0) > 0 && (
         <section className="dt-code-section">
-          <h3>In the plan</h3>
-          {decided ? (
-            <DecisionRow place={decided} />
-          ) : (
-            <p className="dt-muted dt-small">The plan does not reach this declaration.</p>
-          )}
-          {inFile > (decided ? 1 : 0) && (
-            <p className="dt-muted dt-small">
-              {inFile} place{inFile === 1 ? '' : 's'} in this file {inFile === 1 ? 'is' : 'are'} in the plan.
-            </p>
-          )}
+          <h3>Fields whose value travels</h3>
+          {lens.fields!.map((f) => (
+            <button key={f.id} type="button" className="dt-rowbtn" onClick={() => onField?.(f.id, f.name)}>
+              <span className="dt-rowbtn-i" aria-hidden="true">→</span>
+              <span className="dt-rowbtn-t">
+                <b>{f.name}</b>
+                <span>copied or mapped in {f.links} place{f.links === 1 ? '' : 's'}: follow it</span>
+              </span>
+              <span className="dt-rowbtn-c" aria-hidden="true">›</span>
+            </button>
+          ))}
         </section>
       )}
       {!flow.callers.count && !flow.callees.count && (

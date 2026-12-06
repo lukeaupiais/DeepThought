@@ -6285,6 +6285,19 @@ def go_sql_from_facts(calls, definitions):
 # SQL query builders whose methods name the table a statement reads or
 # writes, by the import path they are declared in: squirrel and goqu.
 GO_QUERY_BUILDERS = ("github.com/Masterminds/squirrel", "github.com/doug-martin/goqu")
+
+
+def _query_builder_package(path, shaped=()):
+    """The GO_QUERY_BUILDERS entry an import path is (a major version
+    suffix aside), or the path itself when gofacts found the package has a
+    query builder's API (``shaped``: a fork, a copy); else None."""
+    path = path or ""
+    if path in shaped:
+        return path
+    base = re.sub(r"/v\d+$", "", path)
+    return base if base in GO_QUERY_BUILDERS else None
+
+
 # Methods (or package functions) whose first argument names a table, with
 # whether the statement writes it. A From on a delete builder names the
 # table deleted from; on an update builder (UPDATE ... FROM), a table read.
@@ -6315,9 +6328,10 @@ def _builder_table(text):
     return name or None
 
 
-def go_query_builder_from_facts(calls, definitions):
+def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
     """Tables of Go SQL query builder calls the type checker resolved
     (``go_facts``) to a method or package function of GO_QUERY_BUILDERS
+    or of a package gofacts found has a builder's API (``shaped``),
     whose first argument names a table (``_BUILDER_READS`` and
     ``_BUILDER_WRITES``), with that argument's text computed by gofacts
     (constants, locals and ``+`` joins; every path's text)."""
@@ -6326,7 +6340,7 @@ def go_query_builder_from_facts(calls, definitions):
         # The builder's own package (a major version suffix aside), not one
         # of its expression packages (goqu/exp's IdentifierExpression.Table
         # names a column's qualifier).
-        if re.sub(r"/v\d+$", "", call.declared) not in GO_QUERY_BUILDERS:
+        if _query_builder_package(call.declared, shaped) is None:
             continue
         receiver = call.receiver[1] if call.receiver else ""
         if call.method in _BUILDER_READS:
@@ -6341,7 +6355,10 @@ def go_query_builder_from_facts(calls, definitions):
         kind = call.types[0] if call.types else None
         if not texts or (
             kind
-            and (kind[0] + "/").startswith(tuple(p + "/" for p in GO_QUERY_BUILDERS))
+            and (
+                _query_builder_package(kind[0], shaped) is not None
+                or (kind[0] + "/").startswith(tuple(p + "/" for p in GO_QUERY_BUILDERS))
+            )
         ):
             continue
         tables = tuple(dict.fromkeys(t for t in map(_builder_table, texts) if t))
@@ -6358,6 +6375,40 @@ def go_query_builder_from_facts(calls, definitions):
                 ),
                 call.line,
                 call.column,
+            )
+        )
+    # Calls of the module's own wrappers of a builder method that pass the
+    # table on, and builder calls whose table or builder is held elsewhere
+    # (gofacts builder_table): the call names the table.
+    named = {
+        (use.file, use.line, use.column, table)
+        for use in uses
+        for table in use.statement.reads + use.statement.writes
+    }
+    for use in wrapped:
+        if _query_builder_package(use.declared, shaped) is None:
+            continue
+        if use.method in _BUILDER_READS:
+            writes = use.method == "From" and "Delete" in use.receiver
+        elif use.method in _BUILDER_WRITES:
+            writes = True
+        else:
+            continue
+        table = _builder_table(use.text)
+        if not table or (use.file, use.line, use.column, table) in named:
+            continue
+        named.add((use.file, use.line, use.column, table))
+        uses.append(
+            SqlUse(
+                use.file,
+                _owner_at(definitions, use.file, use.line, use.column),
+                "go-query-builder",
+                False,
+                Statement(
+                    () if writes else (table,), (table,) if writes else (), "builder"
+                ),
+                use.line,
+                use.column,
             )
         )
     return uses

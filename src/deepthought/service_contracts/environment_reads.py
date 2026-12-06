@@ -41,7 +41,7 @@ read.
 from dataclasses import dataclass
 import re
 
-from .folding import Folder, text
+from .folding import ALTERNATIVES, Folder, alternatives, lists_folding, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls, function_name, method_name
 from .web import _js_modules, _python_imports
@@ -201,6 +201,142 @@ def go_reads(calls):
     return found
 
 
+def go_library_reads(library_env):
+    """EnvReads of the calls into a library whose own code reads a variable
+    (go_facts.GoFacts.library_env): the call reads it through the library,
+    ``via`` the package and where it reads it."""
+    return [
+        EnvRead(file, line, column, name, "library os.Getenv", f"{package} {at}")
+        for file, line, column, package, name, at in library_env
+        if _known(name)
+    ]
+
+
+# What a library's own lookup is called, by the manager its packages come
+# from.
+LIBRARY_LOOKUPS = {"python": "library os.environ", "npm": "library process.env"}
+_IMPORT_LINE = re.compile(
+    rb"^\s*(?:import\b|from\s+\S+\s+import\b|export\s+\*?\s*\{?[^;]*\bfrom\b)"
+    rb"|\brequire\s*\("
+)
+# SCIP's Import role.
+_IMPORT_ROLE = 0x2
+
+
+def indexed_library_reads(indexes, sources):
+    """EnvReads of the references a Python or JavaScript file makes to a
+    symbol of an installed package whose code, inside that package, reaches
+    a read of a variable (an ingested index's ``library_env``, see
+    ``deepthought.library_env``): the reference reads it through the
+    package, ``via`` the package and where it reads it.
+
+    ``sources`` maps the files to read to their content. A reference on an
+    import line reads what the symbol's file reads when it loads; any other
+    what the symbol's function reaches. The caller keeps the first in each
+    function (or file, outside any function)."""
+    from ..library_env import symbol_key
+
+    found = []
+    for index, _ in indexes:
+        symbols = getattr(index, "library_env", None)
+        if not symbols:
+            continue
+        lines = {}
+        for reference in index.references:
+            content = sources.get(reference.file)
+            if content is None:
+                continue
+            key = symbol_key(reference.native_id)
+            reads = symbols.get(key) if key is not None else None
+            if not reads:
+                continue
+            if reference.file not in lines:
+                lines[reference.file] = content.split(b"\n")
+            text = lines[reference.file]
+            # An import loads the symbol's file: what that reads is read
+            # there, once for the file. Any other reference uses the
+            # symbol: what its function reaches is read there.
+            imports = bool(reference.symbol_roles & _IMPORT_ROLE) or (
+                0 < reference.line <= len(text)
+                and _IMPORT_LINE.search(text[reference.line - 1]) is not None
+            )
+            for name, at, how in reads:
+                if (how == "load") != imports:
+                    continue
+                if _known(name):
+                    found.append(
+                        EnvRead(
+                            reference.file,
+                            reference.line,
+                            reference.column,
+                            name,
+                            LIBRARY_LOOKUPS[key[0]],
+                            f"{key[1]} {at}",
+                        )
+                    )
+    return found
+
+
+_GO_IMPORT_BLOCK = re.compile(rb"(?m)^import\s*(?:\(([^)]*)\)|([^\n]*))")
+_GO_IMPORT_SPEC = re.compile(rb'(?:([A-Za-z_]\w*|\.)\s+)?"([^"]+)"')
+
+
+def go_imported_library_reads(sources, package_env):
+    """EnvReads of the calls ``name.F(`` a Go file writes into a library it
+    imports whose function F reaches a read of a variable, or whose loading
+    reads one (go_facts.GoFacts.package_env), as
+    go_library_reads gives them for the files the type checker read: where
+    the call's file imports the package, by its name or alias. One per
+    variable at each call; the caller keeps the first in each function."""
+    if not package_env:
+        return []
+    found = []
+    for file, content in sources:
+        names = {}
+        for block in _GO_IMPORT_BLOCK.finditer(content):
+            for spec in _GO_IMPORT_SPEC.finditer(
+                block.group(1) or block.group(2) or b""
+            ):
+                path = spec.group(2).decode("utf-8", "replace")
+                if path not in package_env:
+                    continue
+                alias = (
+                    spec.group(1).decode() if spec.group(1) else package_env[path][0]
+                )
+                if alias and alias not in (".", "_"):
+                    names[alias] = path
+        if not names:
+            continue
+        pattern = re.compile(
+            rb"(?<![\w.])("
+            + b"|".join(re.escape(n.encode()) for n in names)
+            + rb")\.([A-Za-z_]\w*)\s*\("
+        )
+        for match in pattern.finditer(content):
+            path = names[match.group(1).decode()]
+            line = content.count(b"\n", 0, match.start()) + 1
+            column = match.start() - (content.rfind(b"\n", 0, match.start()) + 1)
+            functions = package_env[path][1]
+            # What the called function reaches, and what loading the
+            # package reads.
+            reads = dict.fromkeys(
+                (*functions.get(match.group(2).decode(), ()), *functions.get("", ()))
+            )
+            for name, at in reads:
+                if _known(name):
+                    found.append(
+                        EnvRead(
+                            file,
+                            line,
+                            column,
+                            name,
+                            "library os.Getenv",
+                            f"{path} {at}",
+                        )
+                    )
+    return found
+
+
 # A Go struct field's tag naming the variable a decoder fills it from:
 # Netflix/go-env and caarlos0/env (`env:"NAME,required"`).
 _GO_ENV_TAG = re.compile(r'`[^`]*?(?<![\w-])env:"([^",]*)')
@@ -258,20 +394,40 @@ def environment_value(name, fallback, units, case_sensitive=True):
     (``deployed.Deployed``): what they all set it to, else ``fallback`` (the
     code's own text for an unset or empty variable, None when it gives none)
     where they leave it unset; with no unit, ``fallback``. PLACEHOLDER when
-    a unit sets it to text that is not literal, or the units disagree. A
+    a unit sets it to text that is not literal, or the units disagree
+    (where values are used one at a time, ``alternatives_fold``, each
+    unit's text is an alternative). A
     name not ``case_sensitive`` matches the variables of any case (as
     pydantic settings read them by default)."""
     if not _known(name):
         return PLACEHOLDER
     found = set()
     for unit in units or (None,):
+        if unit is not None and unit is _unseen():
+            # Taken as unset, as with no deployment: the code's own text.
+            found.add(PLACEHOLDER if fallback is None else fallback)
+            continue
         value = "" if unit is None else _unit_env(unit, name, case_sensitive)
         if value is None:
             return PLACEHOLDER
         found.add(value if value else fallback)
-    if len(found) != 1 or None in found:
+    if None in found:
+        return PLACEHOLDER
+    if len(found) != 1:
+        values = [v for each in sorted(found) for v in alternatives(each)]
+        if lists_folding() and all(
+            v and (v == PLACEHOLDER or PLACEHOLDER not in v) for v in values
+        ):
+            # Where a value is used one at a time: each environment's.
+            return ALTERNATIVES.join(dict.fromkeys(values))
         return PLACEHOLDER
     return found.pop()
+
+
+def _unseen():
+    from .dotenv_files import UNSEEN
+
+    return UNSEEN
 
 
 class EnvironmentValues:

@@ -33,14 +33,15 @@ export interface GraphClient {
   lensImpact(repo: string, snapshot: string, path: string, line: number): Promise<LensImpactView>;
   requestPath(repo: string, snapshot: string, path: string, line: number): Promise<RequestPathView>;
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
-  fieldPath(repo: string, snapshot: string, field: string): Promise<FieldView>;
+  fieldPath(repo: string, snapshot: string, field: string, plan?: string): Promise<FieldView>;
   fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
   /** With ``repo``, also the plans kept in the graph for it. */
   plans(repo?: string): Promise<PlanFile[]>;
   plan(repo: string, snapshot: string, name: string): Promise<PlanView>;
   insideEvidence(repo: string, snapshot: string, at: Opening, line: string): Promise<InsideEvidence>;
-  architecture(repo: string, snapshot: string, area?: string, plan?: string): Promise<ArchitectureView>;
-  openAt(repo: string, snapshot: string, path: string, line: number): Promise<OpenAt>;
+  /** ``groupBy``: the grouping the areas come from (owner, namespace, compose_profile, folder, links). */
+  architecture(repo: string, snapshot: string, area?: string, plan?: string, groupBy?: string): Promise<ArchitectureView>;
+  openAt(repo: string, snapshot: string, path: string, line: number, groupBy?: string): Promise<OpenAt>;
 }
 
 function opening(at: Opening): Record<string, string> {
@@ -126,8 +127,8 @@ export class HttpGraphClient implements GraphClient {
     return this.get<InsideEvidence>('/api/view/data', { repo, snapshot, line });
   }
 
-  fieldPath(repo: string, snapshot: string, field: string) {
-    return this.get<FieldView>('/api/view/field', { repo, snapshot, field });
+  fieldPath(repo: string, snapshot: string, field: string, plan?: string) {
+    return this.get<FieldView>('/api/view/field', { repo, snapshot, field, ...(plan ? { plan } : {}) });
   }
 
   fieldEvidence(repo: string, snapshot: string, field: string, line: string) {
@@ -159,16 +160,23 @@ export class HttpGraphClient implements GraphClient {
     return this.get<InsideEvidence>('/api/view/inside', { repo, snapshot, ...opening(at), line });
   }
 
-  architecture(repo: string, snapshot: string, area?: string, plan?: string) {
+  architecture(repo: string, snapshot: string, area?: string, plan?: string, groupBy?: string) {
     return this.get<ArchitectureView>('/api/view/architecture', {
       repo,
       snapshot,
       ...(area ? { area } : {}),
       ...(plan ? { plan } : {}),
+      ...(groupBy ? { group_by: groupBy } : {}),
     });
   }
 
-  openAt(repo: string, snapshot: string, path: string, line: number) {
-    return this.get<OpenAt>('/api/open', { repo, snapshot, path, line: String(line) });
+  openAt(repo: string, snapshot: string, path: string, line: number, groupBy?: string) {
+    return this.get<OpenAt>('/api/open', {
+      repo,
+      snapshot,
+      path,
+      line: String(line),
+      ...(groupBy ? { group_by: groupBy } : {}),
+    });
   }
 }

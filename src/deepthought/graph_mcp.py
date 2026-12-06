@@ -62,18 +62,22 @@ PLAN_IN_ROUNDS = (
     "1. Open the plan with editPlan(intent=..., repository_id=..., "
     "snapshot_id=...) on the latest complete snapshot.\n"
     "2. Add the first step at the level the change is thought about: a "
-    "service, contract, package or declaration (editPlan op and target).\n"
+    "service, contract, package or declaration (editPlan op and target). "
+    "Say what the code should become: add new code (with the links it "
+    "makes), remove, modify, link or unlink.\n"
     "3. Read what it reaches (newly_reached, coarse first by component). "
     "Add the preparations and consumer work that impact calls for as "
     "further steps, and decide the rest: change, covered (by a step) or "
     "not_affected with a reason. Decide by file or component when one "
-    "reason holds for all of them.\n"
+    "reason holds for all of them. A must change (forced by a step) is never "
+    "not_affected: if it does not change, narrow or remove the step.\n"
     "4. Repeat: each new step reaches further. checkPlan shows what is new "
     "since the last check. Stop when you judge the wider impact covered; "
     "whatever stays open is listed as undecided.\n"
     "5. Call checkPlan(report=true) once and report the plan: every line of "
     "its plan_places, grouped by "
-    "component or step, then the places you decided not affected with "
+    "component or step, then its overlay (the code the plan adds, removes "
+    "or changes), then the places you decided not affected with "
     "their reasons, then anything left open."
 )
 
@@ -403,9 +407,15 @@ def create_server(instructions=None):
         stops, and what lies behind is counted under
         ``behind_handled_errors``; code that reads what the failed side
         writes or sends works on stale or missing data, and says which.
-        ``completeness`` says whether the list is everything. One call
-        answers the question: calling again with the same subject returns
-        the same answer.
+        ``completeness`` says whether the list is everything.
+        ``text_search`` accounts for every line of the analyzed files that
+        names the subject (a declaration, a variable or a message
+        destination): uses by the places listed, imports, comments, other
+        declarations of the name, calls no resolver linked and why, and the
+        lines nothing accounts for, by file:line. When nothing is left,
+        ``completeness`` says a text search for the name finds nothing more:
+        do not grep for it. One call answers the question: calling again with
+        the same subject returns the same answer.
 
         ``guard`` (an access, tenancy or feature check, named as a subject
         is, or a list of them) lists only what reaches the subject without
@@ -413,8 +423,9 @@ def create_server(instructions=None):
         is not walked past. With the subject the protected data (a table,
         a model, a store method), it answers "what reads this without the
         check": jobs, notifications, search, commands and handlers that
-        skip it. ``same_data`` names the tables most of the subject's callers
-        go on to read, each with that call ready to make.
+        skip it. ``same_data`` names the tables the subject checks (its
+        model's, what it reads itself) and those most of its callers go on
+        to read, each with that call ready to make.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -665,18 +676,26 @@ def create_server(instructions=None):
             repository_id: str | None = None,
             snapshot_id: str | None = None,
             op: Literal[
-                "change_signature",
+                "add",
                 "remove",
+                "modify",
+                "link",
+                "unlink",
+                "replace",
                 "rename",
                 "move",
-                "replace",
+                "change_signature",
                 "change_behaviour",
                 "deprecate",
-                "add",
             ]
             | None = None,
             target: str | None = None,
             targets: list[str] | None = None,
+            aspect: Literal["name", "location", "signature", "behaviour"] | None = None,
+            name: str | None = None,
+            to: str | None = None,
+            links: list[str] | None = None,
+            kind: str | None = None,
             replacement: str | None = None,
             parts: list[str] | None = None,
             note: str | None = None,
@@ -686,57 +705,78 @@ def create_server(instructions=None):
             reason: str | None = None,
             covered_by: str | None = None,
             revert: str | None = None,
+            document: dict | None = None,
         ) -> dict:
             """Make one recorded change to a plan kept in the graph.
 
             A plan is refined in rounds, never settled in one answer. Open it
-            with ``intent`` (the change, at any size: one function, moving a
-            feature between services, splitting a service, a new language),
+            with ``intent`` (the change, in your words, at any size),
             ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
             Then, one change per call:
 
-            - a step: ``op`` and ``target`` (``targets`` for several), with
-              ``replacement`` for a replace and ``parts`` for the members,
-              fields or columns that change. ``op`` is change_signature,
-              remove, rename, move, replace (users must change),
-              change_behaviour (users to re-test), deprecate or add (new
-              code). ``target`` is a contract (``GET /x``, an RPC, a topic,
-              a table), a package, a file, ``file:line`` or a declaration.
-              Start at the level the change is thought about, then add the
-              preparations and consumer work the impact calls for.
+            - a step: what the code should become, as general moves on any
+              node the graph holds (a declaration, file, component, route,
+              RPC, topic, table, configuration key) or any link between two:
+              ``op`` add (new code: ``name``, and ``target`` for where it
+              goes), remove, modify (``aspect`` name, location, signature or
+              behaviour; ``to`` for the new name or location; ``parts`` for
+              the members, fields or columns that change), link or unlink
+              (from ``target`` to ``to``, ``kind`` the link's type such as
+              CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
+              replace (``to`` replaces ``target``). rename, move,
+              change_signature, change_behaviour and deprecate are
+              shorthands for modify. ``links`` lists the links new or changed
+              code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
+              to names the plan adds. ``targets`` applies one move to
+              several targets. Start at the level the change is thought
+              about, then add the preparations and consumer work the impact
+              calls for.
             - a decision: ``decide`` (places as ``file:line``, whole files or
               component names), ``verdict`` change (needs its own work),
               covered (a step handles it; ``covered_by`` names the step) or
-              not_affected (``reason`` required: why it does not change).
+              not_affected (``reason`` required: why it does not change;
+              a place a step makes a must change stays open instead, and
+              the answer names the step to narrow).
+            - a decision document: ``document`` with ``title``,
+              ``rationale``, ``context``, ``constraints`` and ``acceptance``
+              (lists), ``about`` (the code it concerns, named as for
+              ``target``), ``steps`` (the step ids it motivates) and
+              ``status`` (proposed, accepted, superseded, rejected). Pass
+              its ``id`` to revise one: only the fields given change. A
+              document goes stale when code it is about changes or goes.
             - ``remove_step`` (a step id) or ``revert`` (a commit id).
 
-            Every change is a commit: nothing is overwritten. The answer
-            says what changed, ``newly_reached`` (places the plan now
-            reaches with no decision, one line per file, tagged breaks,
-            taken or re-test), ``open_count``, ``contradicted`` (decisions
-            the graph disagrees with) and ``next``.
+            Every change is a commit: nothing is overwritten, and the code
+            graph is never edited; proposed code is kept beside it. The
+            answer says what changed, ``newly_reached`` (places the plan now
+            reaches with no decision, one line per file, tagged planned,
+            must change or re-test), ``proposed_code``, ``overlay_conflicts``
+            (a new link to code the plan removes, a link to remove that the
+            code does not have, a name already taken), ``open_count``,
+            ``contradicted`` (decisions the graph disagrees with) and
+            ``next``.
             """
             step = None
-            if op and (target or targets):
+            if op:
                 names = [
                     t for t in ([target] if target else []) + list(targets or []) if t
-                ]
-                steps = []
-                for name in names:
-                    edit = {"op": op, "target": name}
-                    if replacement:
-                        edit["replacement"] = replacement
-                    if parts:
-                        edit["parts"] = parts
-                    if note:
-                        edit["note"] = note
-                    steps.append(edit)
-                step = steps
-            elif op or target or targets:
-                return {
-                    "status": "invalid_input",
-                    "error": "a step needs op and target",
-                }
+                ] or [None]
+                step = []
+                for one in names:
+                    change = {
+                        "op": op,
+                        "target": one,
+                        "aspect": aspect,
+                        "name": name,
+                        "to": to or replacement,
+                        "links": links,
+                        "kind": kind,
+                        "parts": parts,
+                        "note": note,
+                    }
+                    step.append({k: v for k, v in change.items() if v})
+            elif target or targets or name or to or links:
+                return {"status": "invalid_input", "error": "a step needs op"}
             from . import plan_loop
 
             try:
@@ -753,6 +793,7 @@ def create_server(instructions=None):
                     reason=reason,
                     covered_by=covered_by,
                     revert=revert,
+                    document=document,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
@@ -763,19 +804,28 @@ def create_server(instructions=None):
             ctx: Context,
             snapshot_id: str | None = None,
             report: bool = False,
+            diff: str = "",
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no decision (coarse first, ``open_by_component``,
-            then ``open``: one line per file, tagged breaks, taken or
-            re-test), decisions newly contradicted by the graph or stale (no
+            then ``open``: one line per file, tagged planned, must change
+            or re-test), decisions newly contradicted by the graph or stale (no
             longer reached), and one line of counts. Earlier checks are not
             repeated. ``report=true`` lists the whole plan once, for the
             final report: every step, everything open and ``plan_places``
             (every place the plan changes, one line per file, to report as
             is). A newer ``snapshot_id`` re-reads the plan on that snapshot
-            first. The plan's history is in the graph for queryGraph:
-            ``PlanCommit`` (``PARENT``), ``PlanStep`` (``TARGETS``) and
-            ``PlanDecision`` (``ABOUT``) nodes, by ``plan_id``."""
+            first. ``stale_documents`` lists decision documents whose code
+            changed or went since they were written. ``diff`` (a unified
+            diff of proposed .proto or OpenAPI files, against the snapshot's
+            source) is checked with buf breaking and oasdiff breaking:
+            ``contract_breaks`` lists each break with the RPC, field or
+            operation it is about and the step that covers it, if any. The
+            plan is
+            kept in the graph as a layer of proposed code beside the
+            snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
+            copies of the code it changes, ``CLEARS`` for places decided not
+            affected and ``Decision`` nodes ``ABOUT`` code."""
             from . import plan_loop
 
             try:
@@ -784,6 +834,7 @@ def create_server(instructions=None):
                     plan,
                     snapshot_id=snapshot_id,
                     report=report,
+                    diff=diff or None,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}

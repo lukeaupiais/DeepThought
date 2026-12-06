@@ -353,6 +353,11 @@ def parser():
         default=None,
         help="Directory of plan files (*.json, as check-plan reads) to draw on the map",
     )
+    view.add_argument(
+        "--allow-merge",
+        action="store_true",
+        help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
+    )
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -411,22 +416,74 @@ def parser():
             "plan-export",
             "A plan kept in the graph, one entry per place with its decision",
         ),
+        (
+            "plan-check",
+            "What a plan leaves open; with --diff or --own-edits, the "
+            "breaking contract changes buf and oasdiff find in a proposal",
+        ),
         ("plan-log", "A plan's commits, oldest first"),
         (
             "plan-diff",
             "Steps and decisions changed between two branches or commits of a plan",
         ),
         ("plan-merge", "Accept a plan's draft: main moves to the draft's head"),
+        (
+            "plan-conform",
+            "The merge gate: compare a newer snapshot with the plan's proposed code",
+        ),
     ):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("--plan", required=True)
         if name in ("plan-export", "plan-log"):
             sub.add_argument("--branch", default="draft", choices=("draft", "main"))
+        if name == "plan-export":
+            sub.add_argument(
+                "--format",
+                default="json",
+                choices=("json", "markdown", "places"),
+                help="markdown: a design document with the plan's decisions; "
+                "places: every place the plan changes, then the places still open",
+            )
+        if name in ("plan-check", "plan-export"):
+            if name == "plan-check":
+                sub.add_argument("--report", action="store_true")
+            sub.add_argument(
+                "--diff",
+                type=Path,
+                help="A unified diff of proposed contract files, against "
+                "DEEPTHOUGHT_WORKSPACE",
+            )
+            sub.add_argument(
+                "--own-edits",
+                action="store_true",
+                help="The proposal is DEEPTHOUGHT_WORKSPACE's edits since HEAD",
+            )
         if name == "plan-diff":
             sub.add_argument("--base", default="main")
             sub.add_argument("--head", default="draft")
         if name == "plan-merge":
             sub.add_argument("--person", required=True, help="Who accepts the plan")
+        if name == "plan-conform":
+            sub.add_argument(
+                "--snapshot",
+                required=True,
+                help="Snapshot of the code after the change",
+            )
+    rules = commands.add_parser(
+        "rules-set",
+        help="Set a repository's architecture rules from a YAML or JSON file",
+    )
+    rules.add_argument("--repository-id", required=True)
+    rules.add_argument("--file", required=True, type=Path)
+    rules.add_argument("--person", default="person", help="Who sets the rules")
+    rules = commands.add_parser(
+        "rules-check",
+        help="Check a snapshot against the architecture rules, with drift "
+        "against the last snapshot checked (or --baseline)",
+    )
+    rules.add_argument("--repository-id", required=True)
+    rules.add_argument("--snapshot", required=True)
+    rules.add_argument("--baseline", help="A snapshot to compare with")
     gate = commands.add_parser(
         "gate-plan",
         help="Whether a diff carries out a plan: edits not done, changes not planned",
@@ -826,8 +883,34 @@ async def _execute(args, scip_report, scip_indexes):
         if args.command.startswith("plan-"):
             from . import plan_loop
 
+            if args.command == "plan-export" and args.format == "markdown":
+                return {
+                    "markdown": await plan_loop.export_markdown(
+                        service, args.plan, args.branch
+                    )
+                }
+            if args.command == "plan-export" and args.format == "places":
+                return {
+                    "places": plan_loop.places_text(
+                        await plan_loop.export_plan(service, args.plan, args.branch)
+                    )
+                }
             if args.command == "plan-export":
-                return await plan_loop.export_plan(service, args.plan, args.branch)
+                return await plan_loop.export_plan(
+                    service,
+                    args.plan,
+                    args.branch,
+                    diff=args.diff.read_text() if args.diff else None,
+                    own_edits=args.own_edits,
+                )
+            if args.command == "plan-check":
+                return await plan_loop.check_plan(
+                    service,
+                    args.plan,
+                    report=args.report,
+                    diff=args.diff.read_text() if args.diff else None,
+                    own_edits=args.own_edits,
+                )
             if args.command == "plan-log":
                 return {
                     "commits": await plan_loop.log_plan(service, args.plan, args.branch)
@@ -836,7 +919,22 @@ async def _execute(args, scip_report, scip_indexes):
                 return await plan_loop.diff_plan(
                     service, args.plan, args.base, args.head
                 )
+            if args.command == "plan-conform":
+                return await plan_loop.conform_plan(service, args.plan, args.snapshot)
             return await plan_loop.merge_plan(service, args.plan, args.person)
+        if args.command in ("rules-set", "rules-check"):
+            from . import arch_rules
+
+            if args.command == "rules-set":
+                return await arch_rules.set_rules(
+                    service,
+                    args.repository_id,
+                    args.file.read_text(),
+                    person=args.person,
+                )
+            return await arch_rules.check_rules(
+                service, args.repository_id, args.snapshot, baseline=args.baseline
+            )
         if args.command == "gate-plan":
             return await service.gate_plan(
                 args.plan.read_text(),
@@ -1034,7 +1132,12 @@ async def _serve_view(args, driver, database):
 
     try:
         await serve(
-            SystemViews(driver, database=database, plans=args.plans),
+            SystemViews(
+                driver,
+                database=database,
+                plans=args.plans,
+                merging=args.allow_merge,
+            ),
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,
@@ -1049,6 +1152,11 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         result = asyncio.run(execute(args))
+        fmt = getattr(args, "format", None)
+        if fmt in ("markdown", "places") and fmt in result:
+            # A design document or place list is printed as itself.
+            sys.stdout.write(result[fmt])
+            return 0
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, sort_keys=True))
         return 0
     except KeyboardInterrupt:

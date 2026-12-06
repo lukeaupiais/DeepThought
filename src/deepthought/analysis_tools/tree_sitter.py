@@ -75,6 +75,16 @@ DEFINES_RULE = register_rule(
         "The parse tree of the file contains this named declaration.",
     )
 )
+LITERAL_VALUE_RULE = register_rule(
+    EvidenceRule(
+        "tree-sitter.function-literal-value",
+        "resolved",
+        "The parse tree places a function literal named by where it is written "
+        "(passed to a call after a string, or returned) within this "
+        "declaration, or at the top of this file, which hands it on as a value: "
+        "whatever runs it runs because this code passed or returned it.",
+    )
+)
 NESTS_RULE = register_rule(
     EvidenceRule(
         "tree-sitter.declaration-contains-declaration",
@@ -1511,6 +1521,7 @@ class TreeSitterTool(AnalysisTool):
                 "column": definition.column,
                 "end_column": definition.end_column,
                 "coordinate_encoding": definition.coordinate_encoding,
+                **({"function_value": True} if definition.function_value else {}),
                 **sources.get(definition.id, {}),
             }
             nodes.append(
@@ -1549,6 +1560,33 @@ class TreeSitterTool(AnalysisTool):
                     None,
                 )
                 open_spans.append((start, end, inner))
+                if inner.function_value:
+                    # The code around a named function literal holds it as a
+                    # value: what reaches the literal reaches that code.
+                    relationships.append(
+                        RelationshipData(
+                            scip_uses.REFERENCES_FUNCTION,
+                            ["File"] if owner is None else [owner.kind, "Symbol"],
+                            {
+                                "qualified_name": files[file]
+                                if owner is None
+                                else f"{repo_url}::{owner.file}::{owner.symbol}::{owner.id}",
+                                "repo_url": repo_url,
+                            },
+                            [inner.kind, "Symbol"],
+                            {
+                                "qualified_name": f"{repo_url}::{inner.file}::{inner.symbol}::{inner.id}",
+                                "repo_url": repo_url,
+                            },
+                            {
+                                "file_path": file,
+                                "line": inner.line,
+                                "column": inner.column,
+                                "sites": 1,
+                                **_evidence(LITERAL_VALUE_RULE),
+                            },
+                        )
+                    )
                 if owner is None:
                     continue
                 relationships.append(

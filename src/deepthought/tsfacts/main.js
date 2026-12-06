@@ -34,6 +34,14 @@
 // fileDesc/messageDesc/enumDesc descriptors, Message<"name"> types and
 // typeName properties, and ts-proto's protobufPackage.
 //
+// {"file", "start", "end", "setting", "package"} lines are reads of a
+// configuration package's setting by key path ("a.b"): node-config
+// ("config": config.get("a.b"), config.a.b), whose value the repository's
+// config directory gives (service_contracts.config_documents), and
+// convict (conf.get("a.b")), with the "variable" and "fallback" its
+// schema's env and default give and the file "declared" in. The package is
+// the one the compiler resolves the name to (emitConfig).
+//
 // Globals a build defines (the Angular CLI "define" option) are given as
 // DEFINES, a JSON list of [directory, {name: value}]: an ambient
 // `declare const NAME` without initializer takes the value the innermost
@@ -79,6 +87,25 @@ const wanted = new Set(
     .filter((line) => line.length > 0),
 );
 const defines = JSON.parse(process.argv[4] || "[]");
+// {"package/subpath": absolute source file} of workspace packages whose
+// entry points name build output that does not exist
+// (js_dependencies.unbuilt_entries): an import of one reads its source, as
+// it would read the built declarations, through each program's paths.
+const unbuilt = JSON.parse(process.argv[5] || "{}");
+
+function withUnbuilt(options) {
+  const names = Object.keys(unbuilt);
+  if (names.length === 0) return options;
+  const paths = { ...(options.paths || {}) };
+  for (const name of names) {
+    if (!(name in paths)) paths[name] = [unbuilt[name]];
+  }
+  return {
+    ...options,
+    paths,
+    pathsBasePath: options.pathsBasePath || options.baseUrl || root,
+  };
+}
 const PLACEHOLDER = "\u0000";
 
 function defined(file, name) {
@@ -164,7 +191,7 @@ function programs() {
     const names = parsed.fileNames.filter((f) => wanted.has(relative(f)));
     if (names.length === 0) continue;
     names.forEach((f) => covered.add(relative(f)));
-    made.push([relative(config), names, { ...parsed.options, ...QUIET }]);
+    made.push([relative(config), names, withUnbuilt({ ...parsed.options, ...QUIET })]);
   }
   const rest = [...wanted]
     .filter((f) => !covered.has(f))
@@ -173,14 +200,14 @@ function programs() {
     made.push([
       "",
       rest,
-      {
+      withUnbuilt({
         allowJs: true,
         jsx: ts.JsxEmit.Preserve,
         module: ts.ModuleKind.ESNext,
         moduleResolution: ts.ModuleResolutionKind.Bundler,
         target: ts.ScriptTarget.ESNext,
         ...QUIET,
-      },
+      }),
     ]);
   }
   return made;
@@ -310,6 +337,58 @@ function analyze(program, checker, file, seen) {
     }
     const type = checker.getTypeAtLocation(node);
     return type && type.isStringLiteral() ? type.value : null;
+  }
+  // The string literals a name or member access may hold where the
+  // checker narrowed it (a switch case or equality test on it): its type
+  // there is a union of string literals that its declared type is not
+  // (string, or a wider union). Null otherwise: a declared union is every
+  // value the code allows, not one the code chose.
+  function alternatives(node) {
+    if (!(ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) return null;
+    const literals = (type) => {
+      const parts = type && type.isUnion() ? type.types : [type];
+      const values = [];
+      for (const part of parts) {
+        if (!part || !part.isStringLiteral()) return null;
+        values.push(part.value);
+      }
+      return values;
+    };
+    const here = literals(checker.getTypeAtLocation(node));
+    if (!here || here.length < 2) return null;
+    // Declared as text (string, possibly optional) or as a wider union of
+    // literals; a type parameter's constraint is every value its callers
+    // may pass, which they fold themselves.
+    const declaredType = declared(node, 0);
+    if (!declaredType) return null;
+    let text = false;
+    const allowed = new Set();
+    for (const part of declaredType.isUnion() ? declaredType.types : [declaredType]) {
+      if (part.flags & ts.TypeFlags.String) text = true;
+      else if (part.isStringLiteral()) allowed.add(part.value);
+      else if (!(part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))) return null;
+    }
+    if (!text && !(allowed.size > new Set(here).size && here.every((v) => allowed.has(v)))) {
+      return null;
+    }
+    return [...new Set(here)].sort();
+  }
+  // The type a name or member access has as declared, before the checker
+  // narrows it where it is read (a member access: the member of the
+  // declared type of what it is read from).
+  function declared(node, depth) {
+    if (depth > MAX_DEPTH || typeof checker.getTypeOfSymbol !== "function") return null;
+    node = unwrap(node);
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      return symbol ? checker.getTypeOfSymbol(symbol) : null;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const holder = declared(node.expression, depth + 1);
+      const member = holder && checker.getPropertyOfType(holder, node.name.text);
+      return member ? checker.getTypeOfSymbol(member) : null;
+    }
+    return checker.getTypeAtLocation(node);
   }
   // The symbol a name or member access refers to, through imports and
   // re-exports; null for a name a module's export * gives ambiguously
@@ -477,6 +556,332 @@ function analyze(program, checker, file, seen) {
     }
     return false;
   }
+  // -- Configuration packages: node-config ("config") and convict ------
+  //
+  // A read of a setting by its key path: node-config's config.get("a.b"),
+  // config.a.b and config["a"].b, and convict's conf.get("a.b") and
+  // conf.getProperties().a.b, where the package is what the compiler
+  // resolves the name to (an import or require of the package, through
+  // const names and the repository's own re-exports), never the name as
+  // written. The path continues through a const holding a part
+  // (const q = config.get("queues"); q.data), an object destructuring of
+  // one (const { data } = config.get("queues")), and a readonly field
+  // initialized with one or assigned once in its class's constructor.
+  const compilerOptions = program.getCompilerOptions();
+  const packages = new Map();
+  // The package a module specifier names: its text when the compiler
+  // resolves it to no file of the repository (an installed package, or
+  // one not installed here), else null.
+  function packageNamed(specifier) {
+    if (!specifier || !ts.isStringLiteralLike(specifier)) return null;
+    const text = specifier.text;
+    if (text.startsWith(".") || text.startsWith("/")) return null;
+    const from = specifier.getSourceFile().fileName;
+    const key = `${from}\u0000${text}`;
+    if (!packages.has(key)) {
+      let name = text;
+      const found = ts.resolveModuleName(text, from, compilerOptions, ts.sys).resolvedModule;
+      if (found && !found.isExternalLibraryImport) {
+        const target = relative(found.resolvedFileName);
+        if (!target.startsWith("..") && !target.split("/").includes("node_modules")) name = null;
+      }
+      packages.set(key, name);
+    }
+    return packages.get(key);
+  }
+  function isRequire(node) {
+    return (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "require" &&
+      node.arguments.length === 1 &&
+      ts.isStringLiteralLike(node.arguments[0])
+    );
+  }
+  function isConst(declaration) {
+    return (
+      ts.isVariableDeclaration(declaration) &&
+      (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0 &&
+      declaration.initializer !== undefined
+    );
+  }
+  // The package whose module object an expression is: a default or
+  // namespace import, import x = require(...) or require(...) of it,
+  // through const names and the repository's re-exports; null otherwise.
+  function packageObject(node, depth) {
+    if (!node || depth > MAX_DEPTH) return null;
+    node = unwrap(node);
+    if (isRequire(node)) return packageNamed(node.arguments[0]);
+    if (!ts.isIdentifier(node)) return null;
+    let symbol = checker.getSymbolAtLocation(node);
+    for (let i = 0; symbol && i < MAX_DEPTH; i++) {
+      const declarations = symbol.declarations || [];
+      if (declarations.length !== 1) return null;
+      const declaration = declarations[0];
+      if (ts.isImportClause(declaration) && declaration.name) {
+        const found = packageNamed(declaration.parent.moduleSpecifier);
+        if (found !== null) return found;
+      } else if (ts.isNamespaceImport(declaration)) {
+        const found = packageNamed(declaration.parent.parent.moduleSpecifier);
+        if (found !== null) return found;
+      } else if (ts.isImportEqualsDeclaration(declaration)) {
+        const reference = declaration.moduleReference;
+        if (ts.isExternalModuleReference(reference)) {
+          const found = packageNamed(reference.expression);
+          if (found !== null) return found;
+        }
+      } else if (ts.isVariableDeclaration(declaration)) {
+        return isConst(declaration) && ts.isIdentifier(declaration.name)
+          ? packageObject(declaration.initializer, depth + 1)
+          : null;
+      } else if (ts.isExportAssignment(declaration)) {
+        return packageObject(declaration.expression, depth + 1);
+      }
+      if (!(symbol.flags & ts.SymbolFlags.Alias)) return null;
+      try {
+        symbol = checker.getImmediateAliasedSymbol(symbol);
+      } catch (error) {
+        return null;
+      }
+    }
+    return null;
+  }
+  // An object literal an expression is, directly or as a const's.
+  function objectLiteral(node, depth) {
+    if (!node || depth > MAX_DEPTH) return null;
+    node = unwrap(node);
+    if (ts.isObjectLiteralExpression(node)) return node;
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return null;
+    const symbol = resolved(node);
+    const declaration = symbol && symbol.valueDeclaration;
+    return declaration && isConst(declaration) && ts.isIdentifier(declaration.name)
+      ? objectLiteral(declaration.initializer, depth + 1)
+      : null;
+  }
+  // The convict(schema) call of the convict package an expression is the
+  // instance of, directly or as a const's (through imports); null otherwise.
+  function convictCall(node, depth) {
+    if (!node || depth > MAX_DEPTH) return null;
+    node = unwrap(node);
+    if (ts.isCallExpression(node)) {
+      return node.arguments.length >= 1 && packageObject(node.expression, depth + 1) === "convict"
+        ? node
+        : null;
+    }
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return null;
+    const symbol = resolved(node);
+    const declaration = symbol && symbol.valueDeclaration;
+    return declaration && isConst(declaration) && ts.isIdentifier(declaration.name)
+      ? convictCall(declaration.initializer, depth + 1)
+      : null;
+  }
+  // Methods and members of node-config's config object, not settings.
+  const NODE_CONFIG_MEMBERS = new Set(["get", "has", "util"]);
+  function configSource(node, depth) {
+    if (packageObject(node, depth) === "config") return { kind: "config", path: [] };
+    const call = convictCall(node, depth);
+    return call ? { kind: "convict", call, path: [] } : null;
+  }
+  function propertyName(name) {
+    return name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) ? name.text : null;
+  }
+  // The single assignment `this.NAME = value` among the statements of the
+  // constructor of the class declaring a readonly field, else null.
+  function constructorAssigned(field) {
+    const name = propertyName(field.name);
+    const owner = field.parent;
+    if (name === null || !owner || !ts.isClassLike(owner)) return null;
+    const constructors = owner.members.filter(
+      (m) => ts.isConstructorDeclaration(m) && m.body,
+    );
+    if (constructors.length !== 1) return null;
+    const found = [];
+    for (const statement of constructors[0].body.statements) {
+      if (!ts.isExpressionStatement(statement)) continue;
+      const expression = statement.expression;
+      if (
+        ts.isBinaryExpression(expression) &&
+        expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        ts.isPropertyAccessExpression(expression.left) &&
+        expression.left.expression.kind === ts.SyntaxKind.ThisKeyword &&
+        expression.left.name.text === name
+      ) {
+        found.push(expression.right);
+      }
+    }
+    return found.length === 1 ? found[0] : null;
+  }
+  // {kind, path, call} of a configuration read, else null.
+  function configPath(node, depth) {
+    if (!node || depth > MAX_DEPTH) return null;
+    node = unwrap(node);
+    if (ts.isCallExpression(node)) {
+      const callee = unwrap(node.expression);
+      if (!ts.isPropertyAccessExpression(callee)) return null;
+      const source = configSource(callee.expression, depth + 1);
+      if (source === null) return null;
+      const method = callee.name.text;
+      if (method === "get" && node.arguments.length === 1) {
+        const key = valueOf(node.arguments[0], depth + 1);
+        if (key === null || key === "" || key.includes(PLACEHOLDER)) return null;
+        return { ...source, path: key.split(".") };
+      }
+      if (source.kind === "convict" && method === "getProperties" && node.arguments.length === 0) {
+        return source;
+      }
+      return null;
+    }
+    if (
+      ts.isPropertyAccessExpression(node) ||
+      (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression))
+    ) {
+      const name = ts.isPropertyAccessExpression(node)
+        ? node.name.text
+        : node.argumentExpression.text;
+      const source = configSource(node.expression, depth + 1);
+      if (source !== null) {
+        // node-config's settings are properties of the config object;
+        // a convict instance has only methods.
+        return source.kind === "config" && !NODE_CONFIG_MEMBERS.has(name)
+          ? { ...source, path: [name] }
+          : null;
+      }
+      const base = configPath(node.expression, depth + 1);
+      if (base !== null) return { ...base, path: [...base.path, name] };
+      if (!ts.isPropertyAccessExpression(node)) return null;
+    }
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return null;
+    const symbol = resolved(node);
+    const declaration = symbol && symbol.valueDeclaration;
+    if (!declaration) return null;
+    if (isConst(declaration) && ts.isIdentifier(declaration.name)) {
+      return configPath(declaration.initializer, depth + 1);
+    }
+    if (ts.isBindingElement(declaration)) {
+      // const { a, b: c } = <read>
+      const pattern = declaration.parent;
+      const holder = pattern && pattern.parent;
+      const key = propertyName(declaration.propertyName || declaration.name);
+      if (
+        key === null ||
+        declaration.dotDotDotToken ||
+        declaration.initializer ||
+        !ts.isObjectBindingPattern(pattern) ||
+        !holder ||
+        !isConst(holder)
+      ) {
+        return null;
+      }
+      const base = configPath(holder.initializer, depth + 1);
+      return base === null ? null : { ...base, path: [...base.path, key] };
+    }
+    if (
+      ts.isPropertyDeclaration(declaration) &&
+      (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly) !== 0 &&
+      (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static) === 0
+    ) {
+      const value = declaration.initializer || constructorAssigned(declaration);
+      return value ? configPath(value, depth + 1) : null;
+    }
+    return null;
+  }
+  // The schema entry convict's key path names: {variable, fallback} of a
+  // setting (an object with a default), null for anything else. A schema
+  // with spreads or computed keys is not read.
+  function convictSetting(call, parts) {
+    let node = objectLiteral(call.arguments[0], 0);
+    const isSetting = (literal) =>
+      literal.properties.some((p) => propertyName(p.name) === "default");
+    for (const part of parts) {
+      if (node === null || isSetting(node)) return null;
+      if (node.properties.some((p) => !ts.isPropertyAssignment(p) || propertyName(p.name) === null)) {
+        return null;
+      }
+      const found = node.properties.filter((p) => propertyName(p.name) === part);
+      if (found.length !== 1) return null;
+      node = objectLiteral(found[0].initializer, 0);
+    }
+    if (node === null || !isSetting(node)) return null;
+    const value = (name) => {
+      const property = node.properties.find((p) => propertyName(p.name) === name);
+      return property && ts.isPropertyAssignment(property)
+        ? valueOf(property.initializer, 1)
+        : null;
+    };
+    return { variable: value("env"), fallback: value("default") };
+  }
+  // Whether the file declaring a convict instance changes its values
+  // beyond the schema in a way known before it runs: load or loadFile of
+  // anything but files named by a value chosen at runtime (`${env}.json`),
+  // or set.
+  const convictChanged = new Map();
+  function convictOverridden(call) {
+    if (convictChanged.has(call)) return convictChanged.get(call);
+    let changed = false;
+    const runtimeNamed = (argument) => {
+      argument = unwrap(argument);
+      if (ts.isArrayLiteralExpression(argument)) return argument.elements.every(runtimeNamed);
+      const value = valueOf(argument, 1);
+      if (value === null) return false;
+      const name = value.split("/").pop();
+      return name.includes(PLACEHOLDER);
+    };
+    const walk = (node) => {
+      if (changed) return;
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const method = node.expression.name.text;
+        if (
+          (method === "load" || method === "loadFile" || method === "set") &&
+          convictCall(node.expression.expression, 1) === call &&
+          (method === "set" || node.arguments.length !== 1 || !runtimeNamed(node.arguments[0]))
+        ) {
+          changed = true;
+          return;
+        }
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(call.getSourceFile());
+    convictChanged.set(call, changed);
+    return changed;
+  }
+  function emitConfig(node) {
+    let found = null;
+    try {
+      found = configPath(node, 0);
+      if (found !== null && found.path.length > 0) {
+        if (found.kind === "config") {
+          emit({
+            file: out,
+            start: offset(node.getStart(file)),
+            end: offset(node.end),
+            setting: found.path.join("."),
+            package: "config",
+          });
+          return true;
+        }
+        const setting = convictOverridden(found.call)
+          ? null
+          : convictSetting(found.call, found.path);
+        if (setting !== null && (setting.variable !== null || setting.fallback !== null)) {
+          emit({
+            file: out,
+            start: offset(node.getStart(file)),
+            end: offset(node.end),
+            setting: found.path.join("."),
+            package: "convict",
+            variable: setting.variable,
+            fallback: setting.fallback,
+            declared: relative(found.call.getSourceFile().fileName),
+          });
+          return true;
+        }
+      }
+    } catch (error) {
+      failures += 1;
+    }
+    return false;
+  }
   function emitEnvironment(node) {
     let found = null;
     try {
@@ -495,6 +900,14 @@ function analyze(program, checker, file, seen) {
     }
   }
   function visit(node) {
+    if (ts.isCallExpression(node) && node.arguments.length > 0) {
+      // A configuration package's getter: config.get("a.b").
+      const key = `${node.getStart(file)}:${node.end}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        emitConfig(node);
+      }
+    }
     if (ts.isCallExpression(node) && node.arguments.length === 0) {
       // A getter: a function without parameters returning one value.
       const key = `${node.getStart(file)}:${node.end}`;
@@ -509,7 +922,7 @@ function analyze(program, checker, file, seen) {
         }
         if (value !== null) {
           emit({ file: out, start: offset(node.getStart(file)), end: offset(node.end), value });
-        } else {
+        } else if (!emitConfig(node)) {
           emitEnvironment(node);
         }
       }
@@ -530,9 +943,24 @@ function analyze(program, checker, file, seen) {
           // bundled library, say): it has no value.
           failures += 1;
         }
+        let choices = null;
+        if (value === null) {
+          try {
+            choices = alternatives(node);
+          } catch (error) {
+            failures += 1;
+          }
+        }
         if (value !== null) {
           emit({ file: out, start: offset(node.getStart(file)), end: offset(node.end), value });
-        } else {
+        } else if (choices !== null) {
+          emit({
+            file: out,
+            start: offset(node.getStart(file)),
+            end: offset(node.end),
+            alternatives: choices,
+          });
+        } else if (!emitConfig(node)) {
           emitEnvironment(node);
         }
       }
