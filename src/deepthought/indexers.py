@@ -1206,6 +1206,14 @@ def run_indexer(
                 or any(d.relative_path.startswith(x + "/") for x in exclude_dirs)
             )
         ]
+        # Declarations written into the copy for unbuilt package entry points
+        # are not the workspace's files.
+        stubs = set(
+            (run.dependencies or {}).get("entry_stubs", ())
+            if spec.name == "scip-typescript"
+            else ()
+        )
+        other += [d for d in parsed.documents if d.relative_path in stubs]
         # A file the indexer crashed on is empty in the copy it indexed.
         other += [d for d in parsed.documents if d.relative_path in crashed]
         for document in outside + other:

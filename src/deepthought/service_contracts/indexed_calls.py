@@ -378,6 +378,11 @@ class IndexedCalls:
             # them: the callee may call them on its parameter.
             if i in methods:
                 return Methods(f.evaluate(arguments[i]), methods[i])
+            if self.language == "go":
+                # A struct literal: its fields, which the callee reads.
+                fields = f.go_struct(arguments[i])
+                if fields is not None:
+                    return fields
             return f.evaluate(arguments[i])
 
         def compute(f):
