@@ -235,5 +235,119 @@ class GetterMountTests(unittest.TestCase):
         )
 
 
+# Functions that build and return a router, mounted where they are called
+# (``app.use(prefix, makeRouter())``).
+FACTORIES = {
+    "package.json": "{}",
+    "src/version.ts": """import { Router } from 'express';
+export function createVersionRouter(): Router {
+    const router = Router();
+    router.get('/', (req, res) => res.end());
+    return router;
+}
+""",
+    "src/items.ts": """import express from 'express';
+export const makeItems = (db: unknown) => {
+    const router = express.Router();
+    router.post('/:id/sync', (req, res) => res.end());
+    return router;
+};
+""",
+    "src/server.ts": """import express from 'express';
+import { createVersionRouter } from './version';
+import { makeItems } from './items';
+const app = express();
+app.use('/api/version', createVersionRouter());
+app.use('/api/items', auth(), makeItems(1));
+function auth() { return (req, res, next) => next(); }
+""",
+}
+FACTORY_OCCURRENCES = {
+    "src/version.ts": [
+        (
+            1,
+            "createVersionRouter",
+            "scip-typescript npm r 1.0.0 src/`version.ts`/createVersionRouter().",
+            True,
+        ),
+    ],
+    "src/items.ts": [
+        (1, "makeItems", "scip-typescript npm r 1.0.0 src/`items.ts`/makeItems.", True),
+    ],
+    "src/server.ts": [
+        (
+            4,
+            "createVersionRouter",
+            "scip-typescript npm r 1.0.0 src/`version.ts`/createVersionRouter().",
+            False,
+        ),
+        (
+            5,
+            "makeItems",
+            "scip-typescript npm r 1.0.0 src/`items.ts`/makeItems.",
+            False,
+        ),
+        (5, "auth", "scip-typescript npm r 1.0.0 src/`server.ts`/auth().", False),
+        (6, "auth", "scip-typescript npm r 1.0.0 src/`server.ts`/auth().", True),
+    ],
+}
+
+
+def factory_index(directory):
+    import deepthought
+    from deepthought._scip import scip_pb2 as wire
+
+    index = wire.Index()
+    index.metadata.tool_info.name = "scip-typescript"
+    index.metadata.tool_info.version = "0.6.2"
+    for path in ("src/version.ts", "src/items.ts", "src/server.ts"):
+        document = index.documents.add(relative_path=path)
+        lines = FACTORIES[path].split("\n")
+        for line, name, symbol, defines in FACTORY_OCCURRENCES[path]:
+            column = lines[line].index(name)
+            document.occurrences.add(
+                symbol=symbol,
+                range=[line, column, column + len(name)],
+                symbol_roles=1 if defines else 0,
+            )
+    path = Path(directory) / "index.scip"
+    path.write_bytes(index.SerializeToString())
+    return deepthought.ingest_scip(
+        path, repository_id="r", default_position_encoding="utf-16"
+    ), "sha256:test"
+
+
+@unittest.skipUnless(READY, "tree-sitter JavaScript/TypeScript is not installed")
+@needs_typescript
+class FactoryMountTests(unittest.TestCase):
+    def routes(self, indexed):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            root = Path(directory)
+            for name, text in FACTORIES.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            indexes = [factory_index(scratch)] if indexed else []
+            asyncio.run(
+                tool.analyze("r", languages={"typescript"}, scip_indexes=indexes)
+            )
+            _, routes, _, _, _ = tool.last_facts
+            return sorted((" ".join(r.methods), r.path) for r in routes)
+
+    def test_a_returned_router_takes_the_path_its_call_is_mounted_at(self):
+        self.assertEqual(
+            self.routes(indexed=True),
+            [("GET", "/api/version"), ("POST", "/api/items/{var}/sync")],
+        )
+
+    def test_without_an_index_each_returned_router_stays_unmounted(self):
+        self.assertEqual(
+            self.routes(indexed=False), [("GET", "/"), ("POST", "/{var}/sync")]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
