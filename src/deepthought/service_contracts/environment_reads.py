@@ -201,6 +201,70 @@ def go_reads(calls):
     return found
 
 
+def go_library_reads(library_env):
+    """EnvReads of the calls into a library whose own code reads a variable
+    (go_facts.GoFacts.library_env): the call reads it through the library,
+    ``via`` the package and where it reads it."""
+    return [
+        EnvRead(file, line, column, name, "library os.Getenv", f"{package} {at}")
+        for file, line, column, package, name, at in library_env
+        if _known(name)
+    ]
+
+
+_GO_IMPORT_BLOCK = re.compile(rb"(?m)^import\s*(?:\(([^)]*)\)|([^\n]*))")
+_GO_IMPORT_SPEC = re.compile(rb'(?:([A-Za-z_]\w*|\.)\s+)?"([^"]+)"')
+
+
+def go_imported_library_reads(sources, package_env):
+    """EnvReads of the calls ``name.F(`` a Go file writes into a library it
+    imports that reads a variable (go_facts.GoFacts.package_env), as
+    go_library_reads gives them for the files the type checker read: where
+    the call's file imports the package, by its name or alias. One per
+    variable at each call; the caller keeps the first in each function."""
+    if not package_env:
+        return []
+    found = []
+    for file, content in sources:
+        names = {}
+        for block in _GO_IMPORT_BLOCK.finditer(content):
+            for spec in _GO_IMPORT_SPEC.finditer(
+                block.group(1) or block.group(2) or b""
+            ):
+                path = spec.group(2).decode("utf-8", "replace")
+                if path not in package_env:
+                    continue
+                alias = (
+                    spec.group(1).decode() if spec.group(1) else package_env[path][0]
+                )
+                if alias and alias not in (".", "_"):
+                    names[alias] = path
+        if not names:
+            continue
+        pattern = re.compile(
+            rb"(?<![\w.])("
+            + b"|".join(re.escape(n.encode()) for n in names)
+            + rb")\.[A-Za-z_]\w*\s*\("
+        )
+        for match in pattern.finditer(content):
+            path = names[match.group(1).decode()]
+            line = content.count(b"\n", 0, match.start()) + 1
+            column = match.start() - (content.rfind(b"\n", 0, match.start()) + 1)
+            for name, at in package_env[path][1]:
+                if _known(name):
+                    found.append(
+                        EnvRead(
+                            file,
+                            line,
+                            column,
+                            name,
+                            "library os.Getenv",
+                            f"{path} {at}",
+                        )
+                    )
+    return found
+
+
 # A Go struct field's tag naming the variable a decoder fills it from:
 # Netflix/go-env and caarlos0/env (`env:"NAME,required"`).
 _GO_ENV_TAG = re.compile(r'`[^`]*?(?<![\w-])env:"([^",]*)')

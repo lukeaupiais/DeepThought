@@ -45,6 +45,7 @@ from ..service_contracts.config_documents import (
     FileConfig,
     GoValueReads,
     NodeConfig,
+    PythonConfigReads,
     ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
@@ -702,6 +703,18 @@ ROUTE_RULES = {
             "method (get, post, ..., all of IRouter, Application or an "
             "IRoute chain from route(path)) with a handler argument declares "
             "this path; prefixes given to use are joined.",
+        )
+    ),
+    "express-indexed-access-path": register_rule(
+        EvidenceRule(
+            "service-contracts.express-route-access-path",
+            "pattern_matched",
+            "A call Jelly's access-path patterns match as a route method (get, "
+            "post, ..., all) of an Express app (express()) or Router, or of a "
+            "route(path) chain on one, with a handler argument declares this "
+            "path: the app or router flows from express to the call across "
+            "modules and parameters (a routes module given the app). Prefixes "
+            "given to use are joined.",
         )
     ),
     "koa-router-indexed": register_rule(
@@ -2649,7 +2662,14 @@ CONFIG_VALUE_RULE = register_rule(
         "the one the repository's configuration documents (YAML, JSON and "
         "TOML files that are not package, build, deployment or API "
         "manifests) nearest the reading file (the deepest directory holding "
-        "both) set at that key path, matched without case. TypeScript "
+        "both) set at that key path, matched without case. scip-python: "
+        "the destination is read by subscripts or .get from the mapping a "
+        "YAML, JSON or TOML loader the index resolves (yaml.safe_load, "
+        "json.load, tomllib.load) returns for a file whose path is fixed "
+        "in the code (text, __file__, pathlib and os.path joins of them); "
+        "the text is the one that file sets at that key path, matched with "
+        "case. "
+        "TypeScript "
         "compiler (JavaScript/TypeScript): the destination is a setting "
         "read by key path from node-config (the npm package config) or "
         "convict, as the compiler resolves the name to the package; the "
@@ -2774,6 +2794,20 @@ ERROR_CODE_RULES = {
     ),
 }
 ENV_READ_RULES = {
+    "library os.Getenv": register_rule(
+        EvidenceRule(
+            "service-contracts.env-go-library",
+            "pattern_matched",
+            "The code calls a function or method (resolved by the Go type "
+            "checker) of a package outside the module and the standard "
+            "library whose own non-test source, as the go command finds it, "
+            "calls os.Getenv or os.LookupEnv with this constant name (a "
+            "literal or a constant the package declares). Placed at the first "
+            "such call in each function; via names the package and where it "
+            "reads the variable. Code the package runs in other packages is "
+            "not read, and a call need not reach the read.",
+        )
+    ),
     **{
         function: register_rule(
             EvidenceRule(
@@ -3904,6 +3938,41 @@ def _script_route_resolver(references):
     return route_of
 
 
+def _with_access_paths(route_of, library_calls):
+    """``route_of`` that, where the index resolves nothing, takes a call
+    Jelly's access paths match as a route method (messaging.
+    JS_CLIENT_PATTERNS ``http-route``): (framework, HTTP method,
+    "access-path")."""
+
+    def resolved(file, name):
+        found = route_of(file, name)
+        if found is not None or name is None:
+            return found
+        member = name.parent
+        call = member.parent if member is not None else None
+        if call is None or call.type != "call_expression":
+            return None
+        client, kind = library_calls.get(file, {}).get(
+            (
+                call.start_point.row,
+                call.start_point.column,
+                call.end_point.row,
+                call.end_point.column,
+            ),
+            (None, None),
+        )
+        if client != "http-route":
+            return None
+        framework, verb = kind.split(":")
+        return (
+            framework,
+            ANY_METHOD if verb == "all" else verb.upper(),
+            "access-path",
+        )
+
+    return resolved
+
+
 # Request methods of HTTP client libraries, by the SCIP symbol the index
 # gives the called name: module functions and the methods of their client
 # objects.
@@ -4602,6 +4671,17 @@ def _go_messaging_facts(root, sources):
         environment_reads.go_reads(c for c in facts.calls if c.file in set(environment))
         + environment_reads.go_sets(
             item for item in facts.literals if item.file in set(environment)
+        )
+        + environment_reads.go_library_reads(facts.library_env)
+        + environment_reads.go_imported_library_reads(
+            [
+                (c.file, content)
+                for c, content, _ in sources
+                if c.language == "go"
+                and c.file.endswith(".go")
+                and not c.file.endswith("_test.go")
+            ],
+            facts.package_env,
         ),
         (
             datastores.go_uses(
@@ -6179,6 +6259,19 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in [*sources, *test_sources]
             if c.language == "python"
         }
+        # Values Python code reads from a configuration document it loads
+        # (yaml.safe_load, json.load, tomllib.load of a fixed file).
+        python_config = PythonConfigReads(
+            config_documents,
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language == "python"
+            },
+            config_used,
+        )
+        python_config_readers = dict.fromkeys(python_constants, python_config)
 
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
@@ -6196,6 +6289,7 @@ class ServiceContractTool(AnalysisTool):
                 # Every Python file's: a value folded through the calls of
                 # a function (indexed_calls) is read in the calling file.
                 scope.enter_context(module_constants(python_constants))
+                scope.enter_context(config_values(python_config_readers))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
@@ -6444,44 +6538,47 @@ class ServiceContractTool(AnalysisTool):
                     constructions=constructions,
                 )
             else:
-                found = extract_web(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    coverage.language,
-                    package=packages.get(coverage.file.rpartition("/")[0]),
-                    nest=nest.get(_node_package(root, coverage.file)),
-                    mounts=python_mounts.get(coverage.file),
-                    parameter_routers=python_parameters.get(coverage.file),
-                    python_router_of=python_router_of,
-                    typed_routers=typed_routers.get(coverage.file),
-                    script_route_of=script_route_of,
-                    fastify_route_of=fastify.route_of,
-                    client_of=client_of,
-                    go_routes=go_routes.get(coverage.file, {}),
-                    externals=(
-                        scripts.externals(coverage.file)
-                        if scripts is not None
-                        else None
-                    ),
-                    calls_of=(
-                        functools.partial(
-                            indexed_calls[coverage.language].calls, coverage.file
-                        )
-                        if coverage.language in indexed_calls
-                        else script_calls_of(coverage.file)
-                        if coverage.language in ("javascript", "typescript")
-                        else None
-                    ),
-                    axios_imported=(
-                        axios_imported(coverage.file)
-                        if coverage.language in ("javascript", "typescript")
-                        else None
-                    ),
-                    spec_operations=spec_operations(),
-                )
+                with environment_scope(coverage.file, coverage.language, tree, content):
+                    found = extract_web(
+                        tree,
+                        content,
+                        repo_url,
+                        coverage.file,
+                        result.definitions,
+                        coverage.language,
+                        package=packages.get(coverage.file.rpartition("/")[0]),
+                        nest=nest.get(_node_package(root, coverage.file)),
+                        mounts=python_mounts.get(coverage.file),
+                        parameter_routers=python_parameters.get(coverage.file),
+                        python_router_of=python_router_of,
+                        typed_routers=typed_routers.get(coverage.file),
+                        script_route_of=_with_access_paths(
+                            script_route_of, library_calls
+                        ),
+                        fastify_route_of=fastify.route_of,
+                        client_of=client_of,
+                        go_routes=go_routes.get(coverage.file, {}),
+                        externals=(
+                            scripts.externals(coverage.file)
+                            if scripts is not None
+                            else None
+                        ),
+                        calls_of=(
+                            functools.partial(
+                                indexed_calls[coverage.language].calls, coverage.file
+                            )
+                            if coverage.language in indexed_calls
+                            else script_calls_of(coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        axios_imported=(
+                            axios_imported(coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        spec_operations=spec_operations(),
+                    )
             if coverage.file in tests:
                 requests.extend(
                     dataclasses.replace(r, test_source=True) for r in found[1]
@@ -7731,6 +7828,7 @@ class ServiceContractTool(AnalysisTool):
                             ROUTE_RULES[
                                 route.framework
                                 + ("-indexed" if route.receiver_indexed else "")
+                                + (f"-{route.found_by}" if route.found_by else "")
                             ]
                         ),
                     },
@@ -8417,10 +8515,19 @@ class ServiceContractTool(AnalysisTool):
         for d in result.definitions:
             enclosing[d.file].append(d)
         environment_nodes = {}
+        # A library's own reads count for the variables a deployment of
+        # the repository sets: a library reads many (its debug and color
+        # switches) that nothing here configures.
+        library_seen = set()
+        deployed_names = {
+            name for unit in deployments.units for name, _ in unit.environment
+        }
         for read in sorted(
             set(environment_found), key=lambda r: (r.file, r.line, r.column, r.name)
         ):
             if read.file not in languages_by_file:
+                continue
+            if read.function.startswith("library ") and read.name not in deployed_names:
                 continue
             point = (read.line, read.column)
             around = [
@@ -8433,6 +8540,13 @@ class ServiceContractTool(AnalysisTool):
                 source = symbol_node(inner.id)
             else:
                 source = file_node(read.file)
+            if read.function.startswith("library "):
+                # A library's read once in each function (sorted: its first
+                # call there).
+                key = (source[1], read.name, read.via.split(" ")[0])
+                if key in library_seen:
+                    continue
+                library_seen.add(key)
             name = environment_name(repo_url, read.name)
             environment_nodes.setdefault(
                 name,
