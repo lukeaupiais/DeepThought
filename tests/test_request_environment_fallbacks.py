@@ -1,0 +1,57 @@
+"""A request URL built from an environment variable read with a fallback
+(``import.meta.env.VITE_API_URL || "/api"``) takes the fallback where no
+deployment sets the variable, as messaging destinations do."""
+
+import asyncio
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+from deepthought.analysis_tools import ServiceContractTool
+from deepthought.service_contracts.http import PLACEHOLDER
+from typescript_ready import needs_typescript
+
+READY = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
+    "tree_sitter_typescript"
+)
+
+FILES = {
+    "web/package.json": "{}",
+    "web/src/api.ts": (
+        "import axios from 'axios';\n"
+        "const api = axios.create({ baseURL: import.meta.env.VITE_API_URL || '/api' });\n"
+        "export const items = () => api.get('/items');\n"
+        "export const raw = () => api.get(`${import.meta.env.VITE_RAW}/raw`);\n"
+    ),
+    "server/package.json": "{}",
+    "server/src/app.ts": (
+        "import express from 'express';\n"
+        "const app = express();\n"
+        "app.get('/api/items', (req, res) => res.json([]));\n"
+    ),
+}
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_typescript
+class RequestEnvironmentFallbackTests(unittest.TestCase):
+    def test_fallback_base_links_the_request(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in FILES.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+            _, routes, requests, _, resolutions = tool.last_facts
+        found = sorted((q.line, q.url.replace(PLACEHOLDER, "{?}")) for q in requests)
+        # A read without a fallback stays unknown.
+        self.assertEqual(found, [(3, "/api/items"), (4, "/api/{?}/raw")])
+        status = {r.request_id: r for r in resolutions}
+        linked = [q.line for q in requests if status[q.id].route_id]
+        self.assertEqual(linked, [3])
+
+
+if __name__ == "__main__":
+    unittest.main()
