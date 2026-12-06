@@ -314,6 +314,7 @@ class SystemViews:
             PLANNED_ROLES,
             graph_plan_places,
             graph_plan_summary,
+            layer_places,
             overlay_places,
         )
 
@@ -331,13 +332,24 @@ class SystemViews:
             places = graph_plan_places(export)
             await self._name_parts(repo_url, snapshot_id, places)
             summary = graph_plan_summary(name, export, places, snapshot_id)
-            overlay = await self._anchor_overlay(
-                repo_url, snapshot_id, export.get("overlay") or []
-            )
-            planned, planned_lines = overlay_places(overlay)
+            layer = export.get("layer") or {}
+            if layer.get("nodes") or layer.get("decisions"):
+                # The plan's layer holds what it changes: its changed, new
+                # and deleted code, the places it decided must change, and
+                # its decisions. The pictures draw those from the layer.
+                await self._layer_files(repo_url, snapshot_id, layer)
+                places = [p for p in places if p["role"] != "change"]
+                overlay = []
+                planned, planned_lines = layer_places(layer)
+            else:
+                overlay = await self._anchor_overlay(
+                    repo_url, snapshot_id, export.get("overlay") or []
+                )
+                planned, planned_lines = overlay_places(overlay)
             summary["planned"] = {role: 0 for role in PLANNED_ROLES}
             for place in planned:
-                summary["planned"][place["role"]] += 1
+                if place["role"] in summary["planned"]:
+                    summary["planned"][place["role"]] += 1
             report = {
                 "title": export.get("intent"),
                 "plan": plan_id,
@@ -351,6 +363,39 @@ class SystemViews:
             self._checked[key] = (report, None, places)
             self._planned[key[:3]] = (planned, planned_lines)
         return key
+
+    async def _layer_files(self, repo_url, snapshot_id, layer):
+        """Fill in the file and line of layer nodes and decision targets
+        that do not carry them (tombstones, code a decision is about that
+        the layer does not change) from the snapshot, by key."""
+        nodes = {n["key"]: n for n in layer.get("nodes") or ()}
+        keys = {k for k, n in nodes.items() if not n.get("file")}
+        for d in layer.get("decisions") or ():
+            keys |= {k for k in d.get("about") or () if k not in nodes}
+        if not keys:
+            return
+        found = {
+            row["key"]: row
+            for row in await self._rows(
+                "MATCH (n:GraphNode {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+                " WHERE n.qualified_name IN $keys"
+                " RETURN n.qualified_name AS key, n.name AS name,"
+                " coalesce(n.file_path, n.path) AS file,"
+                " coalesce(n.start_line, n.line) AS line",
+                repo_url,
+                snapshot_id,
+                keys=sorted(keys),
+            )
+        }
+        for key, row in found.items():
+            node = nodes.get(key)
+            if node is None:
+                node = {"key": key, "role": None}
+                layer.setdefault("nodes", []).append(node)
+                nodes[key] = node
+            for field in ("file", "line", "name"):
+                if not node.get(field):
+                    node[field] = row[field]
 
     async def _anchor_overlay(self, repo_url, snapshot_id, overlay):
         """Each proposed change with the file it is drawn at (``anchor``) and
@@ -577,7 +622,7 @@ class SystemViews:
 
         summary, places, lines = await self._plan_marks(repo_url, snapshot_id, plan)
         homes = await self._homes(repo_url, snapshot_id, _plan_files(places, lines))
-        from .plan_view import new_part_id, plan_notes, planned_boxes
+        from .plan_view import new_part_id, plan_decisions, plan_notes, planned_boxes
 
         marks, placed = {}, []
         for place in places:
@@ -596,6 +641,7 @@ class SystemViews:
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         view["planned_lines"] = _drawn_planned(lines, homes, {})
         view["plan_notes"] = plan_notes(placed)
+        view["decisions"] = plan_decisions(placed)
         view["planned_boxes"] = planned_boxes(places, lines)
         return view
 
@@ -1050,7 +1096,7 @@ class SystemViews:
         for box in view["boxes"]:
             for member in box.get("members") or [box["id"]]:
                 drawn_of.setdefault(member, box["id"])
-        from .plan_view import new_part_id, plan_notes, planned_boxes
+        from .plan_view import new_part_id, plan_decisions, plan_notes, planned_boxes
 
         marks, placed = {}, []
         for place in places:
@@ -1069,6 +1115,7 @@ class SystemViews:
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         view["planned_lines"] = _drawn_planned(lines, homes, drawn_of)
         view["plan_notes"] = plan_notes(placed)
+        view["decisions"] = plan_decisions(placed)
         view["planned_boxes"] = planned_boxes(places, lines)
         return view
 
@@ -1473,7 +1520,7 @@ class SystemViews:
         view = await self._field_path(repo_url, snapshot_id, start, line)
         if plan is None or line is not None:
             return view
-        from .plan_view import plan_notes
+        from .plan_view import plan_decisions, plan_notes
         from .scope_view import home_component
 
         summary, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
@@ -1497,6 +1544,7 @@ class SystemViews:
         view["plan"] = summary
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         view["plan_notes"] = plan_notes(placed)
+        view["decisions"] = plan_decisions(placed)
         return view
 
     async def _field_path(self, repo_url, snapshot_id, start, line=None):

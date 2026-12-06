@@ -761,6 +761,7 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         planTitle={view.plan?.title}
         {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
+        decisions={view.decisions}
         onNote={openPlace}
         saveKey={`${repo}|system`}
         note={notDrawn(view.summary.built_in, view.summary.test_parts ?? 0)}
@@ -813,6 +814,7 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
         planTitle={view.plan?.title}
         {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
+        decisions={view.decisions}
         onNote={openPlace}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
@@ -914,6 +916,7 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
         planTitle={view.plan?.title}
         {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
+        decisions={view.decisions}
         onNote={openPlace}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
         onCentre={(b) => setCentre(b.id)}

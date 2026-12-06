@@ -374,3 +374,9 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-planhere-head .is-removed, .dt-planhere .dt-linkbtn.is-removed { color: #c62828; }
 .dt-planhere ul { margin: 0; padding-left: 18px; }
 .dt-planhere .dt-linkbtn.is-removed { text-decoration: line-through; }
+
+/* A plan layer's decisions: notes joined to the boxes they are about. */
+.dt-f-decision rect { fill: #fffde7; stroke: #9e9e9e; stroke-width: 1; }
+.dt-f-decision .dt-f-decisionlink { fill: none; stroke: #9e9e9e; stroke-width: 1; stroke-dasharray: 3 3; }
+.dt-f-decisiontext { font-size: 13.5px; font-weight: 600; fill: #333; }
+.dt-f-decisionstatus { font-size: 12px; fill: #6b7280; }

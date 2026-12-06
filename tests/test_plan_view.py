@@ -455,6 +455,74 @@ class OverlayPlacesTests(unittest.TestCase):
         # New code has no line yet.
         self.assertIsNone(added["line"])
 
+    def test_a_plan_layer_reads_as_places(self):
+        from deepthought.plan_view import layer_places, plan_decisions, plan_notes
+
+        node = lambda key, role, file, line, **kw: {  # noqa: E731
+            "key": key,
+            "role": role,
+            "name": key,
+            "file": file,
+            "line": line,
+            **kw,
+        }
+        diff = {
+            "nodes": [
+                node("f", "changed", "a/x.py", 3, change="modify signature"),
+                node("g", "deleted", "a/x.py", 9),
+                node("h", "added", "b/y.go", None),
+                node("i", "changed", "c/z.ts", 5, verdict="change"),
+                node("j", "changed", "c/z.ts", 7, verdict="covered"),
+                node("k", "added", None, None),
+            ],
+            "links": [
+                {"from_key": "f", "to_key": "h", "type": "CALLS", "role": "added"}
+            ],
+            "decisions": [
+                {
+                    "id": "d1",
+                    "title": "Keep the old route",
+                    "status": "open",
+                    "about": ["f", "i"],
+                }
+            ],
+        }
+        places, lines = layer_places(diff)
+        self.assertEqual(
+            [(p["role"], p["file"], p.get("line"), p.get("new_part")) for p in places],
+            [
+                ("changed", "a/x.py", 3, None),
+                ("removed", "a/x.py", 9, None),
+                ("added", "b/y.go", None, None),
+                ("change", "c/z.ts", 5, None),
+                ("added", None, None, "k"),
+                ("decision", "a/x.py", 3, None),
+                ("decision", "c/z.ts", 5, None),
+            ],
+        )
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(
+            (lines[0]["from"]["file"], lines[0]["to"]["file"], lines[0]["new_to"]),
+            ("a/x.py", "b/y.go", True),
+        )
+        placed = [("box:" + (p["file"] or "new")[0], p) for p in places]
+        self.assertEqual(
+            plan_decisions(placed),
+            [
+                {
+                    "id": "d1",
+                    "title": "Keep the old route",
+                    "status": "open",
+                    "about": ["box:a", "box:c"],
+                }
+            ],
+        )
+        # A decision is drawn as its own note, never counted with the code.
+        notes = plan_notes(placed)
+        self.assertNotIn(
+            "decision", {n["role"] for box in notes.values() for n in box["notes"]}
+        )
+
     def test_one_kind_does_not_fill_a_box_s_notes(self):
         placed = [("b", {"role": "removed", "name": f"r{i}"}) for i in range(9)]
         placed += [
@@ -685,3 +753,84 @@ class FieldPlanTests(unittest.TestCase):
         # An evidence read stays as it is.
         plain = asyncio.run(views.field_path("r", "s", "f:total", line="l1"))
         self.assertNotIn("marks", plain)
+
+    def test_a_graph_plan_with_a_layer_is_drawn_from_the_layer(self):
+        import asyncio
+        from unittest import mock
+
+        from deepthought import plan_loop
+        from deepthought.system_view import SystemViews
+
+        views = SystemViews(None)
+        export = {
+            "intent": "Split totals",
+            "branch": "draft",
+            "places": [
+                {"verdict": "change", "file": "a/x.py", "line": 3, "name": "f"},
+                {"verdict": None, "file": "b/y.py", "line": 1, "name": "u"},
+            ],
+            "overlay": [{"op": "add", "name": "ignored"}],
+            "layer": {
+                "nodes": [
+                    {
+                        "key": "f",
+                        "role": "changed",
+                        "name": "f",
+                        "file": "a/x.py",
+                        "line": 3,
+                        "verdict": "change",
+                    },
+                    {"key": "g", "role": "deleted", "name": "g"},
+                ],
+                "links": [],
+                "decisions": [
+                    {
+                        "id": "d1",
+                        "title": "Keep g's callers",
+                        "status": "open",
+                        "about": ["g"],
+                    }
+                ],
+            },
+        }
+
+        async def graph_plans(repo):
+            return [{"name": "graph:p", "branch": "draft", "head": "h1", "error": None}]
+
+        async def name_parts(repo, snapshot, places):
+            for p in places:
+                p["component"] = p["component_name"] = None
+
+        async def rows(query, repo, snapshot, **params):
+            self.assertEqual(params["keys"], ["g"])
+            return [{"key": "g", "name": "g", "file": "a/x.py", "line": 9}]
+
+        views.graph_plans, views._name_parts, views._rows = (
+            graph_plans,
+            name_parts,
+            rows,
+        )
+        views._plans_service = lambda: None
+
+        async def fake_export(service, plan_id, branch):
+            return export
+
+        with (
+            mock.patch.object(plan_loop, "export_plan", fake_export),
+            mock.patch.object(plan_loop, "_plans", lambda service: {}),
+        ):
+            key = asyncio.run(views._graph_plan("r", "s", "graph:p", "p"))
+        report, _, places = views._checked[key]
+        planned, lines = views._planned[key[:3]]
+        # Decided-to-change places come from the layer, not the export too.
+        self.assertEqual([p["role"] for p in places], ["open"])
+        self.assertEqual(report["summary"]["places"]["change"], 1)
+        self.assertEqual(
+            [(p["role"], p["file"], p["line"]) for p in planned],
+            [
+                ("change", "a/x.py", 3),
+                ("removed", "a/x.py", 9),
+                ("decision", "a/x.py", 9),
+            ],
+        )
+        self.assertEqual(report["overlay"], [])
