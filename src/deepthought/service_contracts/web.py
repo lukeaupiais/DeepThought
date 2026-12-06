@@ -167,6 +167,9 @@ class _Context:
         self.python_router_of = None
         self.script_route_of = None
         self.fastify_route_of = None
+        # ``ts_rest.TsRest.routes(file, call)``: the routes a ts-rest
+        # server's router(contract, implementation) call implements.
+        self.ts_rest_routes = None
         self.client_of = None
         # Python and Express: {router name: full prefixes} of the file's
         # mounted routers.
@@ -377,6 +380,34 @@ def _aiohttp_route(context, kind, positional, keywords):
             return None
         methods = [ANY_METHOD] if kind == "view" else [_VERBS[kind]]
     return methods, path_node, handler
+
+
+def _ts_rest_routes(context, implemented):
+    """Routes of a ts-rest implementation (``ts_rest.TsRest.routes``): each
+    member handling a contract route, handled by the member's own
+    declaration (the index defines ``key:`` members), the named function, or
+    the declaration around it."""
+    content = context.content
+    for member, value, method, path in implemented:
+        key = (
+            member
+            if member.type == "shorthand_property_identifier"
+            else member.child_by_field_name("key") or member.child_by_field_name("name")
+        )
+        handler = None
+        if value.type in ("identifier", "shorthand_property_identifier"):
+            handler = context.named_function(text(value, content))
+        if handler is None and key is not None:
+            handler = context.definition_of(key)
+        context.route(
+            member,
+            [method],
+            _express_path(path),
+            "ts-rest",
+            handler,
+            receiver_indexed=True,
+            handler_node=value,
+        )
 
 
 def _express_path(path):
@@ -2476,6 +2507,11 @@ def extract_javascript(context, nest=None, axios_imports=None):
                 socket,
             )
             continue
+        if context.ts_rest_routes is not None and len(positional) > 1:
+            implemented = context.ts_rest_routes(context.file, node)
+            if implemented:
+                _ts_rest_routes(context, implemented)
+                continue
         if function.type == "member_expression":
             owner = text(function.child_by_field_name("object"), content)
             verb = text(function.child_by_field_name("property"), content)
@@ -3409,6 +3445,7 @@ def extract_web(
     client_of=None,
     spec_operations=None,
     typed_routers=None,
+    ts_rest_routes=None,
 ):
     """Routes, requests and unread facts of one non-Java source file.
 
@@ -3431,6 +3468,8 @@ def extract_web(
     the called name to (``_script_route_resolver``), or None;
     ``fastify_route_of(file, call, member)`` the (verb, prefixes) of a
     Fastify route call (``fastify.FastifyPlugins.route_of``), or None;
+    ``ts_rest_routes(file, call)`` the routes a ts-rest server's router call
+    implements (``ts_rest.TsRest.routes``), or None;
     ``client_of(file, name node)`` the HTTP client library (``requests``,
     ``httpx``, ``aiohttp``, ``axios``) whose request method the index
     resolves a called name to (``_client_resolver``), or None;
@@ -3448,6 +3487,7 @@ def extract_web(
     context.typed_routers = typed_routers or {}
     context.script_route_of = script_route_of
     context.fastify_route_of = fastify_route_of
+    context.ts_rest_routes = ts_rest_routes
     context.client_of = client_of
     if language == "python":
         extract_python(context)
