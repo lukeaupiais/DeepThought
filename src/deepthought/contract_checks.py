@@ -656,7 +656,8 @@ async def in_graph(service, repo_url, snapshot_id, breaks):
                     ):
                         nodes.append({"id": r["id"], "name": r["name"]})
                         covering.add(r["id"])
-                        steps.append(r["name"])
+                        if r["name"] not in steps:
+                            steps.append(r["name"])
                 continue
             for n in found.get(f"{i}:{j}", []):
                 own = e["name"] in n["names"] or e["kind"] in ("service", "value")
