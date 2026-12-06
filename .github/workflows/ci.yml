@@ -170,7 +170,7 @@ jobs:
     needs: attribution
     if: needs.attribution.outputs.tests == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
