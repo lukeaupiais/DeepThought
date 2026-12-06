@@ -520,6 +520,8 @@ export interface LensView {
     other_components: number;
   }[];
   impact: LensImpact | null;
+  /** Its fields whose values travel to other fields or columns. */
+  fields?: { id: string; name: string; line: number | null; links: number }[];
   reading: string;
 }
 

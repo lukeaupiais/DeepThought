@@ -3,7 +3,7 @@ import { impactRows } from './CodeLevel';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
-import { centreDetails } from './Panel';
+import { centreDetails, componentWords } from './Panel';
 import { plannedWords, withPlanned } from './Focused';
 import { overlayWords, overlayAt } from './Overlay';
 import { pathParts } from './RequestPath';
@@ -161,5 +161,12 @@ describe('a plan\'s proposed code', () => {
     expect(overlayWords(e[1])).toBe('→ link h to f (calls)');
     expect(overlayWords(e[2])).toBe('~ modify name of k → kk');
     expect(overlayAt(e, { file: 'a/x.ts', line: 3 }).map((x) => x.step)).toEqual(['e1', 'e2']);
+  });
+});
+
+describe('crumb names before a picture names a box', () => {
+  it('reads a component id as the folder its manifest sits in', () => {
+    expect(componentWords('r::internal/trainings/go.mod::component')).toBe('trainings');
+    expect(componentWords(null)).toBe('Service');
   });
 });

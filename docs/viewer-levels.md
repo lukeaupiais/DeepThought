@@ -104,6 +104,14 @@ impact walk reaches as a row (⇄ a route or RPC handler with what it serves,
 one opens that code. Data the declaration shares with code it never imports
 is listed the same way; tapping one shows who else uses it.
 
+Fields the declaration holds whose value travels (copied into another
+field, mapped to a column, or the same field of a message on both sides of
+a wire) are listed under **Fields whose value travels**, busiest first.
+Tapping one opens the field level below code: the field in the middle and
+the places its value reaches within four steps, each line worded by how
+the value moves (`is copied to`, `is read by`, `maps to column`). It reads
+`/api/view/field` and is drawn like every other focused picture.
+
 People can rename, hide and pin a box as the picture's centre; the change
 is kept per picture in the browser and the picture looks the same the next
 time it opens.

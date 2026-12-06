@@ -80,6 +80,22 @@ class GoValue:
 
 
 @dataclass(frozen=True)
+class GoBuilderTable:
+    """A call of a module function that passes a query builder call's table
+    on (a wrapper of the builder): where the call is, the builder method and
+    package, the builder method's receiver type name ("" for a package
+    function), and the table text the call gives."""
+
+    file: str
+    line: int
+    column: int  # 0-based
+    method: str
+    declared: str
+    receiver: str
+    text: str
+
+
+@dataclass(frozen=True)
 class GoLiteral:
     file: str
     line: int
@@ -444,6 +460,10 @@ class GoFacts:
     servers: list[GoServer] = field(default_factory=list)
     wire_calls: list[GoWireCall] = field(default_factory=list)
     implementations: set = field(default_factory=set)  # of GoImplements
+    # Import paths of packages with a SQL query builder's API (gofacts
+    # queryBuilderShape: a fork or copy of one, whatever it is called).
+    query_builders: set = field(default_factory=set)
+    builder_tables: list = field(default_factory=list)  # of GoBuilderTable
     instances: list[GoInstance] = field(default_factory=list)
     # Files the type checker read, and the reason for the others.
     checked: set[str] = field(default_factory=set)
@@ -1227,7 +1247,11 @@ def _read(text, directory, members, facts):
 
     errors = {}
     seen = set()
-    for line in text.splitlines():
+    # One JSON object a line: split on newlines only (splitlines also
+    # splits on U+0085, which encoding/json leaves in strings).
+    for line in text.split("\n"):
+        if not line.strip():
+            continue
         item = json.loads(line)
         kind = item["kind"]
         if kind == "error":
@@ -1678,6 +1702,26 @@ def _read(text, directory, members, facts):
                         else ("type", _type(a.get("type")))
                         for a in item.get("type_arguments") or ()
                     ),
+                )
+            )
+        elif kind == "query_builder":
+            facts.query_builders.add(item["path"])
+        elif kind == "builder_table":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], "builder_table", item["value"])
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            receiver = item.get("receiver")
+            facts.builder_tables.append(
+                GoBuilderTable(
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item["method"],
+                    item["declared"],
+                    receiver["name"] if receiver else "",
+                    item["value"],
                 )
             )
         elif kind == "table_name":
