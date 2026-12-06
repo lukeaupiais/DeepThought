@@ -5937,7 +5937,10 @@ template, and the method must be accepted. A literal segment equal to a route
 literal beats a route variable, unknown text fits a route variable better than
 a route literal, `**` matches any rest, and an exact method beats a route that
 accepts any method; ranks are compared from the left, as Spring orders its own
-routes. A single best route is linked by `REQUESTS` from the calling
+routes. Unknown text closing the path right after literal text
+(`` `/api/events${buildQuery(params)}` ``, a query string built at run time)
+may be empty, so `/api/events` + unknown text fits the route literal
+`events` as well as equal text does. A single best route is linked by `REQUESTS` from the calling
 declaration (the Feign method, or the declaration around a call) or the file;
 a tie is ambiguous and a request with no route is unresolved. Neither gets an
 edge: File nodes list them in `ambiguous_http_requests` and
@@ -8467,7 +8470,16 @@ instead, each value a call of that function passes:
   same way. An awaited call with type arguments (`await this.doFetch<T>(url,
   options)`) is read as the call it is. A `fetch` whose options are a
   helper's parameter takes the `method` each caller's options literal
-  gives, and `GET` when that literal has no `method`. A
+  gives, and `GET` when that literal has no `method`. The same holds when
+  the options reach `fetch` copied: spread into a literal (`fetch(url,
+  {...options, signal})`, the last part setting `method` wins), through a
+  name bound once to such an object that no code writes a property of by
+  that name, or through a `this.method(...)` returning one (`fetch(url,
+  this.getOptions(options))` with `const copy = {...options}; return
+  {...copy, headers}`). A part that is not known leaves the method unknown
+  rather than `GET`. An options object bound to a name before the call
+  (`const request = {method: 'post', body}; this.doFetch(url, request)`)
+  passes its literal like an inline one. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -8499,8 +8511,9 @@ instead, each value a call of that function passes:
 | simbolmina/nodejs-microservices-demo `7734f36` | 8 `publishEvent('...')` in the same module | 6 topics read from the 8 calls, all correct. A 9th call through a default-imported object passes a parameter, so it would be unknown anyway |
 | Rabin18Glan/gantabya `f90b2bc` | 2 `produceEvent('trip-events', ...)` in a controller | The send takes `trip-events` and meets the consumer |
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
-| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
+| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time; since a built query string may close the path they link too (`/api/devoluciones`, `/api/eventos`, `/api/lugares`, `/api/tickets/mis-entradas`, each the GET list route) |
 | outline, documenso, umami, immich, gin-vue-admin (untuned) | no request sent through an instance field helper | Unchanged (62, 67, 15, 9 and 208 request facts, the same as before) |
+| mattermost webapp `c4eb22c` (Client4) | 517 requests through `doFetch` → `doFetchWithResponse` → `fetch(url, this.getOptions(options))` | Method known for 515 (445 were unknown: 387 parked as ambiguous among the routes of their path) |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
 Python and Go HTTP request sites (requests, httpx, aiohttp and the other

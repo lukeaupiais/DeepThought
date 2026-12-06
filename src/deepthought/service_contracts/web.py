@@ -1150,17 +1150,20 @@ def _method(folder, node, default="GET"):
 
 
 def _fetch_method(folder, method, default, init):
-    """fetch's method: the options literal's ``method``, else, for options
-    a parameter takes (``fetch(url, options)`` in a request helper), the
-    ``method`` of the object literal the helper's caller passes (GET when
-    it has none)."""
-    if method is not None or init is None or init.type != "identifier":
+    """fetch's method: the options literal's ``method``, else the ``method``
+    of the object the options fold to: a parameter given an object literal
+    by the helper's caller (``fetch(url, options)``), or an object built
+    from one through spreads and methods returning it
+    (``fetch(url, {...options, signal})``,
+    ``fetch(url, this.withHeaders(options))``); GET when it has none, None
+    when a part of it is not known."""
+    if method is not None or init is None:
         return _method(folder, method, default)
-    given = folder.parameter_field(init, "method")
+    given = folder.object_field(init, "method")
     if given is MISSING:
         return "GET"
     if not isinstance(given, str) or PLACEHOLDER in given:
-        return default
+        return None
     given = given.upper()
     return given if given in HTTP_METHODS else None
 
