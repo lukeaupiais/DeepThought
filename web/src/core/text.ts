@@ -46,6 +46,12 @@ function pieces(word: string): string[] {
 export function wrap(text: string, room: number, size: number, weight = 400, max = 3): string[] {
   if (!text) return [];
   const fits = (s: string) => textWidth(s, size, weight) <= room;
+  // Only what can be shown is wrapped: more letters than ``max`` lines can
+  // hold at the narrowest letter would end in "…" anyway, and a very long
+  // text (a generated name, a whole query) would otherwise cost a
+  // measurement per letter per line.
+  const most = Math.max(8, Math.ceil(((Math.max(room, 0) / (size * 0.25)) + 1) * (max + 1)));
+  if (text.length > most) text = text.slice(0, most);
   const lines: string[] = [];
   let line = '';
   const push = (piece: string, joiner: string) => {
@@ -58,8 +64,15 @@ export function wrap(text: string, room: number, size: number, weight = 400, max
     }
     // A single piece wider than the room: break it between letters.
     while (!fits(line) && line.length > 1) {
-      let cut = line.length - 1;
-      while (cut > 1 && !fits(line.slice(0, cut))) cut--;
+      // The longest start that fits, found by halving.
+      let lo = 1;
+      let hi = line.length - 1;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (fits(line.slice(0, mid))) lo = mid;
+        else hi = mid - 1;
+      }
+      const cut = lo;
       lines.push(line.slice(0, cut));
       line = line.slice(cut);
     }

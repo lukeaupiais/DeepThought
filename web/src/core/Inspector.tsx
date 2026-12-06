@@ -431,8 +431,6 @@ export function InsideLineInspector({
   );
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-
 const VERDICT_WORDS: Record<string, string> = {
   gaps: 'Misses places',
   not_fully_checked: 'Not fully checked',
@@ -525,17 +523,11 @@ export function PlanPanel({
           {VERDICT_WORDS[review.verdict] ?? review.verdict}
         </div>
         <p className="dt-small">
-          {plural(count('done'), 'planned edit')} done, {review.planned_not_done.count} not done.{' '}
-          {plural(count('updated'), 'other place')} changed because an edit needed it,{' '}
-          {count('unplanned')} changed outside the plan.{' '}
-          {plural(review.users_left_unchanged.count, 'place')} that must change with a done edit{' '}
-          {review.users_left_unchanged.count === 1 ? 'was' : 'were'} left as before.
+          {count('done')} done, {count('missing')} missing, {count('unplanned')} unplanned.
         </p>
-        <PlanPlaces title="Left unchanged" places={of('left')} total={review.users_left_unchanged.count} bridge={bridge} />
-        <PlanPlaces title="Planned, not done" places={of('not_done')} total={review.planned_not_done.count} bridge={bridge} />
-        <PlanPlaces title="Changed, not in the plan" places={of('unplanned')} total={count('unplanned')} bridge={bridge} />
+        <PlanPlaces title="Missing: the plan or the graph says change it, the diff does not" places={of('missing')} total={review.planned_not_done.count + review.users_left_unchanged.count} bridge={bridge} />
+        <PlanPlaces title="Unplanned: changed, not in the plan" places={of('unplanned')} total={count('unplanned')} bridge={bridge} />
         <PlanPlaces title="Done" places={of('done')} total={count('done')} bridge={bridge} />
-        <PlanPlaces title="Updated with an edit" places={of('updated')} total={count('updated')} bridge={bridge} />
         {review.added_files && review.added_files.length > 0 && (
           <>
             <h3>New files <span className="dt-muted">not in the snapshot yet</span></h3>
