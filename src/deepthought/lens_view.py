@@ -235,6 +235,7 @@ def assemble_lens(
     contracts=(),
     members=0,
     radius=None,
+    fields=(),
 ):
     """The Lens answer from rows already read.
 
@@ -245,6 +246,8 @@ def assemble_lens(
     use of it (``id``, ``name``, ``kind``, ``file``, ``line``, ``relation``,
     ``evidence_type``, and ``via`` when it uses a column of the contract's
     table) or none. ``radius``: ``blast_radius``'s entry-point answer.
+    ``fields``: the declaration's fields whose values travel to other fields
+    or columns (``id``, ``name``, ``line``, ``links``), to follow one.
     """
     here_component = _component(homes, here.get("file"))
     coupling = _coupling(contracts, homes, here_component)
@@ -268,6 +271,7 @@ def assemble_lens(
             "callees": _flow(callees, homes, here_component),
         },
         "coupling": coupling,
+        "fields": [dict(f) for f in fields],
         "impact": _impact(radius),
         "reading": (
             "Flow: direct callers and callees over stored call, dispatch and "

@@ -79,6 +79,7 @@ GRPC_CLIENT = {
     "func (*Feature) ProtoReflect() int { return 0 }\n",
     "pb/guide_grpc.pb.go": "package pb\n\n"
     'import "context"\n\n'
+    'const Guide_GetFeature_FullMethodName = "/guide.Guide/GetFeature"\n\n'
     "type GuideClient interface {\n"
     "\tGetFeature(ctx context.Context, in *Point) (*Feature, error)\n"
     "}\n\n"

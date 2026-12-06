@@ -1001,10 +1001,17 @@ the chat model. The port answers from stored edges only:
   message destination, else a deployed service, else a key. On Gitpod, G5's agent
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
-  A code subject's answer also lists, under `same_data`, the tables at
+  A code subject's answer also lists, under `same_data`, the tables the
+  subject checks that two or more of its non-test callers read too: first
+  the table of the model it is a method of (a class holding it, the Go
+  type of its receiver), then tables it reads itself (three calls deep),
+  nearest first; then the tables at
   least half of its non-test callers go on to read (themselves, or
   through what they call: two hops, an interface's implementations
-  included), up to 3, each with how many callers read it and the guarded
+  included, never through the subject: a lookup's callers reading its
+  result are not reading the table on their own; callers include those
+  calling an interface method dispatching to it), up to 3 in all, each
+  with how many callers read it and the guarded
   call that lists the code reading it without the subject:
   "projects: read by 2 of the 2 callers; code reading it without allowed:
   getBlastRadius(subject=<table>, guard=<subject>)". It is keyed on the
@@ -1014,6 +1021,13 @@ the chat model. The port answers from stored edges only:
   think to pass `guard`. On healthchecks a project-access check names
   api_check and api_channel (33 of 38 callers); on immich an access check
   names asset (39 of 70); a time helper with 155 callers names none.
+  On an untuned Go task manager, its project read check (a method of the
+  project model, 16 callers through the generic handlers' interface,
+  only 3 reading projects on their own) named nothing until the model's
+  table counted; its guarded walk then lists 305 places in 146 files
+  reading projects without the check (migrations, trash, admin overview,
+  notification listeners). A map a finder fills (`Find(&map[int64]*T{})`)
+  holds T, as a slice does (gofacts call arguments).
 
   A Redis pub/sub channel lives on the datastore: service-contracts links
   each MessageDestination whose broker is a datastore it reads (`redis`) to
@@ -9150,7 +9164,7 @@ component roll-up like HTTP routes and message destinations:
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.xorm-table-name` | resolved | the Go type checker finds a `TableName()` method of the type (on the value or its pointer) with one return of a constant string, in a module whose `go.mod` requires `xorm.io/xorm` or `github.com/go-xorm/xorm` and not GORM (GORM's call patterns never apply to these types) |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.xorm-call` | resolved | a call gofacts resolves to a method xorm declares (`Session` or `Engine`, any major version path): `Get`, `Find`, `FindAndCount`, `Count`, `Exist`, `Iterate`, `Rows`, `Sum`, `Sums`, `SumInt`, `SumsInt` read, `Insert`, `InsertOne`, `InsertMulti`, `Update`, `Delete` write the table of an `xorm-table-name` model the go/types static type of one of the first three arguments names (through pointers, slices and arrays: `Get(&n)`, `Find(&[]*T{})`, `Update(&T{}, cond)`), with the `model` and `method` on the edge; `xorm_access_resolution` counts links and calls naming no model. On an untuned xorm task-management repository: 216 tables, 319 reads, 321 writes (before: no xorm table and 3 readers); a sample of 12 links all correct |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql-types` | pattern_matched | the Go type checker resolves a call to a method of the `go-sql` list declared in a database/sql, sqlx, pgx, GORM or bun package (also when promoted from an embedded field), or to an interface method returning one of their types (sqlc's `DBTX`), and computes SQL text for one of its first three arguments: a constant, a local whose value is followed through the function's statements (`=`, `:=`, `+=`, `if`/`switch`/`select` branches; each path's text kept), `+` joins (other operands unfixed) or sqlx's `Rebind`; one of its texts starts with a reading or writing verb, and the call links the tables of every such text |
-| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time, a subquery and an expression of the builder's own types (goqu's `T(...).As(...)`) give none. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create |
+| Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-query-builder` | pattern_matched | the Go type checker resolves a call to a method or package function declared in a SQL query builder's own package (squirrel; goqu, any major version) whose first argument names a statement's table: `From` and the `Join` methods read it, `Insert`, `Replace`, `Into`, `Update`, `Table`, `Delete` and a delete builder's `From` write it. gofacts computes the argument's text (constants, locals, `+` joins, every path's); its first word, without quotes, schema, alias or join condition, is the table. A name the code completes at run time, a subquery and an expression of the builder's own types (goqu's `T(...).As(...)`) give none. Counted as `builder` in `sql_text`. On flatcar/nebraska (goqu) 80 calls link 20 tables and on ncarlier/readflow (squirrel) 49 link 7, all of them tables the migrations create. A package with squirrel's API is the builder whatever its path or name (a fork, a copy): gofacts checks with go/types that it has package functions `Insert`, `Update` and `Delete` taking a string (or `...string`) and returning a named type of the package, and `Select(...string)` returning a named type whose `From(string)` returns that type (a `query_builder` fact); a package merely named like a builder is not one. An untuned log UI using a fork went from no builder link to 13 reads of 5 tables, each the table its `From` names (its writes go through the repository's own wrappers taking the table as a parameter: see below); a module using another fork (whose `Update` takes `...string`) links its `From`, `Insert` and `Delete` tables. A module function passing one of its string parameters on as a builder call's table (`func Update(table string) sq.UpdateBuilder { return sq.StatementBuilder.Update(table) }`) is a wrapper: each call of it giving a constant names the table there, read or written as the builder method does (gofacts `builder_table`, one level). The log UI's two `Update` calls through its wrapper now write their tables; ncarlier/readflow and a goqu media server are unchanged |
 | Symbol\|File -[:READS]-> / -[:WRITES]-> DbTable | `data-contracts.go-sql` | pattern_matched | SQL starting with a reading or writing verb in one of the first three arguments of a database/sql, sqlx, pgx, GORM (`Raw`, `Exec`) or bun query method (`Query*`, `Exec*`, `Prepare*`, `Select`, `Get`, `Named*`, `MustExec*`, `NewRaw`), in a file importing one of those packages or a SQL driver: string literals, `+` joins (other operands unfixed) and `x.Rebind(literal)` |
 | File -[:DECLARES]-> DbTable | `data-contracts.laravel-migration-table` | resolved | `Schema::create('name', ...)` or the target of `Schema::rename(..., 'name')` (`Illuminate\Support\Facades\Schema`) with a fixed string, in PHP outside `test/`, `tests/` and `spec/` |
 | Symbol -[:MAPS_TO]-> DbTable | `data-contracts.eloquent-table-name` | pattern_matched | an Eloquent model (a class whose `extends` chain, resolved through `namespace` and `use` statements, reaches `Illuminate\Database\Eloquent\Model` or `Illuminate\Foundation\Auth\User`) with a fixed `protected $table`, its own or the nearest ancestor's in the repository |
