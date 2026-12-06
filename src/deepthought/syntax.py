@@ -173,6 +173,62 @@ def _js_function_value(value):
     )
 
 
+_JS_VALUE_WRAPPERS = frozenset(
+    {
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+    }
+)
+
+
+def _js_wrapped_function(value, depth=0):
+    """Whether a declared value is a call given a function literal (or a
+    call given one): ``memo(() => ...)``, ``forwardRef(function (p, r)
+    {...})``, ``createSelector(a, (x) => ...)``, ``debounce(async () =>
+    ...)``. The name holds what the call builds from that function, and the
+    function's calls run when it runs."""
+    while value is not None and value.type in _JS_VALUE_WRAPPERS:
+        value = next((c for c in value.named_children if c.type != "comment"), None)
+    if value is None or value.type != "call_expression" or depth > 3:
+        return False
+    arguments = value.child_by_field_name("arguments")
+    if arguments is None or arguments.type != "arguments":
+        return False
+    return any(
+        _js_function_value(argument) or _js_wrapped_function(argument, depth + 1)
+        for argument in arguments.named_children
+    )
+
+
+_JS_FUNCTION_LITERALS = frozenset(
+    {"arrow_function", "function_expression", "function", "generator_function"}
+)
+
+
+def _js_wrapper_call_declarator(node):
+    """The span of the variable declarator a call is part of when the
+    variable is bound to a call given a function literal and the call is
+    not inside that literal (``memo(...)`` in ``const App =
+    memo(() => ...)``): such a call runs where the variable is declared,
+    not when what it holds runs. None otherwise."""
+    outer = node.parent
+    while outer is not None:
+        if outer.type in _JS_FUNCTION_LITERALS:
+            return None
+        if outer.type == "variable_declarator":
+            value = outer.child_by_field_name("value")
+            if _js_function_value(value) or not _js_wrapped_function(value):
+                return None
+            return (
+                (outer.start_point.row + 1, outer.start_point.column),
+                (outer.end_point.row + 1, outer.end_point.column),
+            )
+        outer = outer.parent
+    return None
+
+
 def _function_typed(node):
     """Whether a TypeScript property signature's type is a function type."""
     annotation = node.child_by_field_name("type")
@@ -281,7 +337,7 @@ def extract(
             # An anonymous function expression (`function* () {}`); a named
             # one keeps its own name.
             if (
-                _js_function_value(value)
+                (_js_function_value(value) or _js_wrapped_function(value))
                 and name is not None
                 and name.type == "identifier"
             ):
@@ -6765,11 +6821,15 @@ def extract_call_sites(
                 # Latest-starting enclosing span is the innermost declaration.
                 # A test case's own call (`it("x", fn)`, and `it.each(rows)`
                 # in `it.each(rows)("x", fn)`) is not inside it.
+                skip = _js_wrapper_call_declarator(node) if script else None
                 caller = next(
                     (
                         i
                         for s, e, i in spans
-                        if s <= start and end <= e and not (i in tests and s == start)
+                        if s <= start
+                        and end <= e
+                        and not (i in tests and s == start)
+                        and (s, e) != skip
                     ),
                     None,
                 )

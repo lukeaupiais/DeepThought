@@ -406,7 +406,14 @@ async def _publish_sources(tx, batch, parent, nodes, depth):
             and hop is not None
             and hop[1] in _DEPENDS_ON
             and isinstance(row["line"], int)
-            and row["line"] != nodes[target].get("start_line")
+            and (
+                # A publish where its code is declared sends that code's
+                # work, unless it says which lines it sends (a thunk's
+                # result lines, its payload creator's scope).
+                row["line"] != nodes[target].get("start_line")
+                or row.get("value_lines")
+                or row.get("scope")
+            )
         ):
             asked[target].add(row["line"])
     if not asked:
