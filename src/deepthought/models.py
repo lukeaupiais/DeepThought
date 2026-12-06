@@ -956,8 +956,11 @@ class AnalysisResult:
             )
 
     def to_dict(self) -> dict:
-        data = json.loads(json.dumps(asdict(replace(self, compiler_modules=None))))
+        data = json.loads(
+            json.dumps(asdict(replace(self, compiler_modules=None, library_env=None)))
+        )
         del data["compiler_modules"]
+        del data["library_env"]
         # Arity is recorded for Java only; other facts keep their serialized
         # identity.
         for item in data["definitions"]:
