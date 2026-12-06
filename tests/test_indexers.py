@@ -929,6 +929,36 @@ class DefaultIndexTest(unittest.TestCase):
             calls[0].properties["receipt"], report["runs"][0]["receipt_sha256"]
         )
 
+    def test_a_file_scip_python_crashes_on_is_left_out_of_the_index(self):
+        # scip-python 0.6.8 stops on a multi-line f-string that nests the
+        # same quotes (Python 3.12), and writes no index at all.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            (root / "pkg").mkdir(parents=True)
+            (root / "pkg" / "__init__.py").write_text("")
+            (root / "pkg" / "a.py").write_text("def helper():\n    return 1\n")
+            (root / "pkg" / "crash.py").write_text(
+                "from urllib.parse import urlencode\n\n\n"
+                "class T:\n"
+                '    url = f"https://x/?{urlencode({\n'
+                '        "a": ",".join(["b", "c"])\n'
+                '    })}"\n'
+            )
+            report = indexers.index_workspace(
+                root, Path(scratch) / "out", languages=("python",)
+            )
+        self.assertEqual(report["runs"][0]["status"], "indexed")
+        self.assertEqual(report["runs"][0]["crashed"], ["pkg/crash.py"])
+        self.assertEqual(
+            {path: entry.get("reason") for path, entry in report["coverage"].items()},
+            {
+                "pkg/__init__.py": None,
+                "pkg/a.py": None,
+                "pkg/crash.py": "indexer_crashed",
+            },
+        )
+        self.assertEqual(indexers.failed_files(report), {})
+
 
 if __name__ == "__main__":
     unittest.main()
