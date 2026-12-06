@@ -346,11 +346,47 @@ _STEP = (
     "r.catch_handling AS handling, r.result_use AS result_use, "
     "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
     "r.scope AS scope, r.value_lines AS value_lines, "
+    "r.argument_from AS argument_from, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
     "ORDER BY target, node.qualified_name, type, line"
 )
+# Contract hops whose edge can say which calls of the function holding the
+# site give the endpoint (``argument_from``: "file:line" of each call): a
+# request or consume site in a shared helper whose address or topic comes
+# from its callers' arguments.
+_FOLDED_HOPS = ("REQUESTS", "CONSUMES")
+
+
+def _folded_sites(batch, depth):
+    """{dependent: the calls ("file:line") that give the endpoint it is
+    reached through, or None when one of its sites gives it itself} for the
+    dependents ``batch`` reaches first through a ``_FOLDED_HOPS`` hop."""
+    found = {}
+    for row in batch:
+        dependent = row["dependent"]
+        if row["type"] not in _FOLDED_HOPS or dependent in depth:
+            continue
+        calls = row.get("argument_from")
+        if not calls:
+            found[dependent] = None
+        elif found.get(dependent, ()) is not None:
+            found[dependent] = set(found.get(dependent, ())) | set(calls)
+    return found
+
+
+def _from_folded_call(row, folded):
+    """Whether a CALLS row into a helper reached through endpoints its
+    callers' arguments give (``folded``) is one of those calls: the
+    helper's other callers send to other endpoints."""
+    sites = folded.get(row["target"])
+    if sites is None or row["type"] != "CALLS":
+        return True
+    file = row["node"].get("file")
+    return isinstance(row["line"], int) and f"{file}:{row['line']}" in sites
+
+
 # Code reached because it calls or reads the changed code: what it
 # publishes changes with it only where the change reaches the publish (a
 # publish on a line the code calls or reads it on, an argument whose value
@@ -2090,6 +2126,9 @@ async def _walk(
     # (a consume site's ``scope``): the (first, last) lines of those parts.
     scopes = {}
     stopped_passers, running = set(), []
+    # Helpers reached through a request or consume site whose endpoint
+    # their callers' arguments give: the calls that give it.
+    folded = {}
     level = 0
     cut = 0
     capped = False
@@ -2172,8 +2211,14 @@ async def _walk(
             # dispatcher calling the handler it holds), so what passes it as
             # a value (a route registration) only stores it.
             invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
+            entered = _folded_sites(batch, depth)
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
+                if not _from_folded_call(row, folded):
+                    # A shared helper (a fetch wrapper) sends to this
+                    # endpoint only from the calls that give its address:
+                    # its other callers request other endpoints.
+                    continue
                 if row["type"] == "PUBLISHES":
                     handled = scopes.get(target) and any(
                         first <= row["line"] <= last for first, last in scopes[target]
@@ -2328,6 +2373,8 @@ async def _walk(
                     break
                 depth[dependent] = depth[target] + 1
                 nodes[dependent] = row["node"]
+                if row["type"] in _FOLDED_HOPS and entered.get(dependent):
+                    folded[dependent] = entered[dependent]
                 if _scope(row) is not None:
                     scopes[dependent] = [_scope(row)]
                 if row["type"] == SAME_FIELD or (

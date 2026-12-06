@@ -3799,6 +3799,99 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             [("client", "must_change"), ("caller", "unknown")],
         )
 
+    async def test_a_shared_fetch_helper_leads_only_to_the_calls_giving_the_route(
+        self,
+    ):
+        # doFetch sends every request; the address of the one to /x comes
+        # from getX's call of it (argument_from), so getX's callers depend
+        # on the route and getY's do not.
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        snapshot = "s-" + uuid4().hex
+
+        def node(labels, name, **extra):
+            return NodeData(
+                labels,
+                {
+                    "qualified_name": f"{repo}::{name}",
+                    "repo_url": repo,
+                    "name": name,
+                    **extra,
+                },
+            )
+
+        def edge(kind, source, target, **extra):
+            return RelationshipData(
+                kind,
+                source.labels,
+                {
+                    "qualified_name": source.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                target.labels,
+                {
+                    "qualified_name": target.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                {**FIXTURE_EVIDENCE, **extra},
+            )
+
+        def function(name, path, line):
+            return node(
+                ["Function", "Symbol"],
+                name,
+                file_path=path,
+                start_line=line,
+                end_line=line + 3,
+            )
+
+        route = node(["HttpRoute", "Contract"], "GET /x")
+        handler = function("serveX", "server.py", 1)
+        fetch = function("doFetch", "client.ts", 1)
+        get_x = function("getX", "client.ts", 10)
+        get_y = function("getY", "client.ts", 20)
+        x_view = function("XView", "views.ts", 1)
+        y_view = function("YView", "views.ts", 10)
+        # A helper sending its own request too: its callers stay reached.
+        other = node(["HttpRoute", "Contract"], "GET /z")
+        own = function("zFetch", "client.ts", 30)
+        z_caller = function("ZView", "views.ts", 20)
+        edges = [
+            edge("HANDLES", handler, route),
+            edge("REQUESTS", fetch, route, line=2, argument_from=["client.ts:11"]),
+            edge("CALLS", get_x, fetch, line=11),
+            edge("CALLS", get_y, fetch, line=21),
+            edge("CALLS", x_view, get_x, line=2),
+            edge("CALLS", y_view, get_y, line=11),
+            edge("HANDLES", handler, other),
+            edge("REQUESTS", own, other, line=31),
+            edge("CALLS", z_caller, own, line=21),
+        ]
+        meta = ToolExecutionMetadata(
+            "fixture",
+            "1",
+            0,
+            custom_metrics={"snapshot_id": snapshot, "analysis_status": "succeeded"},
+        )
+        nodes = [route, handler, fetch, get_x, get_y, x_view, y_view]
+        output = StandardizedOutput(nodes + [other, own, z_caller], edges, meta)
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_tool_output("fixture", output, repo)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            handler.properties["qualified_name"],
+            repo,
+            snapshot_id=snapshot,
+            view="places",
+            failure=False,
+        )
+        text = json.dumps(radius)
+        for reached in ("doFetch", "getX", "XView", "zFetch", "ZView"):
+            self.assertIn(reached, text)
+        for left in ("getY", "YView"):
+            self.assertNotIn(left, text)
+
     async def test_contract_impact_follows_foreign_keys(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
 
