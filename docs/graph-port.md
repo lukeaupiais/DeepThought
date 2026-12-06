@@ -2351,8 +2351,8 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
-| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone; otherwise, through a configuration type (below), the key path its decoder gives (one `mapstructure:"redis_addr"` field: `redis_addr`) | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`), or a field an env library sets from the variable its tag names (see "A Go value read from an environment variable through a struct"); the edge's `default` is the text the code uses when it is unset (`envDefault:"localhost:6379"`). Such a field's chain keys no configuration file unless a decoder also fills its type from one | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
 call to a Redis client constructor (ioredis's `new Redis(...)` or `new
@@ -2481,8 +2481,24 @@ decoders above or by a library that reads configuration files itself
 (viper `Unmarshal`/`UnmarshalKey`, koanf `Unmarshal`, cleanenv
 `ReadConfig`, go-zero `conf.Load`/`MustLoad`), keyed by the struct tag
 that decoder reads (`mapstructure`, `koanf`, `json`, `yaml`, `toml`, else
-the field name) from the document's root, through a nested type placed at
-one key path. The key path is looked up without case in the documents
+the field name; a viper decoder option written as a func literal setting
+`TagName` to a constant names the tag, and any other option but viper's
+own, such as `viper.DecodeHook`, leaves the keys unknown) from the
+document's root, through a nested type placed at one key path.
+
+The value a decoder or loader fills may come through the module's own
+functions: one that hands its parameter of interface type on to it (`func
+Load(path string, cfg any) error { ...; return viper.Unmarshal(cfg) }`, or
+`viper.Unmarshal(&cfg)` of that parameter), or names its type parameter
+(`func ReadJSON[T any](path string) (*T, error)` decoding into `var out
+T`), is a wrapper, and the type decoded is the one each call of it passes
+(`Load("config", &AppConfig{})`, `ReadJSON[FileConfig]("f.json")`), found
+by go/types at static calls and, for a wrapper method, at calls of an
+interface method of that name whose interface its receiver implements; a
+wrapper of a wrapper too, and a key prefix the wrapper takes as a
+parameter (`Scan(key string, to any)` around `UnmarshalKey(key, to)`) is
+the constant its caller passes. A JSON, YAML, TOML or XML decoder still
+counts only where the wrapper itself decodes text a file read gave. The key path is looked up without case in the documents
 nearest the reading file (the deepest directory that holds both); one text
 they agree on is the destination, and the PUBLISHES or CONSUMES edge
 carries `config_keys` and `config_files` with
@@ -2504,7 +2520,11 @@ variable its tag names (cleanenv `env`/`env-default`/`env-prefix`,
 caarlos0/env `env`/`envDefault`/`envPrefix`, kelseyhightower/envconfig
 `envconfig`/`default` under its prefix, sethvargo/go-envconfig
 `env:"NAME, default=x, prefix=P_"`), read through a type such a call is
-given the address of; a call of the module's own helper that passes a
+given the address of or the type argument (caarlos0/env
+`ParseAs[Config]()`), under the `Prefix` an options literal gives
+(`ParseWithOptions(&cfg, env.Options{Prefix: "APP_"})`; options from
+elsewhere leave the names unknown), also through the module's wrappers
+as above; a call of the module's own helper that passes a
 parameter to a lookup and returns the value, with the parameter it returns
 unchanged as the fallback (`getEnv("TOPIC", "orders")`); and a struct field
 the module's non-test code writes in exactly one place (a keyed literal

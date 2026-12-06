@@ -2594,8 +2594,9 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-config",
             "name_matched",
             "go/types: the address field of the client's options is a chain "
-            "of struct fields, keyed by their json (else yaml) tags or names; "
-            "the key joins the deployed configuration files' key of that name.",
+            "of struct fields, keyed by their json (else yaml) tags or "
+            "names, else as the decoder filling its type keys them; the key "
+            "joins the deployed configuration files' key of that name.",
         )
     ),
     "env": register_rule(
@@ -2603,7 +2604,10 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-env",
             "resolved",
             "go/types: the address field of the client's options is an "
-            "environment lookup with a constant name.",
+            "environment lookup with a constant name, or a struct field an "
+            "env library (cleanenv, caarlos0/env, envconfig, go-envconfig) "
+            "sets from the variable its tag names, for a type the library "
+            "is given.",
         )
     ),
     "python-env": register_rule(
@@ -8955,6 +8959,11 @@ class ServiceContractTool(AnalysisTool):
                             "file_path": address.file,
                             "line": address.line,
                             "client": address.client,
+                            **(
+                                {"default": address.default}
+                                if address.default is not None
+                                else {}
+                            ),
                             **({"possible": True} if name == unknown else {}),
                             **_evidence(DATASTORE_ADDRESS_RULES[address.source]),
                         },
