@@ -3,7 +3,7 @@ import { impactRows } from './CodeLevel';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
-import { centreDetails } from './Panel';
+import { centreDetails, componentWords } from './Panel';
 import { pathParts } from './RequestPath';
 import { wrap } from './text';
 import type { LensImpact, Line, PathLeg } from './view';
@@ -126,5 +126,12 @@ describe('plans kept in the graph', () => {
     expect(decisionAt(places, { file: 'x.go', line: 3 })?.role).toBe('change');
     expect(decisionAt(places, { file: 'x.go', line: 9, name: 'b' })?.role).toBe('open');
     expect(decisionAt(places, { file: 'y.go', line: 3 })).toBeNull();
+  });
+});
+
+describe('crumb names before a picture names a box', () => {
+  it('reads a component id as the folder its manifest sits in', () => {
+    expect(componentWords('r::internal/trainings/go.mod::component')).toBe('trainings');
+    expect(componentWords(null)).toBe('Service');
   });
 });
