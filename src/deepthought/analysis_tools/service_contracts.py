@@ -43,7 +43,9 @@ from ..service_contracts.config_documents import (
     ConfigDocuments,
     FileConfig,
     GoValueReads,
+    NodeConfig,
     PythonConfigReads,
+    ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -2652,7 +2654,16 @@ CONFIG_VALUE_RULE = register_rule(
         "json.load, tomllib.load) returns for a file whose path is fixed "
         "in the code (text, __file__, pathlib and os.path joins of them); "
         "the text is the one that file sets at that key path, matched with "
-        "case. site_rule is the call's own rule.",
+        "case. "
+        "TypeScript "
+        "compiler (JavaScript/TypeScript): the destination is a setting "
+        "read by key path from node-config (the npm package config) or "
+        "convict, as the compiler resolves the name to the package; the "
+        "text is the one node-config's documents in the configuration "
+        "directory of the reading file's package set at that path (default "
+        "and local, and the deployment's files where the deployments set "
+        "NODE_ENV), or convict's schema default, unless the deployments set "
+        "the variable mapped to it. site_rule is the call's own rule.",
     )
 )
 # A broker that is also a datastore read here: its channels live on it.
@@ -2716,8 +2727,9 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-config",
             "name_matched",
             "go/types: the address field of the client's options is a chain "
-            "of struct fields, keyed by their json (else yaml) tags or names; "
-            "the key joins the deployed configuration files' key of that name.",
+            "of struct fields, keyed by their json (else yaml) tags or "
+            "names, else as the decoder filling its type keys them; the key "
+            "joins the deployed configuration files' key of that name.",
         )
     ),
     "env": register_rule(
@@ -2725,7 +2737,10 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-env",
             "resolved",
             "go/types: the address field of the client's options is an "
-            "environment lookup with a constant name.",
+            "environment lookup with a constant name, or a struct field an "
+            "env library (cleanenv, caarlos0/env, envconfig, go-envconfig) "
+            "sets from the variable its tag names, for a type the library "
+            "is given.",
         )
     ),
     "python-env": register_rule(
@@ -6220,6 +6235,26 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
+        if scripts is not None and scripts.compiler.settings:
+            # Configuration package settings (node-config, convict) fold
+            # wherever their files' values are read, as the deployments
+            # running each file set the variables they read.
+            node_config = NodeConfig(root)
+            self._compiler_stack.enter_context(
+                config_values(
+                    {
+                        content: ScriptSettings(
+                            node_config,
+                            file,
+                            scripts.compiler.settings[file],
+                            environment_of(file),
+                            config_used,
+                        )
+                        for file, (_, content, _) in scripts.sources.items()
+                        if file in scripts.compiler.settings
+                    }
+                )
+            )
         # Mount prefixes fold where each file runs: a prefix the code reads
         # from the environment takes the deployments' value or its default.
         python_mounts, python_routers_found, python_parameters = _python_mounts(
@@ -9128,6 +9163,11 @@ class ServiceContractTool(AnalysisTool):
                             "file_path": address.file,
                             "line": address.line,
                             "client": address.client,
+                            **(
+                                {"default": address.default}
+                                if address.default is not None
+                                else {}
+                            ),
                             **({"possible": True} if name == unknown else {}),
                             **_evidence(DATASTORE_ADDRESS_RULES[address.source]),
                         },

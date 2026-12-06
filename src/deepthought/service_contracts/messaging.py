@@ -2862,6 +2862,9 @@ def extract_messaging(
     sites.config = config
     if config is not None:
         sites.config_used = config.used
+        # Values read before this file's sites (folding elsewhere) are not
+        # theirs.
+        sites.config_used.clear()
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":

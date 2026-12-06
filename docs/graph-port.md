@@ -2037,7 +2037,7 @@ PART_OF every service built from it.
 | service -> REQUIRES -> service | `components.compose-depends-on` (depends_on names a service of the same file) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-build-context` (build context is the component's root) | resolved |
 | service -> DEPLOYS -> package component | `components.compose-dockerfile-copies` (the service's Dockerfile copies files of the component into the image: its final stage, or a stage that stage copies from; the nearest package root within the build context, used when it differs from the context itself, as with a repository-root context and a Dockerfile under one package; a file under a subdirectory no package holds, such as a shared .proto, names no package, nor does a copied folder of the context holding no source file of a language the engine reads (a folder of schemas or config); an image of only such files deploys none. The service component keeps its `dockerfile` path) | resolved |
-| service -> DEPLOYS -> package component | `components.compose-mounted-run` (a service that builds nothing runs code of the repository from a bind mount: its entrypoint and command, a shell `-c` script split at its separators with its own variable assignments, `cd` and the working directory followed, run `go run PATH` (a Go module), `python -m MODULE`, `python FILE` or `uvicorn MODULE:app` (a Python project), `node FILE` or a package manager script such as `npm run dev` (a Node package); the container path maps back through the mount, and the nearest package of that kind within the mounted directory is deployed) | resolved |
+| service -> DEPLOYS -> package component | `components.compose-mounted-run` (a service that builds nothing runs code of the repository from a bind mount: its entrypoint and command, a shell `-c` script split at its separators with its own variable assignments, `cd` and the working directory followed, run `go run PATH` (a Go module), `python -m MODULE`, `python FILE` or `uvicorn MODULE:app` (a Python project), `node FILE` or a package manager script such as `npm run dev` (a Node package); the container path maps back through the mount, and the nearest package of that kind within the mounted directory is deployed. A service that builds an image runs the image's own ENTRYPOINT and CMD (from the Dockerfile's last stage, as Compose's `entrypoint` and `command` replace them) in its WORKDIR, and the service's environment gives the variables; a file the command names that a mount or the image's `COPY` holds (an entrypoint script, a file watcher's configuration naming a start script) is read as a script in turn, up to 4 deep, so one image running whichever mounted directory a variable names (`cd $SERVICE && go run .`) deploys the one each service sets, and `python -m uvicorn app:api` runs its argument. A package the image also copies keeps its build rule. On an untuned Go example where one image runs 5 services from a mounted folder, each now deploys its own module (none before); a logistics project of the same shape likewise (2 services), and 24 other Compose repositories are unchanged) | resolved |
 
 The weighted detector's port-number service types (80 -> HTTP API, 6379 ->
 cache, and so on) are not ported.
@@ -2411,8 +2411,8 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
-| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone; otherwise, through a configuration type (below), the key path its decoder gives (one `mapstructure:"redis_addr"` field: `redis_addr`) | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`), or a field an env library sets from the variable its tag names (see "A Go value read from an environment variable through a struct"); the edge's `default` is the text the code uses when it is unset (`envDefault:"localhost:6379"`). Such a field's chain keys no configuration file unless a decoder also fills its type from one | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
 call to a Redis client constructor (ioredis's `new Redis(...)` or `new
@@ -2541,8 +2541,24 @@ decoders above or by a library that reads configuration files itself
 (viper `Unmarshal`/`UnmarshalKey`, koanf `Unmarshal`, cleanenv
 `ReadConfig`, go-zero `conf.Load`/`MustLoad`), keyed by the struct tag
 that decoder reads (`mapstructure`, `koanf`, `json`, `yaml`, `toml`, else
-the field name) from the document's root, through a nested type placed at
-one key path. The key path is looked up without case in the documents
+the field name; a viper decoder option written as a func literal setting
+`TagName` to a constant names the tag, and any other option but viper's
+own, such as `viper.DecodeHook`, leaves the keys unknown) from the
+document's root, through a nested type placed at one key path.
+
+The value a decoder or loader fills may come through the module's own
+functions: one that hands its parameter of interface type on to it (`func
+Load(path string, cfg any) error { ...; return viper.Unmarshal(cfg) }`, or
+`viper.Unmarshal(&cfg)` of that parameter), or names its type parameter
+(`func ReadJSON[T any](path string) (*T, error)` decoding into `var out
+T`), is a wrapper, and the type decoded is the one each call of it passes
+(`Load("config", &AppConfig{})`, `ReadJSON[FileConfig]("f.json")`), found
+by go/types at static calls and, for a wrapper method, at calls of an
+interface method of that name whose interface its receiver implements; a
+wrapper of a wrapper too, and a key prefix the wrapper takes as a
+parameter (`Scan(key string, to any)` around `UnmarshalKey(key, to)`) is
+the constant its caller passes. A JSON, YAML, TOML or XML decoder still
+counts only where the wrapper itself decodes text a file read gave. The key path is looked up without case in the documents
 nearest the reading file (the deepest directory that holds both); one text
 they agree on is the destination, and the PUBLISHES or CONSUMES edge
 carries `config_keys` and `config_files` with
@@ -2573,6 +2589,54 @@ Python formats it, a list of strings each item. The edge carries the same
 `config_keys` (dotted, as written) and `config_files` with
 `service-contracts.config-document-value`.
 
+JavaScript and TypeScript settings read from a configuration package fold
+the same way, wherever a value is folded (message, queue and Redis
+destinations, request URLs). The TypeScript compiler facts (`ts_facts`,
+`setting` lines) name each read and its key path: node-config's
+`config.get("a.b")`, `config.a.b` and `config["a"].b`, and convict's
+`conf.get("a.b")` and `conf.getProperties().a.b`. The package is the one
+the compiler resolves the name to: a default or namespace import,
+`import x = require()` or `require()` of `config` or `convict` that no
+repository file answers, through const names and the repository's own
+re-exports (`export default config`), never a name as written. The path
+continues through a const holding part of the configuration, an object
+destructuring of one, and a readonly field initialized with one or
+assigned once by its constructor (`this.config = config.get("rabbitmq")`
+then `this.config.queues.orders`).
+
+- node-config (`config_documents.NodeConfig`): the configuration
+  directory is `NODE_CONFIG_DIR`, by default `config` in the directory of
+  the nearest `package.json` around the reading file (where the process
+  starts). `default`, the deployment's files (`NODE_CONFIG_ENV`, else
+  `NODE_ENV`; comma-separated in order), `local` and `local-<deployment>`
+  override each other in that order, JSON before TOML before YAML; then
+  the JSON of `NODE_CONFIG`; then a variable `custom-environment-variables`
+  maps the setting to (a name, or `__name` without `__format`), where set.
+  Variables are what the deployments running the file set (as for
+  `process.env` reads). Where none sets the deployment name it is chosen
+  at runtime: only `default` and `local` are read, plus the mapped
+  variable. A file of a format not read here (`.js`, `.ts`, `.json5`,
+  ...) under one of those names leaves every setting unknown. Instance
+  (`NODE_APP_INSTANCE`) and host name files are not read. Keys are
+  case-sensitive, as node-config matches them.
+- convict: the setting is the schema entry at the key path (an object
+  with `default`, in the object literal given to `convict()`), whose
+  `env` variable where the deployments set it, else its `default`, is the
+  text. An instance whose declaring file calls `load`, `loadFile` (other
+  than of files named by a value chosen at runtime, `${env}.json`) or
+  `set` on it is not read.
+
+Edges carry `config_keys` and `config_files` (the document that set the
+text, or the schema's file) with the same rule; a value the deployments
+set carries none.
+
+| Repository | Before -> after | Note |
+|---|---|---|
+| Skydipper/doc-executor | 0 -> 2 amqplib publishes | `DOC-DATA`, `DOC-STATUS` from `config/default.json`; the queue held in a mutable field (`this.q`) stays unread |
+| Skydipper/doc-writer | 0 -> 1 | `DOC-STATUS`; a queue passed to a base class constructor stays unread |
+| DEFRA/fcp-sfd-comms-publisher-stub | 0 -> 2 (SNS publish, sqs-consumer) | convict defaults are null; the Compose service sets `AWS_SNS_TOPIC_ARN` and `AWS_SQS_QUEUE_URL`, read through `const { sns } = config.get('aws')` |
+| DEFRA/fcp-sfd-crm, ahwr-message-generator-backend, IgorAugust0/micro-comms | unchanged | Compose passes `${VAR}` through (not literal), sites behind wrappers, or channels the amqplib reader does not recognise |
+
 A client literal whose destination element is a parameter of the function
 around it (a wrapper building a writer or reader from what it is given)
 takes, like a call argument, each value the function's callers pass
@@ -2587,7 +2651,11 @@ variable its tag names (cleanenv `env`/`env-default`/`env-prefix`,
 caarlos0/env `env`/`envDefault`/`envPrefix`, kelseyhightower/envconfig
 `envconfig`/`default` under its prefix, sethvargo/go-envconfig
 `env:"NAME, default=x, prefix=P_"`), read through a type such a call is
-given the address of; a call of the module's own helper that passes a
+given the address of or the type argument (caarlos0/env
+`ParseAs[Config]()`), under the `Prefix` an options literal gives
+(`ParseWithOptions(&cfg, env.Options{Prefix: "APP_"})`; options from
+elsewhere leave the names unknown), also through the module's wrappers
+as above; a call of the module's own helper that passes a
 parameter to a lookup and returns the value, with the parameter it returns
 unchanged as the fallback (`getEnv("TOPIC", "orders")`); and a struct field
 the module's non-test code writes in exactly one place (a keyed literal

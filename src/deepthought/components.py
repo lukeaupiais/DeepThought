@@ -292,7 +292,7 @@ def scan_components(
     kubernetes = deployments.yaml_available()
     # Compose projects, charts and kustomizations as their tools render them.
     facts = deploy_facts.collect(root, skipped=SKIPPED_DIRECTORIES)
-    compose, compose_errors = deployments.compose_declarations(facts)
+    compose, compose_errors = deployments.compose_declarations(facts, root)
     rendered = {r.source: r for r in facts.renderings}
     unrendered = {
         (tool, directory): message
