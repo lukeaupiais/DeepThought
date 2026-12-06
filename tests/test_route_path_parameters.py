@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from deepthought.analysis_tools import ServiceContractTool
+from typescript_ready import needs_typescript
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -115,6 +116,7 @@ class RoutePathParameterTests(unittest.TestCase):
         )
 
     @unittest.skipUnless(JAVASCRIPT, "tree-sitter JavaScript grammar is not installed")
+    @needs_typescript
     def test_javascript_paths_from_callers(self):
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / "server.js").write_text(JS_ROUTES)
