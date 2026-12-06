@@ -173,6 +173,20 @@ def _reached(plan):
         )
         if row is not None:
             row["why"] = h["why"]
+    # What uses a library the intent names and no step covers yet: the
+    # intent reaches it before any step does.
+    for n in plan.get("named", {}).get("rows") or ():
+        place = fmt.Place(
+            file=n["file"],
+            line=n.get("line"),
+            name=n["name"] or n["file"],
+            mechanism=f"uses {n['package']}",
+            test=ps._is_test(n["file"]),
+        )
+        put(n["id"], place, "named", [])
+        row = out.get(_anchor(place))
+        if row is not None:
+            row.setdefault("named", set()).add(n["package"])
     return out
 
 
@@ -187,6 +201,7 @@ async def _refresh_holds(plan):
         sort_keys=True,
         default=str,
     )
+    await _refresh_named(plan)
     cached = plan.get("holds") or {}
     if cached.get("key") == key:
         return
@@ -199,6 +214,50 @@ async def _refresh_holds(plan):
         except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
             rows = []
     plan["holds"] = {"key": key, "rows": rows}
+
+
+_NAMED = """
+UNWIND $packages AS name
+MATCH (p:ExternalPackage {repo_url: $repo, snapshot_id: $snapshot, name: name})
+MATCH (u)-[:USES_PACKAGE]->(p)
+WHERE u.repo_url = $repo AND u.snapshot_id = $snapshot AND NOT u:File
+  AND coalesce(u.file_path, u.path) IS NOT NULL
+RETURN name AS package, elementId(u) AS id, u.name AS name,
+       coalesce(u.file_path, u.path) AS file, u.start_line AS line
+"""
+
+
+def _named_packages(plan):
+    """The libraries the intent names that no step covers yet."""
+    session = ps._sessions(plan["service"]).get(plan.get("session_id")) or {}
+    if not session:
+        return []
+    return sorted(
+        {i["package"] for i in ps._start_uncovered(session) if "package" in i}
+    )
+
+
+async def _refresh_named(plan):
+    """The declarations that use a library the intent names and no step
+    covers, read again when that set or the snapshot changes."""
+    packages = _named_packages(plan)
+    key = json.dumps([plan["snapshot_id"], packages])
+    cached = plan.get("named") or {}
+    if cached.get("key") == key:
+        return
+    rows = []
+    if packages:
+        try:
+            rows = await _read(
+                plan["service"],
+                _NAMED,
+                packages=packages,
+                repo=plan["repo_url"],
+                snapshot=plan["snapshot_id"],
+            )
+        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
+            rows = []
+    plan["named"] = {"key": key, "rows": rows}
 
 
 _SOURCES = """
@@ -441,7 +500,7 @@ def _stale_line(anchor, d):
     return f"{anchor}: no longer reached by the plan"
 
 
-_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
+_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3, "named": 4}
 
 
 def _one_each(rows):
@@ -468,6 +527,7 @@ def _by_file(rows):
             "forced": "must change",
             "member": "must change",
             "retest": "re-test",
+            "named": "named by the intent",
         }.get(row["kind"], row["kind"])
         use = {
             "returns": "returns the result as is",
@@ -478,6 +538,8 @@ def _by_file(rows):
             tag += ": " + use
         if row.get("why"):
             tag += ": " + row["why"]
+        if row.get("named"):
+            tag += ": uses " + ", ".join(sorted(row["named"]))
         places.append(
             fmt.Place(
                 file=p.file,
@@ -796,11 +858,16 @@ async def _documents(plan):
 
 
 def _resolve(spec, reached, open_only):
-    """Anchors a decision names: ``file:line``, ``file#Name``, a whole file,
-    or a component name (every open place in it)."""
+    """Anchors a decision names: ``file:line``, ``file#Name``, a library
+    the intent names (``library NAME``: every place that uses it), a whole
+    file, or a component name (every open place in it)."""
     pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
     if spec in reached:
         return [spec]
+    library = spec[len("library ") :] if spec.startswith("library ") else spec
+    hits = [a for a, r in pool.items() if library in (r.get("named") or ())]
+    if hits:
+        return hits
     path, _, line = spec.rpartition(":")
     if line.isdigit():
         hits = [
@@ -1073,12 +1140,23 @@ async def edit_plan(
                 "not_affected needs a reason: why this place does not change"
             )
         specs = [decide] if isinstance(decide, str) else list(decide)
-        anchors, unknown = [], []
+        anchors, unknown, kept = [], [], {}
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
+            if verdict == "not_affected" and len(hit) > 1:
+                # A file or component decided as a whole does not settle
+                # what uses a library the intent names: a step for the
+                # library, or a decision on the library itself, does.
+                library = str(spec).removeprefix("library ")
+                for a in hit:
+                    named = before[a].get("named") or set()
+                    if named and library not in named:
+                        for name in named:
+                            kept.setdefault(name, set()).add(a)
+                hit = [a for a in hit if not any(a in v for v in kept.values())]
             if hit:
                 anchors.extend(a for a in hit if a not in anchors)
-            else:
+            elif not kept:
                 unknown.append(spec)
         commit = None
         if anchors:
@@ -1107,6 +1185,19 @@ async def edit_plan(
             None,
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
+        if kept:
+            first = sorted(kept)[0]
+            out["kept_open"] = [
+                f"{len(v)} place(s) use {name}, which the intent names and no "
+                "step covers"
+                for name, v in sorted(kept.items())
+            ] + [
+                "A file or component decided as a whole does not settle them. "
+                f'Add a step for the library (editPlan op="replace", '
+                f'target="{first}") and it covers every place that uses it, or '
+                f'decide the library itself (decide=["library {first}"], '
+                "verdict=..., reason=...), or decide them one by one."
+            ]
         if unknown:
             out["not_found"] = [
                 f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
