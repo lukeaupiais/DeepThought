@@ -227,6 +227,72 @@ CLASS_VIEW_OCCURRENCES = {
 }
 
 
+# A package URLconf that splats the ``urlpatterns`` of its modules, a
+# list included by its imported name, and a list rebound after it is
+# taken (Django reads each name as bound where it is used).
+IMPORTED = {
+    "proj/__init__.py": "",
+    "proj/urls.py": """from django.urls import include, path
+from api.rest import urlpatterns as rest_patterns
+
+urlpatterns = [
+    path("api/", include("api.urls")),
+    path("rest/", include(rest_patterns)),
+]
+""",
+    "api/__init__.py": "",
+    "api/views.py": """def me(request):
+    pass
+""",
+    "api/urls/__init__.py": """from .users import urlpatterns as user_urls
+
+urlpatterns = [*user_urls]
+""",
+    "api/urls/users.py": """from django.urls import include, path
+from api.views import me
+
+urlpatterns = [path("users/me/", me)]
+versioned = urlpatterns
+urlpatterns = [path("v1/", include(versioned)), *versioned]
+""",
+    "api/rest.py": """from django.urls import path
+from api.views import me
+
+urlpatterns = [path("ping/", me)]
+""",
+}
+ME = APP + "`api.views`/me()."
+IMPORTED_OCCURRENCES = {
+    "proj/__init__.py": [],
+    "proj/urls.py": [
+        (1, "urlpatterns", 0, APP + "`api.rest`/urlpatterns.", False),
+        (4, "path", 0, DJANGO + "path.", False),
+        (4, "include", 0, DJANGO + "include().", False),
+        (5, "path", 0, DJANGO + "path.", False),
+        (5, "include", 0, DJANGO + "include().", False),
+        (5, "rest_patterns", 0, APP + "`api.rest`/urlpatterns.", False),
+    ],
+    "api/__init__.py": [],
+    "api/views.py": [(0, "me", 0, ME, True)],
+    "api/urls/__init__.py": [
+        (0, "urlpatterns", 0, APP + "`api.urls.users`/urlpatterns.", False),
+        (2, "user_urls", 0, APP + "`api.urls.users`/urlpatterns.", False),
+    ],
+    "api/urls/users.py": [
+        (3, "urlpatterns", 0, APP + "`api.urls.users`/urlpatterns.", True),
+        (3, "path", 0, DJANGO + "path.", False),
+        (3, "me", 1, ME, False),
+        (5, "path", 0, DJANGO + "path.", False),
+        (5, "include", 0, DJANGO + "include().", False),
+    ],
+    "api/rest.py": [
+        (3, "urlpatterns", 0, APP + "`api.rest`/urlpatterns.", True),
+        (3, "path", 0, DJANGO + "path.", False),
+        (3, "me", 0, ME, False),
+    ],
+}
+
+
 class ClassBasedViewTest(unittest.TestCase):
     def test_each_method_goes_to_its_handler(self):
         routes, _, _ = analyze(True, CLASS_VIEWS, CLASS_VIEW_OCCURRENCES)
@@ -289,6 +355,17 @@ class DjangoUrlconfTest(unittest.TestCase):
         self.assertEqual(
             [rule for _, rule in handlers],
             ["service-contracts.django-urlconf-route"] * 3,
+        )
+
+    def test_imported_urlconfs_keep_their_include_prefix(self):
+        routes, _, _ = analyze(True, IMPORTED, IMPORTED_OCCURRENCES)
+        self.assertEqual(
+            routes,
+            [
+                ("api/rest.py", ("*",), "/rest/ping"),
+                ("api/urls/users.py", ("*",), "/api/users/me"),
+                ("api/urls/users.py", ("*",), "/api/v1/users/me"),
+            ],
         )
 
     def test_without_an_index_none_are_read(self):
