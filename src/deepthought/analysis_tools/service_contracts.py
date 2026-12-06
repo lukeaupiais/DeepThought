@@ -34,7 +34,7 @@ from ..data_contracts import (
 from .. import ts_modules
 from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
-from .. import go_callgraph, go_facts, js_callgraph, ts_facts
+from .. import go_callgraph, go_facts, js_callgraph, js_dependencies, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs
@@ -3760,7 +3760,9 @@ def _script_constants(root, sources):
         except OSError:
             continue
         defines.extend(angular_defines(path, content))
-    facts = ts_facts.collect(root, list(scripts), defines)
+    facts = ts_facts.collect(
+        root, list(scripts), defines, unbuilt=js_dependencies.unbuilt_entries(root)
+    )
     return ScriptConstants(scripts, facts, defines)
 
 
