@@ -17,6 +17,11 @@ for a plain snapshot reads the checkout unchanged:
 - ``shortestPath(..)`` / ``allShortestPaths(..)`` become ``SHORTEST 1`` /
   ``ALL SHORTEST`` over that group.
 
+A layer stores its links as ``LAYER_<type>`` so that code reading the shared
+snapshot by link type never walks into a layer. The rewriter reads both:
+``[:CALLS]`` becomes ``[:CALLS|LAYER_CALLS]`` and ``type(r)`` gives back
+``CALLS`` for either.
+
 What the rewriter cannot place it refuses (``CheckoutQueryError``) rather than
 run a query that could see hidden nodes.
 """
@@ -29,6 +34,12 @@ VISIBLE = (
     "(({v}.snapshot_id = $__dt_base AND {v}.repo_url = $__dt_repo"
     " AND NOT coalesce({v}.qualified_name, '')"
     " IN $__dt_touched) OR elementId({v}) IN $__dt_visible)"
+)
+
+LINK_PREFIX = "LAYER_"
+_TYPE_OF = (
+    "CASE WHEN type({x}) STARTS WITH '" + LINK_PREFIX + "'"
+    " THEN substring(type({x}), " + str(len(LINK_PREFIX)) + ") ELSE type({x}) END"
 )
 
 _IDENT = r"(?:[A-Za-z_][A-Za-z0-9_]*|`[^`]+`)"
@@ -119,6 +130,43 @@ def _next(text, i):
     return j
 
 
+def k_start(text, i):
+    """Where the function name before the parenthesis at ``i`` starts."""
+    j = _prev(text, i)
+    while j >= 0 and (text[j].isalnum() or text[j] == "_"):
+        j -= 1
+    return j + 1
+
+
+def _returned_bare(r, text, start, close):
+    """Whether ``text[start:close+1]`` is a whole RETURN item with no alias."""
+    if any(o < start and close < c for o, c in r.pairs.items()):
+        return False
+    before = text[:start].rstrip()
+    if not (before.endswith(",") or re.search(r"\b(RETURN|DISTINCT)$", before, re.I)):
+        return False
+    clause = list(
+        re.finditer(r"\b(RETURN|WITH|MATCH|WHERE|ORDER|UNWIND)\b", before, re.I)
+    )
+    if not clause or clause[-1].group(1).upper() != "RETURN":
+        return False
+    after = text[close + 1 :].lstrip()
+    return (
+        after == ""
+        or after[0] == ","
+        or re.match(r"(ORDER|SKIP|LIMIT|UNION)\b", after, re.I) is not None
+    )
+
+
+def _qualified(text, i):
+    """Whether the word before ``text[i]`` is a property or namespace
+    (``x.type(``), not the ``type`` function."""
+    j = _prev(text, i)
+    while j >= 0 and (text[j].isalnum() or text[j] == "_"):
+        j -= 1
+    return j >= 0 and text[j] in ".`"
+
+
 def _word_before(text, j):
     k = j
     while k >= 0 and (text[k].isalnum() or text[k] == "_"):
@@ -193,6 +241,33 @@ class _Rewriter:
         return False
 
 
+def _types(types):
+    """``:A|B`` -> ``:A|B|LAYER_A|LAYER_B``."""
+    if not types or not types.strip():
+        return types
+    body = types.strip()[1:]
+    if re.search(r"[!&%()]", body):
+        raise CheckoutQueryError(
+            "Relationship type expressions other than A|B are not supported"
+        )
+    names = [t.strip().lstrip(":").strip() for t in body.split("|")]
+    if not all(names):
+        raise CheckoutQueryError("Unreadable relationship types: " + types)
+    layered = []
+    for t in names:
+        if t.startswith("`"):
+            layered.append("`" + LINK_PREFIX + t[1:])
+        else:
+            layered.append(LINK_PREFIX + t)
+    return ":" + "|".join(names + layered)
+
+
+def _with_types(inner, m):
+    return (
+        inner[: m.start("types")] + _types(m.group("types")) + inner[m.end("types") :]
+    )
+
+
 def _strip(inner):
     """The text of a pattern body with maps and strings blanked."""
     out, depth, quote = [], 0, None
@@ -249,6 +324,17 @@ def rewrite(query: str) -> str:
             if c == "(" and i in r.pairs:
                 close = r.pairs[i]
                 word = _word_before(text, _prev(text, i))
+                if word == "TYPE" and not _qualified(text, i):
+                    joined = "".join(out)
+                    k = joined.upper().rfind("TYPE")
+                    out = [joined[:k]]
+                    arg = "(" + run(i + 1, close) + ")"
+                    out.append("(" + _TYPE_OF.format(x=arg) + ")")
+                    if _returned_bare(r, text, k_start(text, i), close):
+                        # Keep the column name the query would have had.
+                        out.append(" AS `" + text[k_start(text, i) : close + 1] + "`")
+                    i = close + 1
+                    continue
                 if word in {"SHORTESTPATH", "ALLSHORTESTPATHS"}:
                     joined = "".join(out)
                     k = joined.upper().rfind(word)
@@ -281,7 +367,7 @@ def rewrite(query: str) -> str:
                             "Unreadable relationship pattern: [" + inner + "]"
                         )
                     if not m.group("range"):
-                        out.append("[" + inner + "]")
+                        out.append("[" + _with_types(inner, m) + "]")
                         i = close + 1
                         continue
                     out, i = _group(r, text, out, m, close)
@@ -319,7 +405,7 @@ def _group(r, text, out, m, close):
         arrow_r, nxt = "->", after + 2
     else:
         arrow_r, nxt = "-", after + 1
-    body = (m.group("var") or "") + (m.group("types") or "")
+    body = (m.group("var") or "") + _types(m.group("types") or "")
     if m.group("props"):
         body += " " + m.group("props")
     if m.group("where"):

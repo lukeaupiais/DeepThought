@@ -53,7 +53,19 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
             repo=repo,
             snap=snapshot,
         )
-        return {n["key"]: n for n in nodes}, rels
+        keyed = {n["key"]: n for n in nodes}
+        # The oracle copies nodes by key; a snapshot with a repeated or
+        # missing key can't be copied faithfully.
+        self.assertEqual(len(keyed), len(nodes), "repeated qualified_name")
+        unkeyed = await self.run_query(
+            "MATCH (n {repo_url:$repo, snapshot_id:$snap})"
+            " WHERE n.qualified_name IS NULL AND NOT n:AnalysisSnapshot"
+            " RETURN count(n) AS n",
+            repo=repo,
+            snap=snapshot,
+        )
+        self.assertEqual(unkeyed[0]["n"], 0, "nodes without qualified_name")
+        return keyed, rels
 
     async def materialize(self, repo, nodes, rels, snapshot):
         """Write ``nodes``/``rels`` as a plain snapshot: the expected checkout."""
