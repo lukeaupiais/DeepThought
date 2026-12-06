@@ -18,6 +18,7 @@ router method does.
 
 from dataclasses import dataclass
 
+from .go_modules import nearest
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER
 
 
@@ -165,6 +166,13 @@ ROUTER_PACKAGES = {
 }
 
 
+def router_framework(package):
+    """The router model of a Go package path: ``ROUTER_PACKAGES``' entry,
+    or its module's nearest known major version (``go_modules``)."""
+    found = nearest(ROUTER_PACKAGES, package)
+    return None if found is None else ROUTER_PACKAGES[found]
+
+
 @dataclass(frozen=True)
 class GoRoute:
     """A route call: its framework, methods, full paths (PLACEHOLDER where
@@ -246,7 +254,7 @@ class GoRouters:
                     self.mounted.setdefault(variable, []).append(call)
         self.constructed = set()
         for new in facts.constructors:
-            if new.type is not None and new.type[0] in ROUTER_PACKAGES:
+            if new.type is not None and router_framework(new.type[0]) is not None:
                 self.constructed.add(new.reference)
                 if new.assigned is not None:
                     self.assigned.setdefault(new.assigned, []).append(("new", None))
@@ -278,7 +286,7 @@ class GoRouters:
     def _framework(call):
         if call.receiver is None:
             return None
-        framework = ROUTER_PACKAGES.get(call.receiver[0])
+        framework = router_framework(call.receiver[0])
         if framework is None or call.receiver[1] not in framework.types:
             return None
         return framework
