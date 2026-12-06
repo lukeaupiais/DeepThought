@@ -35,7 +35,8 @@ class TypeScriptMissing(RuntimeError):
 
 @dataclass
 class TsFacts:
-    # {file: {(start byte, end byte): value}}
+    # {file: {(start byte, end byte): value}}; a tuple of the string
+    # literals a name holds where the checker narrowed it to several.
     values: dict = field(default_factory=dict)
     # {file: {(start byte, end byte): (variable, fallback or None)}}: names,
     # member accesses and calls whose value an environment variable gives
@@ -218,6 +219,13 @@ def collect(root, files, defines=(), *, timeout=1800):
             )
         elif "program" in item:
             facts.programs[item["file"]] = item["program"]
+        elif "alternatives" in item:
+            # The string literals the checker narrowed a name to: a tuple,
+            # which a folder takes only where a value may be one of several
+            # (``folding.alternatives_fold``).
+            facts.values.setdefault(item["file"], {})[(item["start"], item["end"])] = (
+                tuple(item["alternatives"])
+            )
         elif "env" in item:
             facts.environment.setdefault(item["file"], {})[
                 (item["start"], item["end"])

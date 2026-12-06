@@ -37,7 +37,7 @@ import re
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import decorated_members, identifier
-from .folding import ITEMS, Folder, config_reader, lists_fold, text
+from .folding import ALTERNATIVES, ITEMS, Folder, config_reader, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
@@ -173,10 +173,12 @@ class _Sites:
         scope=(),
         value_lines=(),
     ):
-        if ITEMS in destination:
-            # A list of destinations (topics split from one setting): a
-            # site for each.
-            for item in dict.fromkeys(destination.split(ITEMS)):
+        if ITEMS in destination or ALTERNATIVES in destination:
+            # A list of destinations (topics split from one setting), or
+            # the values a destination may have: a site for each.
+            for item in dict.fromkeys(
+                destination.replace(ALTERNATIVES, ITEMS).split(ITEMS)
+            ):
                 self.add(
                     node,
                     role,

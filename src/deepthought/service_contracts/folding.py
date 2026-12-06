@@ -166,19 +166,50 @@ ITEMS = "\x1e"
 _LISTS = contextvars.ContextVar("lists", default=False)
 
 
+# Separates the values an expression may have, one of which it holds (a
+# conditional's branches, the literals a type checker narrowed a name to):
+# a site given them takes each. Unlike a list, they are no one text.
+ALTERNATIVES = "\x1f"
+# Values fold to their alternatives only where a value given them is used
+# one at a time (a messaging site's destination, ``alternatives_fold``).
+_CHOICES = contextvars.ContextVar("choices", default=False)
+
+
 @contextmanager
 def lists_fold():
-    """Within the block, folders fold lists of strings (ITEMS)."""
+    """Within the block, folders fold lists of strings (ITEMS) and the
+    alternatives of a value (ALTERNATIVES)."""
     token = _LISTS.set(True)
     try:
-        yield
+        with alternatives_fold():
+            yield
     finally:
         _LISTS.reset(token)
 
 
+@contextmanager
+def alternatives_fold():
+    """Within the block, folders fold a value that may be one of several
+    strings to them, joined by ALTERNATIVES."""
+    token = _CHOICES.set(True)
+    try:
+        yield
+    finally:
+        _CHOICES.reset(token)
+
+
+def alternatives(value):
+    """The values ``value`` stands for: each of its alternatives, else
+    itself."""
+    if isinstance(value, str) and ALTERNATIVES in value:
+        return list(dict.fromkeys(value.split(ALTERNATIVES)))
+    return [value]
+
+
 def lists_folding():
-    """Whether folders fold lists of strings here (a cache key part)."""
-    return _LISTS.get()
+    """Whether folders fold lists of strings (and alternatives) here, or
+    only alternatives (a cache key part)."""
+    return _LISTS.get() or ("alternatives" if _CHOICES.get() else False)
 
 
 _MISSING = object()
@@ -1313,6 +1344,9 @@ class Folder:
         by a comma in JavaScript and TypeScript, as an array converts to a
         string, and is unknown text elsewhere (Python writes a list's
         repr, Go's fmt brackets a slice)."""
+        if isinstance(value, str) and ALTERNATIVES in value:
+            # One of several values is no one text.
+            return PLACEHOLDER
         if not isinstance(value, str) or ITEMS not in value:
             return value
         if self.language in ("javascript", "typescript"):
@@ -1331,7 +1365,7 @@ class Folder:
             if element.type in ("list_splat", "spread_element", "variadic_argument"):
                 return PLACEHOLDER
             value = self.evaluate(element, depth + 1)
-            if not isinstance(value, str) or ITEMS in value:
+            if not isinstance(value, str) or ITEMS in value or ALTERNATIVES in value:
                 return PLACEHOLDER
             values.append(value)
         if not values:
@@ -1351,7 +1385,12 @@ class Folder:
                 return PLACEHOLDER
             separator = given[0] if given else None
         whole = self.evaluate(subject, depth + 1)
-        if not isinstance(whole, str) or PLACEHOLDER in whole or ITEMS in whole:
+        if (
+            not isinstance(whole, str)
+            or PLACEHOLDER in whole
+            or ITEMS in whole
+            or ALTERNATIVES in whole
+        ):
             return PLACEHOLDER
         if separator is None:
             if self.language != "python":
@@ -1567,6 +1606,9 @@ class Folder:
         ):
             span = (node.start_byte, node.end_byte)
             value = self.compiler.get(span)
+            if isinstance(value, tuple):
+                # The literals the checker narrowed the name to here.
+                value = ALTERNATIVES.join(value) if _CHOICES.get() else None
             if value is not None:
                 return value
             read = self.compiler_environment.get(span)
@@ -1603,9 +1645,17 @@ class Folder:
                 branches = (values[0], values[2])
         if branches is not None:
             first, second = (self.evaluate(b, depth) for b in branches)
-            return (
-                first if first == second and PLACEHOLDER not in first else (PLACEHOLDER)
-            )
+            if first == second and PLACEHOLDER not in first:
+                return first
+            if _CHOICES.get() and all(
+                isinstance(v, str) and v and PLACEHOLDER not in v and ITEMS not in v
+                for v in (first, second)
+            ):
+                # Where a value is used one at a time: either branch's.
+                return ALTERNATIVES.join(
+                    dict.fromkeys(alternatives(first) + alternatives(second))
+                )
+            return PLACEHOLDER
         if self.language == "python":
             if kind == "string":
                 value = _python_string(node, content, self, depth)

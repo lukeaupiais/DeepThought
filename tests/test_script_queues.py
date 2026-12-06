@@ -281,5 +281,31 @@ class SocketIoTests(unittest.TestCase):
         self.assertEqual(unread, [])
 
 
+CHOSEN = b"""import { io as connect } from 'socket.io-client';
+const client = connect();
+client.emit(joining ? 'room.join' : 'room.leave', 'hi');
+"""
+
+
+class AlternativeNameTests(unittest.TestCase):
+    @unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+    def test_an_event_named_by_a_conditional_is_each_branch(self):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser("typescript", ".ts").parse(CHOSEN)
+        references = {
+            ("c.ts", "emit(", 0, 0): SIO_CLIENT + "`socket.d.ts`/Socket#emit().",
+        }
+        index = _Index({"c.ts": CHOSEN}, references, {})
+        found, unread = script_queues.endpoints(
+            "c.ts", tree, CHOSEN, index, "r", (), "typescript", None
+        )
+        self.assertEqual(
+            sorted((e.role, e.destination, e.line) for e in found),
+            [("publish", "room.join", 3), ("publish", "room.leave", 3)],
+        )
+        self.assertEqual(unread, [])
+
+
 if __name__ == "__main__":
     unittest.main()
