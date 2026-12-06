@@ -9,6 +9,7 @@ from pathlib import Path
 
 from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript
+from deploy_tools_ready import needs_deploy_tools
 
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
@@ -286,6 +287,64 @@ class EnvironmentSetTests(unittest.TestCase):
                     "environment",
                     "service-contracts.env-go-set-corev1-envvar",
                 ),
+            ],
+        )
+
+
+LIBRARY = {
+    "compose.yaml": "services:\n  app:\n    build: ./app\n"
+    "    environment:\n      LIB_HOST: lib:9000\n",
+    "app/go.mod": "module example.test/app\n\ngo 1.22\n\n"
+    "require example.test/lib v1.0.0\n",
+    "app/vendor/modules.txt": "# example.test/lib v1.0.0\n## explicit\nexample.test/lib\n",
+    "app/vendor/example.test/lib/lib.go": 'package lib\n\nimport "os"\n\n'
+    'const hostVariable = "LIB_HOST"\n\n'
+    'func Dial() string {\n\tif os.Getenv("LIB_DEBUG") != "" {\n'
+    '\t\treturn ""\n\t}\n\treturn os.Getenv(hostVariable)\n}\n',
+    "app/main.go": "package main\n\n"
+    'import "example.test/lib"\n\n'
+    "func connect() string {\n\treturn lib.Dial()\n}\n\n"
+    "func main() { println(connect(), lib.Dial()) }\n",
+}
+
+
+@needs_go
+@needs_deploy_tools
+class LibraryReadTests(unittest.TestCase):
+    def test_a_library_reading_a_deployed_variable_reads_it_where_called(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in LIBRARY.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        reads = sorted(
+            (
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                r.properties["file_path"],
+                r.properties["line"],
+                r.source_match["qualified_name"].split("::")[-2],
+                r.properties["via"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "READS_ENV"
+        )
+        # Each function calling the library reads the variable a deployment
+        # sets, once; the library's own debug switch nothing sets is left
+        # out.
+        self.assertEqual(
+            reads,
+            [
+                (
+                    "LIB_HOST",
+                    "app/main.go",
+                    line,
+                    function,
+                    "example.test/lib lib.go:11",
+                    "service-contracts.env-go-library",
+                )
+                for line, function in ((6, "connect"), (9, "main"))
             ],
         )
 

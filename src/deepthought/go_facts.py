@@ -432,6 +432,11 @@ class GoFacts:
     # (file, line, 0-based column, name, fallback text or None, whether
     # the expression is a call).
     env_values: list[tuple] = field(default_factory=list)
+    # Calls into a package outside the module and the standard library
+    # that reads an environment variable in its own code (gofacts
+    # library_env): (file, line, 0-based column, import path, variable,
+    # where the package reads it).
+    library_env: list[tuple] = field(default_factory=list)
     # Fields the module writes once with a []string literal of constants,
     # where read: (file, line, 0-based column, (element, ...)).
     constant_items: list[tuple] = field(default_factory=list)
@@ -1627,6 +1632,22 @@ def _read(text, directory, members, facts):
                     item.get("key", ""),
                     item.get("default"),
                     item.get("path") == "call",
+                )
+            )
+        elif kind == "library_env":
+            file = relative(item["file"])
+            key = (file, item["line"], item["column"], item.get("value"), "library_env")
+            if file not in members or key in seen:
+                continue
+            seen.add(key)
+            facts.library_env.append(
+                (
+                    file,
+                    item["line"],
+                    item["column"] - 1,
+                    item.get("package", ""),
+                    item.get("value", ""),
+                    item.get("path", ""),
                 )
             )
         elif kind == "field_param":

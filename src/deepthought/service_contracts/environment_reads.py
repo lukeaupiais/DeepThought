@@ -201,6 +201,17 @@ def go_reads(calls):
     return found
 
 
+def go_library_reads(library_env):
+    """EnvReads of the calls into a library whose own code reads a variable
+    (go_facts.GoFacts.library_env): the call reads it through the library,
+    ``via`` the package and where it reads it."""
+    return [
+        EnvRead(file, line, column, name, "library os.Getenv", f"{package} {at}")
+        for file, line, column, package, name, at in library_env
+        if _known(name)
+    ]
+
+
 # A Go struct field's tag naming the variable a decoder fills it from:
 # Netflix/go-env and caarlos0/env (`env:"NAME,required"`).
 _GO_ENV_TAG = re.compile(r'`[^`]*?(?<![\w-])env:"([^",]*)')

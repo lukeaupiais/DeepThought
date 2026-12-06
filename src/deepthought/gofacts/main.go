@@ -1899,6 +1899,7 @@ func main() {
 	}
 	builderTables(units, emit, where, named, key)
 	heldTables(units, emit, where, named)
+	libraryEnv(units, root, module, emit, where)
 	seenArguments := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
@@ -8211,4 +8212,182 @@ func typeParameter(t types.Type) string {
 		}
 	}
 	return ""
+}
+
+// libraryEnv emits a "library_env" fact for each environment variable a
+// package outside the module and the standard library reads, at the first
+// call of the package's functions or methods in each function of the
+// module (or each file, outside any function): the variable is read by the
+// library code the call runs, as the module's own reads are. A package
+// reads a variable where one of its own non-test files calls os.Getenv or
+// os.LookupEnv with a constant string (a literal, or a constant the package
+// declares); the files of the packages it imports in turn are not read.
+// Value is the variable, Package the import path, Path where the package
+// reads it (its file, relative to the package's directory, and line).
+func libraryEnv(units []*checkedPackage, root, module string, emit func(fact), where func(token.Pos) (string, int, int)) {
+	type read struct{ name, at string }
+	reads := map[string][]read{}
+	readsOf := func(pkg *types.Package) []read {
+		path := pkg.Path()
+		if found, ok := reads[path]; ok {
+			return found
+		}
+		reads[path] = nil
+		if !strings.Contains(strings.SplitN(path, "/", 2)[0], ".") {
+			return nil // the standard library
+		}
+		if module != "" && (path == module || strings.HasPrefix(path, module+"/")) {
+			return nil
+		}
+		bp, err := build.Default.Import(path, root, build.FindOnly)
+		if err != nil || bp.Dir == "" {
+			return nil
+		}
+		// A library is a downloaded module (or a vendored copy); a module of
+		// the repository itself (a go.work or replace neighbour) is read as
+		// the repository's code.
+		inside := func(dir string) bool {
+			rel, err := filepath.Rel(dir, bp.Dir)
+			return dir != "" && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+		}
+		if !inside(modCache()) && !strings.Contains(filepath.ToSlash(bp.Dir), "/vendor/") {
+			return nil
+		}
+		entries, _ := os.ReadDir(bp.Dir)
+		fset := token.NewFileSet()
+		var files []*ast.File
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			if match, err := build.Default.MatchFile(bp.Dir, name); err != nil || !match {
+				continue
+			}
+			file, err := parser.ParseFile(fset, filepath.Join(bp.Dir, name), nil, parser.SkipObjectResolution)
+			if err != nil || file.Name.Name != pkg.Name() {
+				continue
+			}
+			files = append(files, file)
+		}
+		constants := map[string]string{}
+		for _, file := range files {
+			for _, decl := range file.Decls {
+				gen, ok := decl.(*ast.GenDecl)
+				if !ok || gen.Tok != token.CONST {
+					continue
+				}
+				for _, spec := range gen.Specs {
+					vs := spec.(*ast.ValueSpec)
+					for i, name := range vs.Names {
+						if i < len(vs.Values) {
+							if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+								if text, err := strconv.Unquote(lit.Value); err == nil {
+									constants[name.Name] = text
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		seen := map[string]bool{}
+		for _, file := range files {
+			osName := ""
+			for _, spec := range file.Imports {
+				if spec.Path.Value == `"os"` {
+					osName = "os"
+					if spec.Name != nil {
+						osName = spec.Name.Name
+					}
+				}
+			}
+			if osName == "" || osName == "_" || osName == "." {
+				continue
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok || len(call.Args) == 0 {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
+					return true
+				}
+				if x, ok := sel.X.(*ast.Ident); !ok || x.Name != osName {
+					return true
+				}
+				name := ""
+				switch arg := call.Args[0].(type) {
+				case *ast.BasicLit:
+					if arg.Kind == token.STRING {
+						name, _ = strconv.Unquote(arg.Value)
+					}
+				case *ast.Ident:
+					name = constants[arg.Name]
+				}
+				if name == "" || seen[name] {
+					return true
+				}
+				seen[name] = true
+				position := fset.Position(call.Pos())
+				reads[path] = append(reads[path], read{name, fmt.Sprintf("%s:%d", filepath.Base(position.Filename), position.Line)})
+				return true
+			})
+		}
+		return reads[path]
+	}
+	for _, c := range units {
+		for _, file := range c.files {
+			// One fact per function (or the file) and package.
+			done := map[string]bool{}
+			var scope string
+			visit := func(n ast.Node) bool {
+				var obj types.Object
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					obj = c.info.Uses[x.Sel]
+				default:
+					return true
+				}
+				fn, ok := obj.(*types.Func)
+				if !ok || fn.Pkg() == nil {
+					return true
+				}
+				found := readsOf(fn.Pkg())
+				if len(found) == 0 || done[scope+"\x00"+fn.Pkg().Path()] {
+					return true
+				}
+				done[scope+"\x00"+fn.Pkg().Path()] = true
+				f, line, column := where(n.Pos())
+				for _, r := range found {
+					emit(fact{Kind: "library_env", File: f, Line: line, Column: column, Package: fn.Pkg().Path(), Value: r.name, Path: r.at})
+				}
+				return true
+			}
+			for _, decl := range file.Decls {
+				scope = ""
+				if fd, ok := decl.(*ast.FuncDecl); ok {
+					scope = fmt.Sprint(fd.Pos())
+				}
+				ast.Inspect(decl, visit)
+			}
+		}
+	}
+}
+
+var modCacheDir *string
+
+// modCache is the go command's module cache directory.
+func modCache() string {
+	if modCacheDir == nil {
+		dir := os.Getenv("GOMODCACHE")
+		if dir == "" {
+			if out, err := exec.Command(filepath.Join(build.Default.GOROOT, "bin", "go"), "env", "GOMODCACHE").Output(); err == nil {
+				dir = strings.TrimSpace(string(out))
+			}
+		}
+		modCacheDir = &dir
+	}
+	return *modCacheDir
 }

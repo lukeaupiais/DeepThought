@@ -2774,6 +2774,20 @@ ERROR_CODE_RULES = {
     ),
 }
 ENV_READ_RULES = {
+    "library os.Getenv": register_rule(
+        EvidenceRule(
+            "service-contracts.env-go-library",
+            "pattern_matched",
+            "The code calls a function or method (resolved by the Go type "
+            "checker) of a package outside the module and the standard "
+            "library whose own non-test source, as the go command finds it, "
+            "calls os.Getenv or os.LookupEnv with this constant name (a "
+            "literal or a constant the package declares). Placed at the first "
+            "such call in each function; via names the package and where it "
+            "reads the variable. Code the package runs in other packages is "
+            "not read, and a call need not reach the read.",
+        )
+    ),
     **{
         function: register_rule(
             EvidenceRule(
@@ -4449,6 +4463,16 @@ def _go_messaging_facts(root, sources):
         and c.file.endswith(".go")
         and (b"Getenv" in content or b"LookupEnv" in content or b"EnvVar" in content)
     ]
+    # Calls into libraries whose own code reads an environment variable:
+    # every Go file outside tests, since a library's values (a client)
+    # travel through the module into files that do not import it.
+    libraries = [
+        c.file
+        for c, _, _ in sources
+        if c.language == "go"
+        and c.file.endswith(".go")
+        and not c.file.endswith("_test.go")
+    ]
     # JSON-RPC clients (sourcegraph/jsonrpc2).
     jsonrpc = [
         c.file
@@ -4512,6 +4536,7 @@ def _go_messaging_facts(root, sources):
         and not routing
         and not generated
         and not environment
+        and not libraries
         and not datastore_files
         and not jsonrpc
         and not listening
@@ -4543,6 +4568,7 @@ def _go_messaging_facts(root, sources):
                 *routing,
                 *generated,
                 *environment,
+                *libraries,
                 *datastore_files,
                 *jsonrpc,
                 *kubernetes_files,
@@ -4602,7 +4628,8 @@ def _go_messaging_facts(root, sources):
         environment_reads.go_reads(c for c in facts.calls if c.file in set(environment))
         + environment_reads.go_sets(
             item for item in facts.literals if item.file in set(environment)
-        ),
+        )
+        + environment_reads.go_library_reads(facts.library_env),
         (
             datastores.go_uses(
                 c for c in facts.calls if c.file in set(datastore_files)
@@ -8417,10 +8444,18 @@ class ServiceContractTool(AnalysisTool):
         for d in result.definitions:
             enclosing[d.file].append(d)
         environment_nodes = {}
+        # A library's own reads count for the variables a deployment of
+        # the repository sets: a library reads many (its debug and color
+        # switches) that nothing here configures.
+        deployed_names = {
+            name for unit in deployments.units for name, _ in unit.environment
+        }
         for read in sorted(
             set(environment_found), key=lambda r: (r.file, r.line, r.column, r.name)
         ):
             if read.file not in languages_by_file:
+                continue
+            if read.function.startswith("library ") and read.name not in deployed_names:
                 continue
             point = (read.line, read.column)
             around = [
