@@ -206,6 +206,7 @@ exports.create = function create(req, res) {};
 
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 @unittest.skipUnless(_jelly(), "the pinned Jelly is not installed")
+@needs_typescript
 class AccessPathRouteTests(unittest.TestCase):
     def test_routes_on_an_app_passed_to_a_module(self):
         with tempfile.TemporaryDirectory() as directory:
