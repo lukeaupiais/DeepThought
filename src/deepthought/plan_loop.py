@@ -34,6 +34,7 @@ import json
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import plan_docs as docs_
 from . import plan_overlay as ov
 from . import plan_session as ps
 from .result_use import result_use
@@ -51,6 +52,7 @@ _LABELS = (
     "PlanStep",
     "PlanDecision",
     "PlanChange",
+    "DesignDecision",
 )
 
 
@@ -683,6 +685,18 @@ async def _materialize(plan, reached, decided):
     await ov.write(service, plan, _overlay(plan))
 
 
+async def _documents(plan):
+    """Write the plan's decision documents on its branch and return the
+    stale ones: ``{document id: [reason, ...]}``."""
+    docs = docs_.documents(plan)
+    located = await docs_.locate(
+        plan["service"], docs, plan["repo_url"], plan["snapshot_id"]
+    )
+    flagged = docs_.stale(docs, located, set(_steps(plan)))
+    await docs_.write(plan["service"], plan, docs, located, flagged)
+    return flagged
+
+
 def _resolve(spec, reached, open_only):
     """Anchors a decision names: ``file:line``, ``file#Name``, a whole file,
     or a component name (every open place in it)."""
@@ -811,6 +825,7 @@ async def edit_plan(
     reason=None,
     covered_by=None,
     revert=None,
+    document=None,
     author="agent",
 ):
     """One recorded change to a plan. Exactly one of: ``intent`` with no
@@ -823,12 +838,13 @@ async def edit_plan(
             ("remove_step", remove_step),
             ("decide", decide),
             ("revert", revert),
+            ("document", document),
         )
         if v
     ]
     if len(kinds) > 1:
         raise ValueError(
-            "one change per call: a step, a removal, a decision or a revert"
+            "one change per call: a step, a removal, a decision, a document or a revert"
         )
     if plan is None:
         if not (intent and repo_url and snapshot_id):
@@ -875,7 +891,7 @@ async def edit_plan(
     else:
         opened_answer = None
         if not kinds:
-            raise ValueError("pass a step, remove_step, decide or revert")
+            raise ValueError("pass a step, remove_step, decide, document or revert")
     record = await _load(service, plan)
     session_id = record["session_id"]
     before = _reached(record)
@@ -985,6 +1001,43 @@ async def edit_plan(
                 f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
                 for u in unknown
             ]
+    elif kinds == ["document"]:
+        known = docs_.documents(record)
+        doc = docs_.normal(document, known)
+        doc["id"] = doc.get("id") or docs_.next_id(record)
+        unknown_steps = [s for s in doc.get("steps") or () if s not in _steps(record)]
+        if unknown_steps:
+            raise ValueError(
+                f"the plan has no step {', '.join(unknown_steps)}; documents "
+                "motivate steps the plan has"
+            )
+        if "about" in doc:
+            doc["anchors"] = await docs_.anchors(
+                service, doc["about"], record["repo_url"], record["snapshot_id"]
+            )
+        revised = doc["id"] in known
+        commit = await _commit(
+            record,
+            {"kind": "document", "document": doc},
+            f"{'revise' if revised else 'document'} {doc['id']}: "
+            + (doc.get("title") or known.get(doc["id"], {}).get("title") or ""),
+            author,
+        )
+        decided = _decisions(record)
+        reached = before
+        out = _answer(
+            record,
+            reached,
+            decided,
+            None,
+            f"Document {doc['id']} {'revised' if revised else 'recorded'}.",
+        )
+        new = [a["about"] for a in doc.get("anchors") or () if a.get("status") == "new"]
+        if new:
+            out["about_not_in_code"] = [
+                f"{n}: not in the snapshot; kept as code the plan adds (never stale)"
+                for n in new
+            ]
     else:
         target = next((c for c in record["commits"] if c["commit_id"] == revert), None)
         if target is None:
@@ -1001,6 +1054,9 @@ async def edit_plan(
     if commit:
         out["commit"] = commit["commit_id"]
     await _materialize(record, _reached(record), _decisions(record))
+    flagged = await _documents(record)
+    if kinds == ["document"] and flagged.get(doc["id"]):
+        out["document_stale"] = flagged[doc["id"]]
     if opened_answer:
         out = {**opened_answer, **out}
     return json.loads(json.dumps(out, default=str))
@@ -1026,13 +1082,17 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
     stale = _stale(reached, decided)
+    items = _overlay(record)
+    clash = ov.conflicts(items)
+    flagged = await _documents(record)
+    stale_docs = [
+        f"{ident}: " + "; ".join(reasons) for ident, reasons in flagged.items()
+    ]
     followed = [
         f"{d['moved_from']} -> {a} ({d['name']})"
         for a, d in decided.items()
         if d.get("moved_from")
     ]
-    items = _overlay(record)
-    clash = ov.conflicts(items)
     session = ps._sessions(service).get(record["session_id"]) or {}
     uncovered = [i["says"] for i in ps._start_uncovered(session)] if session else []
     seen = record.get("last_check") or {"open": set(), "flags": set()}
@@ -1041,6 +1101,7 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         "flags": set(contradicted)
         | {f"stale:{a}" for a in stale}
         | {f"overlay:{c}" for c in clash}
+        | {f"document:{d}" for d in stale_docs}
         | {f"follow:{f}" for f in followed}
         | {f"start:{u}" for u in uncovered},
     }
@@ -1100,6 +1161,17 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
             out["overlay"] = ov.lines(items)
     if shown_clash:
         out["overlay_conflicts"] = shown_clash
+    shown_docs = (
+        stale_docs
+        if report
+        else [d for d in stale_docs if f"document:{d}" not in seen["flags"]]
+    )
+    if shown_docs:
+        out["stale_documents"] = shown_docs
+    if report:
+        docs = docs_.documents(record)
+        if docs:
+            out["documents"] = docs_.lines(docs, flagged)
     # What the intent names (contracts, libraries) that no step covers yet:
     # listed when it first shows and in the report, and named again by
     # ``next`` once nothing else is open, since plans worked through one
@@ -1160,7 +1232,21 @@ async def export_plan(service, plan, branch="draft"):
         "steps": list(_steps(record).values()),
         "places": places,
         "overlay": _overlay(record),
+        "documents": [
+            {k: v for k, v in d.items() if k != "history"}
+            for d in docs_.documents(record).values()
+        ],
     }
+
+
+async def export_markdown(service, plan, branch="draft"):
+    """The plan as a markdown design document: its decision documents
+    (stale ones flagged), steps, places by verdict and history."""
+    exported = await export_plan(service, plan, branch)
+    record = await _load(service, plan, branch)
+    flagged = await _documents(record)
+    history = await log_plan(service, plan, branch)
+    return docs_.markdown(exported, docs_.documents(record), flagged, history)
 
 
 async def conform_plan(service, plan, after_snapshot, branch="draft"):
@@ -1223,4 +1309,11 @@ async def merge_plan(service, plan, person):
     rows = await _write(service, _MERGE, plan_id=plan, person=person, at=_now())
     if not rows:
         raise ValueError(f"plan {plan!r} has no draft to merge")
+    # The merged plan's decision documents stay as main's decision history.
+    store = _plans(service)
+    if plan in store and store[plan]["branch"] == "main":
+        del store[plan]
+    merged = await _load(service, plan, "main")
+    await _materialize(merged, _reached(merged), _decisions(merged))
+    await _documents(merged)
     return {"plan": plan, "main": rows[0]["head"], "merged_by": person}
