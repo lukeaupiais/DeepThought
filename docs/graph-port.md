@@ -2231,14 +2231,11 @@ overlays building on it declare one), and a place known only by its file
 repositories: a Go example with one `.env` for 8 services lost all 21
 links (no service's code is under its unit: one image runs any service's
 mounted directory, so code reaches the services only through the
-variables); a Go object store kept the 11 links of its services and
-migrators, whose config structs read each variable by `env:` tag, and lost
-16 links of observability images (Grafana, Kibana, Elasticsearch to
-Jaeger and Prometheus); a Node demo lost 35 links its 8 services got from
-one `.env` of page titles; a NestJS boilerplate kept the 13 links of its
-API; a kustomize repository with three overlays, Google's microservices
-demo (155 links), Instana's robot shop and 6 other Compose projects are
-unchanged.
+variables); a Go object store kept the 6 links its services and migrators
+get from per-service env files, whose config structs read each variable by
+`env:` tag; a kustomize repository with three overlays, Google's
+microservices demo (155 links), Instana's robot shop and 8 other Compose
+projects are unchanged.
 
 The command line a unit runs names services too (a load generator's
 `--target=http://frontend:8080`, an init container's `rpk cluster info
