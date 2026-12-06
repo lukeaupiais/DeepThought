@@ -293,7 +293,8 @@ class EnvironmentSetTests(unittest.TestCase):
 
 LIBRARY = {
     "compose.yaml": "services:\n  app:\n    build: ./app\n"
-    "    environment:\n      LIB_HOST: lib:9000\n      LIB_PORT: '9000'\n",
+    "    environment:\n      LIB_HOST: lib:9000\n      LIB_PORT: '9000'\n"
+    "      LIB_REGION: eu\n",
     "app/go.mod": "module example.test/app\n\ngo 1.22\n\n"
     "require example.test/lib v1.0.0\n",
     "app/vendor/modules.txt": "# example.test/lib v1.0.0\n## explicit\nexample.test/lib\n",
@@ -303,7 +304,13 @@ LIBRARY = {
     '\t\treturn ""\n\t}\n\treturn address()\n}\n\n'
     "func address() string { return os.Getenv(hostVariable) }\n\n"
     # Set by the deployment, but read only where main.go never calls.
-    'func Unused() string { return os.Getenv("LIB_PORT") }\n',
+    'func Unused() string { return os.Getenv("LIB_PORT") }\n\n'
+    # Reached through an interface method: the package's type implementing
+    # it reads the variable.
+    "type source interface{ Value() string }\n\n"
+    "type fromEnv struct{}\n\n"
+    'func (fromEnv) Value() string { return os.Getenv("LIB_REGION") }\n\n'
+    "func Region(s source) string { return s.Value() }\n",
     # The type checker reads this file for its own lookup; main.go is
     # matched by its imports.
     "app/config.go": 'package main\n\nimport "os"\n\n'
@@ -311,7 +318,7 @@ LIBRARY = {
     "app/main.go": "package main\n\n"
     'import "example.test/lib"\n\n'
     "func connect() string {\n\treturn lib.Dial()\n}\n\n"
-    "func main() { println(connect(), lib.Dial()) }\n",
+    "func main() { println(connect(), lib.Dial(), lib.Region(nil)) }\n",
 }
 
 
@@ -344,15 +351,25 @@ class LibraryReadTests(unittest.TestCase):
         self.assertEqual(
             reads,
             [
+                *(
+                    (
+                        "LIB_HOST",
+                        "app/main.go",
+                        line,
+                        function,
+                        "example.test/lib lib.go:14",
+                        "service-contracts.env-go-library",
+                    )
+                    for line, function in ((6, "connect"), (9, "main"))
+                ),
                 (
-                    "LIB_HOST",
+                    "LIB_REGION",
                     "app/main.go",
-                    line,
-                    function,
-                    "example.test/lib lib.go:14",
+                    9,
+                    "main",
+                    "example.test/lib lib.go:22",
                     "service-contracts.env-go-library",
-                )
-                for line, function in ((6, "connect"), (9, "main"))
+                ),
             ],
         )
 

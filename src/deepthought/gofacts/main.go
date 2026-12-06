@@ -1893,6 +1893,7 @@ func main() {
 	fset := token.NewFileSet()
 	resolveImports()
 	source := importer.ForCompiler(fset, "source", nil)
+	libraryImporter = source
 	parsed := map[string]map[string][]*ast.File{}
 	parse := func(dir string) map[string][]*ast.File {
 		if groups, ok := parsed[dir]; ok {
@@ -8710,6 +8711,10 @@ func (p *libraryPackage) reach(key string) []libraryRead {
 
 var libraryReadsCache = map[string]*libraryPackage{}
 
+// libraryImporter imports a library package's dependencies when it is
+// type-checked (libraryReads); nil leaves its calls resolved by name.
+var libraryImporter types.Importer
+
 // libraryNames is the package name libraryReads read each package as.
 var libraryNames = map[string]string{}
 
@@ -8784,6 +8789,76 @@ func libraryReads(path, dir, name string) *libraryPackage {
 	}
 	library := &libraryPackage{functions: map[string]*libraryFunction{}, reached: map[string][]libraryRead{}}
 	hasReads := false
+	// The package type-checked from source, so a call resolves to the
+	// function or method it names: a method of a concrete type to that
+	// method, an interface method to the methods of the package's types
+	// that implement the interface. A call it cannot resolve goes by name
+	// as below.
+	looksUp := false
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if sel, ok := n.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Getenv" || sel.Sel.Name == "LookupEnv") {
+				looksUp = true
+			}
+			return !looksUp
+		})
+	}
+	if !looksUp {
+		return nil
+	}
+	var info *types.Info
+	var local *types.Package
+	if libraryImporter != nil && len(files) > 0 {
+		info = &types.Info{Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+		conf := types.Config{Importer: libraryImporter, FakeImportC: true, Error: func(error) {}}
+		local, _ = conf.Check(path, fset, files, info)
+	}
+	implementers := map[string][]string{}
+	typedCall := func(fun ast.Expr) ([]string, bool) {
+		if info == nil || local == nil {
+			return nil, false
+		}
+		switch f := fun.(type) {
+		case *ast.Ident:
+			if fn, ok := info.Uses[f].(*types.Func); ok && fn.Pkg() == local {
+				return []string{libraryKey(fn)}, true
+			}
+		case *ast.SelectorExpr:
+			selection := info.Selections[f]
+			if selection == nil || selection.Kind() == types.FieldVal {
+				return nil, false
+			}
+			fn, ok := selection.Obj().(*types.Func)
+			if !ok {
+				return nil, false
+			}
+			iface, ok := selection.Recv().Underlying().(*types.Interface)
+			if !ok {
+				if fn.Pkg() != local {
+					return nil, true
+				}
+				return []string{libraryKey(fn)}, true
+			}
+			cacheKey := types.TypeString(selection.Recv(), nil) + "." + fn.Name()
+			if found, ok := implementers[cacheKey]; ok {
+				return found, true
+			}
+			var found []string
+			scope := local.Scope()
+			for _, name := range scope.Names() {
+				object, ok := scope.Lookup(name).(*types.TypeName)
+				if !ok || types.IsInterface(object.Type()) {
+					continue
+				}
+				if types.Implements(object.Type(), iface) || types.Implements(types.NewPointer(object.Type()), iface) {
+					found = append(found, name+"."+fn.Name())
+				}
+			}
+			implementers[cacheKey] = found
+			return found, true
+		}
+		return nil, false
+	}
 	for _, file := range files {
 		osName := ""
 		for _, spec := range file.Imports {
@@ -8806,6 +8881,10 @@ func libraryReads(path, dir, name string) *libraryPackage {
 			ast.Inspect(n, func(n ast.Node) bool {
 				call, ok := n.(*ast.CallExpr)
 				if !ok {
+					return true
+				}
+				if keys, ok := typedCall(call.Fun); ok {
+					calls = append(calls, keys...)
 					return true
 				}
 				switch fun := call.Fun.(type) {
