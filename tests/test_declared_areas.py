@@ -140,6 +140,12 @@ class DeployGroups(unittest.TestCase):
                 ),
                 Component("k8s_workload", "k8s/b.yaml", "Deployment/b"),
                 Component(
+                    "k8s_workload",
+                    "k8s/c.yaml",
+                    "Deployment/default/c",
+                    namespace="default",
+                ),
+                Component(
                     "compose_service",
                     "compose.yaml",
                     "worker",

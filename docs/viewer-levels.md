@@ -163,7 +163,8 @@ map and the contract roles of the code inside each component:
 3. **Areas** from what the repository declares, else its folders. The
    parts are grouped by the first of these that groups them: the owners
    CODEOWNERS names (a package is in an owner set's area when that set owns
-   more than half of its files), the Kubernetes namespaces its deploy units
+   more than half of its files; a workspace root by its manifest's owners),
+   the Kubernetes namespaces other than `default` its deploy units
    declare, the Compose profiles its services are declared in. A deploy
    unit's groups go with the package it is drawn as. A grouping groups the
    parts when it puts at least half of them in exactly one group, in at

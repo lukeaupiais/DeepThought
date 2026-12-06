@@ -2103,7 +2103,7 @@ it holds. Only declarations are read, never names:
 | Edge | Rule | Evidence |
 |------|------|----------|
 | owner Area -> GROUPS -> package component | `areas.codeowners-owner`: one owner set owns more than half of the files whose nearest package root is the component's, by the last matching CODEOWNERS rule (gitignore patterns, as GitHub, GitLab and Bitbucket read them); edge has `owned_files` and `files` | pattern_matched |
-| namespace Area -> GROUPS -> workload or Service | `areas.kubernetes-namespace`: the object's `metadata.namespace`, as written or rendered | resolved |
+| namespace Area -> GROUPS -> workload or Service | `areas.kubernetes-namespace`: the object's `metadata.namespace`, as written or rendered; `default` (where objects naming none go, and the namespace charts are rendered into) groups nothing | resolved |
 | Compose profile Area -> GROUPS -> Compose service | `areas.compose-profile`: the service lists the profile | resolved |
 
 Deploy units are grouped, not the packages they deploy: follow `GROUPS`

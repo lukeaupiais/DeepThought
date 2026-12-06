@@ -18,7 +18,8 @@ group, each ``GROUPS`` the components it holds:
   is owned by the owners of its manifest file instead: the files around its
   members are not its own.
 - ``namespace``: a Kubernetes workload or Service with ``metadata.namespace``
-  is in that namespace's area.
+  is in that namespace's area. The ``default`` namespace is where objects
+  naming none go, and where charts are rendered, so it groups nothing.
 - ``compose_profile``: a Compose service declared in profiles is in each
   profile's area.
 
@@ -45,6 +46,10 @@ from .analysis_tools.evidence import EvidenceRule, register_rule
 from .components import PACKAGE_KINDS, kept_directories
 
 GROUPINGS = ("owner", "namespace", "compose_profile")
+# Where Kubernetes puts an object that names no namespace, and the release
+# namespace charts are rendered into (deploy_facts): naming it declares no
+# group.
+KUBERNETES_DEFAULT_NAMESPACE = "default"
 
 OWNER_RULE = register_rule(
     EvidenceRule(
@@ -61,7 +66,8 @@ NAMESPACE_RULE = register_rule(
         "areas.kubernetes-namespace",
         "resolved",
         "The Kubernetes object declares this metadata.namespace, as written "
-        "or as its chart or kustomization renders it.",
+        "or as its chart or kustomization renders it; the default namespace "
+        "groups nothing.",
     )
 )
 PROFILE_RULE = register_rule(
@@ -194,7 +200,11 @@ def declared_areas(repo_url, root, components, include=("*",), exclude=()):
                 declared_in=place,
             )
     for component in components:
-        if component.kind in ("k8s_workload", "k8s_service") and component.namespace:
+        if (
+            component.kind in ("k8s_workload", "k8s_service")
+            and component.namespace
+            and component.namespace != KUBERNETES_DEFAULT_NAMESPACE
+        ):
             add("namespace", component.namespace, component, NAMESPACE_RULE)
         if component.kind == "compose_service":
             for profile in component.profiles:
