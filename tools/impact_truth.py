@@ -57,6 +57,7 @@ _FUNCTION_VALUE = re.compile(
     r"(?:function\b|(?:<(?:[^<>]|<[^<>]*>)*>\s*)?\(|[A-Za-z_$][\w$]*\s*=>)"
 )
 _CLOSE = {"(": ")", "[": "]", "{": "}", "<": ">"}
+_IDENTIFIER = re.compile(r"[A-Za-z_$#][\w$]*$")
 
 
 def _skip_balanced(text, i):
@@ -722,7 +723,16 @@ def score(
             # The one oracle node of that name in the file: an overload
             # the oracle folds into its first declaration.
             lines = candidates
-        return (d.file, min(lines), name) if lines else (d.file, d.line, name)
+        if lines:
+            return (d.file, min(lines), name)
+        label = known.get((d.file, d.line))
+        if label is not None and not _IDENTIFIER.match(label):
+            # A variable bound to a call given a function literal
+            # (`const App = memo(() => ...)`) is the engine's name for the
+            # callback the oracle labels by its call (`memo(…)`) and keys
+            # by the line that call starts on.
+            return (d.file, d.line, label)
+        return (d.file, d.line, name)
 
     definitions = {d.id: d for d in result.definitions}
     node_of = {i: oracle_node(d) for i, d in definitions.items()}
