@@ -242,6 +242,20 @@ class PlanContractTests(unittest.IsolatedAsyncioTestCase):
         checked = await plan_loop.check_plan(self.service, plan, diff=diff)
         count = next(line for line in checked["contract_breaks"] if "count" in line)
         self.assertIn("covered by step e2", count)
+        # The export lists every break with whether a step covers it.
+        exported = await plan_loop.export_plan(self.service, plan, diff=diff)
+        rows = exported["contract_breaks"]
+        self.assertEqual(len(rows), 3, rows)
+        for row in rows:
+            self.assertLessEqual(
+                {"file", "line", "name", "kind", "covered"}, set(row), row
+            )
+        self.assertEqual(
+            {r["kind"]: r["covered"] for r in rows}["FIELD_NO_DELETE"], True, rows
+        )
+        self.assertEqual(
+            (await plan_loop.export_plan(self.service, plan))["contract_breaks"], []
+        )
 
         # Each break is placed on its graph node.
         placed = await contract_checks.check_proposal(
