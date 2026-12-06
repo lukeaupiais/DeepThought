@@ -25,6 +25,7 @@ Everything else is unknown text (PLACEHOLDER).
 
 from contextlib import contextmanager
 import contextvars
+import itertools
 import re
 
 from .http import HTTP_METHODS, PLACEHOLDER
@@ -68,6 +69,24 @@ def environment_values(readers):
     finally:
         for key in added:
             _ENVIRONMENT.pop(key, None)
+
+
+# [function(content) -> reader or None]: the reader of a file no
+# ``environment_values`` block names (a caller's file a value folds
+# through), ``environment_readers``.
+_ENVIRONMENT_OF = []
+
+
+@contextmanager
+def environment_readers(reader_of):
+    """Within the block, folders of a file ``environment_values`` does not
+    name fold its environment variable reads with ``reader_of(content)``
+    (None: not read)."""
+    _ENVIRONMENT_OF.append(reader_of)
+    try:
+        yield
+    finally:
+        _ENVIRONMENT_OF.remove(reader_of)
 
 
 # {id(file content): reader}: the files whose reads of configuration
@@ -157,6 +176,8 @@ _JS_CLASSES = ("class_declaration", "class", "abstract_class_declaration")
 _JS_FIELDS = ("public_field_definition", "field_definition")
 _JS_FUNCTION_VALUES = ("arrow_function", "function_expression", "function")
 _MAX_DEPTH = 8
+# The most texts a concatenation of alternatives gives (Folder.concat).
+_CONCAT_CHOICES = 16
 # Separates the items of a folded list of strings (a list literal, or text
 # split on a fixed separator): a site given one takes each item.
 ITEMS = "\x1e"
@@ -325,8 +346,8 @@ def _python_string(node, content, folder=None, depth=0):
             if folder is None or len(inner) != 1:
                 parts.append(PLACEHOLDER)
             else:
-                parts.append(folder.part(folder.evaluate(inner[0], depth + 1)))
-    return "".join(parts)
+                parts.append(folder.evaluate(inner[0], depth + 1))
+    return folder.concat(parts) if folder is not None else "".join(parts)
 
 
 def _unescape(value):
@@ -348,6 +369,8 @@ class Folder:
             _COMPILER_ENVIRONMENT.get(id(content), {}) if script else {}
         )
         self.environment = _ENVIRONMENT.get(id(content))
+        if self.environment is None and _ENVIRONMENT_OF:
+            self.environment = _ENVIRONMENT_OF[-1](content)
         self.modules = _MODULES.get(id(content))
         self._bindings = {}
         self._active = set()
@@ -1109,10 +1132,7 @@ class Folder:
             before = self._value_before(name, scope, bindings, left, depth + 1)
             if before is None:
                 return None
-            added = self.part(self.evaluate(right, depth + 1))
-            return ALTERNATIVES.join(
-                dict.fromkeys(v + added for v in alternatives(before))
-            )
+            return self.concat([before, self.evaluate(right, depth + 1)])
         return None
 
     _STATEMENT_WRAPPERS = (
@@ -1822,6 +1842,26 @@ class Folder:
             return value.replace(ITEMS, ",")
         return PLACEHOLDER
 
+    def concat(self, values):
+        """The text of ``values`` written one after another. A value that is
+        one of several texts (ALTERNATIVES) gives the texts each choice
+        makes, up to _CONCAT_CHOICES of them; past that, unknown text."""
+        options = [
+            [self.part(a) for a in alternatives(v)]
+            if isinstance(v, str) and ALTERNATIVES in v
+            else [self.part(v)]
+            for v in values
+        ]
+        count = 1
+        for option in options:
+            count *= len(option)
+        if count == 1:
+            return "".join(o[0] for o in options)
+        if count > _CONCAT_CHOICES:
+            return "".join(self.part(v) for v in values)
+        texts = ["".join(chosen) for chosen in itertools.product(*options)]
+        return ALTERNATIVES.join(dict.fromkeys(texts))
+
     def _items(self, elements, depth):
         """A list of strings: its items' values joined by ITEMS; unknown
         text when an item is not a string or is itself a list."""
@@ -2130,16 +2170,17 @@ class Folder:
                 value = _python_string(node, content, self, depth)
                 return PLACEHOLDER if value is None else value
             if kind == "concatenated_string":
-                return "".join(
-                    self.part(self.evaluate(c, depth)) for c in node.named_children
+                return self.concat(
+                    [self.evaluate(c, depth) for c in node.named_children]
                 )
             if kind == "binary_operator":
                 operator = text(node.child_by_field_name("operator"), content)
-                left = self.part(self.evaluate(node.child_by_field_name("left"), depth))
+                left = self.evaluate(node.child_by_field_name("left"), depth)
                 if operator == "+":
-                    return left + self.part(
-                        self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.concat(
+                        [left, self.evaluate(node.child_by_field_name("right"), depth)]
                     )
+                left = self.part(left)
                 if operator == "%":
                     return re.sub(
                         r"%(?:\([^)]*\))?[-#0 +]*\d*(?:\.\d+)?[sdifr]",
@@ -2199,20 +2240,19 @@ class Folder:
                     elif child.type == "template_substitution":
                         inner = child.named_children
                         parts.append(
-                            self.part(self.evaluate(inner[0], depth))
-                            if inner
-                            else PLACEHOLDER
+                            self.evaluate(inner[0], depth) if inner else PLACEHOLDER
                         )
                     elif child.type == "escape_sequence":
                         parts.append(_unescape(text(child, content)))
-                return "".join(parts)
+                return self.concat(parts)
             if kind == "binary_expression":
                 operator = node.child_by_field_name("operator")
                 if operator is not None and operator.type == "+":
-                    return self.part(
-                        self.evaluate(node.child_by_field_name("left"), depth)
-                    ) + self.part(
-                        self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.concat(
+                        [
+                            self.evaluate(node.child_by_field_name("left"), depth),
+                            self.evaluate(node.child_by_field_name("right"), depth),
+                        ]
                     )
                 if operator is not None and operator.type in ("??", "||"):
                     # options.key ?? fallback, with options an object literal.
@@ -2267,10 +2307,11 @@ class Folder:
             if kind == "binary_expression":
                 operator = node.child_by_field_name("operator")
                 if operator is not None and operator.type == "+":
-                    return self.part(
-                        self.evaluate(node.child_by_field_name("left"), depth)
-                    ) + self.part(
-                        self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.concat(
+                        [
+                            self.evaluate(node.child_by_field_name("left"), depth),
+                            self.evaluate(node.child_by_field_name("right"), depth),
+                        ]
                     )
             if kind == "composite_literal":
                 # []string{a, b}: its elements.

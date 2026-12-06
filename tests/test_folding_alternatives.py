@@ -103,9 +103,28 @@ const d = "x." + (ready ? "one" : "two");
             self.assertEqual(self.value(2), "jobs.start")
             self.assertEqual(self.value(3), PLACEHOLDER)
 
-    def test_alternatives_inside_text_are_unknown(self):
+    def test_text_around_alternatives_gives_each_text(self):
+        self.assertEqual(self.value(4), "x." + PLACEHOLDER)
         with alternatives_fold():
-            self.assertEqual(self.value(4), "x." + PLACEHOLDER)
+            self.assertEqual(self.value(4), "x.one" + ALTERNATIVES + "x.two")
+
+    def test_too_many_combined_alternatives_are_unknown(self):
+        from deepthought.syntax import make_parser
+
+        source = (
+            b"const e = "
+            + b" + ".join(b'(r ? "a%d" : "b%d")' % (i, i) for i in range(5))
+            + b";\n"
+        )
+        tree = make_parser("typescript", ".ts").parse(source)
+        value = tree.root_node.named_children[0].named_children[0]
+        with alternatives_fold():
+            found = Folder("typescript", tree.root_node, source).evaluate(
+                value.child_by_field_name("value")
+            )
+        # 32 texts: past the limit, unknown text.
+        self.assertNotIn(ALTERNATIVES, found)
+        self.assertIn(PLACEHOLDER, found)
 
 
 @unittest.skipUnless(READY, "tree-sitter-typescript is not installed")

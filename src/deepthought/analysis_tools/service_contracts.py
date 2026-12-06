@@ -65,12 +65,14 @@ from ..service_contracts.folding import (
     Folder,
     compiler_values,
     config_values,
+    environment_readers,
     environment_values,
     module_constants,
 )
 from ..service_contracts.python_constants import ModuleConstants
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
+from ..service_contracts.dotenv_files import dotenv_units, with_dotenv
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_modules
@@ -6299,11 +6301,13 @@ class ServiceContractTool(AnalysisTool):
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         deployments = Deployments(deployed_units(root))
+        # The dotenv files beside code no deployment runs (dotenv_files).
+        dotenv = Deployments(dotenv_units(root))
 
         def environment_of(file):
             """The text an environment variable read holds where ``file``
             runs (environment_reads.environment_value)."""
-            units = deployments.running(file)
+            units = with_dotenv(deployments.running(file), dotenv.running(file))
             return lambda name, fallback, case_sensitive=True: (
                 environment_reads.environment_value(
                     name, fallback, units, case_sensitive
@@ -6461,6 +6465,35 @@ class ServiceContractTool(AnalysisTool):
                     )
                 )
             return scope
+
+        # A file a value folds through (a caller of the function holding the
+        # site) reads the environment of the deployments running it.
+        environment_files = {
+            id(content): (c.file, c.language, tree, content)
+            for c, content, tree in [*sources, *test_sources]
+            if c.language in ("python", "javascript", "typescript")
+        }
+        environment_readers_made = {}
+
+        def environment_reader(content):
+            key = id(content)
+            if key not in environment_readers_made:
+                found = environment_files.get(key)
+                environment_readers_made[key] = (
+                    None
+                    if found is None or found[3] is not content
+                    else environment_reads.EnvironmentValues(
+                        found[1],
+                        found[2].root_node,
+                        content,
+                        environment_of(found[0]),
+                        found[0],
+                        environment_aliases,
+                    )
+                )
+            return environment_readers_made[key]
+
+        self._compiler_stack.enter_context(environment_readers(environment_reader))
 
         scripts = _script_constants(root, sources)
         script_files = {
