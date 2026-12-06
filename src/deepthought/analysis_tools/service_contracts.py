@@ -6607,6 +6607,25 @@ class ServiceContractTool(AnalysisTool):
 
             return found
 
+        indexed_queues = (
+            script_jobs.IndexedQueues(
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in [*sources, *test_sources]
+                    if c.language in ("javascript", "typescript")
+                },
+                indexed,
+                {c.file: c.language for c, _, _ in [*sources, *test_sources]},
+                lambda file: (
+                    scripts.externals(file)
+                    if scripts is not None and file in scripts.sources
+                    else None
+                ),
+            )
+            if indexed is not None
+            else None
+        )
+
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
                 known_script = scripts is not None and coverage.file in scripts.sources
@@ -6891,6 +6910,7 @@ class ServiceContractTool(AnalysisTool):
                 messaging_unread.extend(found[1])
             if coverage.language in ("javascript", "typescript") and (
                 b"bull" in content
+                or (indexed_queues is not None and b".add" in content)
             ):
                 found = script_jobs.endpoints(
                     tree,
@@ -6902,6 +6922,8 @@ class ServiceContractTool(AnalysisTool):
                     scripts.externals(coverage.file)
                     if scripts is not None and coverage.file in scripts.sources
                     else None,
+                    calls_of=script_calls_of(coverage.file),
+                    queues=indexed_queues,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
