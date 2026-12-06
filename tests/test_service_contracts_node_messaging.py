@@ -74,6 +74,22 @@ async function main() {
 }
 """
 
+# A queue named by what assertQueue resolves to ({queue: name}); one the
+# broker names (assertQueue('')) stays unread.
+ASSERTED = """
+const amqp = require('amqplib');
+
+async function work() {
+  const connection = await amqp.connect('amqp://localhost');
+  const channel = await connection.createChannel();
+  const q = await channel.assertQueue('alerts_queue', { durable: true });
+  await channel.bindQueue(q.queue, 'alerts', 'critical');
+  channel.consume(q.queue, () => {});
+  const temp = await channel.assertQueue('', { exclusive: true });
+  channel.consume(temp.queue, () => {});
+}
+"""
+
 FILES = {
     "shop/package.json": '{"name": "shop"}',
     "shop/producer.js": PRODUCER,
@@ -83,6 +99,8 @@ FILES = {
     "logs/package.json": '{"name": "logs"}',
     "logs/emit.js": EMIT,
     "logs/receive.js": RECEIVE,
+    "alerts/package.json": '{"name": "alerts"}',
+    "alerts/worker.js": ASSERTED,
 }
 
 
@@ -119,10 +137,12 @@ class NodeMessagingTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                ("amqp /alerts_queue", "CONSUMES", "amqplib", "alerts/worker.js", 9),
                 # Default exchange, keyed with the queue name.
                 ("amqp /info_logs", "CONSUMES", "amqplib", "logs/receive.js", 9),
                 ("amqp /task_queue", "CONSUMES", "amqplib", "logs/receive.js", 10),
                 ("amqp /task_queue", "PUBLISHES", "amqplib", "logs/emit.js", 7),
+                ("amqp alerts/critical", "CONSUMES", "amqplib", "alerts/worker.js", 9),
                 # bindQueue('info_logs', 'logs', 'info').
                 ("amqp logs/info", "CONSUMES", "amqplib", "logs/receive.js", 9),
                 ("amqp logs/info", "PUBLISHES", "amqplib", "logs/emit.js", 6),
@@ -140,6 +160,8 @@ class NodeMessagingTests(unittest.TestCase):
                 "consume:key_pattern": 1,
                 # /audit-.*/.
                 "consume:topic_pattern": 1,
+                # temp.queue: the broker names it.
+                "consume:destination_not_literal": 1,
                 # order.kind.
                 "publish:destination_not_literal": 1,
             },

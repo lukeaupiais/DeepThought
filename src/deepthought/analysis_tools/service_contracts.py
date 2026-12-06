@@ -6538,44 +6538,47 @@ class ServiceContractTool(AnalysisTool):
                     constructions=constructions,
                 )
             else:
-                found = extract_web(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    coverage.language,
-                    package=packages.get(coverage.file.rpartition("/")[0]),
-                    nest=nest.get(_node_package(root, coverage.file)),
-                    mounts=python_mounts.get(coverage.file),
-                    parameter_routers=python_parameters.get(coverage.file),
-                    python_router_of=python_router_of,
-                    typed_routers=typed_routers.get(coverage.file),
-                    script_route_of=_with_access_paths(script_route_of, library_calls),
-                    fastify_route_of=fastify.route_of,
-                    client_of=client_of,
-                    go_routes=go_routes.get(coverage.file, {}),
-                    externals=(
-                        scripts.externals(coverage.file)
-                        if scripts is not None
-                        else None
-                    ),
-                    calls_of=(
-                        functools.partial(
-                            indexed_calls[coverage.language].calls, coverage.file
-                        )
-                        if coverage.language in indexed_calls
-                        else script_calls_of(coverage.file)
-                        if coverage.language in ("javascript", "typescript")
-                        else None
-                    ),
-                    axios_imported=(
-                        axios_imported(coverage.file)
-                        if coverage.language in ("javascript", "typescript")
-                        else None
-                    ),
-                    spec_operations=spec_operations(),
-                )
+                with environment_scope(coverage.file, coverage.language, tree, content):
+                    found = extract_web(
+                        tree,
+                        content,
+                        repo_url,
+                        coverage.file,
+                        result.definitions,
+                        coverage.language,
+                        package=packages.get(coverage.file.rpartition("/")[0]),
+                        nest=nest.get(_node_package(root, coverage.file)),
+                        mounts=python_mounts.get(coverage.file),
+                        parameter_routers=python_parameters.get(coverage.file),
+                        python_router_of=python_router_of,
+                        typed_routers=typed_routers.get(coverage.file),
+                        script_route_of=_with_access_paths(
+                            script_route_of, library_calls
+                        ),
+                        fastify_route_of=fastify.route_of,
+                        client_of=client_of,
+                        go_routes=go_routes.get(coverage.file, {}),
+                        externals=(
+                            scripts.externals(coverage.file)
+                            if scripts is not None
+                            else None
+                        ),
+                        calls_of=(
+                            functools.partial(
+                                indexed_calls[coverage.language].calls, coverage.file
+                            )
+                            if coverage.language in indexed_calls
+                            else script_calls_of(coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        axios_imported=(
+                            axios_imported(coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        spec_operations=spec_operations(),
+                    )
             if coverage.file in tests:
                 requests.extend(
                     dataclasses.replace(r, test_source=True) for r in found[1]

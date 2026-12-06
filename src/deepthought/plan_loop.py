@@ -957,7 +957,11 @@ async def _documents(plan):
     stale ones: ``{document id: [reason, ...]}``."""
     docs = docs_.documents(plan)
     located = await docs_.locate(
-        plan["service"], docs, plan["repo_url"], plan["snapshot_id"]
+        plan["service"],
+        docs,
+        plan["repo_url"],
+        plan["snapshot_id"],
+        plan.setdefault("doc_follow", {}),
     )
     flagged = docs_.stale(docs, located, set(_steps(plan)))
     await docs_.write(plan["service"], plan, docs, located, flagged)

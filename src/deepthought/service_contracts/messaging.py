@@ -1301,6 +1301,23 @@ def extract_go(sites, facts):
         for node in _walk(sites.root)
         if node.type in ("call_expression", "composite_literal")
     }
+    # Method calls by where the method's name is written: a call made on
+    # another call's result (``s.Client().Consume(...)``) starts where that
+    # call starts.
+    named = {}
+    for node in _walk(sites.root):
+        function = (
+            node.child_by_field_name("function")
+            if node.type == "call_expression"
+            else None
+        )
+        field = (
+            function.child_by_field_name("field")
+            if function is not None and function.type == "selector_expression"
+            else None
+        )
+        if field is not None:
+            named[(field.start_point.row + 1, field.start_point.column)] = node
     # Elements of a slice or map literal that leave their type out
     # (``[]T{{...}}``): read only where a rule asks for them.
     elided = {
@@ -1518,7 +1535,11 @@ def extract_go(sites, facts):
 
     sited = []
     for call in calls:
-        node = nodes.get((call.line, call.column))
+        node = (
+            named.get((call.name_line, call.name_column))
+            if call.name_line is not None
+            else None
+        ) or nodes.get((call.line, call.column))
         if node is not None:
             sited.append((node, call))
 
@@ -1720,8 +1741,7 @@ def extract_go(sites, facts):
         client = _go_kafka_client(call.declared)
         if client == "sarama":
             if method == "ConsumePartition":
-                topic = value(argument(call, 0))
-                sites.add(node, "consume", "kafka", topic, "sarama")
+                add_argument(node, call, 0, "consume", "kafka", "sarama")
             elif method == "Consume" and call.receiver is not None:
                 if call.receiver[1] != "ConsumerGroup":
                     continue
@@ -2316,11 +2336,24 @@ def extract_javascript_brokers(sites, language):
         client, kind = library_kind(sites, node)
         return kind if client in ("kafkajs", "amqplib") else None
 
+    asserted = _asserted_queues(calls, content)
+
+    def queue_of(node, owner, given):
+        """The queue a channel call names: ``q.queue`` of a const bound to
+        the same channel's ``assertQueue(name)`` (amqplib resolves it to
+        ``{queue: name, ...}``) is that name; any other argument as it
+        folds."""
+        found = _asserted_queue(node, owner, given, asserted, content)
+        name = None if found is None else folder.evaluate(found)
+        # assertQueue("") has the broker name the queue.
+        return folder.evaluate(given) if not name else name
+
     bindings = []
     for node, owner, verb, positional in calls:
         channel = owner in channels or matched(node) == "channel"
         if channel and verb == "bindQueue" and len(positional) >= 3:
-            queue, exchange, key = (folder.evaluate(a) for a in positional[:3])
+            queue = queue_of(node, owner, positional[0])
+            exchange, key = (folder.evaluate(a) for a in positional[1:3])
             bindings.append((queue, key, exchange))
     for node, owner, verb, positional in calls:
         kind = clients.get(owner)
@@ -2336,6 +2369,7 @@ def extract_javascript_brokers(sites, language):
                     matched(node),
                     verb,
                     positional,
+                    lambda given, n=node, o=owner: queue_of(n, o, given),
                 )
             finally:
                 sites.found_by = None
@@ -2348,12 +2382,82 @@ def extract_javascript_brokers(sites, language):
             "channel" if owner in channels else kind,
             verb,
             positional,
+            lambda given, n=node, o=owner: queue_of(n, o, given),
         )
 
 
-def _javascript_client_call(sites, folder, bindings, node, kind, verb, positional):
+def _asserted_queues(calls, content):
+    """{(enclosing function id, name): (channel receiver text, queue name
+    node)} of ``const name = [await] <channel>.assertQueue(queue, ...)``."""
+    found = {}
+    for node, owner, verb, positional in calls:
+        if verb != "assertQueue" or not positional:
+            continue
+        outer = node.parent
+        if outer is not None and outer.type == "await_expression":
+            outer = outer.parent
+        if outer is None or outer.type != "variable_declarator":
+            continue
+        name = outer.child_by_field_name("name")
+        declaration = outer.parent
+        if (
+            name is None
+            or name.type != "identifier"
+            or declaration is None
+            or declaration.type != "lexical_declaration"
+            or text(declaration.children[0], content) != "const"
+        ):
+            continue
+        key = (_enclosing_function(node), text(name, content))
+        # A name declared twice in one function is no one queue.
+        found[key] = None if key in found else (owner, positional[0])
+    return found
+
+
+def _enclosing_function(node):
+    """The id of the function around ``node``, None at module level."""
+    node = node.parent
+    while node is not None:
+        if node.type in (
+            "function_declaration",
+            "function_expression",
+            "function",
+            "arrow_function",
+            "method_definition",
+            "generator_function_declaration",
+        ):
+            return node.id
+        node = node.parent
+    return None
+
+
+def _asserted_queue(node, owner, given, asserted, content):
+    """The queue name node ``given`` (``q.queue``) stands for, where q is a
+    const of the call's own function bound to ``assertQueue`` on the same
+    channel receiver; else None."""
+    if given is None or given.type != "member_expression":
+        return None
+    target = given.child_by_field_name("object")
+    if (
+        target is None
+        or target.type != "identifier"
+        or text(given.child_by_field_name("property"), content) != "queue"
+    ):
+        return None
+    found = asserted.get((_enclosing_function(node), text(target, content)))
+    if found is None or found[0] != owner:
+        return None
+    return found[1]
+
+
+def _javascript_client_call(
+    sites, folder, bindings, node, kind, verb, positional, queue_of=None
+):
     """The sites of one call on a kafkajs producer or consumer, or on an
-    amqplib channel (``kind``)."""
+    amqplib channel (``kind``). ``queue_of`` folds a channel call's queue
+    argument."""
+    if queue_of is None:
+        queue_of = folder.evaluate
     content = sites.content
     if kind == "producer" and verb in ("send", "sendBatch") and positional:
         options = _js_object(positional[0], content)
@@ -2429,7 +2533,7 @@ def _javascript_client_call(sites, folder, bindings, node, kind, verb, positiona
                 folder,
             )
         elif verb == "consume" and positional:
-            queue = folder.evaluate(positional[0])
+            queue = queue_of(positional[0])
             sites.consume_queue(node, queue, bindings, "amqplib")
 
 
