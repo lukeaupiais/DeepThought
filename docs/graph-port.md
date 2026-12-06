@@ -2211,6 +2211,35 @@ instead of `environment_variable`, placed at the ConfigMap:
 |------|------|----------|
 | workload -> CONNECTS_TO -> Service | `components.kubernetes-config-service-name`: a string of a file a ConfigMap carries, the ConfigMap being of the same rendering, manifest or Go program and namespace and mounted by a container of the workload (as a volume or a projected source, only its listed items when it lists them), names the Service as for `kubernetes-service-name` | resolved |
 
+**A value written once for several units.** One `env_file` line every
+Compose service loads, one ConfigMap key several workloads mount, or one
+chart template or `values.yaml` entry several workloads render sets the
+variable for each of them, but it names a service only for the units whose
+code uses it: a project's shared `.env` holds every service's address, and
+a database image loading it does not connect to them. Such an edge carries
+`shared_by` (the number of units the place sets) and `setting` (the
+variable or key node). When the tool outputs are combined, it stays only if
+a `READS_ENV` (or `READS_CONFIG`) edge of that variable, outside tests, is
+written in a file under the unit or under a component the unit `DEPLOYS`;
+otherwise it is left out, and the variable's `NAMES_SERVICE` edge still
+leads the code that reads it to the service. A value only one unit's entry
+writes (its own `environment` item, its container's `env`) links as before.
+Without the service contracts tool (which finds the reads) nothing is left
+out. A unit is one workload whatever renders it (a kustomize base and the
+overlays building on it declare one), and a place known only by its file
+(an overlay patch not placed on a line) is no shared line. On untuned
+repositories: a Go example with one `.env` for 8 services lost all 21
+links (no service's code is under its unit: one image runs any service's
+mounted directory, so code reaches the services only through the
+variables); a Go object store kept the 11 links of its services and
+migrators, whose config structs read each variable by `env:` tag, and lost
+16 links of observability images (Grafana, Kibana, Elasticsearch to
+Jaeger and Prometheus); a Node demo lost 35 links its 8 services got from
+one `.env` of page titles; a NestJS boilerplate kept the 13 links of its
+API; a kustomize repository with three overlays, Google's microservices
+demo (155 links), Instana's robot shop and 6 other Compose projects are
+unchanged.
+
 The command line a unit runs names services too (a load generator's
 `--target=http://frontend:8080`, an init container's `rpk cluster info
 --brokers redpanda:9092`). Each argument of a Compose service's `command` or
