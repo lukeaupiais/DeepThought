@@ -10268,6 +10268,25 @@ is listed to read, the line ends "A text search for 'name' finds nothing more
 than this"; otherwise "Every other line is accounted for". Files edited since
 analysis are not read and are named. The check stops on a name more than 400
 lines mention, and nothing is said without a working copy or a subject.
+A mention is code, a comment or a string; a keyword spelled like the name
+(`delete user.id`) is none of them. A declaration's header runs from its
+recorded first line down to the first line at or after it that names it, read
+from the file itself (a decorated Python function's recorded source starts at
+its decorators, its first line is the `def`). A link at a line to the subject
+accounts for it before anything else, so a string naming it (a variable read
+as `getenv("HOST")`) or a line that also declares another name
+(`HOST = getenv("HOST")`) is that link's use.
+
+`getBlastRadius` answers carry the same accounting as `text_search`, a
+sentence (`Text search for 'name' ...`), for a subject that is a declaration
+(by the last part of its name), an environment variable or a message
+destination (by its whole name). A link whose source is a place the walk
+reached is a use by a place the answer reached; links the walk does not
+follow are named with their type, source and line; with `exclude_tests`,
+links from tests are counted as tests the answer leaves out. When nothing is
+left to read, `completeness` ends "a text search for name finds nothing
+more", so an agent need not search the text again. A group listing (`group`)
+carries no text search.
 
 ## Verification and validation
 
