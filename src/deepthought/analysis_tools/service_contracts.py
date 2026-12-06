@@ -6537,11 +6537,15 @@ class ServiceContractTool(AnalysisTool):
                     return {}
                 if target not in axios_exported:
                     t, c, language = scripts.sources[target]
-                    axios_exported[target] = (
-                        axios_exports(t, c, language, scripts.externals(target))
-                        if b"axios" in c or b"openapi-fetch" in c
-                        else {}
-                    )
+                    if b"axios" in c or b"openapi-fetch" in c:
+                        # The client's base URL reads the environment in
+                        # its own module (``VITE_API_URL || "/api"``).
+                        with environment_scope(target, language, t, c):
+                            axios_exported[target] = axios_exports(
+                                t, c, language, scripts.externals(target)
+                            )
+                    else:
+                        axios_exported[target] = {}
                 return axios_exported[target]
 
             return axios_imports(tree, content, exports_of)
