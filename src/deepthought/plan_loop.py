@@ -1116,7 +1116,29 @@ async def edit_plan(
     return json.loads(json.dumps(out, default=str))
 
 
-async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=False):
+def _step_nodes(plan):
+    """``{step id: (element ids, op)}``: what each step resolved to on the
+    snapshot, and what it does."""
+    edits = ps._session(plan["service"], plan["session_id"])["edits"]
+    out = {}
+    for ident, state in edits.items():
+        ids = set(state.get("seeds") or ())
+        if state["root"].get("id"):
+            ids.add(state["root"]["id"])
+        out[ident] = (ids, state["edit"]["op"])
+    return out
+
+
+async def check_plan(
+    service,
+    plan,
+    *,
+    snapshot_id=None,
+    branch="draft",
+    report=False,
+    diff=None,
+    own_edits=False,
+):
     """Where the plan stands since the last check: places newly open (coarse
     first: by component, then one line per file), decisions newly
     contradicted or stale, and one line of counts. Nothing is repeated that
@@ -1124,7 +1146,10 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     instead: every step, every open place and ``plan_places`` (every place
     the plan changes), for the final report. With a newer ``snapshot_id`` the
     plan is re-read on that snapshot first (decisions keep their anchors;
-    those it no longer reaches are stale)."""
+    those it no longer reaches are stale). With ``diff`` (a proposed change
+    to contract files, against the service's workspace) or ``own_edits``
+    (the workspace's edits since HEAD), buf breaking and oasdiff breaking
+    check the proposal and each break says which step covers it."""
     record = await _load(service, plan, branch)
     if snapshot_id and snapshot_id != record["snapshot_id"]:
         record["snapshot_id"] = snapshot_id
@@ -1223,6 +1248,8 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     )
     if shown_docs:
         out["stale_documents"] = shown_docs
+    if (diff or "").strip() or own_edits:
+        out.update(await _contracts(record, diff))
     if report:
         docs = docs_.documents(record)
         if docs:
@@ -1249,6 +1276,41 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         )
     out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
+
+
+async def _contracts(plan, diff):
+    """The contract checkers' verdict on a proposal, against the plan."""
+    from . import contract_checks as cc
+
+    service = plan["service"]
+    workspace = getattr(service, "workspace", None)
+    if workspace is None:
+        return {
+            "contract_checks": "not run: checking a proposal needs the "
+            "snapshot's source (the server's workspace)"
+        }
+    checked = await cc.check_proposal(
+        service,
+        plan["repo_url"],
+        plan["snapshot_id"],
+        workspace,
+        diff,
+        _step_nodes(plan),
+    )
+    out = {"contract_checks": cc.summary(checked)}
+    breaks = checked["breaks"]
+    uncovered = [b for b in breaks if not b.get("planned")]
+    if breaks:
+        out["contract_breaks"] = cc.lines(breaks)
+    if uncovered:
+        name = uncovered[0]["step_targets"][0]
+        out["contract_next"] = (
+            f"{len(uncovered)} breaking contract change(s) have no step: add "
+            f'one for each (editPlan op="change_signature", target="{name}"; '
+            "each line names what it is about) or change the proposal so it "
+            "does not break them."
+        )
+    return out
 
 
 async def export_plan(service, plan, branch="draft"):
