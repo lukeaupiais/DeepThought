@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
-import { splitNotes, Focused, Skeleton } from './Focused';
+import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
 import { shortName } from './names';
@@ -584,7 +584,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
             <option value="">None drawn</option>
             {plans.map((p) => (
               <option key={p.name} value={p.name} disabled={p.error !== null}>
-                {p.title ?? p.name}
+                {p.title ? headline(p.title) : p.name}
                 {p.source === 'graph' ? ` · ${p.branch}${p.commits ? `, ${p.commits} commits` : ''}` : p.edits ? ` (${p.edits} edits)` : ''}
               </option>
             ))}

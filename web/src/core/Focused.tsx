@@ -326,6 +326,15 @@ export function withPlanned(
  * A plan's headline: its intent up to the first colon or sentence end, when
  * that leaves a few words; the whole intent stays in the note's tooltip.
  */
+/**
+ * A box is drawn as removed only when everything the plan says about it is
+ * a removal: one removed function does not strike out the service holding it.
+ */
+export function isRemoved(counts: Record<string, number> | undefined): boolean {
+  const roles = Object.entries(counts ?? {}).filter(([, n]) => n > 0);
+  return roles.length > 0 && roles.every(([role]) => role === 'removed');
+}
+
 export function headline(intent: string): string {
   const text = intent.trim().replace(/\s+/g, ' ');
   const m = /^(.{12,}?)(?::\s|[.;!?](?:\s|$)|\s[-–—]\s)/.exec(text);
@@ -511,7 +520,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${b.kind === 'planned' ? ' is-planned' : ''}${notes?.[b.id]?.some((n) => n.role === 'removed') ? ' is-removed' : ''}${marks && !marks[b.id] && b.kind !== 'planned' && !planEnds.has(b.id) ? ' is-faded' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${b.kind === 'planned' ? ' is-planned' : ''}${isRemoved(marks?.[b.id]) ? ' is-removed' : ''}${marks && !marks[b.id] && b.kind !== 'planned' && !planEnds.has(b.id) ? ' is-faded' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}

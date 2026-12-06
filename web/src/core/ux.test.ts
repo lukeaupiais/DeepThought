@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { impactRows } from './CodeLevel';
-import { headline } from './Focused';
+import { headline, isRemoved } from './Focused';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
@@ -187,5 +187,14 @@ describe('plan headline', () => {
     expect(headline('Retire the old queue. Then drop its table.')).toBe('Retire the old queue');
     expect(headline('Short: x')).toBe('Short: x');
     expect(headline('Rename the user id field')).toBe('Rename the user id field');
+  });
+});
+
+describe('removed boxes', () => {
+  it('strikes a box out only when the plan removes everything it says there', () => {
+    expect(isRemoved({ removed: 2 })).toBe(true);
+    expect(isRemoved({ removed: 40, change: 600 })).toBe(false);
+    expect(isRemoved({ removed: 0, open: 1 })).toBe(false);
+    expect(isRemoved(undefined)).toBe(false);
   });
 });
