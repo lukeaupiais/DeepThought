@@ -1,11 +1,10 @@
-import '@xyflow/react/dist/style.css';
 import '../../core/styles.css';
 import './vscode.css';
 import ELK from 'elkjs/lib/elk-api';
 import elkWorker from 'elkjs/lib/elk-worker.min.js?raw';
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App, HttpGraphClient, Panel, type HostBridge, type Transport } from '../../core';
+import { Home, HttpGraphClient, Panel, type HostBridge, type Transport } from '../../core';
 
 /**
  * The VS Code shell: the core in a webview panel. The extension owns the
@@ -120,7 +119,7 @@ if (document.body.dataset.mode === 'lens') {
 } else {
   root.render(
     <StrictMode>
-      <App client={client} bridge={bridge} elk={elk} />
+      <Home client={client} bridge={bridge} elk={elk} />
     </StrictMode>,
   );
 }

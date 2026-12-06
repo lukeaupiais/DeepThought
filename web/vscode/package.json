@@ -24,7 +24,7 @@
       },
       {
         "command": "deepthought.showHere",
-        "title": "Show this code in the system map",
+        "title": "Show the code at the cursor beside it",
         "category": "DeepThought"
       },
       {
@@ -68,11 +68,6 @@
           "type": "boolean",
           "default": true,
           "description": "Update the Lens as the cursor moves. Off: it updates only on the Refresh command."
-        },
-        "deepthought.map.follow": {
-          "type": "boolean",
-          "default": true,
-          "description": "While the system map is open, show the place of the code at the cursor as the cursor moves. Off: the map moves only on \"Show here on map\"."
         }
       }
     },
