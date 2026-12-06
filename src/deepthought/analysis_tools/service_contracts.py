@@ -444,6 +444,16 @@ FIELD_TYPE_RULES = {
     ),
 }
 
+_GO_FORWARDED_ROUTES = (
+    " A module function or method whose parameters the router call takes as "
+    "its path (and method, handlers or router) declares the route where it "
+    "is called, with the literal path and the handlers that call passes, "
+    "through functions passing their own parameters on (a route group type, "
+    "a helper looping over paths); a router a wrapper value holds is the one "
+    "the function making the value set its field from."
+)
+
+
 ROUTE_RULES = {
     "aspnet-controller": register_rule(
         EvidenceRule(
@@ -798,7 +808,7 @@ ROUTE_RULES = {
             "Handle/Handler/HandlerFunc call (method, path, handler) on a "
             "julienschmidt/httprouter Router declares this path. The Go type "
             "checker types the receiver as the library's Router, so the "
-            "router is known by its type, not its name.",
+            "router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
         )
     ),
     "gin": register_rule(
@@ -816,7 +826,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "echo": register_rule(
@@ -833,7 +843,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "chi": register_rule(
@@ -852,7 +862,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "fiber": register_rule(
@@ -872,7 +882,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "grpc-http-annotation": register_rule(
