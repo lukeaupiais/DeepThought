@@ -1216,7 +1216,9 @@ def run_indexer(
         other += [d for d in parsed.documents if d.relative_path in stubs]
         # A file the indexer crashed on is empty in the copy it indexed.
         other += [d for d in parsed.documents if d.relative_path in crashed]
-        for document in outside + other:
+        # A document can be dropped for more than one reason (a stub or a
+        # file the indexer crashed on that a pass did not choose): once.
+        for document in {d.relative_path: d for d in outside + other}.values():
             parsed.documents.remove(document)
         run.crashed = tuple(crashed)
         if spec.name == "scip-python":
