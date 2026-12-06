@@ -54,6 +54,7 @@ from ..service_contracts.tornado_routes import tornado_routes
 from ..service_contracts.falcon_routes import falcon_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
+from ..service_contracts.ts_rest import TsRest
 from ..service_contracts.deployed import (
     Deployments,
     command_line,
@@ -703,6 +704,21 @@ ROUTE_RULES = {
             "method (get, post, ..., all of IRouter, Application or an "
             "IRoute chain from route(path)) with a handler argument declares "
             "this path; prefixes given to use are joined.",
+        )
+    ),
+    "ts-rest-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.ts-rest-route",
+            "pattern_matched",
+            "A call of a ts-rest server, which the scip-typescript index "
+            "resolves to a server package of ts-rest (router of initServer or "
+            "tsr, createNextHandler, createLambdaHandler, tsRestHandler, ...), "
+            "given a contract and an implementation object implements the "
+            "contract: each member of the implementation holding a function "
+            "handles the route of the same key, whose method and path the "
+            "contract declares (routes made with router of @ts-rest/core's "
+            "initContract, followed through names, member reads and imports "
+            "by the index; pathPrefix options are joined).",
         )
     ),
     "express-indexed-access-path": register_rule(
@@ -6314,6 +6330,23 @@ class ServiceContractTool(AnalysisTool):
             return scope
 
         scripts = _script_constants(root, sources)
+        script_files = {
+            c.file: (tree, content)
+            for c, content, tree in [*sources, *test_sources]
+            if c.language in ("javascript", "typescript")
+        }
+
+        def resolve_script(file, specifier):
+            """The file a module specifier names: the compiler's resolution,
+            else a relative path."""
+            compiled = (
+                scripts.compiler.modules.get((file, specifier))
+                if scripts is not None
+                else None
+            )
+            return compiled or resolve_script_module(file, specifier, script_files)
+
+        ts_rest = TsRest(script_files, indexed, resolve_script)
         library_calls, library_failure = _library_calls(root, result, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
@@ -6556,6 +6589,7 @@ class ServiceContractTool(AnalysisTool):
                             script_route_of, library_calls
                         ),
                         fastify_route_of=fastify.route_of,
+                        ts_rest_routes=ts_rest.routes,
                         client_of=client_of,
                         go_routes=go_routes.get(coverage.file, {}),
                         externals=(
