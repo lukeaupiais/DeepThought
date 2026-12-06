@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -549,6 +550,131 @@ class ConsumerTests(unittest.TestCase):
         )
 
 
+SHARED_ENV = {
+    "compose.yaml": "services:\n"
+    "  api:\n    build: ./api\n    env_file: .env\n"
+    "  worker:\n    build: ./worker\n    env_file: .env\n"
+    "  db:\n    image: postgres:16\n    env_file: .env\n"
+    "    environment:\n      REPLICA_OF: http://api:8000\n",
+    ".env": "DB_HOST=db:5432\nAPI_URL=http://api:8000\n",
+    "api/requirements.txt": "flask\n",
+    "api/main.py": "import os\n\nHOST = os.environ['DB_HOST']\n",
+    "worker/requirements.txt": "requests\n",
+    "worker/run.py": "import os\n\nURL = os.getenv('API_URL')\n",
+}
+
+
+class SharedSettingTests(unittest.TestCase):
+    @needs_deploy_tools
+    def test_a_shared_env_file_links_only_the_units_reading_it(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, SHARED_ENV)
+            outputs = [
+                asyncio.run(ComponentsTool(directory).analyze("repo")),
+                asyncio.run(ServiceContractTool(Path(directory)).analyze("repo")),
+            ]
+
+        def links(output, kind):
+            return sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::")[-2],
+                )
+                for r in output.relationships
+                if r.type == kind
+            )
+
+        # Every service loading .env is given both addresses (none its own).
+        self.assertEqual(
+            links(outputs[0], "CONNECTS_TO"),
+            [
+                ("api", "db"),
+                ("db", "api"),
+                ("db", "api"),
+                ("worker", "api"),
+                ("worker", "db"),
+            ],
+        )
+        combined, _ = _combine(outputs, "repo", "rev", WriteCoordinatorConfig())
+        # Only the services whose code reads a variable connect through it;
+        # the db's own environment entry is its alone and stays.
+        self.assertEqual(
+            links(combined, "CONNECTS_TO"),
+            [("api", "db"), ("db", "api"), ("worker", "api")],
+        )
+        # The variables still name their services.
+        self.assertEqual(
+            sorted(
+                {
+                    (
+                        r.source_match["qualified_name"].split("::")[-1],
+                        r.target_match["qualified_name"].split("::")[-2],
+                    )
+                    for r in combined.relationships
+                    if r.type == "NAMES_SERVICE"
+                }
+            ),
+            [("API_URL", "api"), ("DB_HOST", "db"), ("REPLICA_OF", "api")],
+        )
+        # Without the code's reads, nothing is left out.
+        alone, _ = _combine(outputs[:1], "repo", "rev", WriteCoordinatorConfig())
+        self.assertEqual(len(links(alone, "CONNECTS_TO")), 5)
+
+
+SHARED_CLIENTS = {
+    "compose.yaml": "services:\n"
+    "  orders:\n    build: ./services/orders\n    env_file: .env\n"
+    "  billing:\n    image: nginx\n    env_file: .env\n"
+    "  stock:\n    image: nginx\n    env_file: .env\n",
+    ".env": "BILLING_ADDR=billing:80\nSTOCK_ADDR=stock:80\n",
+    "go.work": "go 1.22\n\nuse (\n\t./common\n\t./services/orders\n)\n",
+    "common/go.mod": "module example.com/common\n\ngo 1.22\n",
+    "common/clients/clients.go": 'package clients\n\nimport "os"\n\n'
+    'func Billing() string { return os.Getenv("BILLING_ADDR") }\n\n'
+    'func Stock() string { return os.Getenv("STOCK_ADDR") }\n',
+    "services/orders/go.mod": "module example.com/orders\n\ngo 1.22\n\n"
+    "require example.com/common v0.0.0\n\n"
+    "replace example.com/common => ../../common\n",
+    "services/orders/main.go": "package main\n\n"
+    'import "example.com/common/clients"\n\n'
+    "func main() { println(clients.Billing()) }\n",
+}
+
+
+class SharedClientTests(unittest.TestCase):
+    @unittest.skipUnless(
+        importlib.util.find_spec("tree_sitter_go") and shutil.which("go"),
+        "Install the go grammar and Go",
+    )
+    @needs_deploy_tools
+    def test_a_shared_client_package_counts_only_the_clients_a_unit_calls(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, SHARED_CLIENTS)
+            outputs = [
+                asyncio.run(TreeSitterTool(directory).analyze("repo")),
+                asyncio.run(ComponentsTool(directory).analyze("repo")),
+                asyncio.run(ServiceContractTool(Path(directory)).analyze("repo")),
+            ]
+        combined, _ = _combine(outputs, "repo", "rev", WriteCoordinatorConfig())
+        # The client package reads both addresses; orders calls only the
+        # billing client, and the images run no code of the repository.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::")[-2],
+                )
+                for r in combined.relationships
+                if r.type == "CONNECTS_TO"
+            ),
+            [("orders", "billing")],
+        )
+
+
 class MessagingContractTests(unittest.TestCase):
     def test_consumers_use_the_publishers_package(self):
         from deepthought.analysis_tools.components import bind_contract_users
@@ -922,6 +1048,55 @@ class ComposeTests(unittest.TestCase):
                 ("api", "go.mod", "components.compose-mounted-run"),
                 ("web", "web/package.json", "components.compose-mounted-run"),
                 ("worker", "jobs/pyproject.toml", "components.compose-mounted-run"),
+            ],
+        )
+
+    @needs_deploy_tools
+    def test_an_image_running_the_mounted_directory_its_service_names(self):
+        # One image for every service: its entrypoint script starts a file
+        # watcher whose configuration runs a start script, which runs the
+        # mounted directory the service's environment names.
+        files = {
+            "compose.yaml": "services:\n"
+            "  orders:\n    build: docker/app\n    working_dir: /src\n"
+            "    volumes: ['./services:/src']\n"
+            "    environment:\n      SERVICE: orders\n"
+            "  billing:\n    build: docker/app\n    working_dir: /src\n"
+            "    volumes: ['./services:/src']\n"
+            "    environment:\n      SERVICE: billing\n"
+            # A service whose variable is not set runs none.
+            "  unknown:\n    build: docker/app\n    working_dir: /src\n"
+            "    volumes: ['./services:/src']\n",
+            "docker/app/Dockerfile": "FROM golang:1.23\nCOPY watch.conf /etc/\n"
+            "COPY start.sh entrypoint.sh /\n"
+            'ENTRYPOINT ["/entrypoint.sh"]\n',
+            "docker/app/entrypoint.sh": "#!/bin/sh\nwatcher -c /etc/watch.conf\n",
+            "docker/app/watch.conf": "-r '\\.go$' -s sh /start.sh\n",
+            "docker/app/start.sh": "#!/bin/sh\ncd $SERVICE && go run .\n",
+            "services/orders/go.mod": "module example.com/orders\n",
+            "services/orders/main.go": "package main\n",
+            "services/billing/go.mod": "module example.com/billing\n",
+            "services/billing/main.go": "package main\n",
+        }
+        output = self.analyze(files)
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].split("::")[1],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DEPLOYS"
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "billing",
+                    "services/billing/go.mod",
+                    "components.compose-mounted-run",
+                ),
+                ("orders", "services/orders/go.mod", "components.compose-mounted-run"),
             ],
         )
 

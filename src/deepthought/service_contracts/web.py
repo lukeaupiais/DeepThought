@@ -16,7 +16,7 @@ scip-python index resolves the receiver name to; URLs are folded by
 from collections import defaultdict
 import re
 
-from ..syntax import identifier
+from ..syntax import decorated_members, identifier
 from .folding import MISSING, Folder, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
@@ -284,6 +284,20 @@ class _Context:
                 argument_from=tuple(argument_from),
             )
         )
+
+    def paths(self, node):
+        """The texts a route's path argument ``node`` has: when it is built
+        from parameters of the function around the registration, each text
+        the calls of that function give (``self.calls_of``; a call leaving a
+        parameter out gives its default), else its one text."""
+        found = [
+            value
+            for value, _ in fold_through_calls(
+                self.folder, lambda folder: folder.evaluate(node), self.calls_of
+            )
+        ]
+        known = [value for value in found if PLACEHOLDER not in value]
+        return known or found[:1]
 
     def request_folded(self, node, compute, client):
         """Add the requests ``compute(folder)`` gives as (method, URL). A
@@ -956,10 +970,11 @@ def extract_python(context):
         if handler_node is not None and handler_node.type == "identifier":
             handler = context.named_function(text(handler_node, content))
         for prefix in prefixes:
-            path, base_unknown = _unknown_base(
-                _python_path(prefix + context.folder.evaluate(path_node), "aiohttp")
-            )
-            context.route(node, methods, path, "aiohttp", handler, base_unknown)
+            for written in context.paths(path_node):
+                path, base_unknown = _unknown_base(
+                    _python_path(prefix + written, "aiohttp")
+                )
+                context.route(node, methods, path, "aiohttp", handler, base_unknown)
 
     def aiohttp_routes(node, verb, owner_node, keywords, positional):
         """Read ``app.router.add_*(...)`` and ``app.add_routes([...])`` of an
@@ -1067,23 +1082,23 @@ def extract_python(context):
                     if framework == "fastapi"
                     else ()
                 )
+                written = context.paths(path_node)
                 for prefix in prefixes:
-                    path = _python_path(
-                        prefix + context.folder.evaluate(path_node), framework
-                    )
-                    # A prefix the code does not fix (a setting) leaves the
-                    # route, with its base marked unknown.
-                    path, base_unknown = _unknown_base(path)
-                    context.route(
-                        call,
-                        methods,
-                        path,
-                        framework,
-                        handler,
-                        base_unknown,
-                        payloads=payloads,
-                        receiver_indexed=indexed,
-                    )
+                    for declared in written:
+                        path = _python_path(prefix + declared, framework)
+                        # A prefix the code does not fix (a setting) leaves
+                        # the route, with its base marked unknown.
+                        path, base_unknown = _unknown_base(path)
+                        context.route(
+                            call,
+                            methods,
+                            path,
+                            framework,
+                            handler,
+                            base_unknown,
+                            payloads=payloads,
+                            receiver_indexed=indexed,
+                        )
         elif node.type == "call":
             function = node.child_by_field_name("function")
             if function.type != "attribute":
@@ -1152,17 +1167,20 @@ def _method(folder, node, default="GET"):
 
 
 def _fetch_method(folder, method, default, init):
-    """fetch's method: the options literal's ``method``, else, for options
-    a parameter takes (``fetch(url, options)`` in a request helper), the
-    ``method`` of the object literal the helper's caller passes (GET when
-    it has none)."""
-    if method is not None or init is None or init.type != "identifier":
+    """fetch's method: the options literal's ``method``, else the ``method``
+    of the object the options fold to: a parameter given an object literal
+    by the helper's caller (``fetch(url, options)``), or an object built
+    from one through spreads and methods returning it
+    (``fetch(url, {...options, signal})``,
+    ``fetch(url, this.withHeaders(options))``); GET when it has none, None
+    when a part of it is not known."""
+    if method is not None or init is None:
         return _method(folder, method, default)
-    given = folder.parameter_field(init, "method")
+    given = folder.object_field(init, "method")
     if given is MISSING:
         return "GET"
     if not isinstance(given, str) or PLACEHOLDER in given:
-        return default
+        return None
     given = given.upper()
     return given if given in HTTP_METHODS else None
 
@@ -2117,21 +2135,24 @@ def _fastify_route(context, node, positional, verb, prefixes):
         if handler_node is not None and handler_node.type == "identifier"
         else None
     )
-    declared = context.folder.evaluate(url)
-    for prefix in prefixes:
-        path, base_unknown = _express_path(prefix + declared), False
-        if path.startswith(PLACEHOLDER):
-            rest = path.lstrip(PLACEHOLDER)
-            path, base_unknown = (rest if rest.startswith("/") else "/" + rest), True
-        context.route(
-            node,
-            methods,
-            path,
-            "fastify",
-            handler,
-            base_unknown,
-            handler_node=handler_node,
-        )
+    for declared in context.paths(url):
+        for prefix in prefixes:
+            path, base_unknown = _express_path(prefix + declared), False
+            if path.startswith(PLACEHOLDER):
+                rest = path.lstrip(PLACEHOLDER)
+                path, base_unknown = (
+                    (rest if rest.startswith("/") else "/" + rest),
+                    True,
+                )
+            context.route(
+                node,
+                methods,
+                path,
+                "fastify",
+                handler,
+                base_unknown,
+                handler_node=handler_node,
+            )
 
 
 def _typed_script_route(
@@ -2208,17 +2229,6 @@ def _typed_script_route(
             outer = outer.parent
         if outer.parent is not None and outer.parent.type == "variable_declarator":
             named = outer.parent.child_by_field_name("name")
-    written = context.folder.evaluate(path_node)
-    if (
-        framework == "koa-router"
-        and written
-        and not written.startswith(("/", PLACEHOLDER))
-    ):
-        # koa-router joins a route path to the prefix its router is used
-        # under (``use("/", router.routes())``) as written: "a.b" under "/"
-        # serves "/a.b".
-        written = "/" + written
-    declared = _own_prefix(context, owner) + written
     mounted = (
         router_key(context.folder, named, content)
         if named.type == "identifier"
@@ -2227,22 +2237,33 @@ def _typed_script_route(
     middleware = (
         run_before(node, mounted, own, handler) if run_before is not None else ()
     )
-    for prefix in context.mounts.get(mounted, [""]):
-        path, base_unknown = _express_path(prefix + declared), False
-        if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
-            path, base_unknown = _unknown_base(path)
-        context.route(
-            node,
-            [method],
-            path,
-            framework,
-            handler,
-            base_unknown,
-            receiver_indexed=True,
-            middleware=middleware,
-            handler_node=handler_node,
-            found_by=found_by,
-        )
+    for written in context.paths(path_node):
+        if (
+            framework == "koa-router"
+            and written
+            and not written.startswith(("/", PLACEHOLDER))
+        ):
+            # koa-router joins a route path to the prefix its router is
+            # used under (``use("/", router.routes())``) as written: "a.b"
+            # under "/" serves "/a.b".
+            written = "/" + written
+        declared = _own_prefix(context, owner) + written
+        for prefix in context.mounts.get(mounted, [""]):
+            path, base_unknown = _express_path(prefix + declared), False
+            if prefix.startswith(PLACEHOLDER) or path.startswith(PLACEHOLDER):
+                path, base_unknown = _unknown_base(path)
+            context.route(
+                node,
+                [method],
+                path,
+                framework,
+                handler,
+                base_unknown,
+                receiver_indexed=True,
+                middleware=middleware,
+                handler_node=handler_node,
+                found_by=found_by,
+            )
 
 
 def extract_javascript(context, nest=None, axios_imports=None):
@@ -2509,26 +2530,26 @@ def extract_javascript(context, nest=None, axios_imports=None):
                     else None
                 )
                 methods = [ANY_METHOD] if verb == "all" else [_VERBS[verb]]
-                declared = context.folder.evaluate(positional[0])
                 mounted = router_key(
                     context.folder, function.child_by_field_name("object"), content
                 )
                 middleware = run_before(node, mounted, positional[1:-1], handler)
-                for prefix in context.mounts.get(mounted, [""]):
-                    path, base_unknown = _express_path(prefix + declared), False
-                    if prefix.startswith(PLACEHOLDER):
-                        # Mounted at a path that is not literal.
-                        path, base_unknown = _unknown_base(path)
-                    context.route(
-                        node,
-                        methods,
-                        path,
-                        "express",
-                        handler,
-                        base_unknown,
-                        middleware=middleware,
-                        handler_node=handler_node,
-                    )
+                for declared in context.paths(positional[0]):
+                    for prefix in context.mounts.get(mounted, [""]):
+                        path, base_unknown = _express_path(prefix + declared), False
+                        if prefix.startswith(PLACEHOLDER):
+                            # Mounted at a path that is not literal.
+                            path, base_unknown = _unknown_base(path)
+                        context.route(
+                            node,
+                            methods,
+                            path,
+                            "express",
+                            handler,
+                            base_unknown,
+                            middleware=middleware,
+                            handler_node=handler_node,
+                        )
                 continue
             if owner == "$http" and verb in _VERBS and positional:
                 context.request_folded(
@@ -3062,15 +3083,9 @@ def extract_nest(context, modules, nest):
             for base in _nest_paths(context, first)
         ]
         body = node.child_by_field_name("body")
-        pending = []
-        for member in [] if body is None else body.named_children:
-            if member.type == "decorator":
-                pending.append(member)
-                continue
+        for member, decorators in decorated_members(body):
             if member.type != "method_definition":
-                pending = []
                 continue
-            decorators, pending = pending, []
             method_name = text(member.child_by_field_name("name"), content)
             handler = context.definition_of(member) or context.named_function(
                 f"{class_name}.{method_name}"

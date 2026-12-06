@@ -176,6 +176,8 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-levels button:disabled { opacity: 0.45; cursor: default; }
 .dt-panel-hold.is-held { background: var(--dt-accent-soft); color: var(--dt-accent); border-color: var(--dt-accent); }
 .dt-panel-why { font-size: 12px; margin: 0; }
+.dt-grouping { margin: 0 0 6px; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.dt-grouping select { font: inherit; padding: 1px 4px; }
 .dt-panel-title { font-size: 16px; margin: 6px 0 0; overflow-wrap: anywhere; }
 .dt-panel .dt-small { margin: 0 0 4px; }
 .dt-panel-more { font-size: 12.5px; color: var(--dt-muted); }
@@ -337,3 +339,5 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-decision.is-ok { border-color: #2e7d32; }
 .dt-decision.is-bad { border-color: #c62828; }
 .dt-decision-v { font-weight: 600; }
+.dt-f-load input { display: none; }
+.dt-f-load { cursor: pointer; }

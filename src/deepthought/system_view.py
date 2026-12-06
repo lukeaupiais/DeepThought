@@ -216,8 +216,13 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
 class SystemViews:
     """Whole-snapshot reads for viewers, over the same driver the tools use."""
 
-    def __init__(self, driver, database="neo4j", *, timeout=30, plans=None):
+    def __init__(
+        self, driver, database="neo4j", *, timeout=30, plans=None, merging=False
+    ):
         self.driver = driver
+        # Whether a person at this viewer may merge a graph plan's draft
+        # (``deepthought-graph view --allow-merge``). Off: every read only.
+        self.merging = bool(merging)
         self.database = _text(database, "database")
         self.timeout = timeout
         # The directory plans are read from (``plan_view``), if one was given.
@@ -266,6 +271,55 @@ class SystemViews:
                 await tx.rollback()
         return [graph_plan_entry(row) for row in rows]
 
+    def _plans_service(self):
+        if self._plan_service is None:
+            self._plan_service = GraphQueryService(self.driver, self.database)
+        return self._plan_service
+
+    async def _graph_plan_in(self, repo_url, name):
+        from .plan_view import graph_plan_id
+
+        _text(repo_url, "repo_url")
+        plan_id = graph_plan_id(name)
+        entry = next(
+            (p for p in await self.graph_plans(repo_url) if p["name"] == name), None
+        )
+        if plan_id is None or entry is None:
+            raise ValueError("no such plan")
+        return plan_id
+
+    async def plan_history(self, repo_url, name):
+        """A graph plan's commits on its draft, and what the draft changes
+        from what a person last merged (``main``): steps added or removed and
+        decisions changed. Read only."""
+        from . import plan_loop
+
+        plan_id = await self._graph_plan_in(repo_url, name)
+        service = self._plans_service()
+        return {
+            "plan": name,
+            "commits": await plan_loop.log_plan(service, plan_id),
+            "unmerged": await plan_loop.diff_plan(service, plan_id),
+            "can_merge": self.merging,
+        }
+
+    async def merge_plan(self, repo_url, name, person):
+        """A person accepts the draft: the plan's ``main`` moves to the
+        draft's head, recorded with their name. Only when the viewer was
+        started with merging allowed; agents never reach this."""
+        from . import plan_loop
+
+        if not self.merging:
+            raise PermissionError(
+                "this viewer was started read only; start it with --allow-merge"
+            )
+        person = _text(person, "person").strip()
+        if not person or len(person) > 100:
+            raise ValueError("person must name who merges (at most 100 characters)")
+        plan_id = await self._graph_plan_in(repo_url, name)
+        merged = await plan_loop.merge_plan(self._plans_service(), plan_id, person)
+        return {**merged, "plan": name}
+
     async def _graph_plan(self, repo_url, snapshot_id, name, plan_id):
         """A graph plan's places with the decision in force for each. The
         plan's steps are replayed in memory once per head commit; nothing is
@@ -280,9 +334,7 @@ class SystemViews:
             raise ValueError("no such plan")
         key = (repo_url, snapshot_id, name, entry["branch"], entry["head"])
         if key not in self._checked:
-            if self._plan_service is None:
-                self._plan_service = GraphQueryService(self.driver, self.database)
-            service = self._plan_service
+            service = self._plans_service()
             # A newer head means new commits: read the plan again.
             plan_loop._plans(service).pop(plan_id, None)
             export = await plan_loop.export_plan(service, plan_id, entry["branch"])
@@ -499,7 +551,18 @@ class SystemViews:
                     "name": row["name"],
                     "kind": (sorted(row["kinds"]) or ["contract"])[0],
                 }
-        return assemble_service_map(
+        # The groups the repository declares above its parts (see
+        # declared_areas): owners, namespaces, Compose profiles.
+        groups = await self._rows(
+            "MATCH (g:Area {repo_url:$repo_url,snapshot_id:$snapshot_id})"
+            "-[:GROUPS]->(c:Component {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "RETURN g.grouped_by AS grouped_by, g.name AS name, "
+            "g.declared_in AS declared_in, c.qualified_name AS component "
+            "ORDER BY grouped_by, name, component",
+            repo_url,
+            snapshot_id,
+        )
+        service_map = assemble_service_map(
             repo_url,
             snapshot_id,
             [
@@ -517,6 +580,8 @@ class SystemViews:
             ],
             contracts,
         )
+        service_map["groups"] = groups
+        return service_map
 
     INSIDE_VIEWS_KEPT = 16
 
@@ -869,7 +934,9 @@ class SystemViews:
         kept.move_to_end(key)
         return kept[key]
 
-    async def architecture(self, repo_url, snapshot_id, area=None, plan=None):
+    async def architecture(
+        self, repo_url, snapshot_id, area=None, plan=None, group_by=None
+    ):
         """The drawn architecture (see ``architecture_view``): the system's
         areas, or the boxes of one area. With ``plan``, the places it names
         counted by role on the drawn box each falls in."""
@@ -877,7 +944,7 @@ class SystemViews:
 
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
         view = assemble_architecture(
-            repo_url, snapshot_id, service_map, role_rows, area=area
+            repo_url, snapshot_id, service_map, role_rows, area=area, group_by=group_by
         )
         if plan is None:
             return view
@@ -901,7 +968,7 @@ class SystemViews:
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         return view
 
-    async def open_at(self, repo_url, snapshot_id, path, line):
+    async def open_at(self, repo_url, snapshot_id, path, line, group_by=None):
         """The view the code at ``path:line`` opens (see
         ``architecture_view.choose_opening``)."""
         from .architecture_view import area_of, choose_opening, library_ids, toward_box
@@ -955,7 +1022,7 @@ class SystemViews:
             service_map, role_rows = await self._architecture_inputs(
                 repo_url, snapshot_id
             )
-            drawn, area = area_of(service_map, role_rows, home_id)
+            drawn, area = area_of(service_map, role_rows, home_id, group_by)
         answer = choose_opening(here, line, links, home_id, drawn, area)
         if home_id is not None and answer.get("level") == "area":
             called = answer.get("toward")

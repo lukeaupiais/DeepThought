@@ -22,10 +22,9 @@ answers in one report:
 
 from __future__ import annotations
 
-from fnmatch import fnmatch
 import json
-from pathlib import Path
 
+from . import codeowners
 from .blast_radius import _CONTRACT_KINDS, _rows
 from .plan_check import BREAKING, check_plan
 from .plan_session import _sessions, _start_uncovered, _status, open_plan
@@ -57,39 +56,13 @@ def _codeowners(workspace):
     """(pattern, owners) rules of the workspace's CODEOWNERS, in file order."""
     if workspace is None:
         return None
-    for place in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
-        path = Path(workspace) / place
-        if path.is_file():
-            rules = []
-            for line in path.read_text(errors="replace").splitlines():
-                line = line.split("#", 1)[0].strip()
-                if not line:
-                    continue
-                pattern, *owners = line.split()
-                rules.append((pattern, owners))
-            return rules
-    return []
+    found = codeowners.read_rules(workspace)
+    return found[1] if found else []
 
 
 def _owners(rules, path):
-    """The owners of ``path``: the last matching rule wins, as on GitHub. A
-    pattern with a slash (other than a trailing one) is anchored at the root
-    and matches the path or a directory above it; one without matches any
-    file or directory name on the path."""
-    parts = path.split("/")
-    prefixes = ["/".join(parts[: i + 1]) for i in range(len(parts))]
-    found = []
-    for pattern, owners in rules:
-        body = pattern.strip("/")
-        if body in ("*", "**"):
-            hit = True
-        elif "/" in body or pattern.startswith("/"):
-            hit = any(fnmatch(prefix, body) for prefix in prefixes)
-        else:
-            hit = any(fnmatch(part, body) for part in parts)
-        if hit:
-            found = owners
-    return found
+    """The owners of ``path``: the last matching rule wins, as on GitHub."""
+    return list(codeowners.owners(rules, path))
 
 
 def _across(report):

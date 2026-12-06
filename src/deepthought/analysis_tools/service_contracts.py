@@ -41,8 +41,11 @@ from ..service_contracts import openapi_specs
 from ..service_contracts import resolve as contract_rules
 from ..service_contracts.config_documents import (
     ConfigDocuments,
+    ConstantItems,
     FileConfig,
     GoValueReads,
+    NodeConfig,
+    ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
 from ..service_contracts.django_urls import django_routes
@@ -68,6 +71,7 @@ from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 
 from .components import config_key_name, environment_name
+from ..service_contracts import go_modules
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
     aws_cdk,
@@ -2657,8 +2661,15 @@ CONFIG_VALUE_RULE = register_rule(
         "the one the repository's configuration documents (YAML, JSON and "
         "TOML files that are not package, build, deployment or API "
         "manifests) nearest the reading file (the deepest directory holding "
-        "both) set at that key path, matched without case. site_rule is "
-        "the call's own rule.",
+        "both) set at that key path, matched without case. TypeScript "
+        "compiler (JavaScript/TypeScript): the destination is a setting "
+        "read by key path from node-config (the npm package config) or "
+        "convict, as the compiler resolves the name to the package; the "
+        "text is the one node-config's documents in the configuration "
+        "directory of the reading file's package set at that path (default "
+        "and local, and the deployment's files where the deployments set "
+        "NODE_ENV), or convict's schema default, unless the deployments set "
+        "the variable mapped to it. site_rule is the call's own rule.",
     )
 )
 # A broker that is also a datastore read here: its channels live on it.
@@ -2722,8 +2733,9 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-config",
             "name_matched",
             "go/types: the address field of the client's options is a chain "
-            "of struct fields, keyed by their json (else yaml) tags or names; "
-            "the key joins the deployed configuration files' key of that name.",
+            "of struct fields, keyed by their json (else yaml) tags or "
+            "names, else as the decoder filling its type keys them; the key "
+            "joins the deployed configuration files' key of that name.",
         )
     ),
     "env": register_rule(
@@ -2731,7 +2743,10 @@ DATASTORE_ADDRESS_RULES = {
             "service-contracts.datastore-address-env",
             "resolved",
             "go/types: the address field of the client's options is an "
-            "environment lookup with a constant name.",
+            "environment lookup with a constant name, or a struct field an "
+            "env library (cleanenv, caarlos0/env, envconfig, go-envconfig) "
+            "sets from the variable its tag names, for a type the library "
+            "is given.",
         )
     ),
     "python-env": register_rule(
@@ -4459,10 +4474,7 @@ def _go_messaging_facts(root, sources):
         c.file
         for c, content, _ in sources
         if c.language == "go"
-        and any(
-            f'"{package}"'.encode() in content
-            for package in go_routes_module.ROUTER_PACKAGES
-        )
+        and go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
     ]
     if not routers:
         routing = []
@@ -4566,7 +4578,7 @@ def _go_messaging_facts(root, sources):
             ([], []),
             [],
             [],
-            ([], [], [], []),
+            ([], [], [], [], [], []),
             {},
         )
     facts = go_facts.collect(
@@ -4620,7 +4632,7 @@ def _go_messaging_facts(root, sources):
         for call in facts.calls
         if call.method == "Next"
         and call.receiver is not None
-        and call.receiver[0] in _FIBER_PACKAGES
+        and go_modules.nearest(_FIBER_PACKAGES, call.receiver[0]) is not None
         and call.receiver[1] == "Ctx"
         and call.operand is not None
         and call.operand[0] == "o"
@@ -4660,6 +4672,8 @@ def _go_messaging_facts(root, sources):
             facts.constant_values,
             facts.env_values,
             facts.field_params,
+            facts.constant_items,
+            facts.method_returns,
         ),
         _go_argument_methods(facts),
     )
@@ -5944,7 +5958,14 @@ class ServiceContractTool(AnalysisTool):
             (go_jsonrpc_requests, go_jsonrpc_handles),
             go_metadata,
             go_listens,
-            (go_config_values, go_constant_values, go_env_values, go_field_params),
+            (
+                go_config_values,
+                go_constant_values,
+                go_env_values,
+                go_field_params,
+                go_constant_items,
+                go_method_returns,
+            ),
             go_argument_methods,
         ) = _go_messaging_facts(root, sources)
         config_reads = [
@@ -6120,6 +6141,12 @@ class ServiceContractTool(AnalysisTool):
                 known[place] = read.path
         for file, line, column, text in go_constant_values:
             constants_of.setdefault(file, {})[(line, column)] = text
+        for file, line, column, items in go_constant_items:
+            constants_of.setdefault(file, {})[(line, column)] = ConstantItems(items)
+        returns_of = {}
+        for file, line, column, method in go_method_returns:
+            if method is not None:
+                returns_of.setdefault(file, {})[(line, column)] = method[1:]
         field_params_of = {}
         for file, line, column, constructor, index in go_field_params:
             if constructor is not None:
@@ -6130,6 +6157,11 @@ class ServiceContractTool(AnalysisTool):
         go_trees = {
             c.file: tree
             for c, _, tree in [*sources, *test_sources]
+            if c.language == "go"
+        }
+        go_contents = {
+            c.file: content
+            for c, content, _ in [*sources, *test_sources]
             if c.language == "go"
         }
         # {function node id: file} of the constructors a field read folds
@@ -6153,6 +6185,8 @@ class ServiceContractTool(AnalysisTool):
                 field_params_of.get(c.file, {}),
                 go_trees,
                 function_files,
+                returns_of.get(c.file, {}),
+                go_contents,
             )
             for c, content, _ in [*sources, *test_sources]
             if c.language == "go"
@@ -6161,6 +6195,7 @@ class ServiceContractTool(AnalysisTool):
                 or c.file in constants_of
                 or c.file in environment_reads_of
                 or c.file in field_params_of
+                or c.file in returns_of
             )
         }
 
@@ -6247,6 +6282,26 @@ class ServiceContractTool(AnalysisTool):
                     },
                 )
             )
+        if scripts is not None and scripts.compiler.settings:
+            # Configuration package settings (node-config, convict) fold
+            # wherever their files' values are read, as the deployments
+            # running each file set the variables they read.
+            node_config = NodeConfig(root)
+            self._compiler_stack.enter_context(
+                config_values(
+                    {
+                        content: ScriptSettings(
+                            node_config,
+                            file,
+                            scripts.compiler.settings[file],
+                            environment_of(file),
+                            config_used,
+                        )
+                        for file, (_, content, _) in scripts.sources.items()
+                        if file in scripts.compiler.settings
+                    }
+                )
+            )
         # Mount prefixes fold where each file runs: a prefix the code reads
         # from the environment takes the deployments' value or its default.
         python_mounts, python_routers_found, python_parameters = _python_mounts(
@@ -6303,6 +6358,7 @@ class ServiceContractTool(AnalysisTool):
                 )
                 if language == "go"
                 else None,
+                function_files=function_files if language == "go" else None,
             )
             for language in ("python", "go")
         }
@@ -9156,6 +9212,11 @@ class ServiceContractTool(AnalysisTool):
                             "file_path": address.file,
                             "line": address.line,
                             "client": address.client,
+                            **(
+                                {"default": address.default}
+                                if address.default is not None
+                                else {}
+                            ),
                             **({"possible": True} if name == unknown else {}),
                             **_evidence(DATASTORE_ADDRESS_RULES[address.source]),
                         },

@@ -52,6 +52,7 @@ a name not fixed that way is unread (``destination_not_literal``).
 
 import re
 
+from ..syntax import adjacent_decorators
 from .folding import PLACEHOLDER, Folder
 from .script_constants import fold_through_calls
 from .python_jobs import _at, _text, _walk
@@ -297,9 +298,7 @@ def endpoints(
             if member == "OnEvent" and node.parent is not None:
                 if node.parent.type != "decorator":
                     continue
-                method = node.parent.next_named_sibling
-                while method is not None and method.type == "decorator":
-                    method = method.next_named_sibling
+                method = adjacent_decorators(node.parent, forward=True)[1]
                 if method is None or method.type != "method_definition":
                     continue
                 declaration_id = sites.declaration(method)

@@ -14,6 +14,7 @@ import time
 
 from .._version import __version__
 from .. import component_dependencies as deps
+from .. import declared_areas
 from .. import deployments
 from .. import environment
 from ..components import (
@@ -493,6 +494,118 @@ def bind_components(nodes, repo_url):
     return relationships, {"files_linked": linked, "files_outside": unlinked}
 
 
+def bind_shared_settings(nodes, relationships):
+    """The CONNECTS_TO edges to leave out: those from a value written once
+    for several units (``shared_by``) where none of the unit's code reads
+    it.
+
+    A unit's own code is the files under it (as bind_components finds
+    them) and under the components it DEPLOYS. It reads the setting where a
+    READS_ENV or READS_CONFIG edge from outside tests reaches the setting's
+    node from: a function or method its own code declares or calls (CALLS,
+    DISPATCHES_TO, REFERENCES_FUNCTION, in turn); else, for a read outside
+    any function (a package variable, a config struct's tag), a file its own
+    code imports (IMPORTS, in turn), so a shared client package reading
+    every service's address counts only the clients each unit calls. The setting still NAMES_SERVICE the
+    service, so the code reading it reaches the service. Run when tool
+    outputs are combined, as the reads come from another tool.
+    """
+    from ..source_roles import source_roles
+
+    by_component, paths, functions = {}, {}, {}
+    for node in nodes:
+        p = node.properties
+        if "Component" in node.labels and p.get("kind") in COMPONENT_KINDS:
+            compose = p["kind"] in {"compose_service", "k8s_workload"}
+            component = Component(
+                p["kind"],
+                p["manifest"],
+                p.get("name"),
+                context=p.get("root") if compose else None,
+            )
+            by_component[component] = p["qualified_name"]
+        elif "File" in node.labels and p.get("path"):
+            paths[p["qualified_name"]] = p["path"]
+        elif node.labels and ({"Function", "Method"} & set(node.labels)):
+            if p.get("file_path"):
+                functions[p["qualified_name"]] = p["file_path"]
+
+    def test(path):
+        return "test" in source_roles(path)
+
+    files, deploys, imports, reads, calls = {}, {}, {}, {}, {}
+    declared = {}
+    for name, path in functions.items():
+        declared.setdefault(path, []).append(name)
+    for path in paths.values():
+        if test(path):
+            continue
+        for component in enclosing_components(path, by_component):
+            files.setdefault(by_component[component], set()).add(path)
+    for rel in relationships:
+        if rel.type == "DEPLOYS":
+            deploys.setdefault(rel.source_match["qualified_name"], set()).add(
+                rel.target_match["qualified_name"]
+            )
+        elif rel.type == "IMPORTS":
+            source = paths.get(rel.source_match["qualified_name"])
+            target = paths.get(rel.target_match["qualified_name"])
+            if source and target and not test(target):
+                imports.setdefault(source, set()).add(target)
+        elif rel.type in ("CALLS", "DISPATCHES_TO", "REFERENCES_FUNCTION"):
+            calls.setdefault(rel.source_match["qualified_name"], set()).add(
+                rel.target_match["qualified_name"]
+            )
+        elif rel.type in ("READS_ENV", "READS_CONFIG"):
+            path = rel.properties.get("file_path")
+            if path and not rel.properties.get("test_source") and not test(path):
+                source = rel.source_match["qualified_name"]
+                reads.setdefault(path, []).append(
+                    (
+                        source if source in functions else None,
+                        rel.target_match["qualified_name"],
+                    )
+                )
+    code = {}
+
+    def closure(start, step):
+        seen, pending = set(), list(start)
+        while pending:
+            item = pending.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            pending.extend(step.get(item, ()))
+        return seen
+
+    def read_by(unit):
+        if unit not in code:
+            own = {
+                path
+                for component in (unit, *deploys.get(unit, ()))
+                for path in files.get(component, ())
+            }
+            imported = closure(own, imports)
+            called = closure(
+                [name for path in own for name in declared.get(path, ())], calls
+            )
+            code[unit] = {
+                setting
+                for path in imported
+                for function, setting in reads.get(path, ())
+                if function is None or path in own or function in called
+            }
+        return code[unit]
+
+    return [
+        rel
+        for rel in relationships
+        if rel.type == "CONNECTS_TO"
+        and "shared_by" in rel.properties
+        and rel.properties["setting"] not in read_by(rel.source_match["qualified_name"])
+    ]
+
+
 CONTRACT_RULE = register_rule(
     EvidenceRule(
         "components.contract-consumer",
@@ -637,6 +750,28 @@ def _unit_name(repo_url, unit):
     return component_name(repo_url, Component(kind, manifest, name))
 
 
+def _unit_identity(unit):
+    """A unit as the same workload in every rendering of it: a kustomize
+    base its overlays render, or a chart rendered with several values
+    files, declares one workload in each (kind and name, whatever the
+    namespace), not several units sharing a value."""
+    name = unit[2] or ""
+    return (unit[0], name.split("/")[0], name.split("/")[-1])
+
+
+def _written_once(setting):
+    """Where a setting is written, the same for every unit it sets."""
+    if isinstance(setting, environment.ConfigSetting):
+        return (setting.config_map, setting.key, setting.path, setting.namespace)
+    if isinstance(setting, environment.EnvSetting):
+        # Only a line is one entry: a whole file (an overlay whose patch
+        # is not placed) may hold each unit's own.
+        if setting.name_at[0].line is None:
+            return (setting.name, setting.name_at[0], setting.unit)
+        return (setting.name, setting.name_at[0])
+    return None
+
+
 def _environment(repo_url, scan):
     """EnvironmentVariable nodes, SETS_ENV edges from the units that set
     them and CONNECTS_TO edges to the services their values name."""
@@ -723,6 +858,15 @@ def _environment(repo_url, scan):
             },
         )
     edges.extend(set_config[k] for k in sorted(set_config))
+    # A value written once for several units (one env_file line, one
+    # ConfigMap key, one chart template) is each unit's setting, but it
+    # names a service only for the units whose code reads it: the link
+    # carries shared_by, and bind_shared_settings keeps it where it does.
+    setters = {}
+    for setting in (*scan.settings, *scan.configs):
+        setters.setdefault(_written_once(setting), set()).add(
+            _unit_identity(setting.unit)
+        )
     for reference in scan.references:
         setting = reference.setting
         properties = {
@@ -764,6 +908,10 @@ def _environment(repo_url, scan):
                 environment_name(repo_url, setting.name),
                 setting.name,
             )
+        shared = setters.get(_written_once(setting), ())
+        if key[1] is not None and len(shared) > 1:
+            properties["shared_by"] = len(shared)
+            properties["setting"] = key[1]
         if key[1] is not None:
             nodes.setdefault(
                 key[1],
@@ -861,6 +1009,11 @@ class ComponentsTool(AnalysisTool):
         # components alone do not show: a snapshot naming the same
         # components with other DEPLOYS links is another snapshot.
         deployed = deployments.resolve_deployments(scan.components, self.repo_path)
+        area_nodes, area_edges, area_identity, area_counts = (
+            declared_areas.declared_areas(
+                repo_url, self.repo_path, scan.components, include, exclude
+            )
+        )
         identity = {
             "repository_id": repo_url,
             "analyzer": "components",
@@ -883,9 +1036,11 @@ class ComponentsTool(AnalysisTool):
                     c.labels,
                     c.selector,
                     c.images,
+                    c.profiles,
                 ]
                 for c in scan.components
             ],
+            "areas": area_identity,
             "dependencies": [
                 [d.manifest, d.section, d.name, d.path, d.workspace]
                 for d in scan.dependencies
@@ -1112,6 +1267,10 @@ class ComponentsTool(AnalysisTool):
         environment_nodes, environment_edges = _environment(repo_url, scan)
         nodes.extend(environment_nodes)
         relationships.extend(environment_edges)
+        # Groups the repository declares above its services (owners,
+        # namespaces, Compose profiles).
+        nodes.extend(area_nodes)
+        relationships.extend(area_edges)
         part_of, membership = bind_components(nodes, repo_url)
         relationships.extend(part_of)
         messages = [
@@ -1141,6 +1300,7 @@ class ComponentsTool(AnalysisTool):
                         "service_references": len(scan.references),
                     },
                     "membership": membership,
+                    "declared_areas": area_counts,
                     "dependency_resolution": dependency_counts,
                     "scope": "components that build manifests declare and the "
                     "nearest enclosing root of each kind; no deployment, "
