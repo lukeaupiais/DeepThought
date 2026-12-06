@@ -367,7 +367,8 @@ def _collect(root, skipped, signature, timeout):
         check=True,
     )
     files = {(item["kind"], item["directory"]): item.get("file") for item in wanted}
-    for line in run.stdout.splitlines():
+    # Newlines only: splitlines also splits on U+0085 inside a string.
+    for line in filter(str.strip, run.stdout.split("\n")):
         item = json.loads(line.replace(_HELPER_PLACEHOLDER, "\\u0000"))
         request = item.get("request") or {}
         kind, directory = request.get("kind"), request.get("directory", "")

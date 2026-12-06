@@ -3899,14 +3899,7 @@ class GraphQueryService:
                 )
                 if not subjects:
                     return []
-                result = await tx.run(
-                    "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
-                    "WHERE f.file_sha256 IS NOT NULL "
-                    "RETURN f.path AS path, f.file_sha256 AS digest ORDER BY path",
-                    repo_url=repo_url,
-                    snapshot_id=snapshot_id,
-                )
-                files = [(r["path"], r["digest"]) async for r in result]
+                files = await self._text_files(tx, repo_url, snapshot_id)
                 in_result = {}
 
                 def links(value):
@@ -3930,10 +3923,37 @@ class GraphQueryService:
             finally:
                 await tx.rollback()
 
-    async def _account(self, tx, name, ids, files, in_result, repo_url, snapshot_id):
+    async def _text_files(self, tx, repo_url, snapshot_id):
+        """The snapshot's analyzed files, as (path, sha256 at analysis)."""
+        result = await tx.run(
+            "MATCH (f:File {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
+            "WHERE f.file_sha256 IS NOT NULL "
+            "RETURN f.path AS path, f.file_sha256 AS digest ORDER BY path",
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        return [(r["path"], r["digest"]) async for r in result]
+
+    async def account_mentions(self, tx, name, ids, reached, repo_url, snapshot_id):
+        """Every line of the analyzed files naming ``name`` (the last part
+        of the declarations ``ids``' names), accounted for against a walk:
+        a link from a declaration in ``reached`` (element ids) to one of
+        ``ids`` is in the answer. The record is ``_account``'s; None
+        without a workspace."""
+        if self.workspace is None or not name:
+            return None
+        files = await self._text_files(tx, repo_url, snapshot_id)
+        return await self._account(
+            tx, name, set(ids), files, {}, repo_url, snapshot_id, reached=reached
+        )
+
+    async def _account(
+        self, tx, name, ids, files, in_result, repo_url, snapshot_id, reached=()
+    ):
         """``_text_check``'s accounting of one name; ``ids`` are the
         declarations it is about and ``in_result`` the result's links, by
-        element id to their target."""
+        element id to their target. A link whose source is in ``reached``
+        (element ids an answer reached) is in the result too."""
         check = {"name": name, "lines": 0, "files": 0}
         found, unchecked = {}, []
         total = 0
@@ -4006,7 +4026,10 @@ class GraphQueryService:
         for record in [r async for r in result]:
             if record["id"] in ids:
                 own.append(f"{record['f']}:{record['start']}")
-            for line in declaration_lines(record["source"], record["start"], name):
+            lines = found.get(record["f"], {})
+            for line in declaration_lines(
+                [n for n, kind in lines.items() if kind == CODE], record["start"]
+            ):
                 declared.setdefault((record["f"], line), record["id"])
         counts = dict.fromkeys(
             ("in_result", "declaration", "other_declaration", "import", "comment"),
@@ -4019,11 +4042,8 @@ class GraphQueryService:
                 if kind == COMMENT:
                     counts["comment"] += 1
                     continue
-                if kind == CODE and (path, line) in declared:
-                    if declared[(path, line)] in ids:
-                        counts["declaration"] += 1
-                    else:
-                        counts["other_declaration"] += 1
+                if kind == CODE and declared.get((path, line)) in ids:
+                    counts["declaration"] += 1
                     continue
                 holders = [
                     f
@@ -4054,28 +4074,32 @@ class GraphQueryService:
                             for f in inner
                             if (f["end"] or f["start"]) - f["start"] == smallest
                         ]
+                named = [
+                    f for f in exact if f["kind"] not in ("IMPORTS", "IMPORTS_PACKAGE")
+                ]
+                # A link at the line to the subject accounts for it, in a
+                # string too (a variable or a topic read by its name), and
+                # on a line declaring something else (`HOST = getenv("HOST")`).
+                mine = [f for f in named if f["target"] in ids]
+                if any(f["link"] in in_result or f["src"] in reached for f in mine):
+                    counts["in_result"] += 1
+                    continue
+                if mine:
+                    f = mine[0]
+                    left_out.append(
+                        {
+                            "kind": f["kind"],
+                            "source": f["src_name"],
+                            "file": path,
+                            "start": f["start"],
+                            "line": line,
+                        }
+                    )
+                    continue
+                if kind == CODE and (path, line) in declared:
+                    counts["other_declaration"] += 1
+                    continue
                 if kind == CODE:
-                    named = [
-                        f
-                        for f in exact
-                        if f["kind"] not in ("IMPORTS", "IMPORTS_PACKAGE")
-                    ]
-                    mine = [f for f in named if f["target"] in ids]
-                    if any(f["link"] in in_result for f in mine):
-                        counts["in_result"] += 1
-                        continue
-                    if mine:
-                        f = mine[0]
-                        left_out.append(
-                            {
-                                "kind": f["kind"],
-                                "source": f["src_name"],
-                                "file": path,
-                                "start": f["start"],
-                                "line": line,
-                            }
-                        )
-                        continue
                     if any(f["kind"] in ("IMPORTS", "IMPORTS_PACKAGE") for f in exact):
                         counts["import"] += 1
                         continue
@@ -4109,7 +4133,8 @@ class GraphQueryService:
                 "not_in_graph": unaccounted,
                 # Whether the result holds links into the declaration: if
                 # not, the links found are the graph's, not ones it left out.
-                "result_links": any(t in ids for t in in_result.values()),
+                "result_links": bool(reached)
+                or any(t in ids for t in in_result.values()),
             }
         )
         return check

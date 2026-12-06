@@ -16,7 +16,7 @@ from deepthought.analysis_tools.contracts import (
     ToolExecutionMetadata,
 )
 from deepthought.graph_queries import GraphQueryService
-from deepthought.result_text import text_check_lines
+from deepthought.result_text import text_check_lines, text_search_sentence
 from deepthought.text_check import declaration_lines, mentions
 
 from evidence_fixtures import FIXTURE_EVIDENCE
@@ -79,14 +79,20 @@ class MentionTests(unittest.TestCase):
         self.assertEqual(
             mentions("a.ts", ts, "load"), {1: "code", 2: "string", 3: "code"}
         )
+        # A keyword spelled like the name is not a mention of it.
+        ts = b"delete user.id;\nservice.delete(id);\n"
+        self.assertEqual(mentions("a.ts", ts, "delete"), {2: "code"})
         # A file of no analyzed language: every mention reads as code.
         self.assertEqual(mentions("notes.txt", b"# helper\n", "helper"), {1: "code"})
 
     def test_a_declaration_spans_its_header_down_to_its_name(self):
-        source = "@decorator\n@other(helper)\ndef helper():\n    pass\n"
-        # The decorator naming it is part of the header too.
-        self.assertEqual(declaration_lines(source, 10, "helper"), {10, 11})
-        self.assertEqual(declaration_lines(None, 4, "x"), {4})
+        # A header written over several lines (`export\nfunction helper`).
+        self.assertEqual(declaration_lines([11, 14], 10), {10, 11})
+        # A decorated Python function's first line is its `def`: a call of
+        # the same name in its body is not its declaration.
+        self.assertEqual(declaration_lines([8, 9], 8), {8})
+        self.assertEqual(declaration_lines([], 4), {4})
+        self.assertEqual(declaration_lines([1], None), set())
 
 
 class SentenceTests(unittest.TestCase):
@@ -120,6 +126,28 @@ class SentenceTests(unittest.TestCase):
                 " than this."
             ],
         )
+
+    def test_a_walk_says_which_lines_its_places_account_for(self):
+        said, settled = text_search_sentence(
+            self.check(in_result=1, excluded_tests=1, lines=3)
+        )
+        self.assertEqual(
+            said,
+            "Text search for 'helper' (declared at src/a.py:5): 3 lines in 1"
+            " analyzed file name it: 1 is a use by a place this answer reached;"
+            " 1 is its declaration; 1 is a test this answer leaves out"
+            " (exclude_tests). A text search for 'helper' finds nothing more"
+            " than this.",
+        )
+        self.assertTrue(settled)
+        said, settled = text_search_sentence(
+            self.check(in_result=1, strings=["src/a.py:7"])
+        )
+        self.assertFalse(settled)
+        said, settled = text_search_sentence(
+            self.check(in_result=2, unchecked_files=["src/b.py"])
+        )
+        self.assertFalse(settled)
 
     def test_links_the_result_leaves_out_are_named(self):
         left = [
@@ -399,6 +427,26 @@ class TextCheckIntegrationTests(unittest.TestCase):
                     (check["in_result"], check["result_links"]), (0, False)
                 )
                 self.assertEqual(len(check["left_out"]), 2)
+                # A walk's answer accounts for the subject's name the same
+                # way: a link from a place it reached is in the answer.
+                radius = await service.get_blast_radius(
+                    "helper", repo, snapshot_id=snapshot
+                )
+                self.assertTrue(
+                    radius["text_search"].startswith(
+                        "Text search for 'helper' (declared at src/a.py:5): 11 lines"
+                        " in 2 analyzed files name it: 2 are uses by places this"
+                        " answer reached; 1 is its declaration;"
+                    ),
+                    radius["text_search"],
+                )
+                self.assertIn(
+                    "1 is code the graph does not link: src/a.py:12.",
+                    radius["text_search"],
+                )
+                # Lines still to read: the answer does not claim a text
+                # search adds nothing.
+                self.assertNotIn("finds nothing more", radius["completeness"])
                 # An edited file is not read; it is named instead.
                 (Path(root) / "src/b.py").write_text(B_PY + "helper()\n")
                 check = (await checked(query, {}))[0]

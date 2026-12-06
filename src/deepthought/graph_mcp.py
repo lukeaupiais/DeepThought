@@ -406,9 +406,15 @@ def create_server(instructions=None):
         stops, and what lies behind is counted under
         ``behind_handled_errors``; code that reads what the failed side
         writes or sends works on stale or missing data, and says which.
-        ``completeness`` says whether the list is everything. One call
-        answers the question: calling again with the same subject returns
-        the same answer.
+        ``completeness`` says whether the list is everything.
+        ``text_search`` accounts for every line of the analyzed files that
+        names the subject (a declaration, a variable or a message
+        destination): uses by the places listed, imports, comments, other
+        declarations of the name, calls no resolver linked and why, and the
+        lines nothing accounts for, by file:line. When nothing is left,
+        ``completeness`` says a text search for the name finds nothing more:
+        do not grep for it. One call answers the question: calling again with
+        the same subject returns the same answer.
 
         ``guard`` (an access, tenancy or feature check, named as a subject
         is, or a list of them) lists only what reaches the subject without
@@ -416,8 +422,9 @@ def create_server(instructions=None):
         is not walked past. With the subject the protected data (a table,
         a model, a store method), it answers "what reads this without the
         check": jobs, notifications, search, commands and handlers that
-        skip it. ``same_data`` names the tables most of the subject's callers
-        go on to read, each with that call ready to make.
+        skip it. ``same_data`` names the tables the subject checks (its
+        model's, what it reads itself) and those most of its callers go on
+        to read, each with that call ready to make.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
