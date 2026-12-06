@@ -90,8 +90,13 @@ export function noteWords(notes: PlanNote[], room: number, total = notes.length)
   const sorted = [...notes].sort((a, b) => NOTE_ORDER.indexOf(a.role) - NOTE_ORDER.indexOf(b.role));
   const top = sorted[0];
   const role = NOTE_ROLE[top.role] ?? { word: top.role, tone: 'quiet' };
-  const text = top.reason || top.name || '';
-  return { word: role.word, tone: role.tone, lines: text ? wrap(text, room, NOTE_SIZE, 400, 2) : [], more: Math.max(total, sorted.length) - 1, note: top };
+  // What it is about on one line, why on the next (list numbering dropped).
+  const why = (top.reason ?? '').replace(/^\s*(?:step\s*)?\d+[.):]\s*/i, '').trim();
+  const lines = [
+    ...(top.name ? wrap(top.name, room, NOTE_SIZE, 400, 1) : []),
+    ...(why ? wrap(why, room, NOTE_SIZE, 400, top.name ? 1 : 2) : []),
+  ];
+  return { word: role.word, tone: role.tone, lines, more: Math.max(total, sorted.length) - 1, note: top };
 }
 
 // Sizes in picture units: a phone shows the picture at about 0.85 of them.

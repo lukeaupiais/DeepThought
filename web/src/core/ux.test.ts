@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { impactRows } from './CodeLevel';
-import { headline, isRemoved } from './Focused';
+import { headline, isRemoved, noteWords } from './Focused';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
@@ -196,5 +196,14 @@ describe('removed boxes', () => {
     expect(isRemoved({ removed: 40, change: 600 })).toBe(false);
     expect(isRemoved({ removed: 0, open: 1 })).toBe(false);
     expect(isRemoved(undefined)).toBe(false);
+  });
+});
+
+describe('plan notes', () => {
+  it('say what the note is about, then why, without list numbering', () => {
+    const w = noteWords([{ role: 'changed', name: 'upsertToCore', reason: '3. Use the open transaction' }], 400, 5)!;
+    expect(w.lines[0]).toBe('upsertToCore');
+    expect(w.lines[1]).toBe('Use the open transaction');
+    expect(w.more).toBe(4);
   });
 });
