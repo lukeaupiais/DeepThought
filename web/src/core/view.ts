@@ -236,7 +236,7 @@ export interface ServiceMap {
   marks?: Marks;
   planned_lines?: PlannedLine[];
   /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
-  plan_notes?: Record<string, { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[]>;
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
   /** Parts the plan adds that are not in the code yet. */
   planned_boxes?: { id: string; name: string }[];
   repo_url: string;
@@ -261,7 +261,7 @@ export interface InsideView {
   marks?: Marks;
   planned_lines?: PlannedLine[];
   /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
-  plan_notes?: Record<string, { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[]>;
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
   /** Parts the plan adds that are not in the code yet. */
   planned_boxes?: { id: string; name: string }[];
   repo_url: string;
@@ -686,7 +686,7 @@ export interface ArchitectureView {
   marks?: Marks;
   planned_lines?: PlannedLine[];
   /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
-  plan_notes?: Record<string, { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[]>;
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
   /** Parts the plan adds that are not in the code yet. */
   planned_boxes?: { id: string; name: string }[];
 }

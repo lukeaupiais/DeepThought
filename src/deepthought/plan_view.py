@@ -414,6 +414,8 @@ NOTE_ORDER = (
     "not_affected",
 )
 NOTES_PER_BOX = 6
+# Within one decision, a place a step names comes before one it reaches.
+REACH_ORDER = ("step", "forced", "member", "retest")
 
 
 def plan_notes(placed):
@@ -433,15 +435,27 @@ def plan_notes(placed):
                 "reason": place.get("reason") or None,
                 "file": place.get("file"),
                 "line": place.get("line"),
+                "reach": place.get("kind"),
             }
         )
     rank = {role: i for i, role in enumerate(NOTE_ORDER)}
-    return {
-        box: sorted(
-            items, key=lambda n: (rank.get(n["role"], len(rank)), n["name"] or "")
-        )[:NOTES_PER_BOX]
-        for box, items in sorted(notes.items())
-    }
+    reach = {kind: i for i, kind in enumerate(REACH_ORDER)}
+
+    def order(n):
+        return (
+            rank.get(n["role"], len(rank)),
+            reach.get(n.pop("reach", None), len(reach)),
+            n["name"] or "",
+        )
+
+    out = {}
+    for box, items in sorted(notes.items()):
+        keyed = sorted(((order(n), n) for n in items), key=lambda x: x[0])
+        out[box] = {
+            "total": len(items),
+            "notes": [n for _, n in keyed[:NOTES_PER_BOX]],
+        }
+    return out
 
 
 def new_part_id(name):

@@ -42,10 +42,24 @@ export interface FocusedProps {
   planTitle?: string | null;
   /** What the plan decided or proposes on each box, drawn as notes beside it. */
   notes?: Record<string, PlanNote[]>;
+  /** How many things the plan says on each box in all, when more than the notes listed. */
+  noteTotals?: Record<string, number>;
   /** Parts the plan adds that are not in the code yet: dashed boxes. */
   newBoxes?: { id: string; name: string }[];
   /** Tap a note: open the code it is about. */
   onNote?(note: PlanNote): void;
+}
+
+/** A view's plan notes split into what the picture draws: the notes and their totals. */
+export function splitNotes(raw: Record<string, { total: number; notes: PlanNote[] }> | undefined): { notes?: Record<string, PlanNote[]>; noteTotals?: Record<string, number> } {
+  if (!raw) return {};
+  const notes: Record<string, PlanNote[]> = {};
+  const noteTotals: Record<string, number> = {};
+  for (const [id, v] of Object.entries(raw)) {
+    notes[id] = v.notes;
+    noteTotals[id] = v.total;
+  }
+  return { notes, noteTotals };
 }
 
 /** One thing a plan says about a box: a decision or a proposed change. */
@@ -71,13 +85,13 @@ const NOTE_ROLE: Record<string, { word: string; tone: 'bad' | 'edit' | 'quiet' }
 const NOTE_ORDER = ['open', 'removed', 'added', 'changed', 'change', 'covered', 'not_affected'];
 
 /** The note beside a box: the most pressing thing the plan says there, in a verdict and a line. */
-export function noteWords(notes: PlanNote[], room: number): { word: string; tone: string; lines: string[]; more: number; note: PlanNote } | null {
+export function noteWords(notes: PlanNote[], room: number, total = notes.length): { word: string; tone: string; lines: string[]; more: number; note: PlanNote } | null {
   if (!notes.length) return null;
   const sorted = [...notes].sort((a, b) => NOTE_ORDER.indexOf(a.role) - NOTE_ORDER.indexOf(b.role));
   const top = sorted[0];
   const role = NOTE_ROLE[top.role] ?? { word: top.role, tone: 'quiet' };
   const text = top.reason || top.name || '';
-  return { word: role.word, tone: role.tone, lines: text ? wrap(text, room, NOTE_SIZE, 400, 2) : [], more: sorted.length - 1, note: top };
+  return { word: role.word, tone: role.tone, lines: text ? wrap(text, room, NOTE_SIZE, 400, 2) : [], more: Math.max(total, sorted.length) - 1, note: top };
 }
 
 // Sizes in picture units: a phone shows the picture at about 0.85 of them.
@@ -308,7 +322,7 @@ export function withPlanned(
   return { lines: out, kinds };
 }
 
-export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote }: FocusedProps) {
+export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, noteTotals, newBoxes, onNote }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -394,7 +408,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
       .filter((x) => x.at && notes[x.b.id]?.length)
       .sort((a, b) => a.at!.y - b.at!.y || a.at!.x - b.at!.x);
     for (const { b, at } of order) {
-      const words = noteWords(notes[b.id], side - 24);
+      const words = noteWords(notes[b.id], side - 24, noteTotals?.[b.id]);
       if (!words) continue;
       const h = 30 + words.lines.length * NOTE_LINE + (words.more ? NOTE_LINE : 0);
       const y = Math.max(floor, top + at!.y);

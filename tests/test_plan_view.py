@@ -446,9 +446,20 @@ class OverlayPlacesTests(unittest.TestCase):
                 (None, {"role": "open", "name": "z"}),
             ]
         )
-        self.assertEqual([n["role"] for n in notes["b"]], ["open", "covered"])
-        self.assertEqual(notes["b"][0]["name"], "Get")
-        self.assertEqual(notes["b"][1]["reason"], "handled")
+        self.assertEqual(notes["b"]["total"], 2)
+        listed = notes["b"]["notes"]
+        self.assertEqual([n["role"] for n in listed], ["open", "covered"])
+        self.assertEqual(listed[0]["name"], "Get")
+        self.assertEqual(listed[1]["reason"], "handled")
+
+    def test_a_place_a_step_names_comes_before_one_it_reaches(self):
+        notes = plan_notes(
+            [
+                ("b", {"role": "open", "name": "a", "kind": "retest"}),
+                ("b", {"role": "open", "name": "z", "kind": "step"}),
+            ]
+        )
+        self.assertEqual([n["name"] for n in notes["b"]["notes"]], ["z", "a"])
         self.assertNotIn(None, notes)
 
     def test_each_move_is_drawn_where_its_code_lives(self):

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
-import { Focused, Skeleton } from './Focused';
+import { splitNotes, Focused, Skeleton } from './Focused';
 import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
@@ -704,7 +704,7 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         marks={view.marks}
         planned={view.planned_lines}
         planTitle={view.plan?.title}
-        notes={view.plan_notes}
+        {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
         onNote={openPlace}
         saveKey={`${repo}|system`}
@@ -756,7 +756,7 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
         marks={view.marks}
         planned={view.planned_lines}
         planTitle={view.plan?.title}
-        notes={view.plan_notes}
+        {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
         onNote={openPlace}
         onCentre={(b) => {
@@ -857,7 +857,7 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
         marks={view.marks as never}
         planned={view.planned_lines}
         planTitle={view.plan?.title}
-        notes={view.plan_notes}
+        {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
         onNote={openPlace}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
