@@ -1286,6 +1286,23 @@ def extract_go(sites, facts):
         for node in _walk(sites.root)
         if node.type in ("call_expression", "composite_literal")
     }
+    # Method calls by where the method's name is written: a call made on
+    # another call's result (``s.Client().Consume(...)``) starts where that
+    # call starts.
+    named = {}
+    for node in _walk(sites.root):
+        function = (
+            node.child_by_field_name("function")
+            if node.type == "call_expression"
+            else None
+        )
+        field = (
+            function.child_by_field_name("field")
+            if function is not None and function.type == "selector_expression"
+            else None
+        )
+        if field is not None:
+            named[(field.start_point.row + 1, field.start_point.column)] = node
     # Elements of a slice or map literal that leave their type out
     # (``[]T{{...}}``): read only where a rule asks for them.
     elided = {
@@ -1503,7 +1520,11 @@ def extract_go(sites, facts):
 
     sited = []
     for call in calls:
-        node = nodes.get((call.line, call.column))
+        node = (
+            named.get((call.name_line, call.name_column))
+            if call.name_line is not None
+            else None
+        ) or nodes.get((call.line, call.column))
         if node is not None:
             sited.append((node, call))
 
@@ -1705,8 +1726,7 @@ def extract_go(sites, facts):
         client = _go_kafka_client(call.declared)
         if client == "sarama":
             if method == "ConsumePartition":
-                topic = value(argument(call, 0))
-                sites.add(node, "consume", "kafka", topic, "sarama")
+                add_argument(node, call, 0, "consume", "kafka", "sarama")
             elif method == "Consume" and call.receiver is not None:
                 if call.receiver[1] != "ConsumerGroup":
                     continue
