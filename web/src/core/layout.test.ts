@@ -104,11 +104,9 @@ describe('layout', () => {
     expect([...again.boxes.entries()]).toEqual([...first.boxes.entries()]);
     expect([...again.routes.entries()]).toEqual([...first.routes.entries()]);
     for (const route of first.routes.values()) {
-      // Right angles only: each step keeps x or y.
-      for (let i = 1; i < route.length; i++) {
-        const straight = Math.abs(route[i].x - route[i - 1].x) < 0.5 || Math.abs(route[i].y - route[i - 1].y) < 0.5;
-        expect(straight, JSON.stringify(route)).toBe(true);
-      }
+      // Straight lines: a line bends only to pass a box, so a small map
+      // has no bends at all.
+      expect(route.length, JSON.stringify(route)).toBe(2);
     }
   });
 
