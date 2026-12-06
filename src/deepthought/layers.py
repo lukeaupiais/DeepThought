@@ -16,7 +16,7 @@ In Neo4j:
         -[:ON]->(:AnalysisSnapshot | :Layer)
     layer code nodes: the source's labels, snapshot_id 'layer:<id>',
         layer_id, qualified_name (the key), reason, deleted
-    layer links: the source's type and properties, layer_id, reason;
+    layer links: LAYER_<the source's type>, its properties, layer_id, reason;
         `_dt_incoming: true` on copies of links that point at a changed node
     (:Decision {layer_id, decision_id, title, markdown, status})-[:ABOUT]->code
     (:Layer)-[:CLEARS {key, reason}]->code
@@ -30,6 +30,12 @@ from uuid import uuid4
 from . import checkout_cypher
 
 _LAYER_SNAPSHOT = "layer:"
+# A layer's links are stored as LAYER_<type>, so code that walks the shared
+# snapshot by link type never steps into a layer; checkouts read both.
+LINK_PREFIX = checkout_cypher.LINK_PREFIX
+_BASE_TYPE = (
+    "CASE WHEN type(r) STARTS WITH 'LAYER_' THEN substring(type(r), 6) ELSE type(r) END"
+)
 
 
 async def _run(service, query, **params):
@@ -199,7 +205,7 @@ MATCH (v)-[r]->(t) WHERE elementId(v) = row.source
 MATCH (c) WHERE elementId(c) = row.copy
 WITH c, r, coalesce($remap[t.qualified_name], elementId(t)) AS target
 MATCH (x) WHERE elementId(x) = target
-CREATE (c)-[n:$(type(r))]->(x)
+CREATE (c)-[n:$('LAYER_' + CASE WHEN type(r) STARTS WITH 'LAYER_' THEN substring(type(r), 6) ELSE type(r) END)]->(x)
 SET n = properties(r), n.layer_id = $layer
 """
 
@@ -213,7 +219,7 @@ MATCH (s)-[r]->(v) WHERE elementId(v) = row.source
        OR (s.snapshot_id = $base AND s.repo_url = $repo
            AND NOT coalesce(s.qualified_name, '') IN $touched))
 MATCH (c) WHERE elementId(c) = row.copy
-CREATE (s)-[n:$(type(r))]->(c)
+CREATE (s)-[n:$('LAYER_' + CASE WHEN type(r) STARTS WITH 'LAYER_' THEN substring(type(r), 6) ELSE type(r) END)]->(c)
 SET n = properties(r), n.layer_id = $layer, n._dt_incoming = true
 """
 
@@ -366,7 +372,7 @@ async def edit_layer(service, layer_id, ops) -> list[dict]:
             service,
             "UNWIND $rows AS row MATCH (c) WHERE elementId(c) = row.id"
             " MATCH (t) WHERE elementId(t) = row.to"
-            " CREATE (c)-[r:$(row.type)]->(t) SET r = row.props, r.layer_id = $layer,"
+            " CREATE (c)-[r:$('LAYER_' + row.type)]->(t) SET r = row.props, r.layer_id = $layer,"
             " r.reason = row.reason",
             rows=[
                 {
@@ -384,7 +390,7 @@ async def edit_layer(service, layer_id, ops) -> list[dict]:
         await _run(
             service,
             "UNWIND $rows AS row MATCH (c)-[r]->(t) WHERE elementId(c) = row.id"
-            " AND elementId(t) = row.to AND type(r) = row.type"
+            " AND elementId(t) = row.to AND type(r) IN [row.type, 'LAYER_' + row.type]"
             " AND NOT coalesce(r._dt_incoming, false) DELETE r",
             rows=[
                 {"id": nodes[op["key"]], "to": targets[op["to"]], "type": op["type"]}
@@ -469,7 +475,9 @@ async def layer_diff(service, layer_id) -> dict:
         " OPTIONAL MATCH (c)-[r]->(t) WHERE NOT coalesce(r._dt_incoming, false)"
         " RETURN c.qualified_name AS key, labels(c) AS labels, properties(c) AS props,"
         " collect(CASE WHEN r IS NULL THEN NULL ELSE"
-        "  {type:type(r), to:t.qualified_name, reason:r.reason} END) AS links",
+        "  {type:"
+        + _BASE_TYPE
+        + ", to:t.qualified_name, reason:r.reason} END) AS links",
         snap=_snap(layer_id),
         repo=info["repo_url"],
     )
@@ -480,7 +488,8 @@ async def layer_diff(service, layer_id) -> dict:
         service,
         "MATCH (n)-[r]->(t) WHERE elementId(n) IN $ids"
         " AND NOT coalesce(r._dt_incoming, false)"
-        " RETURN n.qualified_name AS key, type(r) AS type, t.qualified_name AS to",
+        " RETURN n.qualified_name AS key, " + _BASE_TYPE + " AS type,"
+        " t.qualified_name AS to",
         ids=list(before_ids.values()),
     )
     old = {}

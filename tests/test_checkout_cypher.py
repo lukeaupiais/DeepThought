@@ -36,6 +36,21 @@ class RewriteTests(unittest.TestCase):
         self.assertIn("'(x)-->(y)'", out)
         self.assertEqual(out.count("$__dt_visible"), 1)
 
+    def test_link_types_also_read_the_layer_links(self):
+        out = rewrite("MATCH (a)-[r:CALLS|:USES]->(b) RETURN a")
+        self.assertIn("[r:CALLS|USES|LAYER_CALLS|LAYER_USES]", out)
+
+    def test_type_gives_the_plain_type_and_keeps_the_column_name(self):
+        out = rewrite("MATCH (a)-[r]->(b) RETURN type(r), count(*)")
+        self.assertIn("substring(type((r)), 6)", out)
+        self.assertIn("AS `type(r)`", out)
+        out = rewrite("MATCH (a)-[r]->(b) RETURN coalesce(type(r), 'x') AS t")
+        self.assertNotIn("AS `type(r)`", out)
+
+    def test_negated_link_types_are_refused(self):
+        with self.assertRaises(CheckoutQueryError):
+            rewrite("MATCH (a)-[:!CALLS]->(b) RETURN a")
+
     def test_unbalanced_query_is_refused(self):
         with self.assertRaises(CheckoutQueryError):
             rewrite("MATCH (n RETURN n")
