@@ -71,6 +71,7 @@ from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
 
 from .components import config_key_name, environment_name
+from ..service_contracts import go_modules
 from ..service_contracts import go_routes as go_routes_module
 from ..service_contracts import (
     aws_cdk,
@@ -4426,10 +4427,7 @@ def _go_messaging_facts(root, sources):
         c.file
         for c, content, _ in sources
         if c.language == "go"
-        and any(
-            f'"{package}"'.encode() in content
-            for package in go_routes_module.ROUTER_PACKAGES
-        )
+        and go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
     ]
     if not routers:
         routing = []
@@ -4587,7 +4585,7 @@ def _go_messaging_facts(root, sources):
         for call in facts.calls
         if call.method == "Next"
         and call.receiver is not None
-        and call.receiver[0] in _FIBER_PACKAGES
+        and go_modules.nearest(_FIBER_PACKAGES, call.receiver[0]) is not None
         and call.receiver[1] == "Ctx"
         and call.operand is not None
         and call.operand[0] == "o"
