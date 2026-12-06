@@ -76,6 +76,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # Reading wrote nothing.
         self.assertEqual(await self.plan_nodes(plan, count), before)
 
+    async def test_what_the_intent_names_and_no_step_covers_is_recalled(self):
+        plan, _ = await self.open()
+        record = plan_loop._plans(self.service)[plan]
+        session = plan_session._sessions(self.service)[record["session_id"]]
+        session["start"] = [{"package": "rpclib", "says": "library rpclib (used by 4)"}]
+        first = await plan_loop.check_plan(self.service, plan)
+        self.assertEqual(first["intent_not_covered"], ["library rpclib (used by 4)"])
+        self.assertIn("no step covers them", first["next"])
+        again = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("intent_not_covered", again)
+        self.assertIn("library rpclib", again["next"])
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("intent_not_covered", report)
+
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(

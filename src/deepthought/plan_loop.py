@@ -717,11 +717,20 @@ def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
 
 
-def _next(open_rows, contradicted):
+def _next(open_rows, contradicted, uncovered=()):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
             "or add a step for them."
+        )
+    if not open_rows and uncovered:
+        return (
+            "Nothing reached is undecided, but the intent also names "
+            + "; ".join(uncovered)
+            + ", and no step covers them yet. If the change replaces, removes "
+            "or modifies any of them, add those steps together (editPlan "
+            "steps=[...]) and decide what they reach; otherwise the plan is "
+            "ready for checkPlan(report=true)."
         )
     if not open_rows:
         return (
@@ -752,7 +761,7 @@ def _retool(value):
     if isinstance(value, str):
         for old, new in _OLD_TOOLS.items():
             value = value.replace(old + "(", new + "(")
-        return value
+        return value.replace("addPlanEdit call", "editPlan call")
     if isinstance(value, list):
         return [_retool(v) for v in value]
     return value
@@ -853,7 +862,7 @@ async def edit_plan(
             "says": f"Plan opened for: {intent}",
         }
         if opened.get("start"):
-            out["start"] = opened["start"]
+            out["start"] = {k: _retool(v) for k, v in opened["start"].items()}
         if not kinds:
             out["next"] = (
                 "Add the first step at the level the change is thought about "
@@ -1024,13 +1033,16 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     ]
     items = _overlay(record)
     clash = ov.conflicts(items)
+    session = ps._sessions(service).get(record["session_id"]) or {}
+    uncovered = [i["says"] for i in ps._start_uncovered(session)] if session else []
     seen = record.get("last_check") or {"open": set(), "flags": set()}
     record["last_check"] = {
         "open": set(open_all),
         "flags": set(contradicted)
         | {f"stale:{a}" for a in stale}
         | {f"overlay:{c}" for c in clash}
-        | {f"follow:{f}" for f in followed},
+        | {f"follow:{f}" for f in followed}
+        | {f"start:{u}" for u in uncovered},
     }
     open_rows = list(open_all.values())
     summary = _summary(record, reached, decided)["text"]
@@ -1088,6 +1100,17 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
             out["overlay"] = ov.lines(items)
     if shown_clash:
         out["overlay_conflicts"] = shown_clash
+    # What the intent names (contracts, libraries) that no step covers yet:
+    # listed when it first shows and in the report, and named again by
+    # ``next`` once nothing else is open, since plans worked through one
+    # contract at a time forget the libraries named beside them.
+    shown_uncovered = (
+        uncovered
+        if report
+        else [u for u in uncovered if f"start:{u}" not in seen["flags"]]
+    )
+    if shown_uncovered:
+        out["intent_not_covered"] = shown_uncovered
     if report:
         out["plan_places"] = _by_file(
             _one_each(
@@ -1097,7 +1120,7 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
             )
         )
-    out["next"] = _next(open_rows, contradicted)
+    out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
 
 
