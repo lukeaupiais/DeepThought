@@ -114,6 +114,7 @@ def resolve_requests(
     unknown_base = {r.id for r in routes if r.base_unknown and r.base_written}
     services = {r.service for r in routes if r.service}
     route_files = {r.id: r.file for r in routes}
+    by_id = {r.id: r for r in routes}
     resolutions = []
     for request in requests:
         target = request_target(request.url)
@@ -249,6 +250,7 @@ def resolve_requests(
             "target_service": service,
             "gateway": gateway,
         }
+        best = _one_handler(best, by_id)
         if len(best) == 1:
             resolutions.append(
                 RequestResolution(request.id, "linked", best[0], rule, **common)
@@ -270,6 +272,26 @@ def resolve_requests(
                 )
             )
     return resolutions
+
+
+def _one_handler(best, by_id):
+    """The tied routes as one when they are one endpoint: the same
+    registration reached through several routers whose prefixes spell the
+    same path, or registrations of one handler on the same path (a server
+    mounting its API on two routers). Whichever serves the request, the
+    same code handles it, so it links to one of them: a route with a fully
+    known path first, then the first declared. Routes with different
+    handlers stay tied."""
+    if len(best) < 2:
+        return best
+    tied = [by_id[key] for key in best]
+    handlers = {r.handler_id for r in tied}
+    if len({(r.file, r.line) for r in tied}) > 1 and (
+        len(handlers) > 1 or None in handlers
+    ):
+        return best
+    chosen = min(tied, key=lambda r: (r.base_unknown, r.file, r.line, r.id))
+    return (chosen.id,)
 
 
 def _literal(template):
