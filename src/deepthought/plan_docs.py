@@ -18,9 +18,13 @@ file by its path), never by a graph id or a line, and records a fingerprint
 of what the node was when the document was written: the digest of its own
 text where the index recorded one (a declaration's source, a file's bytes),
 otherwise its properties other than positions, what it links to and what it
-holds (fields, columns, members). On a newer snapshot a document is **stale** when
-code it is about is gone or its fingerprint changed, or when a step it
-motivates left the plan. A stale document is flagged, never rewritten: the
+holds (fields, columns, members). A declaration also records the fingerprint
+of its code (``code_identity``: its text without position or its own name),
+so on a newer snapshot code that was renamed or moved to another module is
+found again: the one declaration of the same kind, new since the document's
+snapshot, holding the same code. A document is **stale** when code it is
+about is gone or its text changed, or when a step it motivates left the
+plan. A stale document is flagged, never rewritten: the
 person or agent decides whether the decision still holds.
 
 Nothing here depends on a language, framework or codebase: an anchor is any
@@ -32,6 +36,9 @@ from __future__ import annotations
 from collections import OrderedDict
 from hashlib import sha256
 import json
+import re
+
+from . import code_identity as ci
 
 STATUSES = ("proposed", "accepted", "superseded", "rejected")
 _TEXT = ("title", "context", "rationale", "status", "supersedes")
@@ -216,8 +223,16 @@ async def _rows(service, query, **params):
         return await result.data()
 
 
-async def fingerprints(service, ids):
-    """``{element id: fingerprint}`` of the given nodes."""
+def _kind(labels):
+    """The node's own label (not the shared ``GraphNode``/``Symbol``)."""
+    own = sorted(set(labels or ()) - {"GraphNode", "Symbol", "Contract"})
+    return own[0] if own else None
+
+
+async def fingerprints(service, ids, *, detail=False):
+    """``{element id: fingerprint}`` of the given nodes; with ``detail``,
+    ``{element id: {fingerprint, code, kind}}`` where ``code`` is the
+    rename-proof fingerprint of a declaration's source (None without one)."""
     if not ids:
         return {}
     rows = await _rows(
@@ -227,7 +242,19 @@ async def fingerprints(service, ids):
         placing=_PLACING,
         holding=_HOLDING,
     )
-    return {row["id"]: _digest(row) for row in rows}
+    if not detail:
+        return {row["id"]: _digest(row) for row in rows}
+    return {
+        row["id"]: {
+            "fingerprint": _digest(row),
+            "code": ci.fingerprint(
+                (row["props"] or {}).get("source_code"),
+                (row["props"] or {}).get("name"),
+            ),
+            "kind": _kind(row["labels"]),
+        }
+        for row in rows
+    }
 
 
 async def anchors(service, specs, repo_url, snapshot_id):
@@ -257,14 +284,19 @@ async def anchors(service, specs, repo_url, snapshot_id):
             out.append({"about": spec, "name": spec, "status": "new"})
             continue
         row = row[0]
-        printed = await fingerprints(service, [row["id"]])
+        printed = (await fingerprints(service, [row["id"]], detail=True)).get(
+            row["id"]
+        ) or {}
         anchor = {
             "about": spec,
             "name": node.get("name") or spec,
             "file": node.get("file"),
             "line": node.get("line"),
-            "fingerprint": printed.get(row["id"]),
+            "fingerprint": printed.get("fingerprint"),
+            "snapshot": snapshot_id,
         }
+        if printed.get("code"):
+            anchor |= {"code": printed["code"], "kind": printed["kind"]}
         if row["file_node"]:
             anchor["path"] = row["path"]
         else:
@@ -277,10 +309,62 @@ def _key(anchor):
     return anchor.get("qualified_name") or anchor.get("path") or anchor["about"]
 
 
-async def locate(service, docs, repo_url, snapshot_id):
+_NEW_OF_KIND = """
+MATCH (n:`{kind}` {{repo_url: $repo_url, snapshot_id: $snapshot_id}})
+WHERE n.source_code IS NOT NULL
+  AND NOT EXISTS {{
+    MATCH (o:GraphNode {{repo_url: $repo_url, snapshot_id: $then,
+                         qualified_name: n.qualified_name}})
+  }}
+RETURN elementId(n) AS id, n.name AS name, n.qualified_name AS qn,
+       n.source_code AS code, coalesce(n.file_path, n.path) AS file,
+       n.start_line AS line
+"""
+
+
+async def _followed(service, lost, repo_url, snapshot_id, cache):
+    """Declarations that were renamed or moved: for each lost anchor with a
+    code fingerprint, the one declaration of the same kind, new since the
+    anchor's snapshot, holding the same code. ``{key: row}``."""
+    out = {}
+    groups = {}
+    for key, a in lost.items():
+        if a.get("code") and a.get("kind") and a.get("snapshot") != snapshot_id:
+            groups.setdefault((a["kind"], a["snapshot"]), {})[key] = a
+    for (kind, then), group in groups.items():
+        if not re.fullmatch(r"\w+", kind):
+            continue
+        memo = (kind, then, snapshot_id)
+        if memo not in cache:
+            try:
+                rows = await _rows(
+                    service,
+                    _NEW_OF_KIND.format(kind=kind),
+                    repo_url=repo_url,
+                    snapshot_id=snapshot_id,
+                    then=then,
+                )
+            except Exception:  # noqa: BLE001 - not found, never a failure
+                rows = []
+            by_code = {}
+            for r in rows:
+                fp = ci.fingerprint(r["code"], r["name"])
+                if fp:
+                    by_code.setdefault(fp, []).append(r)
+            cache[memo] = by_code
+        for key, a in group.items():
+            hits = cache[memo].get(a["code"]) or []
+            if len(hits) == 1:
+                out[key] = hits[0]
+    return out
+
+
+async def locate(service, docs, repo_url, snapshot_id, cache=None):
     """Where each document's code is on ``snapshot_id``:
-    ``{anchor key: {id, file, line, fingerprint}}`` (``id`` None when gone)."""
-    wanted = {}
+    ``{anchor key: {id, file, line, fingerprint, code, now}}`` (``id`` None
+    when gone; ``now`` the qualified name when the code was renamed or
+    moved). ``cache`` keeps the search for renamed code between calls."""
+    wanted, anchor_of = {}, {}
     for doc in docs.values():
         for a in doc.get("anchors") or ():
             if a.get("status") == "new":
@@ -290,6 +374,7 @@ async def locate(service, docs, repo_url, snapshot_id):
                 "qualified_name": a.get("qualified_name"),
                 "path": a.get("path"),
             }
+            anchor_of[_key(a)] = a
     if not wanted:
         return {}
     rows = await _rows(
@@ -303,16 +388,32 @@ async def locate(service, docs, repo_url, snapshot_id):
     for row in rows:
         if row["id"] and row["key"] not in found:
             found[row["key"]] = row
-    printed = await fingerprints(service, [r["id"] for r in found.values()])
-    return {
-        key: {
-            "id": found[key]["id"] if key in found else None,
-            "file": found[key]["file"] if key in found else None,
-            "line": found[key]["line"] if key in found else None,
-            "fingerprint": printed.get(found[key]["id"]) if key in found else None,
+    lost = {k: anchor_of[k] for k in wanted if k not in found}
+    moved = await _followed(
+        service, lost, repo_url, snapshot_id, {} if cache is None else cache
+    )
+    for key, row in moved.items():
+        found[key] = {**row, "now": row["qn"]}
+    printed = await fingerprints(
+        service, [r["id"] for r in found.values()], detail=True
+    )
+    out = {}
+    for key in wanted:
+        row = found.get(key)
+        if row is None:
+            out[key] = {"id": None, "file": None, "line": None, "fingerprint": None}
+            continue
+        p = printed.get(row["id"]) or {}
+        out[key] = {
+            "id": row["id"],
+            "file": row["file"],
+            "line": row["line"],
+            "fingerprint": p.get("fingerprint"),
+            "code": p.get("code"),
         }
-        for key in wanted
-    }
+        if row.get("now"):
+            out[key]["now"] = row["now"]
+    return out
 
 
 def stale(docs, located, steps):
@@ -331,7 +432,11 @@ def stale(docs, located, steps):
             where = a.get("file") or ""
             if now is None or now["id"] is None:
                 reasons.append(f"{a['name']} ({where}) is gone from the code")
-            elif a.get("fingerprint") and now["fingerprint"] != a["fingerprint"]:
+            elif (
+                now.get("code") != a["code"]
+                if a.get("code") and now.get("code")
+                else a.get("fingerprint") and now["fingerprint"] != a["fingerprint"]
+            ):
                 at = f"{now['file']}:{now['line']}" if now.get("line") else now["file"]
                 reasons.append(f"{a['name']} ({at}) changed since the decision")
         for step in doc.get("steps") or ():

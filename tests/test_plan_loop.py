@@ -669,6 +669,44 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
     open = PlanLoopTests.open
     snapshot_of = PlanLoopTests.snapshot_of
 
+    async def test_a_document_follows_renamed_code_and_flags_removed_code(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={"title": "use passes the flag on", "about": [names["use"]]},
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={"title": "top stays as it is", "about": [names["top"]]},
+        )
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        # use() renamed and moved to another module with the same code;
+        # top() removed.
+        renamed = dict(SOURCES)
+        renamed["app.py"] = "from tools import use_helper\n\nuse_helper()\n"
+        renamed["tools.py"] = (
+            "from base import helper\n\n\ndef use_helper():\n    return helper()\n"
+        )
+        later = await self.snapshot_of(repo, renamed)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=later)
+        stale = checked.get("stale_documents") or []
+        self.assertEqual(len(stale), 1, checked)
+        self.assertTrue(stale[0].startswith("d2: top"), stale)
+        self.assertIn("is gone from the code", stale[0])
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'draft', "
+            "doc_id: 'd1'})-[:CONCERNS]->(n) RETURN n.name AS name",
+        )
+        self.assertEqual([r["name"] for r in rows], ["use_helper"], rows)
+
     async def test_a_document_is_linked_flagged_stale_and_exported(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
