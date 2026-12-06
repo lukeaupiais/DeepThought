@@ -162,8 +162,9 @@ def describe(rule):
     def side(selector):
         return " and ".join(f"{k} {'|'.join(v)}" for k, v in selector.items())
 
-    via = "|".join(rule.get("via") or ["any link"])
-    return f"{side(rule['from'])} must not {via} {side(rule['to'])}"
+    via = "|".join(rule.get("via") or ["link to"])
+    reach = f" (through up to {rule['hops']} call(s))" if rule.get("hops") else ""
+    return f"{side(rule['from'])} must not {via} {side(rule['to'])}{reach}"
 
 
 # ------------------------------------------------------- Cypher selectors
@@ -293,19 +294,20 @@ RETURN r.rule AS rule ORDER BY r.rule_id
 """
 _RECORD = """
 MERGE (c:ArchitectureCheck {rules_repo: $repo, checked_snapshot: $snapshot})
-SET c.at = $at, c.rules = $rules, c.violations = $keys, c.count = size($keys)
+SET c.at = $at, c.rules = $rules, c.violations = $keys, c.count = size($keys),
+    c.lines = $lines
 """
 _LAST = """
 MATCH (c:ArchitectureCheck {rules_repo: $repo})
 WHERE c.checked_snapshot <> $snapshot
 RETURN c.checked_snapshot AS snapshot, c.violations AS keys, c.rules AS rules,
-       c.at AS at
+       c.at AS at, c.lines AS lines
 ORDER BY c.at DESC LIMIT 1
 """
 _ONE = """
 MATCH (c:ArchitectureCheck {rules_repo: $repo, checked_snapshot: $snapshot})
 RETURN c.checked_snapshot AS snapshot, c.violations AS keys, c.rules AS rules,
-       c.at AS at
+       c.at AS at, c.lines AS lines
 """
 _EXISTS = """
 MATCH (f:File {repo_url: $repo, snapshot_id: $snapshot}) RETURN f LIMIT 1
@@ -339,27 +341,40 @@ def _fingerprint(rules):
     return json.dumps(rules, sort_keys=True)
 
 
+def _group(found):
+    """One entry per violation (source, link, target), with every line the
+    link is made on."""
+    out = {}
+    for v in found:
+        entry = out.setdefault(v["key"], {**v, "link_lines": set()})
+        if v.get("link_line"):
+            entry["link_lines"].add((v.get("link_file"), v["link_line"]))
+    return list(out.values())
+
+
 def _line(v):
     where = (
         f"{v['from_file']}:{v['from_line']}" if v.get("from_line") else v["from_file"]
     )
     text = f"{where} {v['from_name']} {v['link']} {v['to_name']}"
+    lines = sorted(v.get("link_lines") or ())
     if v.get("through"):
-        at = (
-            f"{v['link_file']}:{v['link_line']}"
-            if v.get("link_line")
-            else v["link_file"]
-        )
+        at = ", ".join(f"{f}:{n}" for f, n in lines) or v.get("link_file") or ""
         text += f" (through {v['through']}, {at})"
-    elif v.get("link_line") and v.get("link_line") != v.get("from_line"):
-        text += f" (line {v['link_line']})"
+    elif lines and [n for _, n in lines] != [v.get("from_line")]:
+        text += (
+            f" (line{'s' if len(lines) > 1 else ''} "
+            + ", ".join(str(n) for _, n in lines)
+            + ")"
+        )
     return text
 
 
 def _by_rule(rules, found):
     out = []
+    grouped = _group(found)
     for rule in rules:
-        mine = [v for v in found if v["rule"] == rule["id"]]
+        mine = [v for v in grouped if v["rule"] == rule["id"]]
         if mine:
             out.append(
                 {
@@ -383,7 +398,8 @@ async def check_rules(service, repo_url, snapshot_id, *, baseline=None, rules=No
     if not await _read(service, _EXISTS, repo=repo_url, snapshot=snapshot_id):
         raise ValueError(f"no snapshot {snapshot_id!r} of {repo_url}")
     found = await violations(service, repo_url, snapshot_id, rules)
-    keys = sorted({v["key"] for v in found})
+    grouped = _group(found)
+    keys = [v["key"] for v in grouped]
     printed = _fingerprint(rules)
     out = {
         "repo": repo_url,
@@ -397,8 +413,12 @@ async def check_rules(service, repo_url, snapshot_id, *, baseline=None, rules=No
     before = None
     if baseline:
         if await _read(service, _EXISTS, repo=repo_url, snapshot=baseline):
-            old = await violations(service, repo_url, baseline, rules)
-            before = {"snapshot": baseline, "keys": sorted({v["key"] for v in old})}
+            old = _group(await violations(service, repo_url, baseline, rules))
+            before = {
+                "snapshot": baseline,
+                "keys": [v["key"] for v in old],
+                "lines": [f"{v['rule']}: {_line(v)}" for v in old],
+            }
         else:
             rows = await _read(service, _ONE, repo=repo_url, snapshot=baseline)
             if not rows:
@@ -423,7 +443,8 @@ async def check_rules(service, repo_url, snapshot_id, *, baseline=None, rules=No
         if added:
             out["new_violations"] = _by_rule(rules, added)
         if removed:
-            out["gone_violations"] = removed
+            said = dict(zip(before["keys"] or (), before.get("lines") or ()))
+            out["gone_violations"] = [said.get(k, k) for k in removed]
     await _write(
         service,
         _RECORD,
@@ -432,6 +453,7 @@ async def check_rules(service, repo_url, snapshot_id, *, baseline=None, rules=No
         at=_now(),
         rules=printed,
         keys=keys,
+        lines=[f"{v['rule']}: {_line(v)}" for v in grouped],
     )
     return out
 
