@@ -1329,6 +1329,23 @@ the chat model. The port answers from stored edges only:
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
 
+- Plan overlay (`src/deepthought/plan_overlay.py`): a plan says what the code
+  should become with five general moves on any node the graph holds or any
+  link between two: add, remove, modify (name, location, signature or
+  behaviour), link and unlink. rename, move, change_signature,
+  change_behaviour, deprecate and replace are shorthands. The overlay never
+  edits the code graph: each proposed change is a `PlanChange` node (from its
+  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
+  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
+  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  overlay's own checks flag a new link to code the plan removes or renames, a
+  link to remove that the code does not have, and an added name already
+  taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
+  newer snapshot with the overlay: each change done or missing, plus the
+  declarations added or removed that the plan did not propose (tests left
+  out). A modification that leaves the node's graph facts unchanged is
+  reported as unchanged, since a body edit may not show.
+
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete

@@ -62,7 +62,9 @@ PLAN_IN_ROUNDS = (
     "1. Open the plan with editPlan(intent=..., repository_id=..., "
     "snapshot_id=...) on the latest complete snapshot.\n"
     "2. Add the first step at the level the change is thought about: a "
-    "service, contract, package or declaration (editPlan op and target).\n"
+    "service, contract, package or declaration (editPlan op and target). "
+    "Say what the code should become: add new code (with the links it "
+    "makes), remove, modify, link or unlink.\n"
     "3. Read what it reaches (newly_reached, coarse first by component). "
     "Add the preparations and consumer work that impact calls for as "
     "further steps, and decide the rest: change, covered (by a step) or "
@@ -73,7 +75,8 @@ PLAN_IN_ROUNDS = (
     "whatever stays open is listed as undecided.\n"
     "5. Call checkPlan(report=true) once and report the plan: every line of "
     "its plan_places, grouped by "
-    "component or step, then the places you decided not affected with "
+    "component or step, then its overlay (the code the plan adds, removes "
+    "or changes), then the places you decided not affected with "
     "their reasons, then anything left open."
 )
 
@@ -665,18 +668,26 @@ def create_server(instructions=None):
             repository_id: str | None = None,
             snapshot_id: str | None = None,
             op: Literal[
-                "change_signature",
+                "add",
                 "remove",
+                "modify",
+                "link",
+                "unlink",
+                "replace",
                 "rename",
                 "move",
-                "replace",
+                "change_signature",
                 "change_behaviour",
                 "deprecate",
-                "add",
             ]
             | None = None,
             target: str | None = None,
             targets: list[str] | None = None,
+            aspect: Literal["name", "location", "signature", "behaviour"] | None = None,
+            name: str | None = None,
+            to: str | None = None,
+            links: list[str] | None = None,
+            kind: str | None = None,
             replacement: str | None = None,
             parts: list[str] | None = None,
             note: str | None = None,
@@ -690,53 +701,64 @@ def create_server(instructions=None):
             """Make one recorded change to a plan kept in the graph.
 
             A plan is refined in rounds, never settled in one answer. Open it
-            with ``intent`` (the change, at any size: one function, moving a
-            feature between services, splitting a service, a new language),
+            with ``intent`` (the change, in your words, at any size),
             ``repository_id`` and ``snapshot_id``; the answer gives ``plan``.
             Then, one change per call:
 
-            - a step: ``op`` and ``target`` (``targets`` for several), with
-              ``replacement`` for a replace and ``parts`` for the members,
-              fields or columns that change. ``op`` is change_signature,
-              remove, rename, move, replace (users must change),
-              change_behaviour (users to re-test), deprecate or add (new
-              code). ``target`` is a contract (``GET /x``, an RPC, a topic,
-              a table), a package, a file, ``file:line`` or a declaration.
-              Start at the level the change is thought about, then add the
-              preparations and consumer work the impact calls for.
+            - a step: what the code should become, as general moves on any
+              node the graph holds (a declaration, file, component, route,
+              RPC, topic, table, configuration key) or any link between two:
+              ``op`` add (new code: ``name``, and ``target`` for where it
+              goes), remove, modify (``aspect`` name, location, signature or
+              behaviour; ``to`` for the new name or location; ``parts`` for
+              the members, fields or columns that change), link or unlink
+              (from ``target`` to ``to``, ``kind`` the link's type such as
+              CALLS, IMPLEMENTS, READS, WRITES, PUBLISHES, REQUESTS), or
+              replace (``to`` replaces ``target``). rename, move,
+              change_signature, change_behaviour and deprecate are
+              shorthands for modify. ``links`` lists the links new or changed
+              code makes ("CALLS Store.save", "IMPLEMENTS Reader"), to code or
+              to names the plan adds. ``targets`` applies one move to
+              several targets. Start at the level the change is thought
+              about, then add the preparations and consumer work the impact
+              calls for.
             - a decision: ``decide`` (places as ``file:line``, whole files or
               component names), ``verdict`` change (needs its own work),
               covered (a step handles it; ``covered_by`` names the step) or
               not_affected (``reason`` required: why it does not change).
             - ``remove_step`` (a step id) or ``revert`` (a commit id).
 
-            Every change is a commit: nothing is overwritten. The answer
-            says what changed, ``newly_reached`` (places the plan now
+            Every change is a commit: nothing is overwritten, and the code
+            graph is never edited; proposed code is kept beside it. The
+            answer says what changed, ``newly_reached`` (places the plan now
             reaches with no decision, one line per file, tagged breaks,
-            taken or re-test), ``open_count``, ``contradicted`` (decisions
-            the graph disagrees with) and ``next``.
+            taken or re-test), ``proposed_code``, ``overlay_conflicts``
+            (a new link to code the plan removes, a link to remove that the
+            code does not have, a name already taken), ``open_count``,
+            ``contradicted`` (decisions the graph disagrees with) and
+            ``next``.
             """
             step = None
-            if op and (target or targets):
+            if op:
                 names = [
                     t for t in ([target] if target else []) + list(targets or []) if t
-                ]
-                steps = []
-                for name in names:
-                    edit = {"op": op, "target": name}
-                    if replacement:
-                        edit["replacement"] = replacement
-                    if parts:
-                        edit["parts"] = parts
-                    if note:
-                        edit["note"] = note
-                    steps.append(edit)
-                step = steps
-            elif op or target or targets:
-                return {
-                    "status": "invalid_input",
-                    "error": "a step needs op and target",
-                }
+                ] or [None]
+                step = []
+                for one in names:
+                    change = {
+                        "op": op,
+                        "target": one,
+                        "aspect": aspect,
+                        "name": name,
+                        "to": to or replacement,
+                        "links": links,
+                        "kind": kind,
+                        "parts": parts,
+                        "note": note,
+                    }
+                    step.append({k: v for k, v in change.items() if v})
+            elif target or targets or name or to or links:
+                return {"status": "invalid_input", "error": "a step needs op"}
             from . import plan_loop
 
             try:

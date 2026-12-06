@@ -417,6 +417,10 @@ def parser():
             "Steps and decisions changed between two branches or commits of a plan",
         ),
         ("plan-merge", "Accept a plan's draft: main moves to the draft's head"),
+        (
+            "plan-conform",
+            "The merge gate: compare a newer snapshot with the plan's proposed code",
+        ),
     ):
         sub = commands.add_parser(name, help=text)
         sub.add_argument("--plan", required=True)
@@ -427,6 +431,12 @@ def parser():
             sub.add_argument("--head", default="draft")
         if name == "plan-merge":
             sub.add_argument("--person", required=True, help="Who accepts the plan")
+        if name == "plan-conform":
+            sub.add_argument(
+                "--snapshot",
+                required=True,
+                help="Snapshot of the code after the change",
+            )
     gate = commands.add_parser(
         "gate-plan",
         help="Whether a diff carries out a plan: edits not done, changes not planned",
@@ -836,6 +846,8 @@ async def _execute(args, scip_report, scip_indexes):
                 return await plan_loop.diff_plan(
                     service, args.plan, args.base, args.head
                 )
+            if args.command == "plan-conform":
+                return await plan_loop.conform_plan(service, args.plan, args.snapshot)
             return await plan_loop.merge_plan(service, args.plan, args.person)
         if args.command == "gate-plan":
             return await service.gate_plan(
