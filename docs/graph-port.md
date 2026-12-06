@@ -1326,19 +1326,53 @@ the chat model. The port answers from stored edges only:
   intent of any size, add a step (op and target, as for plan sessions), remove
   a step, decide places (`change`, `covered` by a step, or `not_affected` with
   a required reason, by `file:line`, file or component), or revert a commit.
-  Each change is a `PlanCommit` (append-only, `PARENT` chain; a revert is a
-  new commit and replay skips the reverted one). The current state is written
-  as `PlanStep` nodes (`TARGETS` the code node) and `PlanDecision` nodes
-  (`ABOUT` the place), on a `PlanBranch` (draft, main) with `HEAD`. Plan nodes
-  carry `plan_id`, `plan_repo` and `plan_snapshot`, never `repo_url`, so the
-  snapshot's facts are untouched. Each answer lists what the plan newly
+  Each change is a commit (append-only; a revert is a new commit and replay
+  skips the reverted one) in the history of the plan's layer
+  (`src/deepthought/plan_layer.py`, on `src/deepthought/layers.py`): the
+  draft is a `Layer` whose `layer_id` is the plan id, what a person merged is
+  `<plan id>@main`, and `Layer.log` holds the commits. The layer's code is
+  what the plan proposes: changed copies of the code steps change and of
+  places decided change or covered (`plan_change`, `plan_verdict`,
+  `plan_steps`, `reason`), tombstones (`deleted`) for what steps remove, new
+  nodes for what they add, the copies' links (stored as `LAYER_<type>`),
+  `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
+  `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
+  is never written. A checkout (`src/deepthought/checkout_cypher.py`) reads
+  the snapshot with a layer chain applied; raw queryGraph on a repository
+  that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
   the last check (newly open places, newly contradicted or stale decisions,
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
   longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
-  CLI: `plan-export` (every reached place with its verdict or "open"),
+  What uses a library the intent names (the plan start's libraries) and no
+  step covers is reached too, tagged "named by the intent: uses LIB", from
+  the graph's `USES_PACKAGE` links of declarations. A file or component
+  decided not affected as a whole leaves those places open (`kept_open`),
+  and a place a step makes a must change is never marked not affected, as
+  a whole or by its own `file:line`: the step says it changes, so the answer
+  names the forcing step and its mechanism and asks to narrow it
+  (`parts=[...]` or a weaker op) or remove it, after which what no longer
+  depends on it drops to re-test;
+  a step for the library covers them all, and `decide=["library LIB"]`
+  decides the library as a whole. The project's own libraries are left
+  out: a library published under the same namespace as one of the
+  repository's own modules (`host/owner` of a Go module or git path,
+  `@scope` of an npm package) holds the project's own domain words, so the
+  intent naming its words does not make it the library being changed. On
+  hatchet this leaves out its six `hatchet-dev` packages and keeps
+  `google.golang.org/grpc`; on twenty, `@twentyhq/last-contact`. Bare
+  names (PyPI, unscoped npm) do not say their publisher and are never left
+  out. On grafana it leaves out 40 of 225 packages, all `github.com/grafana/*`
+  (alerting, prometheus-alertmanager, grafana-app-sdk, dskit, the repo's own
+  submodules). Limit: the project's own forks of other libraries (grafana's
+  go-mysql-server, cue, vitess) are left out too, so an intent replacing a
+  forked library gets no named-library rows.
+  CLI: `plan-export` (every reached place with its verdict or "open";
+  `--format places` prints the plan as its answer: what its layer adds,
+  changes or deletes and the places decided change or covered, then the
+  places still open, grouped by file),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   The viewer reads the same history (`GET /api/plan/history`), and with
   `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
@@ -1351,10 +1385,8 @@ the chat model. The port answers from stored edges only:
   link between two: add, remove, modify (name, location, signature or
   behaviour), link and unlink. rename, move, change_signature,
   change_behaviour, deprecate and replace are shorthands. The overlay never
-  edits the code graph: each proposed change is a `PlanChange` node (from its
-  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
-  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
-  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  edits the code graph: the proposed changes are the plan's layer (a changed
+  copy, a new node or a tombstone, with the links a step adds or removes). Impact comes from the plan-session walk of each change; the
   overlay's own checks flag a new link to code the plan removes or renames, a
   link to remove that the code does not have, and an added name already
   taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
@@ -1383,9 +1415,9 @@ the chat model. The port answers from stored edges only:
   rejected). Each version is a plan commit of kind `document`, so documents
   share the plan's history, revert and branches; a revision names the
   document's `id` and changes only the fields given. The documents in force
-  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
-  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
-  merge they are written on main too and stay as decision history. An
+  are written as `Decision` nodes of the branch's layer (markdown, status,
+  `steps`, `stale`), `ABOUT` the code on the plan's snapshot; on merge they
+  are written on main too and stay as decision history. An
   anchor is the code's qualified name (a file's path) plus a fingerprint:
   the digest of its own text where the index recorded one
   (`source_sha256`, `file_sha256`), otherwise its properties other than

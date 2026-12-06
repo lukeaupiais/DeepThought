@@ -251,26 +251,9 @@ class SystemViews:
         from .plan_view import graph_plan_entry
 
         _text(repo_url, "repo_url")
-        async with self.driver.session(
-            database=self.database, default_access_mode="READ"
-        ) as session:
-            tx = await session.begin_transaction(timeout=self.timeout)
-            try:
-                result = await tx.run(
-                    "MATCH (p:Plan) WHERE p.plan_repo = $repo_url "
-                    "OPTIONAL MATCH (b:PlanBranch {plan_id: p.plan_id})"
-                    "-[:HEAD]->(h:PlanCommit) "
-                    "WITH p, collect({branch: b.name, head: h.commit_id, "
-                    "seq: h.seq}) AS branches "
-                    "RETURN p.plan_id AS plan_id, p.title AS title, "
-                    "p.plan_snapshot AS snapshot, branches, "
-                    "toString(p.created_at) AS created_at "
-                    "ORDER BY created_at DESC, plan_id",
-                    repo_url=repo_url,
-                )
-                rows = [record.data() async for record in result]
-            finally:
-                await tx.rollback()
+        from . import plan_layer
+
+        rows = await plan_layer.plans(self._plans_service(), repo_url)
         return [graph_plan_entry(row) for row in rows]
 
     def _plans_service(self):
