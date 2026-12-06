@@ -136,6 +136,12 @@ class Definition:
     # the repository, as ``deepthought.python_protocols`` records it). None
     # elsewhere, or when there is none.
     implemented_by: tuple[str, ...] | None = None
+    # Go, JavaScript, TypeScript and Python: True for a function literal
+    # named by where it is written (``syntax.function_literal``): passed to
+    # a call after a string (``t.Run("x", func...)``, ``app.get("/x",
+    # (req, res) => ...)``) or returned (``return func...``). The
+    # declaration (or file) around it holds it as a value. None elsewhere.
+    function_value: bool | None = None
 
     def __post_init__(self):
         if self.underlying_type is not None and (
@@ -208,6 +214,8 @@ class Definition:
             raise ValueError("overload must be True or None")
         if self.prototype is not None and self.prototype is not True:
             raise ValueError("prototype must be True or None")
+        if self.function_value not in (None, True):
+            raise ValueError("function_value must be True or None")
         if self.macro_export is not None and type(self.macro_export) is not bool:
             raise ValueError("macro_export must be a boolean or None")
         if self.parameters is not None and (
@@ -990,6 +998,8 @@ class AnalysisResult:
                 del item["embeds"]
             if item["implements"] is None:
                 del item["implements"]
+            if item["function_value"] is None:
+                del item["function_value"]
         for item in data["call_sites"]:
             if item["arguments"] is None:
                 del item["arguments"]

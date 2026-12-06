@@ -43,6 +43,10 @@ from .edge_coverage import EXTERNAL_REASONS
 from . import observability
 from .source_roles import source_roles
 
+# ``tree-sitter.function-literal-value``: code holding a named function
+# literal (``syntax.function_literal``) as a value.
+LITERAL_VALUE = "tree-sitter.function-literal-value"
+
 # From the dependent's side to what it depends on.
 BACKWARD = (
     "CALLS",
@@ -335,7 +339,11 @@ _STEP = (
     # beside them.
     "MATCH (c)-[k:CALLS]->(t) "
     "WITH t, c, collect(toString(k.line) + ':' + toString(k.column)) AS sites "
-    "MATCH (c)-[r:CALLS]->(i) "
+    # The calls may be in a function literal the caller holds as a value
+    # (``syntax.function_literal``), or in one held by that literal.
+    "MATCH p = (c)-[:REFERENCES_FUNCTION*0..8]->(h) "
+    "WHERE all(x IN relationships(p) WHERE x.rule_id = $literal_rule) "
+    "MATCH (h)-[r:CALLS]->(i) "
     "WHERE r.runs_in IS NOT NULL AND any(site IN r.runs_in WHERE site IN sites) "
     "MATCH (i)-[:DISPATCHES_TO]->(d) "
     "RETURN d, r, '" + RUNS + "' AS kind } "
@@ -1698,7 +1706,9 @@ class _Guard(dict):
 async def _guard_callers(tx, ids, repo_url, snapshot_id):
     """{caller id: name of what it calls} of the declarations that call
     one of ``ids``, directly or through an interface or base method that
-    dispatches to it, or inject it as a FastAPI dependency."""
+    dispatches to it, or inject it as a FastAPI dependency. A function
+    literal that calls it counts for the declarations that hold it (the
+    function that returns or defines that closure) as well."""
     rows = await _rows(
         tx,
         "UNWIND $ids AS id MATCH (g) WHERE elementId(g) = id "
@@ -1706,9 +1716,13 @@ async def _guard_callers(tx, ids, repo_url, snapshot_id):
         "WITH g, [g] + collect(i) AS targets UNWIND targets AS t "
         "MATCH (d)-[:CALLS|USES_DEPENDENCY]->(t) "
         "WHERE d.repo_url = $repo_url AND d.snapshot_id = $snapshot_id "
-        "RETURN DISTINCT elementId(d) AS id, g.name AS name "
+        "MATCH p = (o)-[:REFERENCES_FUNCTION*0..8]->(d) "
+        "WHERE NOT o:File "
+        "AND all(x IN relationships(p) WHERE x.rule_id = $literal_rule) "
+        "RETURN DISTINCT elementId(o) AS id, g.name AS name "
         "ORDER BY id, name",
         ids=list(ids),
+        literal_rule=LITERAL_VALUE,
         repo_url=repo_url,
         snapshot_id=snapshot_id,
     )
@@ -2049,6 +2063,7 @@ async def _walk(
                 repo_url=repo_url,
                 snapshot_id=snapshot_id,
                 contract_kinds=_CONTRACT_KINDS,
+                literal_rule=LITERAL_VALUE,
             )
         if level == 1 and not walking_behind:
             rows += produced

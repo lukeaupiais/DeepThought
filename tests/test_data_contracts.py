@@ -2775,14 +2775,17 @@ class KyselyTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
-                ("READS", "Repo.cte", "asset", "kysely-scip"),
+                # A common table expression's function is the function
+                # literal its name names (syntax.function_literal); the
+                # method holds it as a value.
+                ("READS", 'Repo.cte.db.with("asset")', "asset", "kysely-scip"),
                 ("READS", "Repo.list", "asset", "kysely-scip"),
                 ("READS", "Repo.list", "user", "kysely-scip"),
                 ("READS", "Repo.many", "person", "kysely-scip"),
                 ("READS", "Repo.many", "pet", "kysely-scip"),
-                ("READS", "Repo.rec", "tag", "kysely-scip"),
+                ("READS", 'Repo.rec.db.withRecursive("tree")', "tag", "kysely-scip"),
                 ("READS", "f", "face", "kysely-scip"),
-                ("WRITES", "Repo.shadow", "album", "kysely-scip"),
+                ("WRITES", 'Repo.shadow.db.with("album")', "album", "kysely-scip"),
             ],
         )
         self.assertEqual(counts, {"calls_scip": 7, "not_kysely": 2, "no_scip_index": 0})
