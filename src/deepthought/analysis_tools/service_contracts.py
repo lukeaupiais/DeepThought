@@ -1252,6 +1252,21 @@ MESSAGE_RULES = {
         "go/types resolves to confluent-kafka-go, names this topic; a topic "
         "starting with ^ is a pattern and is not read." + _SAME_NAME,
     ),
+    ("go-queue", "publish"): _message_rule(
+        "service-contracts.go-queue-pusher",
+        "go-queue's kq.NewPusher(brokers, topic), a function go/types resolves "
+        "to github.com/zeromicro/go-queue/kq, publishes to this topic: the "
+        "topic argument's value, or the value the configuration documents "
+        "set at the key of the configuration field it reads." + _SAME_NAME,
+    ),
+    ("go-queue", "consume"): _message_rule(
+        "service-contracts.go-queue-queue",
+        "go-queue's kq.MustNewQueue(conf, handler) or NewQueue, functions "
+        "go/types resolves to github.com/zeromicro/go-queue/kq, consume the "
+        "Topic of conf, a KqConf field of the configuration the service "
+        "loads: the value its configuration documents set at that field's "
+        "Topic key." + _SAME_NAME,
+    ),
     ("amqplib", "publish"): _message_rule(
         "service-contracts.amqplib-publish",
         "publish(exchange, routingKey, ...) or sendToQueue(queue, ...) (the "
