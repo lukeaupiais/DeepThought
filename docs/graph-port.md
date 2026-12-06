@@ -1337,7 +1337,7 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `moved`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   The viewer reads the same history (`GET /api/plan/history`), and with
@@ -1367,6 +1367,59 @@ the chat model. The port answers from stored edges only:
   (open, change, covered, not affected), proposed code (+ add, − remove,
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
   unplanned), and the warnings contradicted, stale and moved.
+  Proposed code also changes what classes hold, read from the graph's own
+  fields (`Field` nodes, `USES_TYPE`, `READS_FIELD`, `WRITES_FIELD`; the same
+  for Python, Go and TypeScript): a link from a member of a class to a
+  member of a type the class holds no field of, names in no signature and
+  calls nowhere makes the class (or what writes its fields) a must change,
+  "C holds no T: it must take one"; a field whose every reader the plan
+  removes, and what writes it, are must changes too.
+
+- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
+  with `document` records why a plan changes what it changes: `title`,
+  `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
+  is done), `about` (code, named as for a step target) and `steps` (the
+  steps it motivates), with a `status` (proposed, accepted, superseded,
+  rejected). Each version is a plan commit of kind `document`, so documents
+  share the plan's history, revert and branches; a revision names the
+  document's `id` and changes only the fields given. The documents in force
+  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
+  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
+  merge they are written on main too and stay as decision history. An
+  anchor is the code's qualified name (a file's path) plus a fingerprint:
+  the digest of its own text where the index recorded one
+  (`source_sha256`, `file_sha256`), otherwise its properties other than
+  positions, its outgoing links and what it holds. A document is stale when
+  code it is about is gone or its fingerprint changed on the plan's
+  snapshot, or a step it motivates left the plan; code that only moved is
+  not. `checkPlan` lists newly stale documents (`stale_documents`);
+  `plan-export --format markdown` prints the plan as a design document
+  (decisions with stale flags, steps, places by verdict, history). Names the
+  snapshot does not hold are kept as code the plan adds and never go stale.
+
+- Contract checkers (`src/deepthought/contract_checks.py`): a proposed
+  change to contract files is checked by the standard tool for its format.
+  Protocol Buffers: `buf breaking` with the FILE rule set (buf's default),
+  on images protoc compiles from each side with the include roots contract
+  extraction uses. OpenAPI 3 and Swagger 2 documents: `oasdiff breaking`,
+  keeping ERR and WARN findings; a removed document removes every operation
+  it declared. The sides are the workspace and the workspace with the diff
+  applied (with no diff, the workspace's edits since HEAD and HEAD). Each
+  break is placed on the element it is about: the innermost declaration of
+  the new file whose source span holds buf's line, or, for a deletion buf
+  reports on the enclosing declaration, the elements the old side has under
+  it and the new side lacks; for OpenAPI, the operation oasdiff names. The
+  graph nodes follow (`GrpcMethod` by full name, `ProtoMessage`,
+  `ProtoEnum`, `ProtoField`, `HttpRoute` by method and path under the
+  document's base path), and a break is covered when a plan step resolved
+  to the element, a declaration holding it or its file. `checkPlan(diff=...)`
+  and `plan-check --diff FILE | --own-edits` list `contract_breaks` with the
+  covering step or "no step covers it"; the plan gate (`gate-plan`,
+  checkPlanImplementation) adds `contracts` and reads a break no edit plans
+  as divergence. buf (v1.61.0) and oasdiff (v1.42.0) are pinned in
+  `bufcheck/go.mod` and `oasdiffcheck/go.mod` and built into the cache with
+  Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
+  checker that cannot run is reported and the result marked incomplete.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
@@ -2357,6 +2410,7 @@ set it to the code that reads it:
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 | Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
 | Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
+| Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. Code the package runs in other packages is not read. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` at the 25 places its services call it, so the services loading the shared `.env` keep their link to the emulator (all 9 of its real service links now stay); an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK; 6 other Go repositories gain nothing, and the run takes as long as before | `service-contracts.env-go-library` | pattern_matched |
 
 Code also sets variables for the processes it starts: a Go keyed literal
 that go/types resolves to `k8s.io/api/core/v1.EnvVar` with a `Name` gofacts
@@ -2597,6 +2651,29 @@ carries `config_keys` and `config_files` with
 `service-contracts.config-document-value` (name_matched; `site_rule` names
 the call's own rule). Documents that disagree, or none, leave the site
 unread.
+
+A Python message destination read from a configuration document the code
+loads itself takes its text from that one document. The loader is a call
+scip-python resolves to `yaml.safe_load`/`load`/`full_load`,
+`json.load`/`loads`, or `load`/`loads` of `tomllib`, `tomli` or `toml`,
+given a file opened for reading (`open`, `Path.open`), its contents
+(`.read()`, `Path.read_text`) or, for `toml.load`, its path. The path must
+be fixed in the code: text that folds (a default of an environment read
+included), `__file__`, and `pathlib`/`os.path` joins, `parent`/`parents`
+and `dirname` of them. A path anchored at `__file__` names one file; a
+relative path is read from the working directory, taken to be the reading
+file's directory or one above it, when exactly one of them holds the file.
+A path from argv, a request or an environment variable with no value
+where the file runs leaves the read unfolded. The mapping is followed
+through names bound once to it (in the function, the module, the module a
+name is imported from, or a module name assigned only to `None` at the top
+level and once in a function declaring it `global`), the one `return` of a
+function called with arguments that fold, subscripts with a key that folds
+and `.get(key, default)` (the default when the document does not set the
+key). Keys match with case, as a Python dict does; a scalar is its text as
+Python formats it, a list of strings each item. The edge carries the same
+`config_keys` (dotted, as written) and `config_files` with
+`service-contracts.config-document-value`.
 
 JavaScript and TypeScript settings read from a configuration package fold
 the same way, wherever a value is folded (message, queue and Redis
@@ -3465,6 +3542,21 @@ are all unchanged is not run again; one that failed, or that the go
 command cannot list, always is. Each program's edges are kept as soon as
 it finishes, so an interrupted run keeps what it already analyzed.
 Re-indexing unchanged Gitpod reads all of its programs from there.
+Programs that share a run (`GOCALLGRAPH_EACH`) share one VTA: it runs once
+over the union of the run's programs' functions, and each program keeps the
+edges whose caller and callee are both its own functions (and, for a program
+with a `main`, that RTA also reports). VTA only grows with the functions it
+is given, so every edge a program's own VTA found is still found; the union
+adds edges whose value reaches the call through another program's function
+(a config type decoded by a YAML or reflection path in a shared package).
+RTA still runs per program, as its roots differ. RTA's wrapper resolution
+followed wrappers depth first and kept a partial answer for a wrapper met
+again on a cycle, so which callees a call through a cycle of embedding
+wrappers reached depended on map order: two runs of cmd/prometheus
+differed by 127 lines. It now keeps only complete answers and gives the
+same edges on every run. On prometheus (Go 1.26, 4 GB GOMEMLIMIT, 4 cores)
+the step went from 1,464 s to 447 s, peak program memory from 13.0 to
+12.1 GB, and edges from 42,532 to 43,317 with none of the earlier ones lost.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the

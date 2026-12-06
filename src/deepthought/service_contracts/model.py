@@ -48,6 +48,9 @@ class HttpRoute:
     # Python: the decorator's receiver is a router another module defines,
     # found through the SCIP index rather than a binding in the file.
     receiver_indexed: bool = False
+    # How the receiver was found when not by the index: "access-path" for a
+    # call Jelly's access-path patterns match (an app or router passed in).
+    found_by: str | None = None
     # Declarations run before the handler as middleware (Express's
     # router.use and the route's own middleware arguments).
     middleware: tuple[str, ...] = ()

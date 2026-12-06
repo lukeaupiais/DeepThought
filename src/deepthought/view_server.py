@@ -156,6 +156,7 @@ class ViewServer:
                         _required(query, "snapshot"),
                         _required(query, "field"),
                         line=query.get("line") or None,
+                        **_plan(query),
                     ),
                 )
             if path == "/api/plans":
