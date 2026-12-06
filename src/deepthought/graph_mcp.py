@@ -794,6 +794,7 @@ def create_server(instructions=None):
             ctx: Context,
             snapshot_id: str | None = None,
             report: bool = False,
+            diff: str = "",
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no decision (coarse first, ``open_by_component``,
@@ -805,7 +806,12 @@ def create_server(instructions=None):
             (every place the plan changes, one line per file, to report as
             is). A newer ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code
-            changed or went since they were written. The plan's history is
+            changed or went since they were written. ``diff`` (a unified
+            diff of proposed .proto or OpenAPI files, against the snapshot's
+            source) is checked with buf breaking and oasdiff breaking:
+            ``contract_breaks`` lists each break with the RPC, field or
+            operation it is about and the step that covers it, if any. The
+            plan's history is
             in the graph for queryGraph: ``PlanCommit`` (``PARENT``),
             ``PlanStep`` (``TARGETS``), ``PlanDecision`` (``ABOUT``) and
             ``DesignDecision`` (``MOTIVATES`` steps, ``CONCERNS`` code)
@@ -818,6 +824,7 @@ def create_server(instructions=None):
                     plan,
                     snapshot_id=snapshot_id,
                     report=report,
+                    diff=diff or None,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}

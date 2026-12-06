@@ -1368,6 +1368,30 @@ the chat model. The port answers from stored edges only:
   (decisions with stale flags, steps, places by verdict, history). Names the
   snapshot does not hold are kept as code the plan adds and never go stale.
 
+- Contract checkers (`src/deepthought/contract_checks.py`): a proposed
+  change to contract files is checked by the standard tool for its format.
+  Protocol Buffers: `buf breaking` with the FILE rule set (buf's default),
+  on images protoc compiles from each side with the include roots contract
+  extraction uses. OpenAPI 3 and Swagger 2 documents: `oasdiff breaking`,
+  keeping ERR and WARN findings; a removed document removes every operation
+  it declared. The sides are the workspace and the workspace with the diff
+  applied (with no diff, the workspace's edits since HEAD and HEAD). Each
+  break is placed on the element it is about: the innermost declaration of
+  the new file whose source span holds buf's line, or, for a deletion buf
+  reports on the enclosing declaration, the elements the old side has under
+  it and the new side lacks; for OpenAPI, the operation oasdiff names. The
+  graph nodes follow (`GrpcMethod` by full name, `ProtoMessage`,
+  `ProtoEnum`, `ProtoField`, `HttpRoute` by method and path under the
+  document's base path), and a break is covered when a plan step resolved
+  to the element, a declaration holding it or its file. `checkPlan(diff=...)`
+  and `plan-check --diff FILE | --own-edits` list `contract_breaks` with the
+  covering step or "no step covers it"; the plan gate (`gate-plan`,
+  checkPlanImplementation) adds `contracts` and reads a break no edit plans
+  as divergence. buf (v1.61.0) and oasdiff (v1.42.0) are pinned in
+  `bufcheck/go.mod` and `oasdiffcheck/go.mod` and built into the cache with
+  Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
+  checker that cannot run is reported and the result marked incomplete.
+
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
