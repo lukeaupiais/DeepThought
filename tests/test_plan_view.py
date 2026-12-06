@@ -429,7 +429,60 @@ class OverlayPlacesTests(unittest.TestCase):
             planned_boxes(places, lines), [{"id": "planned:pricing", "name": "pricing"}]
         )
 
-    def test_notes_on_a_box_put_open_decisions_first(self):
+    def test_a_change_to_existing_code_opens_that_code(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "modify",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "note": "take the open transaction",
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "add",
+                "name": "h",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "links": [],
+            },
+        ]
+        places, _ = overlay_places(overlay)
+        changed, added = places
+        self.assertEqual((changed["file"], changed["line"]), ("a/x.py", 3))
+        self.assertEqual(changed["reason"], "take the open transaction")
+        # New code has no line yet.
+        self.assertIsNone(added["line"])
+
+    def test_one_kind_does_not_fill_a_box_s_notes(self):
+        placed = [("b", {"role": "removed", "name": f"r{i}"}) for i in range(9)]
+        placed += [
+            ("b", {"role": "changed", "name": "c"}),
+            ("b", {"role": "added", "name": "a"}),
+        ]
+        notes = plan_notes(placed)["b"]
+        self.assertEqual(notes["total"], 11)
+        self.assertEqual(
+            [n["role"] for n in notes["notes"][:3]], ["removed", "added", "changed"]
+        )
+
+    def test_a_decision_and_an_edit_of_the_same_code_count_once(self):
+        from deepthought.plan_view import one_change_each
+
+        places = [
+            {"role": "change", "file": "a/x.py", "line": 3, "name": "m.f"},
+            {"role": "change", "file": "a/x.py", "line": 9, "name": "m.g"},
+            {"role": "open", "file": "a/x.py", "line": 3, "name": "m.f"},
+        ]
+        planned = [{"role": "changed", "file": "a/x.py", "line": 3, "name": "f"}]
+        kept = one_change_each(places, planned)
+        self.assertEqual(
+            [(p["role"], p["line"]) for p in kept],
+            [("change", 9), ("open", 3), ("changed", 3)],
+        )
+
+    def test_notes_on_a_box_put_changes_before_decisions(self):
         notes = plan_notes(
             [
                 (
@@ -443,11 +496,13 @@ class OverlayPlacesTests(unittest.TestCase):
                     },
                 ),
                 ("b", {"role": "open", "name": "pkg.Svc/Get", "file": "y", "line": 2}),
+                ("b", {"role": "changed", "name": "pkg.edit", "file": "z", "line": 3}),
                 (None, {"role": "open", "name": "z"}),
             ]
         )
-        self.assertEqual(notes["b"]["total"], 2)
-        listed = notes["b"]["notes"]
+        self.assertEqual(notes["b"]["total"], 3)
+        listed = notes["b"]["notes"][1:]
+        self.assertEqual(notes["b"]["notes"][0]["role"], "changed")
         self.assertEqual([n["role"] for n in listed], ["open", "covered"])
         self.assertEqual(listed[0]["name"], "Get")
         self.assertEqual(listed[1]["reason"], "handled")
