@@ -6378,7 +6378,13 @@ def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
             )
         )
     # Calls of the module's own wrappers of a builder method that pass the
-    # table on (gofacts builder_table): the call names the table.
+    # table on, and builder calls whose table or builder is held elsewhere
+    # (gofacts builder_table): the call names the table.
+    named = {
+        (use.file, use.line, use.column, table)
+        for use in uses
+        for table in use.statement.reads + use.statement.writes
+    }
     for use in wrapped:
         if _query_builder_package(use.declared, shaped) is None:
             continue
@@ -6389,8 +6395,9 @@ def go_query_builder_from_facts(calls, definitions, shaped=(), wrapped=()):
         else:
             continue
         table = _builder_table(use.text)
-        if not table:
+        if not table or (use.file, use.line, use.column, table) in named:
             continue
+        named.add((use.file, use.line, use.column, table))
         uses.append(
             SqlUse(
                 use.file,

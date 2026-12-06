@@ -176,7 +176,7 @@ def lists_folding():
 
 
 _MISSING = object()
-# What ``Folder.parameter_field`` gives for a key the literal does not have.
+# What ``Folder.object_field`` gives for a key no part of the object sets.
 MISSING = _MISSING
 # How many method calls deep ``this.name(...)`` is folded.
 _CALL_FOLD_DEPTH = 8
@@ -670,28 +670,23 @@ class Folder:
             node is not None
             and node.type == "identifier"
             and self.language in ("javascript", "typescript")
-            and self.binding(node) is None
         ):
-            # A parameter passed on whole: the object literal its own
-            # caller gives it.
-            passed = self._passed(node, depth)
-            if isinstance(passed, Fields):
-                return passed
+            bound = self.binding(node)
+            if bound is None:
+                # A parameter passed on whole: the object literal its own
+                # caller gives it.
+                passed = self._passed(node, depth)
+                if isinstance(passed, Fields):
+                    return passed
+            elif (
+                bound[1].type == "object"
+                and depth <= _CALL_FOLD_DEPTH
+                and not self._key_written(node, None)
+            ):
+                # A name bound once to an object literal no code writes a
+                # property of.
+                return self.argument(bound[1], depth + 1)
         return self.evaluate(node, depth)
-
-    def parameter_field(self, node, key, depth=0):
-        """``node.key`` where ``node`` names a parameter the call gives an
-        object literal (``fetch(url, options)`` reading ``options.method``):
-        its text, ``MISSING`` when the literal has no such key, None when
-        unknown."""
-        if node is None or node.type != "identifier":
-            return None
-        if self.binding(node) is not None:
-            return None
-        fields = self._passed(node, depth)
-        if not isinstance(fields, Fields):
-            return None
-        return fields.get(key, _MISSING)
 
     def _field(self, node, depth):
         """``param.key`` of a parameter given an object literal: its text,
@@ -1037,10 +1032,11 @@ class Folder:
                     found.append(value)
         return found
 
-    def _this_call(self, node, depth):
+    def _this_returned(self, node, depth):
         """``this.name(...)`` of a method of the enclosing class (or a
-        same-file base) that returns one expression: that expression, with
-        the call's arguments for the method's parameters; None otherwise.
+        same-file base) that returns one expression: (a folder in which the
+        method's parameters take the call's arguments, that expression);
+        None otherwise.
         A method another class of the file declares again, or code assigns
         through ``this.name``, is not fixed."""
         function = node.child_by_field_name("function")
@@ -1089,9 +1085,143 @@ class Folder:
             if argument.type == "spread_element":
                 return None
             values[index] = self.argument(argument, depth + 1)
-        inner = self.with_arguments(method, values)
+        return self.with_arguments(method, values), returned
+
+    def _this_call(self, node, depth):
+        """``this.name(...)`` folded: see ``_this_returned``."""
+        found = self._this_returned(node, depth)
+        if found is None:
+            return None
+        inner, returned = found
         value = inner.evaluate(returned, depth + 1)
         return value if isinstance(value, str) else None
+
+    def object_field(self, node, key, depth=0):
+        """The ``key`` property of the object ``node`` evaluates to, for a
+        JavaScript/TypeScript object built from literals: through spreads
+        (the last one setting the key wins), names bound once to an object
+        no code writes the key of, parameters given an object literal by the
+        call, and ``this.name(...)`` methods returning one expression. Its
+        text, ``MISSING`` when no part sets the key, None when unknown."""
+        if node is None or depth > _CALL_FOLD_DEPTH:
+            return None
+        if node.type in (
+            "parenthesized_expression",
+            "as_expression",
+            "satisfies_expression",
+            "non_null_expression",
+        ):
+            inner = next((c for c in node.named_children if c.type != "comment"), None)
+            return self.object_field(inner, key, depth + 1)
+        if node.type == "object":
+            for child in reversed(node.named_children):
+                if child.type == "comment":
+                    continue
+                if child.type == "spread_element":
+                    spread = next(
+                        (c for c in child.named_children if c.type != "comment"), None
+                    )
+                    value = self.object_field(spread, key, depth + 1)
+                    if value is _MISSING:
+                        continue
+                    return value
+                if child.type == "shorthand_property_identifier":
+                    if text(child, self.content) == key:
+                        return self.evaluate(child, depth + 1)
+                    continue
+                name = (
+                    child.child_by_field_name("key" if child.type == "pair" else "name")
+                    if child.type in ("pair", "method_definition")
+                    else None
+                )
+                if name is None or name.type not in (
+                    "property_identifier",
+                    "string",
+                    "number",
+                ):
+                    return None
+                written = text(name, self.content)
+                if name.type == "string":
+                    written = written[1:-1]
+                if written != key:
+                    continue
+                if child.type == "method_definition":
+                    return None
+                return self.evaluate(child.child_by_field_name("value"), depth + 1)
+            return _MISSING
+        if node.type == "identifier":
+            bound = self.binding(node)
+            if bound is not None:
+                if self._key_written(node, key):
+                    return None
+                return self.object_field(bound[1], key, depth + 1)
+            passed = self._passed(node, depth)
+            if isinstance(passed, Fields):
+                return passed.get(key, _MISSING)
+            return None
+        if node.type == "call_expression":
+            found = self._this_returned(node, depth)
+            if found is None:
+                return None
+            inner, returned = found
+            return inner.object_field(returned, key, depth + 1)
+        return None
+
+    def _key_written(self, node, key):
+        """Code in the scope binding ``node`` writes its ``key`` property (any
+        property when ``key`` is None: ``x.key = ...``, ``x[...] = ...``, ``delete x.key``) or hands it to
+        ``Object.assign`` as the target."""
+        name = text(node, self.content)
+        stack = [self._scope_of(node)]
+        while stack:
+            current = stack.pop()
+            stack.extend(current.named_children)
+            target = None
+            if current.type in (
+                "assignment_expression",
+                "augmented_assignment_expression",
+            ):
+                target = current.child_by_field_name("left")
+            elif current.type == "unary_expression" and text(
+                current.child_by_field_name("operator") or current, self.content
+            ).startswith("delete"):
+                target = current.child_by_field_name("argument")
+            elif current.type == "call_expression":
+                function = current.child_by_field_name("function")
+                arguments = current.child_by_field_name("arguments")
+                first = next(
+                    (
+                        c
+                        for c in (arguments.named_children if arguments else ())
+                        if c.type != "comment"
+                    ),
+                    None,
+                )
+                if (
+                    function is not None
+                    and text(function, self.content) == "Object.assign"
+                    and first is not None
+                    and first.type == "identifier"
+                    and text(first, self.content) == name
+                ):
+                    return True
+            if target is None or target.type not in (
+                "member_expression",
+                "subscript_expression",
+            ):
+                continue
+            owner = target.child_by_field_name("object")
+            if owner is None or owner.type != "identifier":
+                continue
+            if text(owner, self.content) != name:
+                continue
+            if target.type == "subscript_expression":
+                return True
+            if key is None or (
+                text(target.child_by_field_name("property"), self.content) == key
+            ):
+                return True
+        return False
 
     def _self_call(self, node, depth):
         """``self.name(...)`` of a method the enclosing Python class defines

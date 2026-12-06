@@ -140,6 +140,7 @@ class IndexedCalls:
         language="python",
         dynamic=None,
         argument_methods=None,
+        function_files=None,
     ):
         self.language = language
         self.indexed = indexed
@@ -153,6 +154,10 @@ class IndexedCalls:
         # argument of the call starting there has.
         self.dynamic = dynamic
         self.argument_methods = argument_methods
+        # Go: {function node id: file} of the functions declared in another
+        # file than the call folding through them (a constructor whose
+        # field the call's argument reads; config_documents.GoValueReads).
+        self.function_files = function_files if function_files is not None else {}
         self._dynamic = None
         self._by_paren = None
         self._by_name = None
@@ -368,15 +373,15 @@ class IndexedCalls:
                 or {}
             )
 
-        def compute(f):
+        def one(f, i):
             # A value passed with methods that return one string keeps
             # them: the callee may call them on its parameter.
-            return tuple(
-                Methods(f.evaluate(arguments[i]), methods[i])
-                if i in methods
-                else f.evaluate(arguments[i])
-                for i in indexes
-            )
+            if i in methods:
+                return Methods(f.evaluate(arguments[i]), methods[i])
+            return f.evaluate(arguments[i])
+
+        def compute(f):
+            return tuple(one(f, i) for i in indexes)
 
         def unknown(values):
             return any(PLACEHOLDER in v for v in values)
@@ -391,10 +396,48 @@ class IndexedCalls:
                     if method is None:
                         return []
                     function = method
-                return self.calls(caller, function, depth + 1)
+                return self.calls(
+                    self.function_files.get(function.id, caller), function, depth + 1
+                )
 
         results = []
-        for values, calls in fold_through_calls(folder, compute, outer, unknown):
+        found = self._folded(folder, one, compute, outer, unknown, indexes)
+        for values, calls in found:
             for named in calls or (where,):
                 results.append((dict(zip(indexes, values)), named))
         return results
+
+    @staticmethod
+    def _folded(folder, one, compute, outer, unknown, indexes):
+        """[(values, calls)] of ``fold_through_calls`` for a call's
+        arguments. When they are built from parameters of more than one
+        function (a wrapper passing its own parameter beside a field its
+        constructor sets), which that folds no further, each argument is
+        folded on its own, through the calls of the function it reads; the
+        values are put together when at most one argument takes more than
+        one value, else they stay as they were."""
+        folder.parameters_seen = {}
+        compute(folder)
+        if outer is None or len(folder.parameters_seen) < 2:
+            return fold_through_calls(folder, compute, outer, unknown)
+        each = [
+            fold_through_calls(
+                folder,
+                lambda f, i=i: one(f, i),
+                outer,
+                lambda value: PLACEHOLDER in value,
+            )
+            for i in indexes
+        ]
+        varying = [i for i, found in enumerate(each) if len(found) > 1]
+        if len(varying) > 1:
+            return fold_through_calls(folder, compute, outer, unknown)
+        fixed = [found[0][0] for found in each]
+        if not varying:
+            calls = sorted({c for found in each for c in found[0][1]})
+            return [(tuple(fixed), tuple(calls))]
+        index = varying[0]
+        return [
+            (tuple(value if i == index else v for i, v in enumerate(fixed)), calls)
+            for value, calls in each[index]
+        ]

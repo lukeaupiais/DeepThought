@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 
 from .grpc import GrpcCall, _enclosing
-from ..syntax import identifier
+from ..syntax import adjacent_decorators, identifier
 
 CONNECT_CALL = "service-contracts.grpc-connect-client-call"
 CONNECT_IMPL = "service-contracts.grpc-ts-service-impl"  # grpc.CONNECT_TS_IMPL
@@ -771,11 +771,7 @@ def _decorators(node):
         if parent is not None and parent.type == "export_statement":
             found = [c for c in parent.named_children if c.type == "decorator"] + found
         return found
-    sibling = node.prev_named_sibling
-    while sibling is not None and sibling.type == "decorator":
-        found.insert(0, sibling)
-        sibling = sibling.prev_named_sibling
-    return found
+    return adjacent_decorators(node)[0] + found
 
 
 def nest_handlers(scripts, definitions, index):

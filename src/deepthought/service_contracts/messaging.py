@@ -36,7 +36,7 @@ import re
 
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
-from ..syntax import identifier
+from ..syntax import decorated_members, identifier
 from .folding import ITEMS, Folder, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
@@ -329,7 +329,13 @@ class _Sites:
                 )
                 continue
             self.add(
-                node, "consume", "amqp", f"{exchange}/{key}", client, declaration_id
+                node,
+                "consume",
+                "amqp",
+                f"{exchange}/{key}",
+                client,
+                declaration_id,
+                argument_from=binding[4] if len(binding) > 4 else (),
             )
 
 
@@ -1386,6 +1392,12 @@ def extract_go(sites, facts):
     def strings(item):
         return [None] if item is None or item.strings is None else item.strings
 
+    def unfixed(item):
+        """Whether the type checker does not fix every item of a list
+        argument or element (a field, a wrapper's parameter, a literal with
+        a field among its items): folded instead."""
+        return item is None or item.strings is None or None in item.strings
+
     def text_of(item):
         return PLACEHOLDER if item is None else item
 
@@ -1494,15 +1506,52 @@ def extract_go(sites, facts):
         node = nodes.get((call.line, call.column))
         if node is not None:
             sited.append((node, call))
-    bindings = [
-        (
-            value(argument(call, 0)),
-            value(argument(call, 1)),
-            value(argument(call, 2)),
-            declaration(argument(call, 0)),
+
+    def bound(node, call):
+        """The bindings a QueueBind call makes: (queue, key, exchange,
+        declaration, calls). A key or exchange the type checker does not
+        fix (a field a constructor sets, a wrapper's parameter) takes each
+        value the callers give (``sites.calls_of``), with those calls."""
+        items = [argument(call, index) for index in range(3)]
+        texts = [value(item) for item in items]
+        identity = declaration(items[0])
+        arguments = node.child_by_field_name("arguments")
+        written = (
+            [c for c in arguments.named_children if c.type != "comment"]
+            if arguments is not None
+            else []
         )
-        for _, call in sited
+        folded = [
+            index > 0
+            and PLACEHOLDER in text
+            and (item is None or (item.env is None and item.result is None))
+            and index < len(written)
+            for index, (item, text) in enumerate(zip(items, texts))
+        ]
+        if sites.calls_of is None or not any(folded):
+            return [(*texts, identity, ())]
+
+        def compute(f):
+            return tuple(
+                f.evaluate(written[index]) if fold else text
+                for index, (text, fold) in enumerate(zip(texts, folded))
+            )
+
+        return [
+            (*found, identity, calls)
+            for found, calls in fold_through_calls(
+                Folder("go", sites.root, sites.content),
+                compute,
+                sites.calls_of,
+                lambda found: any(PLACEHOLDER in t for t in found),
+            )
+        ]
+
+    bindings = [
+        binding
+        for node, call in sited
         if call.declared in _GO_AMQP and call.method == "QueueBind"
+        for binding in bound(node, call)
     ]
     for node, call in sited:
         sites.config_used.clear()
@@ -1662,7 +1711,7 @@ def extract_go(sites, facts):
                 if call.receiver[1] != "ConsumerGroup":
                     continue
                 listed = argument(call, 1)
-                if listed is None or listed.strings is None:
+                if unfixed(listed):
                     add_argument(node, call, 1, "consume", "kafka", "sarama")
                     continue
                 for item in strings(listed):
@@ -1672,9 +1721,7 @@ def extract_go(sites, facts):
             "SubscribeTopics",
         ):
             listed = argument(call, 0)
-            if method == "SubscribeTopics" and (
-                listed is None or listed.strings is None
-            ):
+            if method == "SubscribeTopics" and unfixed(listed):
                 # A list the type checker does not fix (a field, a
                 # wrapper's parameter): the values its callers give.
                 add_argument(node, call, 0, "consume", "kafka", "confluent-kafka-go")
@@ -1792,6 +1839,20 @@ def extract_go(sites, facts):
         elements = dict(literal.elements)
         if client == "kafka-go" and role == "consume" and "GroupTopics" in elements:
             listed = element(node, "GroupTopics")
+            given = elements["GroupTopics"]
+            folded = listed is not None and unfixed(given)
+            if folded:
+                # A list the type checker does not fix (a parameter, a
+                # field, an accessor's return): its items as folded, and
+                # for a wrapper's parameter the list each caller gives.
+                sites.add_folded(
+                    node,
+                    role,
+                    "kafka",
+                    lambda f, n=listed: f.evaluate(n),
+                    client,
+                    Folder("go", sites.root, sites.content),
+                )
             body = (
                 listed.child_by_field_name("body")
                 if listed is not None and listed.type == "composite_literal"
@@ -1806,7 +1867,7 @@ def extract_go(sites, facts):
                 if body is not None
                 else []
             )
-            for index, item in enumerate(strings(elements["GroupTopics"])):
+            for index, item in enumerate(() if folded else strings(given)):
                 if item is None and index < len(items):
                     # What the type checker gives an element it does not
                     # fold (a constant, configuration or environment read).
@@ -2638,15 +2699,9 @@ def extract_nest_microservices(sites, language):
         ):
             continue
         body = node.child_by_field_name("body")
-        pending = []
-        for member in [] if body is None else body.named_children:
-            if member.type == "decorator":
-                pending.append(member)
-                continue
+        for member, decorators in decorated_members(body):
             if member.type != "method_definition":
-                pending = []
                 continue
-            decorators, pending = pending, []
             for item in decorators:
                 name, arguments = decorator_call(item)
                 if name not in ("MessagePattern", "EventPattern") or not (
@@ -2853,6 +2908,9 @@ def extract_messaging(
     sites.config = config
     if config is not None:
         sites.config_used = config.used
+        # Values read before this file's sites (folding elsewhere) are not
+        # theirs.
+        sites.config_used.clear()
     if language == "java":
         extract_java(sites, constants, template_exchange, application_prefixes)
     elif language == "python":

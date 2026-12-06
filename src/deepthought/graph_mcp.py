@@ -746,8 +746,8 @@ def create_server(instructions=None):
             Every change is a commit: nothing is overwritten, and the code
             graph is never edited; proposed code is kept beside it. The
             answer says what changed, ``newly_reached`` (places the plan now
-            reaches with no decision, one line per file, tagged breaks,
-            taken or re-test), ``proposed_code``, ``overlay_conflicts``
+            reaches with no decision, one line per file, tagged planned,
+            must change or re-test), ``proposed_code``, ``overlay_conflicts``
             (a new link to code the plan removes, a link to remove that the
             code does not have, a name already taken), ``open_count``,
             ``contradicted`` (decisions the graph disagrees with) and
@@ -804,8 +804,8 @@ def create_server(instructions=None):
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no decision (coarse first, ``open_by_component``,
-            then ``open``: one line per file, tagged breaks, taken or
-            re-test), decisions newly contradicted by the graph or stale (no
+            then ``open``: one line per file, tagged planned, must change
+            or re-test), decisions newly contradicted by the graph or stale (no
             longer reached), and one line of counts. Earlier checks are not
             repeated. ``report=true`` lists the whole plan once, for the
             final report: every step, everything open and ``plan_places``
