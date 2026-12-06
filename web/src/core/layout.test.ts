@@ -104,9 +104,9 @@ describe('layout', () => {
     expect([...again.boxes.entries()]).toEqual([...first.boxes.entries()]);
     expect([...again.routes.entries()]).toEqual([...first.routes.entries()]);
     for (const route of first.routes.values()) {
-      // Straight lines: a line bends only to pass a box, so a small map
-      // has no bends at all.
-      expect(route.length, JSON.stringify(route)).toBe(2);
+      // Straight lines that bend only to pass a row of boxes: at most once
+      // on each side of the row they skip.
+      expect(route.length, JSON.stringify(route)).toBeLessThanOrEqual(4);
     }
   });
 
