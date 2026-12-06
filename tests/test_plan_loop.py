@@ -501,6 +501,140 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report["moved"], report)
         self.assertNotIn("open", report)
 
+    async def test_decisions_follow_renamed_code_and_flag_changed_code(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py", "base.py", "tests/test_base.py"],
+            verdict="change",
+        )
+        record = await plan_loop._load(self.service, plan)
+        repo = record["repo_url"]
+        # use() renamed and moved to another file, its text otherwise the
+        # same: its decision follows it.
+        renamed = dict(SOURCES)
+        renamed["app.py"] = (
+            "from base import Base, helper\n"
+            "from tools import use_helper\n"
+            "\n"
+            "def top():\n"
+            "    return use_helper()\n"
+            "\n"
+            "top()\n"
+        )
+        renamed["tools.py"] = (
+            "from base import helper\n\n# moved here\n\n"
+            "def use_helper():\n"
+            "        return helper()\n"
+        )
+        later = await self.snapshot_of(repo, renamed)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        moved = report.get("moved") or []
+        self.assertTrue(
+            any("tools.py" in m and "use renamed use_helper" in m for m in moved),
+            report,
+        )
+        self.assertFalse(
+            any("tools.py" in s for s in report.get("stale", [])),
+            report,
+        )
+        # use() kept its name and place but its text changed: the decision
+        # stays and is flagged.
+        changed = dict(SOURCES)
+        changed["app.py"] = SOURCES["app.py"].replace(
+            "    return helper()\n", "    return helper() + 1\n"
+        )
+        later = await self.snapshot_of(repo, changed)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        stale = report.get("stale") or []
+        self.assertTrue(
+            any(
+                s.startswith("app.py:")
+                and s.endswith("code changed since the decision (change)")
+                for s in stale
+            ),
+            stale,
+        )
+        self.assertFalse(any(s.startswith("base.py") for s in stale), stale)
+
+    async def test_a_decision_does_not_follow_to_a_twin_that_already_existed(self):
+        twin = dict(SOURCES)
+        twin["app.py"] = (
+            "from base import Base, helper\n"
+            "\n"
+            "def also():\n"
+            "    return helper()\n"
+            "\n"
+            "def use():\n"
+            "    return helper()\n"
+            "\n"
+            "def top():\n"
+            "    return use() + also()\n"
+            "\n"
+            "top()\n"
+        )
+        repo, snapshot, names = await self.write(twin)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make helper take a flag",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, decide="app.py:7", verdict="change"
+        )
+        self.assertNotIn("not_found", answer)
+        # use() is deleted; also() has the same text but was there already,
+        # so the decision about use() does not move to it.
+        gone = dict(twin)
+        gone["app.py"] = (
+            "from base import Base, helper\n"
+            "\n"
+            "def also():\n"
+            "    return helper()\n"
+            "\n"
+            "# one\n# two\n# three\n# four\n"
+            "def top():\n"
+            "    return also()\n"
+            "\n"
+            "top()\n"
+        )
+        later = await self.snapshot_of(repo, gone)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        self.assertFalse(report.get("moved"), report)
+        self.assertIn("app.py:7: no longer reached by the plan", report["stale"])
+        # The same deletion where also() is new code: that is where use()
+        # went (renamed), so the decision follows.
+        record = await plan_loop._load(self.service, plan)
+        record["twins"] = set()
+        reached = plan_loop._reached(record)
+        prints = record["current_prints"]
+        followed = plan_loop._follow(reached, plan_loop._recorded(record), prints)
+        self.assertTrue(
+            any(d.get("renamed_from") == "use" for d in followed.values()), followed
+        )
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
