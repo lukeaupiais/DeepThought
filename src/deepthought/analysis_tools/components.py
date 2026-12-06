@@ -493,6 +493,56 @@ def bind_components(nodes, repo_url):
     return relationships, {"files_linked": linked, "files_outside": unlinked}
 
 
+def bind_shared_settings(nodes, relationships):
+    """The CONNECTS_TO edges to leave out: those from a value written once
+    for several units (``shared_by``) where none of the unit's code reads
+    it.
+
+    A unit's code is the files under it (as bind_components finds them)
+    and under the components it DEPLOYS; it reads the setting where a
+    READS_ENV or READS_CONFIG edge from outside tests, written in one of
+    those files, reaches the setting's node. The setting still NAMES_SERVICE
+    the service, so the code reading it reaches the service. Run when tool
+    outputs are combined, as the reads come from another tool.
+    """
+    by_component = {}
+    for node in nodes:
+        p = node.properties
+        if "Component" in node.labels and p.get("kind") in COMPONENT_KINDS:
+            compose = p["kind"] in {"compose_service", "k8s_workload"}
+            component = Component(
+                p["kind"],
+                p["manifest"],
+                p.get("name"),
+                context=p.get("root") if compose else None,
+            )
+            by_component[component] = p["qualified_name"]
+    readers, deploys = set(), {}
+    for rel in relationships:
+        if rel.type == "DEPLOYS":
+            deploys.setdefault(rel.source_match["qualified_name"], set()).add(
+                rel.target_match["qualified_name"]
+            )
+        if rel.type not in ("READS_ENV", "READS_CONFIG"):
+            continue
+        path = rel.properties.get("file_path")
+        if not path or rel.properties.get("test_source"):
+            continue
+        for component in enclosing_components(path, by_component):
+            readers.add((by_component[component], rel.target_match["qualified_name"]))
+    left_out = []
+    for rel in relationships:
+        if rel.type != "CONNECTS_TO" or "shared_by" not in rel.properties:
+            continue
+        unit = rel.source_match["qualified_name"]
+        setting = rel.properties["setting"]
+        if not any(
+            (code, setting) in readers for code in (unit, *deploys.get(unit, ()))
+        ):
+            left_out.append(rel)
+    return left_out
+
+
 CONTRACT_RULE = register_rule(
     EvidenceRule(
         "components.contract-consumer",
@@ -637,6 +687,28 @@ def _unit_name(repo_url, unit):
     return component_name(repo_url, Component(kind, manifest, name))
 
 
+def _unit_identity(unit):
+    """A unit as the same workload in every rendering of it: a kustomize
+    base its overlays render, or a chart rendered with several values
+    files, declares one workload in each (kind and name, whatever the
+    namespace), not several units sharing a value."""
+    name = unit[2] or ""
+    return (unit[0], name.split("/")[0], name.split("/")[-1])
+
+
+def _written_once(setting):
+    """Where a setting is written, the same for every unit it sets."""
+    if isinstance(setting, environment.ConfigSetting):
+        return (setting.config_map, setting.key, setting.path, setting.namespace)
+    if isinstance(setting, environment.EnvSetting):
+        # Only a line is one entry: a whole file (an overlay whose patch
+        # is not placed) may hold each unit's own.
+        if setting.name_at[0].line is None:
+            return (setting.name, setting.name_at[0], setting.unit)
+        return (setting.name, setting.name_at[0])
+    return None
+
+
 def _environment(repo_url, scan):
     """EnvironmentVariable nodes, SETS_ENV edges from the units that set
     them and CONNECTS_TO edges to the services their values name."""
@@ -723,6 +795,15 @@ def _environment(repo_url, scan):
             },
         )
     edges.extend(set_config[k] for k in sorted(set_config))
+    # A value written once for several units (one env_file line, one
+    # ConfigMap key, one chart template) is each unit's setting, but it
+    # names a service only for the units whose code reads it: the link
+    # carries shared_by, and bind_shared_settings keeps it where it does.
+    setters = {}
+    for setting in (*scan.settings, *scan.configs):
+        setters.setdefault(_written_once(setting), set()).add(
+            _unit_identity(setting.unit)
+        )
     for reference in scan.references:
         setting = reference.setting
         properties = {
@@ -764,6 +845,10 @@ def _environment(repo_url, scan):
                 environment_name(repo_url, setting.name),
                 setting.name,
             )
+        shared = setters.get(_written_once(setting), ())
+        if key[1] is not None and len(shared) > 1:
+            properties["shared_by"] = len(shared)
+            properties["setting"] = key[1]
         if key[1] is not None:
             nodes.setdefault(
                 key[1],

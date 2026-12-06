@@ -34,7 +34,9 @@ import json
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import plan_overlay as ov
 from . import plan_session as ps
+from .result_use import result_use
 
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")
@@ -42,7 +44,14 @@ MAX_PLANS = 64
 
 # Plan nodes keep their own property names (not repo_url / snapshot_id), so
 # snapshot facts and graph maps never count them as code.
-_LABELS = ("Plan", "PlanBranch", "PlanCommit", "PlanStep", "PlanDecision")
+_LABELS = (
+    "Plan",
+    "PlanBranch",
+    "PlanCommit",
+    "PlanStep",
+    "PlanDecision",
+    "PlanChange",
+)
 
 
 def _now():
@@ -173,7 +182,7 @@ def _reached(plan):
     forced = ps._state(session)
     out = {}
 
-    def put(node, place, kind, steps, auto=None):
+    def put(node, place, kind, steps, auto=None, site=None):
         if not place.file:
             return
         key = _anchor(place)
@@ -186,10 +195,16 @@ def _reached(plan):
                 "auto": auto,
                 "node": node,
             }
-        rank = {"step": 0, "forced": 1, "member": 2, "retest": 3}
-        if rank.get(kind, 9) < rank.get(row["kind"], 9):
+        if _STRENGTH.get(kind, 9) < _STRENGTH.get(row["kind"], 9):
             row["kind"] = kind
         row["steps"] |= set(steps)
+        if site is not None and kind == "retest":
+            row.setdefault("calls", set()).update(
+                (line, fmt.short_name(name) or name)
+                for line in site.get("lines") or ()
+                for name in (site.get("changed") or site.get("depends_on") or ())
+                if name
+            )
         if auto == "step" or (auto and not row["auto"]):
             row["auto"] = auto
 
@@ -217,10 +232,10 @@ def _reached(plan):
                     [ident],
                 )
         for node, site in (state.get("retest") or {}).items():
-            put(node, ps._place(site), "retest", [ident])
+            put(node, ps._place(site), "retest", [ident], site=site)
         for users in (state.get("retest_parts") or {}).values():
             for node, site in users.items():
-                put(node, ps._place(site), "retest", [ident])
+                put(node, ps._place(site), "retest", [ident], site=site)
     for node, site in forced.items():
         put(
             node,
@@ -232,9 +247,49 @@ def _reached(plan):
     return out
 
 
+_SOURCES = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+RETURN id, n.source_code AS code,
+       coalesce(n.source_start_line, n.start_line) AS start
+"""
+
+
+async def _uses(plan, reached):
+    """Tag each re-test place with what it does with the changed call's
+    result: returns it (passes the change on), uses it, or ignores it."""
+    cache = plan.setdefault("uses", {})
+    rows = [
+        r
+        for r in reached.values()
+        if r["kind"] == "retest" and r.get("calls") and r["node"]
+    ]
+    missing = sorted({r["node"] for r in rows if r["node"] not in cache})
+    if missing:
+        try:
+            found = await _read(plan["service"], _SOURCES, ids=missing)
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        for f in found:
+            cache[f["id"]] = (f["code"], f["start"])
+        for node in missing:
+            cache.setdefault(node, (None, None))
+    for r in rows:
+        code, start = cache.get(r["node"], (None, None))
+        lines = sorted({line for line, _ in r["calls"]})
+        names = sorted({name for _, name in r["calls"]})
+        r["use"] = result_use(r["place"].file, code, start, lines, names)
+
+
 def _decisions(plan):
     """The decision in force for each anchor: the latest one, skipping
-    reverted commits."""
+    reverted commits, moved with its code when a newer snapshot shifted it
+    (see ``_follow``)."""
+    if "session_id" not in plan:
+        return _recorded(plan)
+    return _follow(_reached(plan), _recorded(plan))
+
+
+def _recorded(plan):
     out = {}
     for commit in plan["commits"]:
         if commit["commit_id"] in plan["reverted"]:
@@ -248,7 +303,36 @@ def _decisions(plan):
                 "reason": change.get("reason") or "",
                 "step": change.get("step"),
                 "commit_id": commit["commit_id"],
+                "name": (change.get("names") or {}).get(anchor),
             }
+    return out
+
+
+def _follow(reached, decided):
+    """Decisions follow their code: a decision whose ``file:line`` the plan
+    no longer reaches moves to the place in the same file with the same
+    name (else the only reached place with that name anywhere, for code
+    moved to another file). Anything ambiguous stays put and shows as
+    stale."""
+    by_file, by_name = {}, {}
+    for anchor, row in reached.items():
+        p = row["place"]
+        by_file.setdefault((p.file, p.name), []).append(anchor)
+        by_name.setdefault(p.name, []).append(anchor)
+    out = dict(decided)
+    for anchor, d in decided.items():
+        if anchor in reached or not d.get("name"):
+            continue
+        path = (
+            anchor.rpartition(":")[0]
+            if anchor.rpartition(":")[2].isdigit()
+            else (anchor.partition("#")[0])
+        )
+        hits = by_file.get((path, d["name"])) or by_name.get(d["name"]) or []
+        hits = [h for h in hits if h not in out]
+        if len(hits) == 1:
+            del out[anchor]
+            out[hits[0]] = {**d, "moved_from": anchor}
     return out
 
 
@@ -288,6 +372,22 @@ def _stale(reached, decided):
     return sorted(a for a in decided if a not in reached)
 
 
+_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
+
+
+def _one_each(rows):
+    """One row per (file, name): the same declaration reached at two lines
+    or by two steps is listed once, with the strongest kind."""
+    best = {}
+    for row in rows:
+        key = (row["place"].file, row["place"].name)
+        if key not in best or _STRENGTH.get(row["kind"], 9) < _STRENGTH.get(
+            best[key]["kind"], 9
+        ):
+            best[key] = row
+    return list(best.values())
+
+
 def _by_file(rows):
     """``file: Name (line) [kind], ...``: one line per file, every place."""
     places = []
@@ -296,6 +396,13 @@ def _by_file(rows):
         tag = {"forced": "breaks", "member": "taken", "retest": "re-test"}.get(
             row["kind"], row["kind"]
         )
+        use = {
+            "returns": "returns the result as is",
+            "uses": "uses the result",
+            "ignores": "ignores the result",
+        }.get(row.get("use"))
+        if row["kind"] == "retest" and use:
+            tag += ": " + use
         places.append(
             fmt.Place(
                 file=p.file,
@@ -376,8 +483,62 @@ async def _rebuild(plan):
         service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=None
     )
     plan["session_id"] = opened["session_id"]
-    for step in _steps(plan).values():
-        await ps.add_edit(service, plan["session_id"], step)
+    changes = [_change(step) for step in _steps(plan).values()]
+    for c in changes:
+        edit = ov.session_edit(c, ov.proposed_names(changes))
+        if edit:
+            await ps.add_edit(service, plan["session_id"], edit)
+
+
+def _change(step):
+    """A stored step in the general form (steps stored before the overlay
+    were plan-session edits; their op names are shorthands)."""
+    step = dict(step)
+    if step.get("op") == "add" and not step.get("name"):
+        step["name"] = step.get("replacement") or step.get("to") or step.get("target")
+    ident = step.get("id")
+    c = ov.normal(step)
+    c["id"] = ident
+    for key in ("to_is_new", "name_taken_in", "links"):
+        if step.get(key) is not None:
+            c[key] = step[key]
+    return c
+
+
+def _overlay(plan):
+    session = ps._session(plan["service"], plan["session_id"])
+    return ov.entries([_change(s) for s in _steps(plan).values()], session["edits"])
+
+
+def _bump(ident, plan):
+    """The id after ``ident`` that is still free."""
+    n = int(ident[1:]) + 1
+    while _new_id_taken(plan, f"e{n}"):
+        n += 1
+    return f"e{n}"
+
+
+def _new_id_taken(plan, ident):
+    if ident in ps._session(plan["service"], plan["session_id"])["edits"]:
+        return True
+    return any(
+        ident == s["id"]
+        for commit in plan["commits"]
+        if commit["change"].get("kind") == "add_step"
+        for s in commit["change"]["steps"]
+    )
+
+
+def _new_id(plan):
+    """Step ids are never reused within a plan, removed steps included."""
+    used = set(ps._session(plan["service"], plan["session_id"])["edits"])
+    for commit in plan["commits"]:
+        if commit["change"].get("kind") == "add_step":
+            used |= {s["id"] for s in commit["change"]["steps"]}
+    n = 1
+    while f"e{n}" in used:
+        n += 1
+    return f"e{n}"
 
 
 async def _load(service, plan_id, branch="draft"):
@@ -515,6 +676,7 @@ async def _materialize(plan, reached, decided):
         await _write(service, _WRITE_STEPS, rows=steps, **params)
     if rows:
         await _write(service, _WRITE_DECISIONS, rows=rows, **params)
+    await ov.write(service, plan, _overlay(plan))
 
 
 def _resolve(spec, reached, open_only):
@@ -607,6 +769,12 @@ def _answer(plan, reached, decided, before=None, says=""):
             out["newly_reached_by_component"] = _components(new)
     if contradicted:
         out["contradicted"] = contradicted
+    items = _overlay(plan)
+    if items:
+        out["proposed_code"] = ov.counts(items)
+        clash = ov.conflicts(items)
+        if clash:
+            out["overlay_conflicts"] = clash
     out["open_count"] = len(open_rows)
     out["next"] = _next(open_rows, contradicted)
     return out
@@ -698,37 +866,49 @@ async def edit_plan(
     record = await _load(service, plan)
     session_id = record["session_id"]
     before = _reached(record)
+    await _uses(record, before)
     decided = _decisions(record)
     before_open = set(_open(before, decided))
 
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
-        added, refused = [], []
+        added, refused, lines = [], [], []
+        earlier = [_change(s) for s in _steps(record).values()]
         for edit in given:
-            answer = await ps.add_edit(service, session_id, dict(edit))
-            if answer.get("status") in ("unknown_target", "unknown_part"):
-                refused.append(
-                    {
-                        k: _retool(answer[k])
-                        for k in ("says", "did_you_mean", "error", "next")
-                        if k in answer
-                    }
-                    | {"target": edit.get("target")}
+            c = ov.normal(edit)
+            c["id"] = _new_id(record) if not added else _bump(added[-1]["id"], record)
+            await ov.annotate(
+                service, c, earlier + added, record["repo_url"], record["snapshot_id"]
+            )
+            session_edit = ov.session_edit(c, ov.proposed_names(earlier + added + [c]))
+            if session_edit:
+                answer = await ps.add_edit(service, session_id, session_edit)
+                if answer.get("status") in ("unknown_target", "unknown_part"):
+                    refused.append(
+                        {
+                            k: _retool(answer[k])
+                            for k in ("says", "did_you_mean", "error", "next")
+                            if k in answer
+                        }
+                        | {"target": edit.get("target")}
+                    )
+                    continue
+                lines.append(
+                    ps._edit_line(
+                        c["id"], ps._session(service, session_id)["edits"][c["id"]]
+                    )
                 )
-                continue
-            ident = answer.get("edit")
-            state = ps._session(service, session_id)["edits"][ident]
-            added.append({**state["edit"], "id": ident})
-        says = "; ".join(
-            ps._edit_line(e["id"], ps._session(service, session_id)["edits"][e["id"]])
-            for e in added
-        )
+            else:
+                lines.extend(ov.lines(ov.entries([c], {})))
+            added.append(c)
+        says = "; ".join(lines)
         commit = None
         if added:
             commit = await _commit(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
         reached = _reached(record)
+        await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
         if refused:
             out["not_added"] = refused
@@ -743,6 +923,7 @@ async def edit_plan(
             author,
         )
         reached = _reached(record)
+        await _uses(record, reached)
         out = _answer(
             record, reached, decided, before_open, f"Removed step {remove_step}."
         )
@@ -768,6 +949,7 @@ async def edit_plan(
                 {
                     "kind": "decide",
                     "places": anchors,
+                    "names": {a: before[a]["place"].name for a in anchors},
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
@@ -801,6 +983,7 @@ async def edit_plan(
         await _rebuild(record)
         decided = _decisions(record)
         reached = _reached(record)
+        await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
     if commit:
         out["commit"] = commit["commit_id"]
@@ -825,14 +1008,25 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         await _rebuild(record)
         record.pop("last_check", None)
     reached = _reached(record)
+    await _uses(record, reached)
     decided = _decisions(record)
     open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
     stale = _stale(reached, decided)
+    followed = [
+        f"{d['moved_from']} -> {a} ({d['name']})"
+        for a, d in decided.items()
+        if d.get("moved_from")
+    ]
+    items = _overlay(record)
+    clash = ov.conflicts(items)
     seen = record.get("last_check") or {"open": set(), "flags": set()}
     record["last_check"] = {
         "open": set(open_all),
-        "flags": set(contradicted) | {f"stale:{a}" for a in stale},
+        "flags": set(contradicted)
+        | {f"stale:{a}" for a in stale}
+        | {f"overlay:{c}" for c in clash}
+        | {f"follow:{f}" for f in followed},
     }
     open_rows = list(open_all.values())
     summary = _summary(record, reached, decided)["text"]
@@ -874,14 +1068,30 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         out["contradicted"] = shown_flags
     if shown_stale:
         out["stale"] = [f"{a}: no longer reached by the plan" for a in shown_stale]
+    shown_followed = (
+        followed
+        if report
+        else [f for f in followed if f"follow:{f}" not in seen["flags"]]
+    )
+    if shown_followed:
+        out["followed_code"] = shown_followed
+    shown_clash = (
+        clash if report else [c for c in clash if f"overlay:{c}" not in seen["flags"]]
+    )
+    if items:
+        out["proposed_code"] = ov.counts(items)
+        if report:
+            out["overlay"] = ov.lines(items)
+    if shown_clash:
+        out["overlay_conflicts"] = shown_clash
     if report:
         out["plan_places"] = _by_file(
-            [
+            _one_each(
                 r
                 for a, r in reached.items()
                 if r["auto"]
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
-            ]
+            )
         )
     out["next"] = _next(open_rows, contradicted)
     return json.loads(json.dumps(out, default=str))
@@ -922,7 +1132,17 @@ async def export_plan(service, plan, branch="draft"):
         "branch": branch,
         "steps": list(_steps(record).values()),
         "places": places,
+        "overlay": _overlay(record),
     }
+
+
+async def conform_plan(service, plan, after_snapshot, branch="draft"):
+    """The merge gate: compare the code after the change (a newer snapshot
+    of the same repository) with the plan's proposed code."""
+    record = await _load(service, plan, branch)
+    return await ov.conform(
+        service, {**record, "overlay": _overlay(record)}, after_snapshot
+    )
 
 
 async def log_plan(service, plan, branch="draft"):

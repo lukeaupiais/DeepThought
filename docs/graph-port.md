@@ -1337,11 +1337,31 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `followed_code`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
+  The viewer reads the same history (`GET /api/plan/history`), and with
+  `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
+  from the viewer's own loopback page only). Agents have no merge tool.
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
+
+- Plan overlay (`src/deepthought/plan_overlay.py`): a plan says what the code
+  should become with five general moves on any node the graph holds or any
+  link between two: add, remove, modify (name, location, signature or
+  behaviour), link and unlink. rename, move, change_signature,
+  change_behaviour, deprecate and replace are shorthands. The overlay never
+  edits the code graph: each proposed change is a `PlanChange` node (from its
+  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
+  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
+  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  overlay's own checks flag a new link to code the plan removes or renames, a
+  link to remove that the code does not have, and an added name already
+  taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
+  newer snapshot with the overlay: each change done or missing, plus the
+  declarations added or removed that the plan did not propose (tests left
+  out). A modification that leaves the node's graph facts unchanged is
+  reported as unchanged, since a body edit may not show.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
@@ -2211,6 +2231,32 @@ instead of `environment_variable`, placed at the ConfigMap:
 |------|------|----------|
 | workload -> CONNECTS_TO -> Service | `components.kubernetes-config-service-name`: a string of a file a ConfigMap carries, the ConfigMap being of the same rendering, manifest or Go program and namespace and mounted by a container of the workload (as a volume or a projected source, only its listed items when it lists them), names the Service as for `kubernetes-service-name` | resolved |
 
+**A value written once for several units.** One `env_file` line every
+Compose service loads, one ConfigMap key several workloads mount, or one
+chart template or `values.yaml` entry several workloads render sets the
+variable for each of them, but it names a service only for the units whose
+code uses it: a project's shared `.env` holds every service's address, and
+a database image loading it does not connect to them. Such an edge carries
+`shared_by` (the number of units the place sets) and `setting` (the
+variable or key node). When the tool outputs are combined, it stays only if
+a `READS_ENV` (or `READS_CONFIG`) edge of that variable, outside tests, is
+written in a file under the unit or under a component the unit `DEPLOYS`;
+otherwise it is left out, and the variable's `NAMES_SERVICE` edge still
+leads the code that reads it to the service. A value only one unit's entry
+writes (its own `environment` item, its container's `env`) links as before.
+Without the service contracts tool (which finds the reads) nothing is left
+out. A unit is one workload whatever renders it (a kustomize base and the
+overlays building on it declare one), and a place known only by its file
+(an overlay patch not placed on a line) is no shared line. On untuned
+repositories: a Go example with one `.env` for 8 services lost all 21
+links (no service's code is under its unit: one image runs any service's
+mounted directory, so code reaches the services only through the
+variables); a Go object store kept the 6 links its services and migrators
+get from per-service env files, whose config structs read each variable by
+`env:` tag; a kustomize repository with three overlays, Google's
+microservices demo (155 links), Instana's robot shop and 8 other Compose
+projects are unchanged.
+
 The command line a unit runs names services too (a load generator's
 `--target=http://frontend:8080`, an init container's `rpk cluster info
 --brokers redpanda:9092`). Each argument of a Compose service's `command` or
@@ -2365,8 +2411,8 @@ it from:
 
 | Address | Node | Rule | Evidence |
 |---------|------|------|----------|
-| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
-| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`) | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
+| a chain of struct fields (`cfg.Redis.Address`), keyed by json (else yaml) tag or field name, lowercased; or one json- or yaml-tagged field of a struct the repository decodes from a file's contents (`cfg.SingleHostAddress`, `cfg *RedisCacheConfig`), keyed by that field alone; otherwise, through a configuration type (below), the key path its decoder gives (one `mapstructure:"redis_addr"` field: `redis_addr`) | `ConfigKey redis.address` | `service-contracts.datastore-address-config` | name_matched: the key joins the deployed files' key of that name |
+| an environment lookup with a constant name (`os.Getenv("REDIS_ADDR")`), or a field an env library sets from the variable its tag names (see "A Go value read from an environment variable through a struct"); the edge's `default` is the text the code uses when it is unset (`envDefault:"localhost:6379"`). Such a field's chain keys no configuration file unless a decoder also fills its type from one | `EnvironmentVariable REDIS_ADDR` | `service-contracts.datastore-address-env` | resolved |
 
 A JavaScript or TypeScript client is built where the SCIP index resolves a
 call to a Redis client constructor (ioredis's `new Redis(...)` or `new
@@ -2495,8 +2541,24 @@ decoders above or by a library that reads configuration files itself
 (viper `Unmarshal`/`UnmarshalKey`, koanf `Unmarshal`, cleanenv
 `ReadConfig`, go-zero `conf.Load`/`MustLoad`), keyed by the struct tag
 that decoder reads (`mapstructure`, `koanf`, `json`, `yaml`, `toml`, else
-the field name) from the document's root, through a nested type placed at
-one key path. The key path is looked up without case in the documents
+the field name; a viper decoder option written as a func literal setting
+`TagName` to a constant names the tag, and any other option but viper's
+own, such as `viper.DecodeHook`, leaves the keys unknown) from the
+document's root, through a nested type placed at one key path.
+
+The value a decoder or loader fills may come through the module's own
+functions: one that hands its parameter of interface type on to it (`func
+Load(path string, cfg any) error { ...; return viper.Unmarshal(cfg) }`, or
+`viper.Unmarshal(&cfg)` of that parameter), or names its type parameter
+(`func ReadJSON[T any](path string) (*T, error)` decoding into `var out
+T`), is a wrapper, and the type decoded is the one each call of it passes
+(`Load("config", &AppConfig{})`, `ReadJSON[FileConfig]("f.json")`), found
+by go/types at static calls and, for a wrapper method, at calls of an
+interface method of that name whose interface its receiver implements; a
+wrapper of a wrapper too, and a key prefix the wrapper takes as a
+parameter (`Scan(key string, to any)` around `UnmarshalKey(key, to)`) is
+the constant its caller passes. A JSON, YAML, TOML or XML decoder still
+counts only where the wrapper itself decodes text a file read gave. The key path is looked up without case in the documents
 nearest the reading file (the deepest directory that holds both); one text
 they agree on is the destination, and the PUBLISHES or CONSUMES edge
 carries `config_keys` and `config_files` with
@@ -2518,7 +2580,11 @@ variable its tag names (cleanenv `env`/`env-default`/`env-prefix`,
 caarlos0/env `env`/`envDefault`/`envPrefix`, kelseyhightower/envconfig
 `envconfig`/`default` under its prefix, sethvargo/go-envconfig
 `env:"NAME, default=x, prefix=P_"`), read through a type such a call is
-given the address of; a call of the module's own helper that passes a
+given the address of or the type argument (caarlos0/env
+`ParseAs[Config]()`), under the `Prefix` an options literal gives
+(`ParseWithOptions(&cfg, env.Options{Prefix: "APP_"})`; options from
+elsewhere leave the names unknown), also through the module's wrappers
+as above; a call of the module's own helper that passes a
 parameter to a lookup and returns the value, with the parameter it returns
 unchanged as the fallback (`getEnv("TOPIC", "orders")`); and a struct field
 the module's non-test code writes in exactly one place (a keyed literal
@@ -5920,7 +5986,10 @@ template, and the method must be accepted. A literal segment equal to a route
 literal beats a route variable, unknown text fits a route variable better than
 a route literal, `**` matches any rest, and an exact method beats a route that
 accepts any method; ranks are compared from the left, as Spring orders its own
-routes. A single best route is linked by `REQUESTS` from the calling
+routes. Unknown text closing the path right after literal text
+(`` `/api/events${buildQuery(params)}` ``, a query string built at run time)
+may be empty, so `/api/events` + unknown text fits the route literal
+`events` as well as equal text does. A single best route is linked by `REQUESTS` from the calling
 declaration (the Feign method, or the declaration around a call) or the file;
 a tie is ambiguous and a request with no route is unresolved. Neither gets an
 edge: File nodes list them in `ambiguous_http_requests` and
@@ -8045,7 +8114,12 @@ a slice's case reducer, and a `builder.addCase(creator, ...)` or
 `{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
 consume them. Calls are resolved through SCIP to Redux Toolkit, in every file of the package (one importing `createSlice` through a module of its own is read too), and through names an app binds to a Toolkit function (`const createAppSlice = buildCreateSlice(...)`, or a plain alias); a slice's
 `reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
-the store gives the slice its store key. scip-typescript gives a
+the store gives the slice its store key, also when the module exports it as
+its default (`export default slice.reducer`) and the store imports that
+default: a default import names the module's default export, since
+scip-typescript resolves it to the library's `Slice#reducer` property
+instead (untuned: the TypeScript Redux essentials app's `auth` and
+`notifications` slices, unread before). scip-typescript gives a
 destructured export, and an import renamed with `as`, only a local symbol,
 so both readers follow such names through the module's export of that name;
 local symbols are never compared across files (they repeat in every
@@ -8450,7 +8524,16 @@ instead, each value a call of that function passes:
   same way. An awaited call with type arguments (`await this.doFetch<T>(url,
   options)`) is read as the call it is. A `fetch` whose options are a
   helper's parameter takes the `method` each caller's options literal
-  gives, and `GET` when that literal has no `method`. A
+  gives, and `GET` when that literal has no `method`. The same holds when
+  the options reach `fetch` copied: spread into a literal (`fetch(url,
+  {...options, signal})`, the last part setting `method` wins), through a
+  name bound once to such an object that no code writes a property of by
+  that name, or through a `this.method(...)` returning one (`fetch(url,
+  this.getOptions(options))` with `const copy = {...options}; return
+  {...copy, headers}`). A part that is not known leaves the method unknown
+  rather than `GET`. An options object bound to a name before the call
+  (`const request = {method: 'post', body}; this.doFetch(url, request)`)
+  passes its literal like an inline one. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -8482,8 +8565,9 @@ instead, each value a call of that function passes:
 | simbolmina/nodejs-microservices-demo `7734f36` | 8 `publishEvent('...')` in the same module | 6 topics read from the 8 calls, all correct. A 9th call through a default-imported object passes a parameter, so it would be unknown anyway |
 | Rabin18Glan/gantabya `f90b2bc` | 2 `produceEvent('trip-events', ...)` in a controller | The send takes `trip-events` and meets the consumer |
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
-| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
+| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time; since a built query string may close the path they link too (`/api/devoluciones`, `/api/eventos`, `/api/lugares`, `/api/tickets/mis-entradas`, each the GET list route) |
 | outline, documenso, umami, immich, gin-vue-admin (untuned) | no request sent through an instance field helper | Unchanged (62, 67, 15, 9 and 208 request facts, the same as before) |
+| mattermost webapp `c4eb22c` (Client4) | 517 requests through `doFetch` → `doFetchWithResponse` → `fetch(url, this.getOptions(options))` | Method known for 515 (445 were unknown: 387 parked as ambiguous among the routes of their path) |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
 Python and Go HTTP request sites (requests, httpx, aiohttp and the other
