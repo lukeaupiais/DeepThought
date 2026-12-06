@@ -204,6 +204,27 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2 place(s) decided not affected", answer["says"], answer)
         self.assertNotIn("kept_open", answer)
 
+    async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertIn("kept_open", answer, answer)
+        self.assertIn("a step makes a must change", answer["kept_open"][0])
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertTrue(use, exported["places"])
+        self.assertEqual(use[0]["verdict"], "open", use)
+
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
         plan_loop._plans(self.service).clear()
@@ -336,11 +357,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             await plan_loop.edit_plan(
                 self.service, plan=plan, decide=["app.py"], verdict="not_affected"
             )
-        # Marking a place the step breaks as not affected is contradicted.
+        # Marking a place the step breaks as not affected, by its own
+        # file:line, is kept but contradicted.
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            decide=["app.py"],
+            decide=["app.py:4"],
             verdict="not_affected",
             reason="only reads the result",
         )

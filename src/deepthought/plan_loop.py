@@ -544,6 +544,8 @@ def _stale_line(anchor, d):
     return f"{anchor}: no longer reached by the plan"
 
 
+_MUST = ("forced", "member")
+_MUST_KEPT = "\0must"
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3, "named": 4}
 
 
@@ -1189,12 +1191,19 @@ async def edit_plan(
         anchors, unknown, kept = [], [], {}
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
-            if verdict == "not_affected" and len(hit) > 1:
+            one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
+            if verdict == "not_affected" and not one:
                 # A file or component decided as a whole does not settle
                 # what uses a library the intent names: a step for the
                 # library, or a decision on the library itself, does.
+                # Nor a place a step makes a must change: the step says it
+                # changes, so only a decision on that place itself (or a
+                # narrower step) can say it does not.
                 library = str(spec).removeprefix("library ")
                 for a in hit:
+                    if before[a]["kind"] in _MUST:
+                        kept.setdefault(_MUST_KEPT, set()).add(a)
+                        continue
                     named = before[a].get("named") or set()
                     if named and library not in named:
                         for name in named:
@@ -1231,9 +1240,22 @@ async def edit_plan(
             None,
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
+        must = kept.pop(_MUST_KEPT, set())
+        if must or kept:
+            out["kept_open"] = []
+        if must:
+            out["kept_open"] += [
+                f"{len(must)} place(s) a step makes a must change: "
+                + ", ".join(sorted(must)[:8])
+                + (" ..." if len(must) > 8 else ""),
+                "A file or component decided not affected as a whole does not "
+                "settle them. Decide each one by its file:line with its own "
+                "reason, or narrow the step (parts=[...]) so it no longer "
+                "breaks them.",
+            ]
         if kept:
             first = sorted(kept)[0]
-            out["kept_open"] = [
+            out["kept_open"] += [
                 f"{len(v)} place(s) use {name}, which the intent names and no "
                 "step covers"
                 for name, v in sorted(kept.items())

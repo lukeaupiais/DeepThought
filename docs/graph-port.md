@@ -1349,7 +1349,10 @@ the chat model. The port answers from stored edges only:
   What uses a library the intent names (the plan start's libraries) and no
   step covers is reached too, tagged "named by the intent: uses LIB", from
   the graph's `USES_PACKAGE` links of declarations. A file or component
-  decided not affected as a whole leaves those places open (`kept_open`);
+  decided not affected as a whole leaves those places open (`kept_open`),
+  and so do the places a step makes a must change: only a decision on that
+  place by its own `file:line` (reported as contradicted) or a narrower step
+  settles them;
   a step for the library covers them all, and `decide=["library LIB"]`
   decides the library as a whole. The project's own libraries are left
   out: a library published under the same namespace as one of the
