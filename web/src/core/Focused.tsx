@@ -82,11 +82,13 @@ export interface DiffStat {
   added: number;
   removed: number;
   changed: number;
+  /** Of `changed`, the pieces the plan already has proposed code for. */
+  written: number;
 }
 
 export function diffStat(counts: Record<string, number | undefined> | undefined): DiffStat {
   const c = counts ?? {};
-  return { added: c.added ?? 0, removed: c.removed ?? 0, changed: (c.changed ?? 0) + (c.change ?? 0) };
+  return { added: c.added ?? 0, removed: c.removed ?? 0, changed: (c.changed ?? 0) + (c.change ?? 0), written: c.changed ?? 0 };
 }
 
 export function diffTotal(d: DiffStat): number {
@@ -108,11 +110,15 @@ export function noteWords(notes: PlanNote[], room: number, counts?: Record<strin
   const edits = notes.filter((n) => DIFF_ROLES.includes(n.role)).sort((a, b) => DIFF_ROLES.indexOf(a.role) - DIFF_ROLES.indexOf(b.role));
   const d = counts ? diffStat(counts) : diffStat(Object.fromEntries(DIFF_ROLES.map((r) => [r, edits.filter((n) => n.role === r).length])));
   if (!edits.length || !diffTotal(d)) return null;
-  // Counts in words, in the gutter colours: "8 new · 27 deleted · 191 changed".
+  // Counts of pieces of code (functions, classes, files), not lines, in the
+  // gutter colours: "8 new · 27 deleted · 191 to change (40 written)". A
+  // change the plan has code for is written; one only decided is to change.
+  const changeWord =
+    d.written === d.changed ? 'changed' : d.written ? `to change (${d.written} written)` : 'to change';
   const stat = [
     { sign: '', n: d.added, kind: 'added', word: 'new' },
     { sign: '', n: d.removed, kind: 'removed', word: 'deleted' },
-    { sign: '', n: d.changed, kind: 'changed', word: 'changed' },
+    { sign: '', n: d.changed, kind: 'changed', word: changeWord },
   ]
     .filter((x) => x.n > 0)
     .map(({ n, kind, word }) => ({ sign: '', n: `${n} ${word}`, kind }));
@@ -361,7 +367,7 @@ function PlanHere({ box, notes, counts, onNote }: { box?: Shown; notes: PlanNote
   const edits = notes.filter((n) => DIFF_ROLES.includes(n.role) && n.name);
   return (
     <div className="dt-planhere">
-      <p className="dt-planhere-head">
+      <p className="dt-planhere-head" title="Pieces of code: functions, classes and files, not lines">
         {words.stat.map((x, i) => (
           <span key={x.kind} className={`is-${x.kind}`}>
             {i ? ' · ' : ''}
