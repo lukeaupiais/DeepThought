@@ -89,6 +89,9 @@ class Component:
     labels: tuple = ()
     selector: tuple = ()
     images: tuple = ()
+    # Compose services: the profiles the service is declared in, sorted
+    # (none: it runs in every profile).
+    profiles: tuple = ()
 
     def __post_init__(self):
         if self.kind not in COMPONENT_KINDS:

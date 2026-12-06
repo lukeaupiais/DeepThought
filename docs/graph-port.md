@@ -2093,6 +2093,23 @@ Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
 application; mixing them would link every Service to every copy.
 
+### Declared groups above the components
+
+The groups a repository declares above its components are `Area` nodes
+(`deepthought.declared_areas`), each with `grouped_by` and `name` (and
+`declared_in`, the file, for owners), and a `GROUPS` edge to each component
+it holds. Only declarations are read, never names:
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| owner Area -> GROUPS -> package component | `areas.codeowners-owner`: one owner set owns more than half of the files whose nearest package root is the component's, by the last matching CODEOWNERS rule (gitignore patterns, as GitHub, GitLab and Bitbucket read them); edge has `owned_files` and `files` | pattern_matched |
+| namespace Area -> GROUPS -> workload or Service | `areas.kubernetes-namespace`: the object's `metadata.namespace`, as written or rendered | resolved |
+| Compose profile Area -> GROUPS -> Compose service | `areas.compose-profile`: the service lists the profile | resolved |
+
+Deploy units are grouped, not the packages they deploy: follow `GROUPS`
+then `DEPLOYS`. Choosing which grouping to draw is the viewer's
+([viewer levels](viewer-levels.md)).
+
 ### Environment variables deployments set
 
 Each environment variable a Compose service or a Kubernetes container sets

@@ -14,6 +14,7 @@ import time
 
 from .._version import __version__
 from .. import component_dependencies as deps
+from .. import declared_areas
 from .. import deployments
 from .. import environment
 from ..components import (
@@ -861,6 +862,11 @@ class ComponentsTool(AnalysisTool):
         # components alone do not show: a snapshot naming the same
         # components with other DEPLOYS links is another snapshot.
         deployed = deployments.resolve_deployments(scan.components, self.repo_path)
+        area_nodes, area_edges, area_identity, area_counts = (
+            declared_areas.declared_areas(
+                repo_url, self.repo_path, scan.components, include, exclude
+            )
+        )
         identity = {
             "repository_id": repo_url,
             "analyzer": "components",
@@ -883,9 +889,11 @@ class ComponentsTool(AnalysisTool):
                     c.labels,
                     c.selector,
                     c.images,
+                    c.profiles,
                 ]
                 for c in scan.components
             ],
+            "areas": area_identity,
             "dependencies": [
                 [d.manifest, d.section, d.name, d.path, d.workspace]
                 for d in scan.dependencies
@@ -1112,6 +1120,10 @@ class ComponentsTool(AnalysisTool):
         environment_nodes, environment_edges = _environment(repo_url, scan)
         nodes.extend(environment_nodes)
         relationships.extend(environment_edges)
+        # Groups the repository declares above its services (owners,
+        # namespaces, Compose profiles).
+        nodes.extend(area_nodes)
+        relationships.extend(area_edges)
         part_of, membership = bind_components(nodes, repo_url)
         relationships.extend(part_of)
         messages = [
@@ -1141,6 +1153,7 @@ class ComponentsTool(AnalysisTool):
                         "service_references": len(scan.references),
                     },
                     "membership": membership,
+                    "declared_areas": area_counts,
                     "dependency_resolution": dependency_counts,
                     "scope": "components that build manifests declare and the "
                     "nearest enclosing root of each kind; no deployment, "
