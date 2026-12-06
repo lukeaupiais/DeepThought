@@ -700,6 +700,18 @@ ROUTE_RULES = {
             "this path; prefixes given to use are joined.",
         )
     ),
+    "express-indexed-access-path": register_rule(
+        EvidenceRule(
+            "service-contracts.express-route-access-path",
+            "pattern_matched",
+            "A call Jelly's access-path patterns match as a route method (get, "
+            "post, ..., all) of an Express app (express()) or Router, or of a "
+            "route(path) chain on one, with a handler argument declares this "
+            "path: the app or router flows from express to the call across "
+            "modules and parameters (a routes module given the app). Prefixes "
+            "given to use are joined.",
+        )
+    ),
     "koa-router-indexed": register_rule(
         EvidenceRule(
             "service-contracts.koa-router-route",
@@ -3874,6 +3886,41 @@ def _script_route_resolver(references):
     return route_of
 
 
+def _with_access_paths(route_of, library_calls):
+    """``route_of`` that, where the index resolves nothing, takes a call
+    Jelly's access paths match as a route method (messaging.
+    JS_CLIENT_PATTERNS ``http-route``): (framework, HTTP method,
+    "access-path")."""
+
+    def resolved(file, name):
+        found = route_of(file, name)
+        if found is not None or name is None:
+            return found
+        member = name.parent
+        call = member.parent if member is not None else None
+        if call is None or call.type != "call_expression":
+            return None
+        client, kind = library_calls.get(file, {}).get(
+            (
+                call.start_point.row,
+                call.start_point.column,
+                call.end_point.row,
+                call.end_point.column,
+            ),
+            (None, None),
+        )
+        if client != "http-route":
+            return None
+        framework, verb = kind.split(":")
+        return (
+            framework,
+            ANY_METHOD if verb == "all" else verb.upper(),
+            "access-path",
+        )
+
+    return resolved
+
+
 # Request methods of HTTP client libraries, by the SCIP symbol the index
 # gives the called name: module functions and the methods of their client
 # objects.
@@ -6386,7 +6433,7 @@ class ServiceContractTool(AnalysisTool):
                     parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
                     typed_routers=typed_routers.get(coverage.file),
-                    script_route_of=script_route_of,
+                    script_route_of=_with_access_paths(script_route_of, library_calls),
                     fastify_route_of=fastify.route_of,
                     client_of=client_of,
                     go_routes=go_routes.get(coverage.file, {}),
@@ -7656,6 +7703,7 @@ class ServiceContractTool(AnalysisTool):
                             ROUTE_RULES[
                                 route.framework
                                 + ("-indexed" if route.receiver_indexed else "")
+                                + (f"-{route.found_by}" if route.found_by else "")
                             ]
                         ),
                     },

@@ -2043,6 +2043,9 @@ def _evaluator(node):
     return lambda folder: PLACEHOLDER if node is None else folder.evaluate(node)
 
 
+# The Express methods that register a route for an HTTP method (all: any).
+EXPRESS_VERBS = ("get", "post", "put", "patch", "delete", "options", "head", "all")
+
 # The Redis pub/sub methods redis_pubsub reads (spublish and ssubscribe are
 # the sharded forms; a psubscribe pattern is left unread).
 REDIS_PUBSUB_METHODS = ("publish", "spublish", "subscribe", "ssubscribe", "psubscribe")
@@ -2115,6 +2118,19 @@ def _client_patterns():
                     f"call {start}.{verb}",
                     ("stomp", kind),
                 )
+    # Express routes (web._typed_script_route): a verb on an app
+    # (express()) or a Router, and on a route(path) chain of either, wherever
+    # the app or router is passed (a routes module given the app).
+    for verb in EXPRESS_VERBS:
+        for start in ("<express>()", "<express>.Router()"):
+            patterns[f"express-{start[10:-2] or 'app'}-{verb}"] = (
+                f"call {start}.{verb}",
+                ("http-route", f"express:{verb}"),
+            )
+            patterns[f"express-{start[10:-2] or 'app'}-route-{verb}"] = (
+                f"call {start}.route()**.{verb}",
+                ("http-route", f"express-route:{verb}"),
+            )
     return patterns
 
 
