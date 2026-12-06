@@ -67,6 +67,9 @@ def resolve_requests(
     (often in process, through a router the test builds), not another
     service that happens to serve the same path. A test in a project with
     no routes of its own (an end-to-end suite) keeps every route.
+    Under ``http-path`` a route with no literal segment of its own
+    (``/{token}``, ``/``) is no candidate: it fits any path, so the path
+    alone cannot tell its server from another.
 
     A route declared under an unknown base written as text
     (``base_written``, such as a FastAPI prefix read from settings, or Go's
@@ -183,16 +186,17 @@ def resolve_requests(
             service = None
         if forwarded:
             rule = HTTP_GATEWAY
+        if rule == HTTP_PATH:
+            # Nothing names the server, so the path alone picks the route: a
+            # route with no literal segment of its own (``/{token}``, ``/``)
+            # fits any path and tells no server apart.
+            candidates = [c for c in candidates if _literal(c[2])]
         best = best_routes(request.method, segments, candidates)
         if not best and not forwarded and target.host is None:
             best = _under_unknown_base(
                 request.method,
                 segments,
-                [
-                    c
-                    for c in candidates
-                    if c[0] in unknown_base and any(s.kind == "literal" for s in c[2])
-                ],
+                [c for c in candidates if c[0] in unknown_base and _literal(c[2])],
             )
             if best:
                 rule = HTTP_UNKNOWN_BASE
@@ -223,6 +227,11 @@ def resolve_requests(
                 )
             )
     return resolutions
+
+
+def _literal(template):
+    """Whether a route template fixes some segment as literal text."""
+    return any(s.kind == "literal" for s in template)
 
 
 _INTERNAL_SUFFIXES = (".svc", ".local", ".internal", ".localhost", ".cluster.local")

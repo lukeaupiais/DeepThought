@@ -156,6 +156,13 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
             line.setdefault("wire", [])
             if wire not in line["wire"]:
                 line["wire"].append(wire)
+        # The setting that holds the address: what a reader looks up to see
+        # how the two are connected, when the address names no scheme or port.
+        setting = properties.get("environment_variable")
+        if isinstance(setting, str) and setting:
+            line.setdefault("settings", [])
+            if setting not in line["settings"]:
+                line["settings"].append(setting)
         evidence = properties.get("evidence_type") or "unknown"
         line["evidence_counts"][evidence] = line["evidence_counts"].get(evidence, 0) + 1
         rule = properties.get("rule_id")
@@ -176,8 +183,9 @@ def assemble_service_map(repo_url, snapshot_id, components, links, contracts):
         line = lines[key]
         line["evidence_type"] = strongest(line["evidence_counts"])
         line["rules"].sort()
-        if "wire" in line:
-            line["wire"].sort()
+        for key in ("wire", "settings"):
+            if key in line:
+                line[key].sort()
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
     connected = {line["from"] for line in ordered} | {line["to"] for line in ordered}
@@ -215,6 +223,9 @@ class SystemViews:
         # The directory plans are read from (``plan_view``), if one was given.
         self.plans_dir = plans
         self._checked = {}
+        # Graph plans are replayed on one query service, which keeps their
+        # sessions in memory between reads.
+        self._plan_service = None
         # Inside views of a stored snapshot never change: the last few are
         # kept, since a large component can take a minute to read.
         self._inside_views = OrderedDict()
@@ -227,12 +238,76 @@ class SystemViews:
 
         return plan_files(self.plans_dir)
 
+    async def graph_plans(self, repo_url):
+        """The plans kept in the graph for this repository (``plan_loop``),
+        newest first. Read only."""
+        from .plan_view import graph_plan_entry
+
+        _text(repo_url, "repo_url")
+        async with self.driver.session(
+            database=self.database, default_access_mode="READ"
+        ) as session:
+            tx = await session.begin_transaction(timeout=self.timeout)
+            try:
+                result = await tx.run(
+                    "MATCH (p:Plan) WHERE p.plan_repo = $repo_url "
+                    "OPTIONAL MATCH (b:PlanBranch {plan_id: p.plan_id})"
+                    "-[:HEAD]->(h:PlanCommit) "
+                    "WITH p, collect({branch: b.name, head: h.commit_id, "
+                    "seq: h.seq}) AS branches "
+                    "RETURN p.plan_id AS plan_id, p.title AS title, "
+                    "p.plan_snapshot AS snapshot, branches, "
+                    "toString(p.created_at) AS created_at "
+                    "ORDER BY created_at DESC, plan_id",
+                    repo_url=repo_url,
+                )
+                rows = [record.data() async for record in result]
+            finally:
+                await tx.rollback()
+        return [graph_plan_entry(row) for row in rows]
+
+    async def _graph_plan(self, repo_url, snapshot_id, name, plan_id):
+        """A graph plan's places with the decision in force for each. The
+        plan's steps are replayed in memory once per head commit; nothing is
+        written."""
+        from . import plan_loop
+        from .plan_view import graph_plan_places, graph_plan_summary
+
+        entry = next(
+            (p for p in await self.graph_plans(repo_url) if p["name"] == name), None
+        )
+        if entry is None or entry["error"]:
+            raise ValueError("no such plan")
+        key = (repo_url, snapshot_id, name, entry["branch"], entry["head"])
+        if key not in self._checked:
+            if self._plan_service is None:
+                self._plan_service = GraphQueryService(self.driver, self.database)
+            service = self._plan_service
+            # A newer head means new commits: read the plan again.
+            plan_loop._plans(service).pop(plan_id, None)
+            export = await plan_loop.export_plan(service, plan_id, entry["branch"])
+            places = graph_plan_places(export)
+            summary = graph_plan_summary(name, export, places, snapshot_id)
+            report = {
+                "title": export.get("intent"),
+                "plan": plan_id,
+                "branch": export.get("branch"),
+                "snapshot": export.get("snapshot"),
+                "steps": export.get("steps") or [],
+                "summary": summary,
+            }
+            self._checked = {k: v for k, v in self._checked.items() if k[:3] != key[:3]}
+            self._checked[key] = (report, None, places)
+        return key
+
     async def plan(self, repo_url, snapshot_id, name):
         """Plan ``name`` checked against the snapshot: the check's answer
         and the places it names. With a diff beside the plan, also the
-        review of that change against the plan. Kept until a file changes."""
+        review of that change against the plan. Kept until a file changes.
+        A ``graph:PLAN_ID`` name reads a plan kept in the graph instead."""
         from .plan_view import (
             PLAN_PLACES,
+            graph_plan_id,
             plan_places,
             read_diff,
             read_plan,
@@ -241,6 +316,22 @@ class SystemViews:
 
         _text(repo_url, "repo_url")
         _text(snapshot_id, "snapshot_id")
+        plan_id = graph_plan_id(name)
+        if plan_id is not None:
+            key = await self._graph_plan(repo_url, snapshot_id, name, plan_id)
+            report, _, places = self._checked[key]
+            return {
+                "format": VIEW_FORMAT,
+                "level": "plan",
+                "repo_url": repo_url,
+                "snapshot_id": snapshot_id,
+                "name": name,
+                "report": report,
+                "review": None,
+                "places": [
+                    {k: v for k, v in p.items() if k != "endpoint"} for p in places
+                ],
+            }
         text = read_plan(self.plans_dir, name)
         diff = read_diff(self.plans_dir, name)
         key = (repo_url, snapshot_id, name, text, diff)
@@ -277,7 +368,7 @@ class SystemViews:
         }
 
     async def _plan_marks(self, repo_url, snapshot_id, name):
-        from .plan_view import plan_summary
+        from .plan_view import graph_plan_id, plan_summary
 
         await self.plan(repo_url, snapshot_id, name)
         report, review, places = next(
@@ -285,6 +376,8 @@ class SystemViews:
             for k, v in self._checked.items()
             if k[:3] == (repo_url, snapshot_id, name)
         )
+        if graph_plan_id(name) is not None:
+            return report["summary"], places
         return plan_summary(name, report, review), places
 
     async def _homes(self, repo_url, snapshot_id, files):
@@ -776,15 +869,37 @@ class SystemViews:
         kept.move_to_end(key)
         return kept[key]
 
-    async def architecture(self, repo_url, snapshot_id, area=None):
+    async def architecture(self, repo_url, snapshot_id, area=None, plan=None):
         """The drawn architecture (see ``architecture_view``): the system's
-        areas, or the boxes of one area."""
+        areas, or the boxes of one area. With ``plan``, the places it names
+        counted by role on the drawn box each falls in."""
         from .architecture_view import assemble_architecture
 
         service_map, role_rows = await self._architecture_inputs(repo_url, snapshot_id)
-        return assemble_architecture(
+        view = assemble_architecture(
             repo_url, snapshot_id, service_map, role_rows, area=area
         )
+        if plan is None:
+            return view
+        from .scope_view import home_component
+
+        summary, places = await self._plan_marks(repo_url, snapshot_id, plan)
+        homes = await self._homes(
+            repo_url, snapshot_id, {p["file"] for p in places if p["file"]}
+        )
+        drawn_of = {}
+        for box in view["boxes"]:
+            for member in box.get("members") or [box["id"]]:
+                drawn_of.setdefault(member, box["id"])
+        marks = {}
+        for place in places:
+            home = home_component(homes.get(place["file"], []))
+            key = drawn_of.get(home["qualified_name"]) if home else None
+            counts = marks.setdefault(key or "outside:none", {})
+            counts[place["role"]] = counts.get(place["role"], 0) + 1
+        view["plan"] = summary
+        view["marks"] = {key: marks[key] for key in sorted(marks)}
+        return view
 
     async def open_at(self, repo_url, snapshot_id, path, line):
         """The view the code at ``path:line`` opens (see

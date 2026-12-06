@@ -5749,6 +5749,11 @@ func Save(s *xorm.Session, n *models.Note) error {
 	return err
 }
 
+func ByIDs(s *xorm.Session, ids []int64) (map[int64]*models.Note, error) {
+	found := map[int64]*models.Note{}
+	return found, s.In("id", ids).Find(&found)
+}
+
 func Other(s *xorm.Session, names []string) error {
 	// A value xorm maps to no table of the repository.
 	_, err := s.Insert(&names)
@@ -6019,13 +6024,15 @@ class XormTests(unittest.TestCase):
         )
         # xorm reads a TableName method on the value or its pointer; the
         # first argument of Get/Find/Insert/Delete names the model, through
-        # a pointer or a slice of pointers.
+        # a pointer, a slice or a map of pointers.
         self.assertEqual(
             edges,
             [
                 ("MAPS_TO", "Label", "labels", "xorm-table-name"),
                 ("MAPS_TO", "Note", "notes", "xorm-table-name"),
                 ("READS", "All", "labels", "xorm-call"),
+                # A map's values, as a slice's elements.
+                ("READS", "ByIDs", "notes", "xorm-call"),
                 ("READS", "Load", "notes", "xorm-call"),
                 ("WRITES", "Save", "labels", "xorm-call"),
                 ("WRITES", "Save", "notes", "xorm-call"),

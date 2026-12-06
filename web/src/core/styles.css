@@ -315,3 +315,25 @@ ul.dt-f-left { margin: 4px 0; padding-left: 18px; }
 .dt-cta { display: block; width: 100%; margin: 22px 0 0; border: 1px solid var(--dt-move-line); background: var(--dt-move-soft); color: var(--dt-move); border-radius: 8px; padding: 10px; font: inherit; font-weight: 600; font-size: 13.5px; cursor: pointer; }
 .dt-panel-hold { border: 1px solid var(--dt-line); background: var(--dt-surface); color: inherit; border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
 ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; font-size: 13px; }
+
+/* A plan's decisions: counts on a box's top edge, and the bar that names the plan. */
+.dt-f-box .dt-chip rect { stroke-width: 1.5; stroke-dasharray: none; }
+.dt-f-box .dt-chip text { font-weight: 700; fill: #fff; }
+.dt-f-box .dt-chip.is-edit rect, .dt-planbar .is-edit::before { fill: #3949ab; stroke: #3949ab; background: #3949ab; }
+.dt-f-box .dt-chip.is-ok rect, .dt-planbar .is-ok::before { fill: #2e7d32; stroke: #2e7d32; background: #2e7d32; }
+.dt-f-box .dt-chip.is-quiet rect, .dt-planbar .is-quiet::before { fill: #80868f; stroke: #80868f; background: #80868f; }
+.dt-f-box .dt-chip.is-bad rect { fill: #fff; stroke: #c62828; }
+.dt-f-box .dt-chip.is-bad text { fill: #c62828; }
+.dt-planbar .is-bad::before { background: #fff; border: 1.5px solid #c62828; box-sizing: border-box; }
+.dt-planpick { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; }
+.dt-planpick select { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--dt-border, #ccd); border-radius: 6px; background: var(--dt-surface, #fff); color: inherit; }
+.dt-planbar { margin: 8px 0 4px; padding: 8px 10px; border-radius: 8px; background: var(--dt-accent-soft); font-size: 13px; line-height: 1.4; }
+.dt-planbar b { font-weight: 600; }
+.dt-planbar-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
+.dt-planbar-counts span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.dt-planbar-counts span::before { content: ''; width: 11px; height: 11px; border-radius: 6px; display: inline-block; }
+.dt-decision { border-left: 3px solid #80868f; padding: 6px 10px; margin: 6px 0; background: var(--dt-surface, #fff); }
+.dt-decision.is-edit { border-color: #3949ab; }
+.dt-decision.is-ok { border-color: #2e7d32; }
+.dt-decision.is-bad { border-color: #c62828; }
+.dt-decision-v { font-weight: 600; }
