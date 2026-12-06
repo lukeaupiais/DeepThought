@@ -168,12 +168,35 @@ func run(root string, args []string) error {
 		}
 		return out.Flush()
 	}
-	for _, program := range programs {
+	// One VTA over the functions of all the run's programs, instead of
+	// one per program over each one's functions: a program's edges are
+	// then the shared graph's edges whose caller and callee are both its
+	// functions, kept where its own RTA reports them too. VTA only grows
+	// with the functions it is given, so this finds every edge the
+	// program's own VTA finds; it also keeps an edge whose value reached
+	// the call through a function of another program of the run.
+	functions := newFunctionSets(prog)
+	sets := make([]*bitset, len(programs))
+	union := make(map[*ssa.Function]bool)
+	for n, program := range programs {
+		sets[n] = functions.of(program.closure)
+		for fn := range sets[n].members(functions) {
+			union[fn] = true
+		}
+	}
+	functions.refs, functions.methods = nil, nil
+	shared := sharedEdges(prog.Fset, vta.CallGraph(union, nil), inside)
+	union = nil
+	debug.FreeOSMemory()
+	for n, program := range programs {
 		var members []*ssa.Package
 		for _, p := range program.initial {
 			members = append(members, prog.Package(p))
 		}
-		lines := programEdges(prog, members, programFunctions(prog, program.closure), inside)
+		set := sets[n]
+		lines := programSharedEdges(prog, members, func(fn *ssa.Function) bool {
+			return set.has(functions.index[fn])
+		}, shared, inside)
 		fmt.Fprintf(out, "## %s\n", program.pattern)
 		for _, line := range lines {
 			out.WriteString(line)
@@ -191,19 +214,9 @@ func run(root string, args []string) error {
 // over the functions, kept where RTA from the program's main packages
 // reports them too.
 func programEdges(prog *ssa.Program, pkgs []*ssa.Package, functions map[*ssa.Function]bool, inside func(string) bool) []string {
-	var roots []*ssa.Function
-	for _, p := range pkgs {
-		if p != nil && p.Pkg.Name() == "main" && p.Func("main") != nil {
-			roots = append(roots, p.Func("init"), p.Func("main"))
-		}
-	}
-	var reached map[string]bool
-	if len(roots) > 0 {
-		result := rta.Analyze(roots, false)
-		reached = rtaDynamicEdges(prog, result, inside)
-		result = nil
-		debug.FreeOSMemory()
-	}
+	reached := rtaEdges(prog, pkgs, inside)
+	// RTA's graph goes back to the system before VTA's grows.
+	debug.FreeOSMemory()
 	found := dynamicEdges(prog.Fset, vta.CallGraph(functions, nil), inside)
 	if reached != nil {
 		for edge := range found {
@@ -212,12 +225,73 @@ func programEdges(prog *ssa.Program, pkgs []*ssa.Package, functions map[*ssa.Fun
 			}
 		}
 	}
+	return sortedLines(found)
+}
+
+// rtaEdges is the dynamic edges RTA reports from the init and main
+// functions of the program's main packages (a test binary's among them);
+// nil for a program without one, which has no root to reach from.
+func rtaEdges(prog *ssa.Program, pkgs []*ssa.Package, inside func(string) bool) map[string]bool {
+	var roots []*ssa.Function
+	for _, p := range pkgs {
+		if p != nil && p.Pkg.Name() == "main" && p.Func("main") != nil {
+			roots = append(roots, p.Func("init"), p.Func("main"))
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	result := rta.Analyze(roots, false)
+	return rtaDynamicEdges(prog, result, inside)
+}
+
+func sortedLines(found map[string]bool) []string {
 	lines := make([]string, 0, len(found))
 	for edge := range found {
 		lines = append(lines, edge)
 	}
 	sort.Strings(lines)
 	return lines
+}
+
+// A dynamic edge of a run's shared VTA graph: its caller and callee (after
+// synthetic nodes are deleted) and its output line.
+type sharedEdge struct {
+	caller, callee *ssa.Function
+	line           string
+}
+
+// sharedEdges is what dynamicEdges gives, with each edge's caller and
+// callee kept, so that each program can take its own from it.
+func sharedEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) bool) []sharedEdge {
+	cg.DeleteSyntheticNodes()
+	seen := make(map[sharedEdge]bool)
+	var found []sharedEdge
+	callgraph.GraphVisitEdges(cg, func(edge *callgraph.Edge) error {
+		if line, ok := edgeLine(fset, edge, inside); ok {
+			e := sharedEdge{edge.Caller.Func, edge.Callee.Func, line}
+			if !seen[e] {
+				seen[e] = true
+				found = append(found, e)
+			}
+		}
+		return nil
+	})
+	return found
+}
+
+// programSharedEdges is the sorted output lines of a program of a shared
+// run: the shared edges between its functions, kept where its RTA reports
+// them too.
+func programSharedEdges(prog *ssa.Program, pkgs []*ssa.Package, member func(*ssa.Function) bool, shared []sharedEdge, inside func(string) bool) []string {
+	reached := rtaEdges(prog, pkgs, inside)
+	found := make(map[string]bool)
+	for _, e := range shared {
+		if member(e.caller) && member(e.callee) && (reached == nil || reached[e.line]) {
+			found[e.line] = true
+		}
+	}
+	return sortedLines(found)
 }
 
 // dynamicEdges is the set of the graph's dynamic calls (a call site with no
@@ -228,21 +302,29 @@ func dynamicEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) 
 	cg.DeleteSyntheticNodes()
 	found := make(map[string]bool)
 	callgraph.GraphVisitEdges(cg, func(edge *callgraph.Edge) error {
-		if edge.Site == nil || edge.Site.Common().StaticCallee() != nil {
-			return nil
+		if line, ok := edgeLine(fset, edge, inside); ok {
+			found[line] = true
 		}
-		site := fset.Position(edge.Pos())
-		callee := fset.Position(edge.Callee.Func.Pos())
-		if !inside(site.Filename) || !inside(callee.Filename) {
-			return nil
-		}
-		found[fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s",
-			site.Filename, site.Line, site.Column,
-			callee.Filename, callee.Line, callee.Column,
-			edge.Callee.Func.Name())] = true
 		return nil
 	})
 	return found
+}
+
+// edgeLine is a dynamic call's output line; false for a static call or
+// one whose site or callee is outside the root.
+func edgeLine(fset *token.FileSet, edge *callgraph.Edge, inside func(string) bool) (string, bool) {
+	if edge.Site == nil || edge.Site.Common().StaticCallee() != nil {
+		return "", false
+	}
+	site := fset.Position(edge.Pos())
+	callee := fset.Position(edge.Callee.Func.Pos())
+	if !inside(site.Filename) || !inside(callee.Filename) {
+		return "", false
+	}
+	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s",
+		site.Filename, site.Line, site.Column,
+		callee.Filename, callee.Line, callee.Column,
+		edge.Callee.Func.Name()), true
 }
 
 // underRoot reports whether a file, with symbolic links resolved, is under
@@ -317,29 +399,49 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, inside func(string) 
 	kept := func(fn *ssa.Function) bool {
 		return fn.Syntax() != nil || (fn.Pkg != nil && fn.Pkg.Func("init") == fn)
 	}
+	// What a wrapper reaches is every kept function its calls lead to
+	// through other wrappers, as inlining them all gives, whatever order
+	// they are met in: a cycle of wrappers (one embedding an interface
+	// that another implements) is followed to its end before the answer is
+	// kept.
 	resolved := map[*ssa.Function][]*ssa.Function{}
-	var resolve func(fn *ssa.Function) []*ssa.Function
-	resolve = func(fn *ssa.Function) []*ssa.Function {
+	resolve := func(fn *ssa.Function) []*ssa.Function {
 		if kept(fn) {
 			return []*ssa.Function{fn}
 		}
 		if found, ok := resolved[fn]; ok {
 			return found
 		}
-		resolved[fn] = nil // a cycle of wrappers reaches nothing more
+		visited := map[*ssa.Function]bool{fn: true}
 		seen := map[*ssa.Function]bool{}
 		var found []*ssa.Function
-		for _, block := range fn.Blocks {
-			for _, instr := range block.Instrs {
-				site, ok := instr.(ssa.CallInstruction)
-				if !ok {
-					continue
-				}
-				for _, callee := range targets(site) {
-					for _, real := range resolve(callee) {
-						if !seen[real] {
-							seen[real] = true
-							found = append(found, real)
+		add := func(real *ssa.Function) {
+			if !seen[real] {
+				seen[real] = true
+				found = append(found, real)
+			}
+		}
+		stack := []*ssa.Function{fn}
+		for len(stack) > 0 {
+			current := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			for _, block := range current.Blocks {
+				for _, instr := range block.Instrs {
+					site, ok := instr.(ssa.CallInstruction)
+					if !ok {
+						continue
+					}
+					for _, callee := range targets(site) {
+						switch done, ok := resolved[callee]; {
+						case kept(callee):
+							add(callee)
+						case ok:
+							for _, real := range done {
+								add(real)
+							}
+						case !visited[callee]:
+							visited[callee] = true
+							stack = append(stack, callee)
 						}
 					}
 				}
@@ -442,114 +544,208 @@ func eachProgram(initial []*packages.Package, patterns []string) ([]program, err
 // methods of the runtime types only those packages' types make up, with
 // every function each of them refers to. A runtime type mentioning a type
 // of another package is one only that package's code could have made.
-func programFunctions(prog *ssa.Program, closure map[*types.Package]bool) map[*ssa.Function]bool {
-	seen := make(map[*ssa.Function]bool)
-	var function func(fn *ssa.Function)
-	function = func(fn *ssa.Function) {
-		if !seen[fn] {
-			seen[fn] = true
-			var buf [10]*ssa.Value
-			for _, b := range fn.Blocks {
-				for _, instr := range b.Instrs {
-					for _, op := range instr.Operands(buf[:0]) {
-						if fn, ok := (*op).(*ssa.Function); ok {
-							function(fn)
-						}
+//
+// functionSets computes it for many closures of one program, reading each
+// function's references, and each runtime type's packages and methods,
+// once: a run of many programs spent most of a minute walking the same
+// functions again for each.
+type functionSets struct {
+	prog    *ssa.Program
+	index   map[*ssa.Function]int
+	all     []*ssa.Function
+	refs    map[*ssa.Function][]*ssa.Function
+	methods map[types.Type][]*ssa.Function
+	runtime []runtimeType
+}
+
+type runtimeType struct {
+	T        types.Type
+	packages []*types.Package
+}
+
+func newFunctionSets(prog *ssa.Program) *functionSets {
+	f := &functionSets{
+		prog:    prog,
+		index:   make(map[*ssa.Function]int),
+		refs:    make(map[*ssa.Function][]*ssa.Function),
+		methods: make(map[types.Type][]*ssa.Function),
+	}
+	for _, T := range prog.RuntimeTypes() {
+		f.runtime = append(f.runtime, runtimeType{T, mentioned(T, nil, map[types.Type]bool{})})
+	}
+	return f
+}
+
+func (f *functionSets) id(fn *ssa.Function) int {
+	i, ok := f.index[fn]
+	if !ok {
+		i = len(f.all)
+		f.index[fn] = i
+		f.all = append(f.all, fn)
+	}
+	return i
+}
+
+func (f *functionSets) referred(fn *ssa.Function) []*ssa.Function {
+	refs, ok := f.refs[fn]
+	if !ok {
+		var buf [10]*ssa.Value
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				for _, op := range instr.Operands(buf[:0]) {
+					if fn, ok := (*op).(*ssa.Function); ok {
+						refs = append(refs, fn)
 					}
 				}
 			}
 		}
+		f.refs[fn] = refs
 	}
-	methodsOf := func(T types.Type) {
-		if !types.IsInterface(T) {
-			mset := prog.MethodSets.MethodSet(T)
-			for sel := range mset.Methods() {
-				if sel.Obj().(*types.Func).Signature().TypeParams() == nil {
-					function(prog.MethodValue(sel))
-				}
+	return refs
+}
+
+func (f *functionSets) methodsOf(T types.Type) []*ssa.Function {
+	if types.IsInterface(T) {
+		return nil
+	}
+	list, ok := f.methods[T]
+	if !ok {
+		mset := f.prog.MethodSets.MethodSet(T)
+		for sel := range mset.Methods() {
+			if sel.Obj().(*types.Func).Signature().TypeParams() == nil {
+				list = append(list, f.prog.MethodValue(sel))
 			}
 		}
+		f.methods[T] = list
 	}
-	for _, pkg := range prog.AllPackages() {
+	return list
+}
+
+// of is programFunctions(closure), as a set of function indexes.
+func (f *functionSets) of(closure map[*types.Package]bool) *bitset {
+	set := new(bitset)
+	var stack []*ssa.Function
+	add := func(fn *ssa.Function) {
+		if i := f.id(fn); !set.has(i) {
+			set.add(i)
+			stack = append(stack, fn)
+		}
+	}
+	for _, pkg := range f.prog.AllPackages() {
 		if !closure[pkg.Pkg] {
 			continue
 		}
 		for _, member := range pkg.Members {
 			switch member := member.(type) {
 			case *ssa.Function:
-				function(member)
+				add(member)
 			case *ssa.Type:
 				// Every package here is loaded from syntax.
 				if ast.IsExported(member.Name()) && !types.IsInterface(member.Type()) {
 					if named, ok := member.Type().(*types.Named); ok && named.TypeParams() == nil {
-						methodsOf(named)
-						methodsOf(types.NewPointer(named))
+						for _, fn := range f.methodsOf(named) {
+							add(fn)
+						}
+						for _, fn := range f.methodsOf(types.NewPointer(named)) {
+							add(fn)
+						}
 					}
 				}
 			}
 		}
 	}
-	for _, T := range prog.RuntimeTypes() {
-		if madeOf(T, closure, map[types.Type]bool{}) {
-			methodsOf(T)
+	for _, rt := range f.runtime {
+		inside := true
+		for _, pkg := range rt.packages {
+			if !closure[pkg] {
+				inside = false
+				break
+			}
+		}
+		if inside {
+			for _, fn := range f.methodsOf(rt.T) {
+				add(fn)
+			}
 		}
 	}
-	return seen
+	for len(stack) > 0 {
+		fn := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		for _, ref := range f.referred(fn) {
+			add(ref)
+		}
+	}
+	return set
 }
 
-// madeOf reports whether every named type T mentions is declared in one
-// of the closure's packages (or is predeclared).
-func madeOf(T types.Type, closure map[*types.Package]bool, seen map[types.Type]bool) bool {
+// A set of function indexes.
+type bitset struct{ words []uint64 }
+
+func (b *bitset) has(i int) bool {
+	return i/64 < len(b.words) && b.words[i/64]&(1<<(i%64)) != 0
+}
+
+func (b *bitset) add(i int) {
+	for len(b.words) <= i/64 {
+		b.words = append(b.words, 0)
+	}
+	b.words[i/64] |= 1 << (i % 64)
+}
+
+func (b *bitset) members(f *functionSets) map[*ssa.Function]bool {
+	found := make(map[*ssa.Function]bool)
+	for w, word := range b.words {
+		for bit := 0; word != 0; bit++ {
+			if word&1 != 0 {
+				found[f.all[w*64+bit]] = true
+			}
+			word >>= 1
+		}
+	}
+	return found
+}
+
+// mentioned is the packages of the named types T mentions: T is made only
+// of a closure's types when each is one of its packages.
+func mentioned(T types.Type, found []*types.Package, seen map[types.Type]bool) []*types.Package {
 	if seen[T] {
-		return true
+		return found
 	}
 	seen[T] = true
 	switch t := T.(type) {
 	case *types.Named:
-		if pkg := t.Obj().Pkg(); pkg != nil && !closure[pkg] {
-			return false
+		if pkg := t.Obj().Pkg(); pkg != nil {
+			found = append(found, pkg)
 		}
 		for i := 0; i < t.TypeArgs().Len(); i++ {
-			if !madeOf(t.TypeArgs().At(i), closure, seen) {
-				return false
-			}
+			found = mentioned(t.TypeArgs().At(i), found, seen)
 		}
-		return true
 	case *types.Alias:
-		return madeOf(types.Unalias(t), closure, seen)
+		found = mentioned(types.Unalias(t), found, seen)
 	case *types.Pointer:
-		return madeOf(t.Elem(), closure, seen)
+		found = mentioned(t.Elem(), found, seen)
 	case *types.Slice:
-		return madeOf(t.Elem(), closure, seen)
+		found = mentioned(t.Elem(), found, seen)
 	case *types.Array:
-		return madeOf(t.Elem(), closure, seen)
+		found = mentioned(t.Elem(), found, seen)
 	case *types.Chan:
-		return madeOf(t.Elem(), closure, seen)
+		found = mentioned(t.Elem(), found, seen)
 	case *types.Map:
-		return madeOf(t.Key(), closure, seen) && madeOf(t.Elem(), closure, seen)
+		found = mentioned(t.Elem(), mentioned(t.Key(), found, seen), seen)
 	case *types.Struct:
 		for i := 0; i < t.NumFields(); i++ {
-			if !madeOf(t.Field(i).Type(), closure, seen) {
-				return false
-			}
+			found = mentioned(t.Field(i).Type(), found, seen)
 		}
-		return true
 	case *types.Signature:
-		return madeOf(t.Params(), closure, seen) && madeOf(t.Results(), closure, seen)
+		found = mentioned(t.Results(), mentioned(t.Params(), found, seen), seen)
 	case *types.Tuple:
 		for i := 0; i < t.Len(); i++ {
-			if !madeOf(t.At(i).Type(), closure, seen) {
-				return false
-			}
+			found = mentioned(t.At(i).Type(), found, seen)
 		}
-		return true
 	case *types.Interface:
 		for i := 0; i < t.NumMethods(); i++ {
-			if !madeOf(t.Method(i).Type(), closure, seen) {
-				return false
-			}
+			found = mentioned(t.Method(i).Type(), found, seen)
 		}
-		return true
 	}
-	return true
+	return found
 }

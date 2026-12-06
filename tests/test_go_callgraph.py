@@ -776,6 +776,73 @@ class FunctionValueTests(unittest.TestCase):
         )
 
 
+# Wrappers calling each other in a cycle: A and B each embed an interface
+# the other implements, and only A's leads on to C. The call in callB can
+# reach B only.
+WRAPPER_CYCLE = """package main
+
+type P interface {
+	M()
+	p()
+}
+
+type Q interface{ M() }
+
+type R interface {
+	M()
+	r()
+}
+
+type C struct{}
+
+func (C) M() {}
+
+type A struct{ Q }
+
+func (A) p() {}
+
+type B struct{ P }
+
+func (B) r() {}
+
+func callP(p P) { p.M() }
+
+func callB(r R) { r.M() }
+
+func main() {
+	callP(A{C{}})
+	callB(B{A{C{}}})
+}
+"""
+
+
+@unittest.skipUnless(GO_READY and _pinned(), "go and the pinned call graph tool")
+class WrapperCycleTests(unittest.TestCase):
+    def test_a_call_through_a_cycle_of_wrappers_reaches_what_they_lead_to(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/cycle\n\ngo 1.21\n",
+                "main.go": WRAPPER_CYCLE,
+            },
+        )
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache)
+        # Which wrapper was met first depended on map order, and the one met
+        # second was kept as reaching nothing: run it a few times.
+        for _ in range(4):
+            with mock.patch.dict(os.environ, {"DEEPTHOUGHT_CACHE": cache}):
+                shutil.rmtree(Path(cache) / "gocallgraph-results", ignore_errors=True)
+                calls, failures = dynamic_calls(root, {"": ["."]}, _pinned())
+            self.assertEqual(failures, {})
+            self.assertEqual(
+                sorted((c.line, c.callee_line, c.callee_name) for c in calls),
+                [(27, 17, "M"), (29, 17, "M")],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 
