@@ -173,6 +173,22 @@ class GoCall:
     # The one module function or method a call argument is given as a value
     # (auth(handler, false)), by its reference.
     wrapped: tuple = ()
+    # The module function or method called (its "f" reference), when the
+    # module declares it; whether the last argument is spread (f(xs...)).
+    callee: tuple | None = None
+    ellipsis: bool = False
+
+
+@dataclass(frozen=True)
+class GoParams:
+    """The parameters of a module function shaped like a route registration
+    (a string parameter and a func or interface one): their references, in
+    order, whether the last is variadic, and {range variable reference:
+    parameter index} of the loops over them."""
+
+    params: tuple
+    variadic: bool
+    ranges: dict
 
 
 # A reference gofacts gives: ("o", file, line, column) of a variable or field
@@ -469,6 +485,14 @@ class GoFacts:
     # (function reference, returned reference) of the module's functions
     # that return a library-typed variable (a router they build).
     returns: list[tuple] = field(default_factory=list)
+    # {function reference: GoParams} of the module's functions shaped like a
+    # route registration, and the calls of such package functions.
+    params: dict = field(default_factory=dict)
+    module_calls: list = field(default_factory=list)
+    # {function reference: {field reference: ("param", index) or ("field",
+    # receiver field reference)}} of the library-typed fields a module
+    # function's returned struct literal sets (gofacts builtFields).
+    built: dict = field(default_factory=dict)
     structs: list[GoStruct] = field(default_factory=list)
     proto_files: list[GoProtoFile] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
@@ -1278,7 +1302,30 @@ def _read(text, directory, members, facts):
             file = relative(item["file"])
             if file in members:
                 facts.checked.add(file)
-        elif kind == "call":
+        elif kind == "params":
+            callee = ref(item.get("callee"))
+            if callee is not None:
+                facts.params[callee] = GoParams(
+                    tuple(ref(p) if p else None for p in item.get("params") or ()),
+                    bool(item.get("variadic")),
+                    {
+                        ref(r["ref"]): r["param"]
+                        for r in item.get("ranges") or ()
+                        if r.get("ref")
+                    },
+                )
+        elif kind == "built":
+            callee = ref(item.get("callee"))
+            if callee is not None:
+                facts.built[callee] = {
+                    ref(b["field"]): (
+                        ("field", ref(b["from"]))
+                        if b.get("from")
+                        else ("param", b.get("param", 0))
+                    )
+                    for b in item.get("built") or ()
+                }
+        elif kind in ("call", "module_call"):
             file = relative(item["file"])
             arguments = item.get("arguments") or ()
             # The calls of one chain all start where it starts: the name
@@ -1294,7 +1341,7 @@ def _read(text, directory, members, facts):
             if file not in members or key in seen:
                 continue  # a package checked with and without its tests
             seen.add(key)
-            facts.calls.append(
+            (facts.calls if kind == "call" else facts.module_calls).append(
                 GoCall(
                     file,
                     item["line"],
@@ -1332,6 +1379,8 @@ def _read(text, directory, members, facts):
                         _type(a.get("type")) for a in item.get("type_arguments") or ()
                     ),
                     tuple(ref(a.get("wrapped")) for a in arguments),
+                    ref(item.get("callee")),
+                    bool(item.get("ellipsis")),
                 )
             )
         elif kind == "constant_method":

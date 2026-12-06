@@ -3264,6 +3264,14 @@ def _go_router_path(path, framework=None):
     )
 
 
+def _go_known_route(context, node, route, handler):
+    for full in route.paths:
+        path, base_unknown = _unknown_base(_go_router_path(full, route.framework))
+        context.route(
+            node, list(route.methods), path, route.framework, handler, base_unknown
+        )
+
+
 def extract_go(context, package, go_routes):
     """``package`` is (functions, methods): function and method names mapped
     to the declarations of that name in the file's package directory, to
@@ -3286,6 +3294,19 @@ def extract_go(context, package, go_routes):
             continue
         function = node.child_by_field_name("function")
         arguments = node.child_by_field_name("arguments")
+        if function.type == "identifier" and arguments is not None:
+            # A package function of the module registering routes from its
+            # arguments (go_routes: a helper over a router).
+            known = go_routes.get(
+                (
+                    node.start_point.row + 1,
+                    node.start_point.column,
+                    text(function, content),
+                )
+            )
+            if known is not None:
+                _go_known_route(context, node, *known)
+            continue
         if function.type != "selector_expression" or arguments is None:
             continue
         positional = arguments.named_children
@@ -3296,19 +3317,7 @@ def extract_go(context, package, go_routes):
             (node.start_point.row + 1, node.start_point.column, field)
         )
         if known is not None:
-            route, handler = known
-            for full in route.paths:
-                path, base_unknown = _unknown_base(
-                    _go_router_path(full, route.framework)
-                )
-                context.route(
-                    node,
-                    list(route.methods),
-                    path,
-                    route.framework,
-                    handler,
-                    base_unknown,
-                )
+            _go_known_route(context, node, *known)
             continue
         if routing and field in ("HandleFunc", "Handle") and len(positional) >= 2:
             path = context.folder.evaluate(positional[0])

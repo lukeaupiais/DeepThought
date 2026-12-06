@@ -5886,9 +5886,25 @@ which only client requests are read:
   `Router`, with the methods of a `Methods(...)` call on the `Route` they
   return (any method without one); a `PathPrefix`/`Path(prefix)` route's
   `Subrouter()` is a router under the prefix, followed through the
-  variables and struct fields it is held in. In every framework, a handler
-  argument that is a call given exactly one module function or method as a
-  value (`auth(handler, false)`, `api.SessionRequired(handler)`) has that
+  variables and struct fields it is held in. A route registered through
+  the module's own functions is read where they are called: a function or
+  method shaped like a registration (a string parameter, and a func or
+  interface parameter or a slice or map of them) whose parameters a router
+  call takes as its path (or the range variable over one), and as its
+  method, handlers or router, registers a route at each call passing a
+  literal path, with what the call passes; a function passing its own
+  parameters to such a function is one too, up to four levels (a route
+  group type's `GET(rel, h...)` calling its `handle(http.MethodGet, rel,
+  h...)` calling the group's `Handle`; a helper looping over `paths
+  ...string`). The router a wrapper value holds in a field is the one the
+  function that made the value set the field from (`wrap(v1.Group("/x"))`,
+  through copies such as `g.With(policy)`), else unknown unless the module
+  sets the field to one value only. The router calls inside such functions
+  are not reported as unreadable. On WeKnora (a route group type and a
+  helper over Gin) this reads 415 more routes, on vikunja's CalDAV helper
+  6; 11 other Go repositories read the same routes as before. In every
+  framework, a handler argument that is a call given exactly one module
+  function or method as a value (`auth(handler, false)`, `api.SessionRequired(handler)`) has that
   function as its handler. On statping's 70 gorilla routes all 70 get a
   handler (its five `pprof` routes on a `ServeMux` name library functions
   and keep none). Fiber
