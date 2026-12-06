@@ -222,6 +222,40 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             any("not in the plan" in c and "fetch" in c for c in lines), report
         )
 
+    async def test_re_test_places_can_be_kept_until_decided_one_by_one(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        retest = [p for p in exported["places"] if p["kind"] == "retest"]
+        self.assertTrue(retest, exported["places"])
+        os.environ["DEEPTHOUGHT_PLAN_RETEST"] = "keep"
+        self.addCleanup(os.environ.pop, "DEEPTHOUGHT_PLAN_RETEST", None)
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[retest[0]["file"]],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertTrue(
+            any("stay re-test" in k for k in answer.get("kept_open", [])), answer
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("re-test", report["plan_places"], report)
+        # Decided by its own file:line, it is settled.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[f"{retest[0]['file']}:{retest[0]['line']}"],
+            verdict="not_affected",
+            reason="reads only the unchanged return value",
+        )
+        self.assertIn("1 place(s) decided not affected", answer["says"], answer)
+
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()
         plan_loop._plans(self.service).clear()

@@ -1358,6 +1358,12 @@ the chat model. The port answers from stored edges only:
   change never touches, and agents settled them by deciding the whole
   library not affected, losing more than it found: TD1 62.75/97 with it
   against 69.5 without. A step on the library reaches its users.)
+  With `DEEPTHOUGHT_PLAN_RETEST=keep` (off by default, under evaluation),
+  re-test places are treated the same way for bulk decisions: a file or
+  component decided not affected as a whole leaves them re-test
+  (`kept_open`), only a decision on the place's own `file:line` settles one,
+  and `checkPlan(report=true)` lists the undecided ones in `plan_places` as
+  re-test.
   `checkPlan` also reads the plan's layer for contracts it changes (the
   Contract node itself, or a handler or client link to it, as in
   `layer_checks.contract_changes`) and lists under `contracts_changed` each
