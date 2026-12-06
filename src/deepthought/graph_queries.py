@@ -794,13 +794,17 @@ class GraphQueryService:
                         "Selected snapshot does not provide " + required_capability
                     )
                 if database_scope:
-                    # Plans kept in the graph (nodes with a plan_id) are
-                    # this repository's own when their Plan names it, on any
-                    # snapshot; a plan of another repository still counts.
+                    # Plans and layers kept in the graph (nodes with a
+                    # plan_id or layer_id) are this repository's own when
+                    # their Plan or Layer names it, on any snapshot; those of
+                    # another repository still count.
                     check = await tx.run(
-                        "MATCH (n) WHERE CASE WHEN n.plan_id IS NULL"
-                        " THEN NOT (n.repo_url=$repo_url AND n.snapshot_id=$snapshot_id) OR n.repo_url IS NULL OR n.snapshot_id IS NULL"
-                        " ELSE NOT EXISTS { MATCH (p:Plan {plan_id: n.plan_id}) WHERE p.plan_repo = $repo_url } END"
+                        "MATCH (n) WHERE CASE"
+                        " WHEN n.plan_id IS NOT NULL"
+                        " THEN NOT EXISTS { MATCH (p:Plan {plan_id: n.plan_id}) WHERE p.plan_repo = $repo_url }"
+                        " WHEN n.layer_id IS NOT NULL"
+                        " THEN NOT EXISTS { MATCH (l:Layer {layer_id: n.layer_id}) WHERE l.repo_url = $repo_url }"
+                        " ELSE NOT (n.repo_url=$repo_url AND n.snapshot_id=$snapshot_id) OR n.repo_url IS NULL OR n.snapshot_id IS NULL END"
                         " RETURN count(n) AS other_nodes",
                         repo_url=repo_url,
                         snapshot_id=snapshot_id,
