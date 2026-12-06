@@ -46,10 +46,10 @@ def _snap(layer_id):
 
 
 async def create_layer(
-    service, repo_url, on, name, owner, *, shared=False, notes=""
+    service, repo_url, on, name, owner, *, shared=False, notes="", layer_id=None
 ) -> str:
     """Open a layer on a snapshot id or on another layer's id."""
-    layer_id = "L" + uuid4().hex[:12]
+    layer_id = layer_id or "L" + uuid4().hex[:12]
     parent = await _run(
         service,
         "OPTIONAL MATCH (l:Layer {layer_id:$on}) "
@@ -152,7 +152,9 @@ async def visibility(service, layer_id) -> dict:
         layers=layers,
     )
     visible |= {r["id"] for r in own}
-    return checkout_cypher.checkout_params(info["base"], touched, visible)
+    return checkout_cypher.checkout_params(
+        info["repo_url"], info["base"], touched, visible
+    )
 
 
 async def query(service, layer_id, cypher, parameters=None):
@@ -182,59 +184,78 @@ async def resolve(service, layer_id, keys) -> dict:
 
 
 _COPY = """
-MATCH (v) WHERE elementId(v) = $source
+UNWIND $rows AS row
+MATCH (v) WHERE elementId(v) = row.source
 CREATE (c)
 SET c = properties(v), c.snapshot_id = $snap, c.layer_id = $layer
 SET c:$(labels(v))
-RETURN elementId(c) AS id
+RETURN row.key AS key, elementId(c) AS id
 """
 
 _COPY_OUT = """
-MATCH (v)-[r]->(t) WHERE elementId(v) = $source AND NOT coalesce(r._dt_incoming, false)
-MATCH (c) WHERE elementId(c) = $copy
-WITH c, r, t, coalesce($remap[t.qualified_name], elementId(t)) AS target
+UNWIND $rows AS row
+MATCH (v)-[r]->(t) WHERE elementId(v) = row.source
+  AND NOT coalesce(r._dt_incoming, false)
+MATCH (c) WHERE elementId(c) = row.copy
+WITH c, r, coalesce($remap[t.qualified_name], elementId(t)) AS target
 MATCH (x) WHERE elementId(x) = target
 CREATE (c)-[n:$(type(r))]->(x)
 SET n = properties(r), n.layer_id = $layer
 """
 
+# Links into a copied node from nodes that stay as they are; links from
+# nodes copied in the same batch come with those nodes' outgoing links.
 _COPY_IN = """
-MATCH (s)-[r]->(v) WHERE elementId(v) = $source
+UNWIND $rows AS row
+MATCH (s)-[r]->(v) WHERE elementId(v) = row.source
+  AND NOT coalesce(s.qualified_name, '') IN $batch
   AND (elementId(s) IN $visible
-       OR (s.snapshot_id = $base AND NOT coalesce(s.qualified_name, '') IN $touched))
-MATCH (c) WHERE elementId(c) = $copy
+       OR (s.snapshot_id = $base AND s.repo_url = $repo
+           AND NOT coalesce(s.qualified_name, '') IN $touched))
+MATCH (c) WHERE elementId(c) = row.copy
 CREATE (s)-[n:$(type(r))]->(c)
 SET n = properties(r), n.layer_id = $layer, n._dt_incoming = true
 """
 
 
-async def _own(service, layer_id, info, layers, key):
-    """This layer's copy of ``key``, copying the visible version first."""
-    versions = (await _versions(service, info, layers, [key])).get(key, [])
-    if versions and versions[0][0] == 0:
-        return versions[0][1]
-    if not versions or versions[0][2]:
-        raise ValueError(f"No visible node {key!r} to change")
-    source = versions[0][1]
+async def _own(service, layer_id, info, layers, keys) -> dict:
+    """{key: this layer's copy}, copying each key's visible version first."""
+    keys = list(dict.fromkeys(keys))
+    if not keys:
+        return {}
+    versions = await _versions(service, info, layers, keys)
+    out, sources = {}, []
+    for key in keys:
+        found = versions.get(key) or []
+        if found and found[0][0] == 0:
+            out[key] = found[0][1]
+            continue
+        if not found or found[0][2]:
+            raise ValueError(f"No visible node {key!r} to change")
+        sources.append({"key": key, "source": found[0][1]})
+    if not sources:
+        return out
     view = await visibility(service, layer_id)
-    copy = (
-        await _run(service, _COPY, source=source, snap=_snap(layer_id), layer=layer_id)
-    )[0]["id"]
-    remap = await _remap(service, info, layers)
-    await _run(
-        service, _COPY_OUT, source=source, copy=copy, remap=remap, layer=layer_id
+    copies = await _run(
+        service, _COPY, rows=sources, snap=_snap(layer_id), layer=layer_id
     )
+    made = {r["key"]: r["id"] for r in copies}
+    out.update(made)
+    rows = [{"source": x["source"], "copy": made[x["key"]]} for x in sources]
+    remap = {**await _remap(service, info, layers), **made}
+    await _run(service, _COPY_OUT, rows=rows, remap=remap, layer=layer_id)
     await _run(
         service,
         _COPY_IN,
-        source=source,
-        copy=copy,
+        rows=rows,
+        batch=list(made),
         layer=layer_id,
+        repo=info["repo_url"],
         visible=view["__dt_visible"],
         base=view["__dt_base"],
         touched=view["__dt_touched"],
     )
-    return copy
+    return out
 
 
 async def _remap(service, info, layers):
@@ -250,11 +271,12 @@ async def _remap(service, info, layers):
     return {k: v[0][1] for k, v in versions.items() if v and v[0][0] < len(layers)}
 
 
-async def _target(service, info, layers, key):
-    versions = (await _versions(service, info, layers, [key])).get(key)
-    if not versions:
-        raise ValueError(f"No node {key!r} to link to")
-    return versions[0][1]
+async def _targets(service, info, layers, keys) -> dict:
+    versions = await _versions(service, info, layers, set(keys))
+    missing = [k for k in keys if not versions.get(k)]
+    if missing:
+        raise ValueError(f"No node {missing[0]!r} to link to")
+    return {k: versions[k][0][1] for k in keys}
 
 
 async def edit_layer(service, layer_id, ops) -> list[dict]:
@@ -266,101 +288,115 @@ async def edit_layer(service, layer_id, ops) -> list[dict]:
     {"op": "link" | "unlink", "key", "type", "to", "props"?, "reason"}
 
     ``links`` is the node's whole outgoing list: [{"type", "to", "props"?}].
+    The ops are applied together in one batch: new nodes first, then copies
+    of the changed ones, then properties, deletions and links.
     """
     info = await layer(service, layer_id)
     layers = await chain(service, layer_id)
-    done = []
+    adds = [op for op in ops if op["op"] == "add"]
+    if adds:
+        rows = [
+            {
+                "key": op["key"],
+                "props": op.get("props") or {},
+                "labels": sorted(set(op.get("labels") or []) | {"GraphNode"}),
+                "reason": op.get("reason"),
+            }
+            for op in adds
+        ]
+        await _run(
+            service,
+            "UNWIND $rows AS row CREATE (c) SET c = row.props,"
+            " c.qualified_name = row.key, c.repo_url = $repo, c.snapshot_id = $snap,"
+            " c.layer_id = $layer, c.reason = row.reason SET c:$(row.labels)",
+            rows=rows,
+            repo=info["repo_url"],
+            snap=_snap(layer_id),
+            layer=layer_id,
+        )
+    nodes = await _own(service, layer_id, info, layers, [op["key"] for op in ops])
+    sets = [
+        {
+            "id": nodes[op["key"]],
+            "props": op.get("props") if op["op"] == "change" else None,
+            "reason": op.get("reason"),
+            "deleted": op["op"] == "delete",
+        }
+        for op in ops
+        if op["op"] != "add"
+        and (op.get("reason") is not None or op.get("props") or op["op"] == "delete")
+    ]
+    if sets:
+        await _run(
+            service,
+            "UNWIND $rows AS row MATCH (c) WHERE elementId(c) = row.id"
+            " SET c += coalesce(row.props, {})"
+            " SET c.reason = coalesce(row.reason, c.reason)"
+            " FOREACH (_ IN CASE WHEN row.deleted THEN [1] ELSE [] END |"
+            "   SET c.deleted = true)",
+            rows=sets,
+        )
+    cut = [
+        nodes[op["key"]]
+        for op in ops
+        if op["op"] == "delete"
+        or (op["op"] in {"change", "add"} and op.get("links") is not None)
+    ]
+    if cut:
+        await _run(
+            service,
+            "MATCH (c)-[r]->() WHERE elementId(c) IN $ids"
+            " AND NOT coalesce(r._dt_incoming, false) DELETE r",
+            ids=cut,
+        )
+    new_links, gone = [], []
     for op in ops:
-        kind, key, reason = op["op"], op["key"], op.get("reason")
-        if kind == "add":
-            labels = sorted(set(op.get("labels") or []) | {"GraphNode"})
-            node = (
-                await _run(
-                    service,
-                    "CREATE (c) SET c = $props, c.qualified_name = $key,"
-                    " c.repo_url = $repo, c.snapshot_id = $snap, c.layer_id = $layer,"
-                    " c.reason = $reason SET c:$($labels) RETURN elementId(c) AS id",
-                    props=op.get("props") or {},
-                    key=key,
-                    repo=info["repo_url"],
-                    snap=_snap(layer_id),
-                    layer=layer_id,
-                    reason=reason,
-                    labels=labels,
-                )
-            )[0]["id"]
-        else:
-            node = await _own(service, layer_id, info, layers, key)
-            if reason is not None:
-                await _run(
-                    service,
-                    "MATCH (c) WHERE elementId(c) = $id SET c.reason = $reason",
-                    id=node,
-                    reason=reason,
-                )
-        if kind in {"change", "add"} and op.get("props") and kind == "change":
-            await _run(
-                service,
-                "MATCH (c) WHERE elementId(c) = $id SET c += $props",
-                id=node,
-                props=op["props"],
-            )
-        if kind == "delete":
-            await _run(
-                service,
-                "MATCH (c) WHERE elementId(c) = $id SET c.deleted = true"
-                " WITH c MATCH (c)-[r]->() WHERE NOT coalesce(r._dt_incoming, false)"
-                " DELETE r",
-                id=node,
-            )
-        links = op.get("links")
-        if kind in {"change", "add"} and links is not None:
-            await _run(
-                service,
-                "MATCH (c)-[r]->() WHERE elementId(c) = $id"
-                " AND NOT coalesce(r._dt_incoming, false) DELETE r",
-                id=node,
-            )
-            for link in links:
-                await _link(service, info, layers, layer_id, node, link, reason)
-        if kind == "link":
-            await _link(service, info, layers, layer_id, node, op, reason)
-        if kind == "unlink":
-            target = await _target(service, info, layers, op["to"])
-            await _run(
-                service,
-                "MATCH (c)-[r]->(t) WHERE elementId(c) = $id AND elementId(t) = $t"
-                " AND type(r) = $type AND NOT coalesce(r._dt_incoming, false) DELETE r",
-                id=node,
-                t=target,
-                type=op["type"],
-            )
-        done.append({"op": kind, "key": key, "node": node})
+        if op["op"] in {"change", "add"}:
+            for link in op.get("links") or ():
+                new_links.append((op, link))
+        if op["op"] == "link":
+            new_links.append((op, op))
+        if op["op"] == "unlink":
+            gone.append(op)
+    targets = await _targets(
+        service, info, layers, [x["to"] for _, x in new_links] + [x["to"] for x in gone]
+    )
+    if new_links:
+        await _run(
+            service,
+            "UNWIND $rows AS row MATCH (c) WHERE elementId(c) = row.id"
+            " MATCH (t) WHERE elementId(t) = row.to"
+            " CREATE (c)-[r:$(row.type)]->(t) SET r = row.props, r.layer_id = $layer,"
+            " r.reason = row.reason",
+            rows=[
+                {
+                    "id": nodes[op["key"]],
+                    "to": targets[link["to"]],
+                    "type": link["type"],
+                    "props": link.get("props") or {},
+                    "reason": op.get("reason"),
+                }
+                for op, link in new_links
+            ],
+            layer=layer_id,
+        )
+    if gone:
+        await _run(
+            service,
+            "UNWIND $rows AS row MATCH (c)-[r]->(t) WHERE elementId(c) = row.id"
+            " AND elementId(t) = row.to AND type(r) = row.type"
+            " AND NOT coalesce(r._dt_incoming, false) DELETE r",
+            rows=[
+                {"id": nodes[op["key"]], "to": targets[op["to"]], "type": op["type"]}
+                for op in gone
+            ],
+        )
     await _run(
         service,
         "MATCH (l:Layer {layer_id:$id}) SET l.version = l.version + 1",
         id=layer_id,
     )
-    return done
-
-
-async def _link(service, info, layers, layer_id, node, link, reason):
-    target = await _target(service, info, layers, link["to"])
-    await _run(
-        service,
-        "MATCH (c) WHERE elementId(c) = $id MATCH (t) WHERE elementId(t) = $t"
-        " CREATE (c)-[r:$($type)]->(t) SET r = $props, r.layer_id = $layer,"
-        " r.reason = $reason",
-        id=node,
-        t=target,
-        type=link["type"],
-        props=link.get("props") or {},
-        layer=layer_id,
-        reason=reason,
-    )
-
-
-# --------------------------------------------------------------- decisions
+    return [{"op": op["op"], "key": op["key"], "node": nodes[op["key"]]} for op in ops]
 
 
 async def set_decision(
@@ -501,7 +537,7 @@ async def layer_diff(service, layer_id) -> dict:
         "MATCH (d:Decision {layer_id:$layer}) OPTIONAL MATCH (d)-[a:ABOUT]->()"
         " RETURN d.decision_id AS id, d.title AS title, d.status AS status,"
         " d.markdown AS markdown, d.fingerprints AS fingerprints,"
-        " collect(a.key) AS about",
+        " collect(DISTINCT a.key) AS about",
         layer=layer_id,
     )
     for d in decisions:
