@@ -8,7 +8,7 @@ it cleared (checked, not affected). Every check here reads that change set
 in the shape ``layer_diff`` returns::
 
     {"layer": {...},
-     "nodes": [{"key", "labels", "name", "file", "op": change|add|delete,
+     "nodes": [{"key", "labels", "name", "file", "line", "role": added|changed|deleted,
                 "fingerprint", "links": [{"type", "to"}], "reason"}],
      "decisions": [{"id", "title", "status", "about": [key],
                     "fingerprints": {key: fingerprint}}],
@@ -134,15 +134,15 @@ async def contract_changes(service, repo_url, snapshot_id, diff):
     nodes = {n["key"]: n for n in diff.get("nodes") or ()}
     why = {}
     for key, n in nodes.items():
-        if "Contract" in (n.get("labels") or ()) and n.get("op") != "add":
+        if "Contract" in (n.get("labels") or ()) and n.get("role") != "added":
             why.setdefault(key, set()).add(
-                "deleted" if n.get("op") == "delete" else "changed"
+                "deleted" if n.get("role") == "deleted" else "changed"
             )
     old = {}
     for row in await _read(
         service,
         _OLD_LINKS,
-        keys=sorted(k for k, n in nodes.items() if n.get("op") != "add"),
+        keys=sorted(k for k, n in nodes.items() if n.get("role") != "added"),
         repo_url=repo_url,
         snapshot_id=snapshot_id,
         links=list(CONTRACT_LINKS),
@@ -150,7 +150,7 @@ async def contract_changes(service, repo_url, snapshot_id, diff):
         old.setdefault(row["key"], set()).add((row["type"], row["to"]))
     for key, n in nodes.items():
         before = old.get(key, set())
-        after = set() if n.get("op") == "delete" else _contract_links(n)
+        after = set() if n.get("role") == "deleted" else _contract_links(n)
         for kind, contract in before - after:
             why.setdefault(contract, set()).add(f"{key} stops {kind}")
         for kind, contract in after - before:
@@ -205,7 +205,7 @@ def proposed_links(diff):
     lives so new code is judged by its place."""
     out = []
     for n in diff.get("nodes") or ():
-        if n.get("op") == "delete":
+        if n.get("role") == "deleted":
             continue
         for link in n.get("links") or ():
             out.append(
@@ -213,7 +213,7 @@ def proposed_links(diff):
                     "from": n["key"],
                     "to": link["to"],
                     "type": link.get("type"),
-                    "from_path": n.get("file") if n.get("op") == "add" else None,
+                    "from_path": n.get("file") if n.get("role") == "added" else None,
                     "step": n["key"],
                 }
             )

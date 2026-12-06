@@ -49,19 +49,19 @@ class LinkTests(unittest.TestCase):
             "nodes": [
                 {
                     "key": "web.v",
-                    "op": "change",
+                    "role": "changed",
                     "file": "web/v.py",
                     "links": [{"type": "CALLS", "to": "store.find"}],
                 },
                 {
                     "key": "web.n",
-                    "op": "add",
+                    "role": "added",
                     "file": "web/n.py",
                     "links": [{"type": "READS", "to": "task"}],
                 },
                 {
                     "key": "old.x",
-                    "op": "delete",
+                    "role": "deleted",
                     "links": [{"type": "CALLS", "to": "y"}],
                 },
             ]
@@ -108,7 +108,7 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_removing_a_handler_lists_clients_the_layer_leaves(self):
         repo, snap = await self.graph()
-        diff = {"nodes": [{"key": "api.list_tasks", "op": "delete", "links": []}]}
+        diff = {"nodes": [{"key": "api.list_tasks", "role": "deleted", "links": []}]}
         found = await layer_checks.contract_changes(self.service, repo, snap, diff)
         self.assertEqual(len(found), 1)
         self.assertEqual(found[0]["why"], ["api.list_tasks stops HANDLES"])
@@ -116,7 +116,7 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
             sorted(u["key"] for u in found[0]["unplanned"]), ["cli.show", "web.load"]
         )
         # Changing one client and clearing the other covers the contract.
-        diff["nodes"].append({"key": "web.load", "op": "change", "links": []})
+        diff["nodes"].append({"key": "web.load", "role": "changed", "links": []})
         diff["clears"] = [{"key": "cli.show", "reason": "reads a cached copy"}]
         found = await layer_checks.contract_changes(self.service, repo, snap, diff)
         self.assertEqual(found[0]["unplanned"], [])
@@ -127,7 +127,7 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
             "nodes": [
                 {
                     "key": "api.list_tasks",
-                    "op": "change",
+                    "role": "changed",
                     "links": [{"type": "HANDLES", "to": "GET /tasks"}],
                 }
             ]
@@ -142,7 +142,7 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
             "nodes": [
                 {
                     "key": "GET /tasks",
-                    "op": "change",
+                    "role": "changed",
                     "labels": ["Contract", "HttpRoute"],
                     "links": [],
                 }
@@ -165,7 +165,7 @@ class LayerGraphTests(unittest.IsolatedAsyncioTestCase):
             "nodes": [
                 {
                     "key": "web.load",
-                    "op": "change",
+                    "role": "changed",
                     "file": "web/load.ts",
                     "links": [{"type": "CALLS", "to": "cli.show"}],
                 }
