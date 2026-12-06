@@ -1,7 +1,6 @@
 import type { ELK } from 'elkjs/lib/elk-api';
 import { useEffect, useMemo, useState } from 'react';
-import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, type DrawnPlaced } from './drawn';
-import { routePath } from './layout';
+import { DRAWN_HEIGHT, GUTTER, META_MAX, NAME_MAX, STAR_META_MAX, STAR_NAME_MAX, drawnMeta, layoutDrawn, layoutStar, routePath, type DrawnPlaced } from './drawn';
 import type { Box, Layer, Line } from './view';
 
 const LAYER_SHORT: Record<Layer, string> = {
