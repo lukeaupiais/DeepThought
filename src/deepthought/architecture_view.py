@@ -500,26 +500,52 @@ def _layers(drawn, roles, pairs, boxes):
     return out
 
 
-def _area_keys(boxes, layers, pairs=None):
-    """Area of each drawn box, and each area's name.
+# Declared groupings, in the order they are preferred: who owns a part,
+# then where it is deployed together.
+DECLARED_GROUPINGS = ("owner", "namespace", "compose_profile")
+GROUPINGS = DECLARED_GROUPINGS + ("folder", "links")
+GROUPING_WORDS = {
+    "owner": "owners declared in CODEOWNERS",
+    "namespace": "Kubernetes namespaces",
+    "compose_profile": "Compose profiles",
+    "folder": "the folders the parts live in",
+    "links": "the runtime links between the parts",
+}
+# Where a part not in exactly one declared group goes.
+UNGROUPED_WORDS = {
+    "owner": ("No single owner", "Several owners"),
+    "namespace": ("No namespace declared", "In several namespaces"),
+    "compose_profile": ("In every profile", "In several profiles"),
+}
+NOT_IN_ONE = "area:~none"
+IN_SEVERAL = "area:~several"
 
-    Areas are the folders the boxes live in, split while too large. When
-    the folders give more than ``AREA_COUNT`` areas (many sibling folders
-    of one or two boxes each), sibling folders are put together by the
-    runtime lines between them: folders not linked to the rest form one
-    area, and the most strongly linked folders are merged (greatest gain in
-    modularity first) until ``AREA_COUNT`` remain. Such areas are marked
-    suggested: they come from the links, not from declared structure."""
-    keys = {}
-    names = {INFRASTRUCTURE_AREA: "Data and infrastructure", "area:.": "Whole system"}
-    code = [b for b in boxes if layers[b["id"]]["layer"] != "data" or b.get("files")]
-    for box in boxes:
-        if box not in code:
-            keys[box["id"]] = INFRASTRUCTURE_AREA
-    if len(boxes) <= ONE_PICTURE:
-        for box in boxes:
-            keys[box["id"]] = "area:."
-        return keys, names, set()
+
+def declared_groups(service_map, fold, grouped_by):
+    """{drawn box: set of group names} of one declared grouping: the
+    groups of the box and of every deploy unit drawn as it."""
+    out = {}
+    for row in service_map.get("groups") or ():
+        if row.get("grouped_by") != grouped_by:
+            continue
+        drawn = fold.get(row["component"])
+        if drawn is not None:
+            out.setdefault(drawn, set()).add(row["name"])
+    return out
+
+
+def _qualifies(code_ids, groups):
+    """Whether a declared grouping groups the drawn parts: it puts at least
+    half of them in exactly one group, in at least two groups, and some
+    group holds more than one part (a group per part groups nothing)."""
+    one = {i: next(iter(groups[i])) for i in code_ids if len(groups.get(i, ())) == 1}
+    distinct = len(set(one.values()))
+    return bool(code_ids) and 2 * len(one) >= len(code_ids) and 2 <= distinct < len(one)
+
+
+def _folder_seeds(code):
+    """Folder keys: the folders the boxes live in, split while too large."""
+    keys, names = {}, {}
 
     def split(members, depth):
         by = {}
@@ -542,16 +568,59 @@ def _area_keys(boxes, layers, pairs=None):
                     names[f"area:{key}"] = "Whole system" if key == "." else key + "/"
 
     split(code, 1)
+    return keys, names
+
+
+def _declared_seeds(code, groups, grouped_by):
+    keys, names = {}, {}
+    none_words, several_words = UNGROUPED_WORDS[grouped_by]
+    for box in code:
+        found = groups.get(box["id"], set())
+        if len(found) == 1:
+            name = next(iter(found))
+            key = f"area:{grouped_by}:{name}"
+            names[key] = name
+        else:
+            key = NOT_IN_ONE if not found else IN_SEVERAL
+            names[key] = none_words if not found else several_words
+        keys[box["id"]] = key
+    return keys, names
+
+
+def _inside_share(keys, code_ids, pairs):
+    """(lines between two drawn parts, of them inside one area)."""
+    total = inside = 0
+    for src, dst in pairs or {}:
+        if src in code_ids and dst in code_ids and src != dst:
+            total += 1
+            inside += keys.get(src) == keys.get(dst)
+    return total, inside
+
+
+def _merge(keys, names, code, pairs, most, until_no_gain=False, fixed=()):
+    """Put areas together by the runtime lines between them, greatest gain
+    in modularity first, until at most ``most`` remain (and, with
+    ``until_no_gain``, until no merge raises modularity). Areas not linked
+    to the rest form one area. Merged areas are named after their busiest
+    part and returned as suggested: they come from the links."""
     code_ids = {b["id"] for b in code}
-    seeds = sorted({keys[i] for i in code_ids})
+    seeds = sorted({keys[i] for i in code_ids} - set(fixed))
     suggested = set()
-    if len(seeds) <= AREA_COUNT:
+    if len(seeds) + len({keys[i] for i in code_ids} & set(fixed)) <= most and not (
+        until_no_gain
+    ):
         return keys, names, suggested
-    # Merge sibling folders by the lines between them.
+    most = max(1, most - len({keys[i] for i in code_ids} & set(fixed)))
     size = Counter(keys[i] for i in code_ids)
     weight = Counter()
     for src, dst in pairs or {}:
-        if src in code_ids and dst in code_ids and keys[src] != keys[dst]:
+        if (
+            src in code_ids
+            and dst in code_ids
+            and keys[src] != keys[dst]
+            and keys[src] in seeds
+            and keys[dst] in seeds
+        ):
             weight[tuple(sorted((keys[src], keys[dst])))] += 1
     group = {seed: seed for seed in seeds}
     members = {seed: [seed] for seed in seeds}
@@ -577,7 +646,7 @@ def _area_keys(boxes, layers, pairs=None):
     def weight_of(x):
         return sum(size[seed] for seed in members[x])
 
-    while len(members) > AREA_COUNT:
+    while len(members) > 1:
         live = sorted(k for k in members if k != "area:~unlinked")
         best = None
         for i, x in enumerate(live):
@@ -589,7 +658,13 @@ def _area_keys(boxes, layers, pairs=None):
                 rank = (-gain, weight_of(x) + weight_of(y), x, y)
                 if best is None or rank < best[0]:
                     best = (rank, x, y)
+        if len(members) <= most and (
+            not until_no_gain or best is None or -best[0][0] <= 0
+        ):
+            break
         if best is None:
+            if len(live) < 2:
+                break
             # No lines left between areas: put the two smallest together.
             x, y = sorted(live, key=lambda k: (weight_of(k), k))[:2]
         else:
@@ -616,7 +691,11 @@ def _area_keys(boxes, layers, pairs=None):
             # A package at the root of the repository holds the whole
             # repository, so it names the area only when nothing else can.
             inside = sorted(
-                (b for b in code if group[seed_of[b["id"]]] == lead),
+                (
+                    b
+                    for b in code
+                    if seed_of[b["id"]] in seeds and group[seed_of[b["id"]]] == lead
+                ),
                 key=lambda b: (
                     (b.get("root") or "") in ("", "."),
                     -box_lines[b["id"]],
@@ -627,13 +706,145 @@ def _area_keys(boxes, layers, pairs=None):
             names[key] = short_name(inside[0])
         suggested.add(key)
         for box_id in code_ids:
-            if group[seed_of[box_id]] == lead:
+            if seed_of[box_id] in seeds and group[seed_of[box_id]] == lead:
                 keys[box_id] = key
     return keys, names, suggested
 
 
-def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=None):
-    """The drawing at the system level, or of one ``area``."""
+def _area_keys(boxes, layers, pairs=None, groupings=None, group_by=None):
+    """Area of each drawn box, each area's name, the suggested areas, and
+    how the areas were chosen.
+
+    The parts are grouped by the first grouping the repository declares
+    that groups them (see ``_qualifies``): owners in CODEOWNERS, then
+    Kubernetes namespaces, then Compose profiles; else by the folders they
+    live in, split while too large. ``groupings`` maps each declared
+    grouping to {drawn box: group names}. ``group_by`` picks a grouping
+    by name instead, ``links`` among them: the parts grouped by the runtime
+    lines between them alone, every area suggested; a name this snapshot
+    has no grouping for is ignored.
+
+    When a grouping gives more than ``AREA_COUNT`` areas (many sibling
+    folders of one or two boxes each), areas are put together by the
+    runtime lines between them: those not linked to the rest form one area,
+    and the most strongly linked are merged (greatest gain in modularity
+    first) until ``AREA_COUNT`` remain. Such areas are marked suggested:
+    they come from the links, not from declared structure. Deploy units
+    running outside images form their own area."""
+    groupings = groupings or {}
+    keys = {}
+    names = {INFRASTRUCTURE_AREA: "Data and infrastructure", "area:.": "Whole system"}
+    code = [b for b in boxes if layers[b["id"]]["layer"] != "data" or b.get("files")]
+    code_ids = {b["id"] for b in code}
+    for box in boxes:
+        if box not in code:
+            keys[box["id"]] = INFRASTRUCTURE_AREA
+    base_keys, base_names = dict(keys), dict(names)
+
+    def areas_for(by):
+        """(keys, names, suggested) of the areas grouping ``by`` draws."""
+        fixed = ()
+        until_no_gain = False
+        if by in DECLARED_GROUPINGS:
+            groups = {i: g for i, g in groupings[by].items() if i in code_ids}
+            seeded, seed_names = _declared_seeds(code, groups, by)
+            fixed = (NOT_IN_ONE, IN_SEVERAL)
+        elif by == "folder":
+            seeded, seed_names = _folder_seeds(code)
+        else:
+            seeded = {i: f"area:link:{i}" for i in code_ids}
+            seed_names = {}
+            until_no_gain = True
+        out_keys = {**base_keys, **seeded}
+        out_names = {**base_names, **seed_names}
+        out_keys, out_names, suggested = _merge(
+            out_keys,
+            out_names,
+            code,
+            pairs,
+            AREA_COUNT,
+            until_no_gain=until_no_gain,
+            fixed=fixed,
+        )
+        if by == "links":
+            suggested |= {out_keys[i] for i in code_ids}
+        return out_keys, out_names, suggested
+
+    def measured(by, drawn_keys):
+        total, inside = _inside_share(drawn_keys, code_ids, pairs)
+        return {
+            "groups": len({drawn_keys[i] for i in code_ids}),
+            "lines": total,
+            "lines_inside": inside,
+        }
+
+    choices = []
+    for by in DECLARED_GROUPINGS:
+        groups = {i: g for i, g in (groupings.get(by) or {}).items() if i in code_ids}
+        if not groups:
+            continue
+        choices.append(
+            {
+                "by": by,
+                "grouped": sum(1 for i in code_ids if len(groups.get(i, ())) == 1),
+                "groups_parts": _qualifies(code_ids, groups),
+                **measured(by, areas_for(by)[0]),
+            }
+        )
+    choices.append(
+        {
+            "by": "folder",
+            "grouped": len(code_ids),
+            "groups_parts": True,
+            **measured("folder", areas_for("folder")[0]),
+        }
+    )
+    # The runtime links alone are measured only when drawn: finding the
+    # groups takes a merge per pair of parts.
+    choices.append({"by": "links", "grouped": len(code_ids), "groups_parts": True})
+    # A grouping this snapshot does not have (one picked on another
+    # snapshot) falls back to the default.
+    by = group_by if group_by in {c["by"] for c in choices} else None
+    if by is None and len(boxes) <= ONE_PICTURE:
+        for box in boxes:
+            keys[box["id"]] = "area:."
+        return keys, names, set(), {"by": None, "choices": choices}
+    if by is None:
+        by = next(c["by"] for c in choices if c["groups_parts"])
+    keys, names, suggested = areas_for(by)
+    chosen = next(c for c in choices if c["by"] == by)
+    chosen.update(measured(by, keys))
+    return keys, names, suggested, {"by": by, "choices": choices}
+
+
+def _grouping_out(grouping):
+    """How the areas were chosen, and the other groupings a person can pick,
+    each with how many runtime lines stay inside one area."""
+
+    def one(choice):
+        out = {
+            "by": choice["by"],
+            "words": GROUPING_WORDS[choice["by"]],
+            "declared": choice["by"] in DECLARED_GROUPINGS + ("folder",),
+            "groups_parts": choice["groups_parts"],
+        }
+        for key in ("groups", "grouped", "lines", "lines_inside"):
+            if choice.get(key) is not None:
+                out[key] = choice[key]
+        return out
+
+    return {
+        "by": grouping["by"],
+        "words": GROUPING_WORDS[grouping["by"]] if grouping["by"] else None,
+        "choices": [one(c) for c in grouping["choices"]],
+    }
+
+
+def assemble_architecture(
+    repo_url, snapshot_id, service_map, role_rows, area=None, group_by=None
+):
+    """The drawing at the system level, or of one ``area``; ``group_by``
+    names the grouping the areas come from (see ``_area_keys``)."""
     boxes, fold, runs_as = runnable(service_map, role_rows)
     roles = _roles(role_rows, fold)
     pairs, inside = _runtime_lines(service_map, fold, boxes)
@@ -656,12 +867,27 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
         for i in drawn_ids
         if layers[i]["layer"] is None and boxes[i].get("kind") in DEPLOYMENT_KINDS
     ]
-    keys, area_names, suggested = _area_keys(shown, layers, pairs)
-    # An area of one box is named by that box.
+    groupings = {
+        by: declared_groups(service_map, fold, by) for by in DECLARED_GROUPINGS
+    }
+    keys, area_names, suggested, grouping = _area_keys(
+        shown, layers, pairs, groupings, group_by
+    )
+    declared_keys = {
+        k
+        for k in set(keys.values())
+        if k in (NOT_IN_ONE, IN_SEVERAL)
+        or any(k.startswith(f"area:{by}:") for by in DECLARED_GROUPINGS)
+    }
+    # An area of one box is named by that box, unless a declaration names it.
     alone = Counter(keys[b["id"]] for b in shown)
     for b in shown:
         key = keys[b["id"]]
-        if alone[key] == 1 and key not in (INFRASTRUCTURE_AREA, "area:."):
+        if (
+            alone[key] == 1
+            and key not in (INFRASTRUCTURE_AREA, "area:.")
+            and (key not in declared_keys)
+        ):
             area_names[key] = short_name(b)
 
     def _area_name(key):
@@ -745,7 +971,11 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
                     "name": _area_name(key),
                     "kind": "area",
                     "group": "area",
-                    "root": None if key == INFRASTRUCTURE_AREA else key[len("area:") :],
+                    # A folder area opens at its folder.
+                    "root": key[len("area:") :]
+                    if grouping["by"] in (None, "folder")
+                    and key not in (INFRASTRUCTURE_AREA, "area:~unlinked")
+                    else None,
                     "manifest": None,
                     "files": sum(boxes[i].get("files", 0) for i in ids),
                     "shared_name": False,
@@ -760,6 +990,7 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
                         for i in sorted(ids, key=lambda i: (-box_lines[i], i))
                     ],
                     "suggested": key in suggested,
+                    "declared": key in declared_keys and key not in suggested,
                     "outside": False,
                     "open": None,
                     "area": key,
@@ -813,9 +1044,11 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
                 "name": _area_name(key),
                 "boxes": len(ids),
                 "suggested": key in suggested,
+                "declared": key in declared_keys and key not in suggested,
             }
             for key, ids in sorted(members.items())
         ],
+        "grouping": _grouping_out(grouping),
         "layers": [{"id": layer, "name": LAYER_WORDS[layer]} for layer in LAYERS],
         "boxes": level_boxes,
         "lines": level_lines,
@@ -838,19 +1071,21 @@ def assemble_architecture(repo_url, snapshot_id, service_map, role_rows, area=No
         },
         "reading": (
             "Boxes are the parts of the system that run, in layers from the "
-            "clients down to the data, grouped into areas by the folders they "
-            "live in. A deploy unit is drawn as the package it deploys. Each "
+            "clients down to the data, grouped into areas by "
+            + GROUPING_WORDS.get(grouping["by"] or "folder")
+            + ". A deploy unit is drawn as the package it deploys. Each "
             "line says what flows between two boxes, pointing the way it "
             "goes; open a line for the stored links behind it."
         ),
     }
 
 
-def area_of(service_map, role_rows, component):
-    """The drawn box and area a service-map component is drawn in."""
+def area_of(service_map, role_rows, component, group_by=None):
+    """The drawn box and area a service-map component is drawn in, with the
+    areas of ``group_by`` (the default grouping when None)."""
     _, fold, _ = runnable(service_map, role_rows)
     drawn = fold.get(component, component)
-    view = assemble_architecture("", "", service_map, role_rows)
+    view = assemble_architecture("", "", service_map, role_rows, group_by=group_by)
     for area in view["areas"]:
         if area["id"] == "area:.":
             return drawn, area["id"]

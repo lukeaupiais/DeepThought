@@ -3,11 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
-import { Focused, Skeleton } from './Focused';
+import { splitNotes, Focused, Skeleton } from './Focused';
+import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
-import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView, DECISIONS } from './view';
+import type { OverlayEntry } from './view';
+import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
 
 /**
  * The side panel: one focused picture of where the cursor is, at one of five
@@ -173,10 +175,10 @@ export function centreDetails(b: Box, boxes: (Box & { layer?: string })[], lines
 }
 
 /** Ask now for the picture Open would show, so it is there when tapped. */
-function prefetch(client: GraphClient, repo: string, snapshot: string, s: Spot) {
+function prefetch(client: GraphClient, repo: string, snapshot: string, s: Spot, groupBy?: string) {
   const quiet = (p: Promise<unknown>) => void p.catch(() => undefined);
-  if (s.level === 'system') quiet(client.architecture(repo, snapshot));
-  else if (s.level === 'area') quiet(client.architecture(repo, snapshot, s.area ?? undefined));
+  if (s.level === 'system') quiet(client.architecture(repo, snapshot, undefined, undefined, groupBy));
+  else if (s.level === 'area') quiet(client.architecture(repo, snapshot, s.area ?? undefined, undefined, groupBy));
   else if (s.level === 'service') quiet(client.inside(repo, snapshot, { component: s.component ?? '' }));
   else if (s.level === 'folder') quiet(client.inside(repo, snapshot, { component: s.component ?? '', path: s.folder ?? '' }));
   else if (s.level === 'code' && s.lens) {
@@ -208,8 +210,8 @@ function tileName(name: string): string {
 }
 
 /** The areas of the whole system, the one in view filled: where this picture sits. */
-function Overview({ client, repo, snapshot, spot, go }: { client: GraphClient; repo: string; snapshot: string; spot: Spot; go(next: Spot, name?: string): void }) {
-  const { value: view } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
+function Overview({ client, repo, snapshot, spot, go, groupBy }: { client: GraphClient; repo: string; snapshot: string; spot: Spot; go(next: Spot, name?: string): void; groupBy?: string }) {
+  const { value: view } = useLoad(() => client.architecture(repo, snapshot, undefined, undefined, groupBy), [client, repo, snapshot, groupBy]);
   if (!view) return null;
   const areas = view.level === 'system';
   const current = areas ? spot.area : spot.drawn;
@@ -300,6 +302,14 @@ type OnMiddle = (to: Spot | null, name: string, extra?: { detail?: string; detai
 
 export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
+  // The grouping the areas come from, as the person picked it for this repository.
+  const [groupBy, setGroupBy] = useState<string | undefined>(() => loadGroupBy(repo));
+  const onGroupBy = (by: string | undefined) => {
+    saveGroupBy(repo, by);
+    setGroupBy(by);
+    // Areas of another grouping have other names: show the system again.
+    setSpot((now) => (now ? { ...now, level: 'system', area: null, toward: null, reason: undefined } : now));
+  };
   const [back, setBack] = useState<{ spot: Spot; name: string }[]>([]);
   const [held, setHeld] = useState(false);
   const [names, setNames] = useState<Map<string, string>>(new Map());
@@ -384,7 +394,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     if (!cursor || held) return;
     let live = true;
     client
-      .openAt(repo, snapshot, cursor.path, cursor.line)
+      .openAt(repo, snapshot, cursor.path, cursor.line, groupBy)
       .then((open) => {
         if (!live) return;
         setError(null);
@@ -395,7 +405,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     return () => {
       live = false;
     };
-  }, [client, repo, snapshot, cursor?.path, cursor?.line, held]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [client, repo, snapshot, cursor?.path, cursor?.line, held, groupBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const can: Record<Level, boolean> = {
     system: true,
@@ -429,7 +439,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   // Only a box the picture centres on is fetched ahead: the level-down
   // fallback shown before the picture loads may name no declaration.
   useEffect(() => {
-    if (downSpot && ours && middle!.to === downSpot) prefetch(client, repo, snapshot, downSpot);
+    if (downSpot && ours && middle!.to === downSpot) prefetch(client, repo, snapshot, downSpot, groupBy);
   }, [downKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The trail: every level above the one shown that this place has, then the one shown.
@@ -472,16 +482,28 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       : downWords(downSpot.level, downSpot, names)
     : '';
   const openTo = downSpot && (() => go(downSpot, ours && middle!.to === downSpot ? middle!.name : openName));
+  const openPlace = (p: { file?: string | null; line?: number | null; name?: string | null }) => {
+    if (!p.file || !p.line) return;
+    const at = { path: p.file, line: p.line };
+    const there = { ...spot, level: 'code' as const, lens: at, file: at.path, folder: dirname(at.path) };
+    client
+      .openAt(repo, snapshot, at.path, at.line)
+      .then((o) => {
+        const s = spotFor(o, at, spot);
+        go(s ? { ...s, level: 'code', lens: at, reason: undefined } : there, p.name ?? undefined);
+      })
+      .catch(() => go(there, p.name ?? undefined));
+  };
   const level = (
     <>
       {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
-      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onNames={learn} onMiddle={onMiddle} />}
-      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth, plan }} onNames={learn} onMiddle={onMiddle} />}
+      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, groupBy, onGroupBy, openPlace }} onNames={learn} onMiddle={onMiddle} />}
+      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth, plan, groupBy, openPlace }} onNames={learn} onMiddle={onMiddle} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
-        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onMiddle={onMiddle} />
+        <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, openPlace }} onMiddle={onMiddle} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
-      {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
+      {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, plan, openPlace }} />}
       {spot.level === 'code' && spot.lens && (
         <CodeLevel
           client={client}
@@ -492,6 +514,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           opening={loadingName}
           width={pictureWidth}
           places={plan && planView ? planView.places : undefined}
+          overlay={plan && planView ? ((planView.report as unknown as { overlay?: OverlayEntry[] }).overlay ?? []) : undefined}
           onName={(name) => learn([[codeKey(spot.lens!), name]])}
           goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)}
           onField={(id, name) => {
@@ -557,7 +580,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       {plans.length > 0 && (
         <label className="dt-planpick">
           <span>Plan</span>
-          <select value={plan ?? ''} onChange={(e) => setPlan(e.target.value || undefined)}>
+          <select value={plan ?? ''} onChange={(e) => { setPlan(e.target.value || undefined); if (e.target.value && spot.level !== 'system') go({ ...spot, level: 'system', toward: null, reason: undefined }); }}>
             <option value="">None drawn</option>
             {plans.map((p) => (
               <option key={p.name} value={p.name} disabled={p.error !== null}>
@@ -568,14 +591,14 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           </select>
         </label>
       )}
-      {plan && <PlanBar view={planView} error={planError} />}
+      {plan && planError && <p className="dt-error dt-small">{planError}</p>}
       {wide ? (
         <div className="dt-wide">
           <div className="dt-wide-main" ref={mainRef}>
             {level}
           </div>
           <aside className="dt-wide-side">
-            <Overview {...{ client, repo, snapshot, spot, go }} />
+            <Overview {...{ client, repo, snapshot, spot, go, groupBy }} />
             {ours && middle!.details && <DetailsList details={middle!.details} />}
             {openTo && (
               <button type="button" className="dt-cta" onClick={openTo}>
@@ -598,36 +621,6 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   );
 }
 
-/** What the plan drawn on every picture is, and what its colours mean. */
-function PlanBar({ view, error }: { view: PlanView | null; error: string | null }) {
-  if (error) return <p className="dt-error dt-small">{error}</p>;
-  if (!view) return <div className="dt-planbar dt-muted">Reading the plan…</div>;
-  const summary = (view.report as unknown as { summary?: { places: Record<string, number>; steps?: number; branch?: string; other_snapshot?: boolean } }).summary;
-  const counts: Record<string, number> = {};
-  for (const p of view.places) counts[p.role] = (counts[p.role] ?? 0) + 1;
-  const title = view.report.title ?? view.name;
-  return (
-    <div className="dt-planbar">
-      <div>
-        <b>{title}</b>
-        <span className="dt-muted">
-          {summary?.branch ? ` · ${summary.branch === 'main' ? 'accepted' : 'draft'}` : ''}
-          {summary?.steps != null ? ` · ${summary.steps} step${summary.steps === 1 ? '' : 's'}` : ''}
-          {` · ${view.places.length} place${view.places.length === 1 ? '' : 's'} reached`}
-        </span>
-      </div>
-      <div className="dt-planbar-counts">
-        {DECISIONS.filter((d) => counts[d.role]).map((d) => (
-          <span key={d.role} className={`is-${d.tone}`}>
-            {counts[d.role]} {d.words}
-          </span>
-        ))}
-      </div>
-      {summary?.other_snapshot && <div className="dt-muted dt-small">Made on an older snapshot of the code.</div>}
-    </div>
-  );
-}
-
 interface LevelProps {
   client: GraphClient;
   elk: ELK;
@@ -641,6 +634,10 @@ interface LevelProps {
   width?: number;
   /** A plan drawn on the picture: its places counted on each box. */
   plan?: string;
+  /** Open the code a plan note is about. */
+  openPlace?(place: { file?: string | null; line?: number | null; name?: string | null }): void;
+  /** The grouping the areas come from; the server's default when unset. */
+  groupBy?: string;
 }
 
 /** The next picture's outline while its answer comes: no blank page between pictures. */
@@ -672,8 +669,42 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
 }
 
 
-function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
-  const { value: view, error } = useLoad(() => client.architecture(repo, snapshot, undefined, plan), [client, repo, snapshot, plan]);
+/**
+ * Where the areas come from, and the other groupings to pick from: owners,
+ * namespaces or profiles the repository declares, its folders, or the
+ * runtime links (a suggestion). Each says how many lines stay inside an
+ * area, so a grouping the code does not follow shows as such.
+ */
+function GroupChooser({ view, onPick }: { view: ArchitectureView; onPick(by: string | undefined): void }) {
+  const choices = offered(view);
+  const line = groupingLine(view);
+  if (choices.length < 2 && !line) return null;
+  return (
+    <div className="dt-grouping dt-small">
+      {line && <span className="dt-muted">{line} </span>}
+      {choices.length > 1 && (
+        <label>
+          Group by{' '}
+          <select
+            value={view.grouping?.by ?? ''}
+            onChange={(e) => onPick(e.target.value || undefined)}
+            aria-label="Group the areas by"
+          >
+            {!view.grouping?.by && <option value="">One picture</option>}
+            {choices.map((c) => (
+              <option key={c.by} value={c.by} title={[c.words, insideWords(c)].filter(Boolean).join('; ')}>
+                {choiceLabel(c)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+  );
+}
+
+function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width, plan, groupBy, onGroupBy }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle; onGroupBy(by: string | undefined): void }) {
+  const { value: view, error } = useLoad(() => client.architecture(repo, snapshot, undefined, plan, groupBy), [client, repo, snapshot, plan, groupBy]);
   useEffect(() => {
     if (view) onNames(viewNames(view));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -709,6 +740,7 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         {one ? '' : `${view.summary.areas} area${view.summary.areas === 1 ? '' : 's'} · `}
         {view.summary.drawn_boxes} running part{view.summary.drawn_boxes === 1 ? '' : 's'}
       </p>
+      <GroupChooser view={view} onPick={onGroupBy} />
       <Focused
         boxes={view.boxes}
         lines={view.lines}
@@ -716,6 +748,11 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         width={width}
         label={`The system in ${view.summary.areas} areas`}
         marks={view.marks}
+        planned={view.planned_lines}
+        planTitle={view.plan?.title}
+        {...splitNotes(view.plan_notes)}
+        newBoxes={view.planned_boxes}
+        onNote={openPlace}
         saveKey={`${repo}|system`}
         note={view.summary.built_in ? `${view.summary.built_in} ${view.summary.built_in === 1 ? 'library' : 'libraries'} not drawn` : undefined}
         onCentre={(b) => {
@@ -729,10 +766,10 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
   );
 }
 
-function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, opening, width, plan }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
+function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMiddle, opening, width, plan, groupBy }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
   const { value: view, error } = useLoad<ArchitectureView>(
-    () => client.architecture(repo, snapshot, spot.area ?? undefined, plan),
-    [client, repo, snapshot, spot.area, plan],
+    () => client.architecture(repo, snapshot, spot.area ?? undefined, plan, groupBy),
+    [client, repo, snapshot, spot.area, plan, groupBy],
   );
   useEffect(() => {
     if (view) onNames(viewNames(view));
@@ -763,6 +800,11 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, openin
         frame={view.area?.name}
         label={`The area ${view.area?.name ?? ''}`}
         marks={view.marks}
+        planned={view.planned_lines}
+        planTitle={view.plan?.title}
+        {...splitNotes(view.plan_notes)}
+        newBoxes={view.planned_boxes}
+        onNote={openPlace}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
           onMiddle(to, name, { details: centreDetails(b, view.boxes, view.lines) });
@@ -774,7 +816,7 @@ function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, openin
   );
 }
 
-function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onMiddle?: OnMiddle }) {
+function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onMiddle?: OnMiddle }) {
   const at =
     spot.level === 'folder' ? { component: spot.component ?? '', path: spot.folder ?? '' } : { component: spot.component ?? '' };
   const { value: view, error } = useLoad<InsideView>(
@@ -859,6 +901,11 @@ function InsideLevel({ client, repo, snapshot, spot, go, bridge, onMiddle, openi
         note={testIds.size ? `${testIds.size} test ${testIds.size === 1 ? 'box' : 'boxes'} hidden` : undefined}
         label={`Inside ${view.scope.name}`}
         marks={view.marks as never}
+        planned={view.planned_lines}
+        planTitle={view.plan?.title}
+        {...splitNotes(view.plan_notes)}
+        newBoxes={view.planned_boxes}
+        onNote={openPlace}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
         onCentre={(b) => setCentre(b.id)}
         prefer={(b) => b.group === 'inside' && !!b.open}
@@ -909,8 +956,8 @@ const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'declares', 'm
 
 /** The contract in the data layer, the components touching it above, arrows the way the data goes. */
 /** Where one field's value travels: copied into other fields, mapped to columns, the same field on the wire. */
-function FieldLevel({ client, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
-  const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? ''), [client, repo, snapshot, spot.field]);
+function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPlace }: Omit<LevelProps, 'go'>) {
+  const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? '', plan), [client, repo, snapshot, spot.field, plan]);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
   const start = view.boxes.find((b) => b.id === view.start);
@@ -922,7 +969,17 @@ function FieldLevel({ client, repo, snapshot, spot, opening, width }: Omit<Level
         {view.summary.components === 1 ? '' : 's'}
         {view.complete ? '' : ' · the walk stopped early'}
       </p>
-      <Focused boxes={view.boxes} lines={view.lines} here={view.start} width={width} label={`Where ${start?.name ?? 'the field'} travels`} />
+      <Focused
+        boxes={view.boxes}
+        lines={view.lines}
+        here={view.start}
+        width={width}
+        label={`Where ${start?.name ?? 'the field'} travels`}
+        marks={view.marks}
+        planTitle={view.plan?.title}
+        {...splitNotes(view.plan_notes)}
+        onNote={openPlace}
+      />
     </>
   );
 }
