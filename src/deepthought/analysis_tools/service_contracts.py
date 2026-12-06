@@ -1252,6 +1252,21 @@ MESSAGE_RULES = {
         "go/types resolves to confluent-kafka-go, names this topic; a topic "
         "starting with ^ is a pattern and is not read." + _SAME_NAME,
     ),
+    ("go-queue", "publish"): _message_rule(
+        "service-contracts.go-queue-pusher",
+        "go-queue's kq.NewPusher(brokers, topic), a function go/types resolves "
+        "to github.com/zeromicro/go-queue/kq, publishes to this topic: the "
+        "topic argument's value, or the value the configuration documents "
+        "set at the key of the configuration field it reads." + _SAME_NAME,
+    ),
+    ("go-queue", "consume"): _message_rule(
+        "service-contracts.go-queue-queue",
+        "go-queue's kq.MustNewQueue(conf, handler) or NewQueue, functions "
+        "go/types resolves to github.com/zeromicro/go-queue/kq, consume the "
+        "Topic of conf, a KqConf field of the configuration the service "
+        "loads: the value its configuration documents set at that field's "
+        "Topic key." + _SAME_NAME,
+    ),
     ("amqplib", "publish"): _message_rule(
         "service-contracts.amqplib-publish",
         "publish(exchange, routingKey, ...) or sendToQueue(queue, ...) (the "
@@ -1297,6 +1312,13 @@ MESSAGE_RULES = {
         "@nestjs/microservices (ClientProxy, ClientKafka, ClientRMQ and the "
         "like) names this pattern." + _SAME_NAME,
     ),
+    ("nestjs-microservices", "publish", "symbol"): _message_rule(
+        "service-contracts.nestjs-client-send-symbol",
+        "send(pattern, ...) (a message) or emit(pattern, ...) (an event) whose "
+        "method the SCIP index resolves to a client of @nestjs/microservices "
+        "(ClientProxy or a transport client such as ClientKafka), on a client "
+        "the file itself does not declare, names this pattern." + _SAME_NAME,
+    ),
     ("kafkajs", "publish"): _message_rule(
         "service-contracts.kafkajs-send",
         "send({topic}) or sendBatch({topicMessages: [{topic}]}) on a name that "
@@ -1318,6 +1340,58 @@ MESSAGE_RULES = {
         "service-contracts.kafkajs-subscribe-access-path",
         "subscribe({topic}) or subscribe({topics: [...]}) on the consumer() of "
         "a kafkajs Kafka names this topic." + _ACCESS_PATH + _SAME_NAME,
+    ),
+    ("ioredis", "publish", "access-path"): _message_rule(
+        "service-contracts.ioredis-publish-access-path",
+        "publish(channel, ...) or spublish on an ioredis Redis or Cluster client, or a client "
+        "derived from it (duplicate()), names this channel."
+        + _ACCESS_PATH
+        + _SAME_NAME,
+    ),
+    ("ioredis", "consume", "access-path"): _message_rule(
+        "service-contracts.ioredis-subscribe-access-path",
+        "subscribe(channel, ...) or ssubscribe on an ioredis Redis or Cluster client, or a client "
+        "derived from it (duplicate()), names this channel."
+        + _ACCESS_PATH
+        + _SAME_NAME,
+    ),
+    ("node-redis", "publish", "access-path"): _message_rule(
+        "service-contracts.node-redis-publish-access-path",
+        "publish(channel, ...) or spublish on a node-redis createClient() client, or a client "
+        "derived from it (duplicate()), names this channel."
+        + _ACCESS_PATH
+        + _SAME_NAME,
+    ),
+    ("node-redis", "consume", "access-path"): _message_rule(
+        "service-contracts.node-redis-subscribe-access-path",
+        "subscribe(channel, ...) or ssubscribe on a node-redis createClient() client, or a client "
+        "derived from it (duplicate()), names this channel."
+        + _ACCESS_PATH
+        + _SAME_NAME,
+    ),
+    ("stompjs", "publish", "access-path"): _message_rule(
+        "service-contracts.stompjs-send-access-path",
+        "publish({destination}) or send(destination, ...) on a @stomp/stompjs "
+        "Client, or on a client from Stomp.over/Stomp.client (stompjs, "
+        "@stomp/stompjs, webstomp-client), names this destination."
+        + _ACCESS_PATH
+        + _SAME_NAME,
+    ),
+    ("stompjs", "consume", "access-path"): _message_rule(
+        "service-contracts.stompjs-subscribe-access-path",
+        "subscribe(destination, ...) on a @stomp/stompjs Client, or on a client "
+        "from Stomp.over/Stomp.client (stompjs, @stomp/stompjs, "
+        "webstomp-client), names this destination." + _ACCESS_PATH + _SAME_NAME,
+    ),
+    ("rx-stomp", "publish", "access-path"): _message_rule(
+        "service-contracts.rx-stomp-publish-access-path",
+        "publish({destination}) on a @stomp/rx-stomp RxStomp names this "
+        "destination." + _ACCESS_PATH + _SAME_NAME,
+    ),
+    ("rx-stomp", "consume", "access-path"): _message_rule(
+        "service-contracts.rx-stomp-watch-access-path",
+        "watch(destination) or watch({destination}) on a @stomp/rx-stomp RxStomp "
+        "names this destination." + _ACCESS_PATH + _SAME_NAME,
     ),
     ("go-amqp", "publish"): _message_rule(
         "service-contracts.go-amqp-publish",
@@ -6482,7 +6556,8 @@ class ServiceContractTool(AnalysisTool):
                         ),
                         symbols_at=(
                             functools.partial(_symbols_at, indexed, coverage.file)
-                            if coverage.language == "python"
+                            if coverage.language
+                            in ("python", "javascript", "typescript")
                             else None
                         ),
                         go_facts=go_messaging.get(coverage.file),
@@ -6600,7 +6675,10 @@ class ServiceContractTool(AnalysisTool):
                         _package_dependencies(root, package)
                         & (REDIS_PACKAGES | nats_subjects.SCRIPT_PACKAGES)
                     )
-                if redis_packages[package]:
+                if redis_packages[package] or any(
+                    kind == "redis"
+                    for _, kind in library_calls.get(coverage.file, {}).values()
+                ):
                     redis_candidates.extend(
                         redis_pubsub.candidates(
                             tree, content, repo_url, coverage.file, result.definitions
@@ -7173,6 +7251,7 @@ class ServiceContractTool(AnalysisTool):
                     if c.language in ("javascript", "typescript")
                 },
                 {(u.file, u.line, u.column): u.client for u in datastore_declared},
+                library=library_calls,
                 calls_of=(
                     (lambda file: functools.partial(calls.calls, file))
                     if calls is not None

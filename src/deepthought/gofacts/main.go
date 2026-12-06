@@ -3539,6 +3539,12 @@ var queueFunctions = map[string]int{
 	"github.com/riverqueue/river.AddWorker":       1,
 	"github.com/riverqueue/river.AddWorkerSafely": 1,
 	"github.com/riverqueue/river.NewPeriodicJob":  1,
+	// go-queue's Kafka client: NewPusher(brokers, topic, options...)
+	// publishes to topic; MustNewQueue(conf, handler, options...) and
+	// NewQueue consume the topic of conf, a KqConf.
+	"github.com/zeromicro/go-queue/kq.NewPusher":    2,
+	"github.com/zeromicro/go-queue/kq.MustNewQueue": 1,
+	"github.com/zeromicro/go-queue/kq.NewQueue":     1,
 }
 
 // Queue functions given a function literal whose results are the jobs they

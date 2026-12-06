@@ -31,7 +31,7 @@ re-export it) or a ``RedisPubSub``. An in-memory PubSub's destination is
 RedisPubSub's is the Redis channel.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
@@ -1145,6 +1145,10 @@ _GO_AMQP_PUBLISH = frozenset(
 _KAFKA_GO = "github.com/segmentio/kafka-go"
 _SARAMA = ("github.com/IBM/sarama", "github.com/Shopify/sarama")
 _CONFLUENT = re.compile(r"github\.com/confluentinc/confluent-kafka-go(?:/v\d+)?/kafka")
+# go-zero's go-queue Kafka client: NewPusher(brokers, topic) publishes to
+# topic; MustNewQueue(conf, handler) and NewQueue consume the Topic of conf,
+# a KqConf, which go-zero services load from their configuration documents.
+_GO_QUEUE_KQ = "github.com/zeromicro/go-queue/kq"
 # go-redis, by its module paths (github.com/redis/go-redis/v9,
 # github.com/go-redis/redis/v8).
 _GO_REDIS = re.compile(r"github\.com/(?:redis/go-redis|go-redis/redis)(?:/v\d+)?")
@@ -1205,6 +1209,7 @@ GO_BROKER_IMPORTS = (
     _KAFKA_GO,
     *_SARAMA,
     "confluent-kafka-go",
+    _GO_QUEUE_KQ,
     "github.com/ThreeDotsLabs/watermill",
     "github.com/dapr/go-sdk",
     "redis/go-redis",
@@ -1634,6 +1639,20 @@ def extract_go(sites, facts):
                     identity=declaration(queue),
                 )
             continue
+        if call.declared == _GO_QUEUE_KQ:
+            if method == "NewPusher":
+                add_argument(node, call, 1, "publish", "kafka", "go-queue")
+            elif method in ("MustNewQueue", "NewQueue"):
+                # conf read from the configuration documents: the value
+                # they set at its Topic key (KqConf's field, untagged).
+                conf = argument(call, 0)
+                topic = (
+                    replace(conf, config=conf.config + ".topic")
+                    if conf is not None and conf.config
+                    else None
+                )
+                sites.add(node, "consume", "kafka", value(topic), "go-queue")
+            continue
         client = _go_kafka_client(call.declared)
         if client == "sarama":
             if method == "ConsumePartition":
@@ -2043,6 +2062,22 @@ def _evaluator(node):
     return lambda folder: PLACEHOLDER if node is None else folder.evaluate(node)
 
 
+# The Redis pub/sub methods redis_pubsub reads (spublish and ssubscribe are
+# the sharded forms; a psubscribe pattern is left unread).
+REDIS_PUBSUB_METHODS = ("publish", "spublish", "subscribe", "ssubscribe", "psubscribe")
+
+_STOMP_VERBS = {
+    # kind: {verb: (role, destination argument is an options object)}
+    "stompjs": {
+        "publish": ("publish", True),
+        "send": ("publish", False),
+        "subscribe": ("consume", False),
+    },
+    "rx-stomp": {"publish": ("publish", True), "watch": ("consume", None)},
+    "ng2-stomp-service": {"send": ("publish", False), "subscribe": ("consume", False)},
+}
+
+
 def _client_patterns():
     patterns = {}
     for verb in ("send", "sendBatch"):
@@ -2060,6 +2095,45 @@ def _client_patterns():
                 f"call <amqplib>.connect().{channel}().{verb}",
                 ("amqplib", "channel"),
             )
+    # Redis clients (redis_pubsub): ioredis's class, as the module (require),
+    # its default or its named exports, and node-redis's createClient; a
+    # client's duplicate() (the usual subscriber) and the like follow (**).
+    redis = {
+        "ioredis": ("<ioredis>()", "<ioredis>.default()", "<ioredis>.Redis()"),
+        "ioredis-cluster": ("<ioredis>.Cluster()", "<ioredis>.default.Cluster()"),
+        "node-redis": ("<redis>.createClient()", "<@redis/client>.createClient()"),
+    }
+    for client, made in redis.items():
+        for index, start in enumerate(made):
+            for verb in REDIS_PUBSUB_METHODS:
+                patterns[f"{client}-{index}-{verb}"] = (
+                    f"call {start}**.{verb}",
+                    (client.removesuffix("-cluster"), "redis"),
+                )
+    # STOMP clients (stomp_clients): @stomp/stompjs's Client and the
+    # Stomp.over/Stomp.client factories of stompjs, @stomp/stompjs and
+    # webstomp-client; @stomp/rx-stomp's RxStomp.
+    stomp = {
+        "stompjs": (
+            "<@stomp/stompjs>.Client()",
+            "<@stomp/stompjs>.Stomp.over()",
+            "<@stomp/stompjs>.Stomp.client()",
+            "<stompjs>.over()",
+            "<stompjs>.client()",
+            "<stompjs>.Stomp.over()",
+            "<stompjs>.Stomp.client()",
+            "<webstomp-client>.over()",
+            "<webstomp-client>.client()",
+        ),
+        "rx-stomp": ("<@stomp/rx-stomp>.RxStomp()",),
+    }
+    for kind, made in stomp.items():
+        for index, start in enumerate(made):
+            for verb in _STOMP_VERBS[kind]:
+                patterns[f"{kind}-{index}-{verb}"] = (
+                    f"call {start}.{verb}",
+                    ("stomp", kind),
+                )
     return patterns
 
 
@@ -2070,6 +2144,20 @@ def _client_patterns():
 # pattern_matches), so a client made in one module and used in another is
 # read where it is used.
 JS_CLIENT_PATTERNS = _client_patterns()
+
+
+def library_kind(sites, node):
+    """(client, kind) of a call JS_CLIENT_PATTERNS match (sites.
+    library_calls), (None, None) for any other."""
+    return sites.library_calls.get(
+        (
+            node.start_point.row,
+            node.start_point.column,
+            node.end_point.row,
+            node.end_point.column,
+        ),
+        (None, None),
+    )
 
 
 def extract_javascript_brokers(sites, language):
@@ -2133,15 +2221,8 @@ def extract_javascript_brokers(sites, language):
         calls.append((node, found[0], found[1], positional))
 
     def matched(node):
-        return sites.library_calls.get(
-            (
-                node.start_point.row,
-                node.start_point.column,
-                node.end_point.row,
-                node.end_point.column,
-            ),
-            (None, None),
-        )[1]
+        client, kind = library_kind(sites, node)
+        return kind if client in ("kafkajs", "amqplib") else None
 
     bindings = []
     for node, owner, verb, positional in calls:
@@ -2327,6 +2408,12 @@ def extract_javascript_dapr(sites, language):
 
 
 _NEST_MICROSERVICES = "@nestjs/microservices"
+# scip-typescript's symbol of a NestJS client's send or emit: the
+# ClientProxy base class or a transport client (ClientKafka, ClientRMQ...)
+# of @nestjs/microservices.
+_NEST_CLIENT_METHOD = re.compile(
+    r"scip-typescript npm @nestjs/microservices \S+ .*/Client\w*#(?:send|emit)\(\)\.$"
+)
 _NEST_CLIENTS = {
     "ClientProxy",
     "ClientKafka",
@@ -2514,7 +2601,13 @@ def extract_nest_microservices(sites, language):
     destinations, as Nest matches them separately."""
     content, root = sites.content, sites.root
     modules = _js_modules(root, content)
-    if not any(m and m.startswith(_NEST_MICROSERVICES) for m in modules.values()):
+    imported = any(m and m.startswith(_NEST_MICROSERVICES) for m in modules.values())
+    # A client the file does not declare (another class's field, a
+    # wrapper's getter) is found by the method the index resolves.
+    typed = sites.symbols_at is not None and (
+        b".send(" in content or b".emit(" in content
+    )
+    if not imported and not typed:
         return
     folder = Folder(language, root, content)
     objects = _const_objects(root, content)
@@ -2530,7 +2623,7 @@ def extract_nest_microservices(sites, language):
         found = [] if arguments is None else arguments.named_children
         return text(function, content), [c for c in found if c.type != "comment"]
 
-    for node in _walk(root):
+    for node in _walk(root) if imported else ():
         if node.type != "class_declaration":
             continue
         decorators = [c for c in node.named_children if c.type == "decorator"]
@@ -2574,23 +2667,26 @@ def extract_nest_microservices(sites, language):
                     sites.declaration(member),
                     payloads=payloads,
                 )
-    clients = _nest_clients(root, content, modules)
-    if not clients:
+    clients = _nest_clients(root, content, modules) if imported else {}
+    if not clients and not typed:
         return
     for node in _walk(root):
         if node.type != "call_expression":
             continue
         found = _member_call(node, content)
-        if (
-            found is None
-            or found[0] not in clients
-            or found[1]
-            not in (
-                "send",
-                "emit",
-            )
-        ):
+        if found is None or found[1] not in ("send", "emit"):
             continue
+        found_by = None
+        if found[0] not in clients:
+            method = node.child_by_field_name("function").child_by_field_name(
+                "property"
+            )
+            if not typed or not any(
+                _NEST_CLIENT_METHOD.match(symbol)
+                for symbol in sites.symbols_at(method) or ()
+            ):
+                continue
+            found_by = "symbol"
         arguments = [
             c
             for c in node.child_by_field_name("arguments").named_children
@@ -2602,33 +2698,28 @@ def extract_nest_microservices(sites, language):
         # The data the client sends; its types come from the TypeScript
         # compiler, by the span (ts_facts).
         data = arguments[1] if len(arguments) > 1 else None
-        sites.add_folded(
-            node,
-            "publish",
-            "nestjs",
-            lambda f, a=arguments[0], k=kind: (
-                f"{k}:{_nest_route(a, f, content, objects)}"
-            ),
-            "nestjs-microservices",
-            folder,
-            payloads=(
-                ()
-                if data is None
-                else (("request", data.start_byte, data.end_byte, None),)
-            ),
-        )
+        sites.found_by = found_by
+        try:
+            _nest_send(sites, node, kind, arguments, data, folder, objects)
+        finally:
+            sites.found_by = None
 
 
-_STOMP_VERBS = {
-    # kind: {verb: (role, destination argument is an options object)}
-    "stompjs": {
-        "publish": ("publish", True),
-        "send": ("publish", False),
-        "subscribe": ("consume", False),
-    },
-    "rx-stomp": {"publish": ("publish", True), "watch": ("consume", None)},
-    "ng2-stomp-service": {"send": ("publish", False), "subscribe": ("consume", False)},
-}
+def _nest_send(sites, node, kind, arguments, data, folder, objects):
+    """The publish site of a NestJS client's send (a message) or emit (an
+    event)."""
+    content = sites.content
+    sites.add_folded(
+        node,
+        "publish",
+        "nestjs",
+        lambda f, a=arguments[0], k=kind: f"{k}:{_nest_route(a, f, content, objects)}",
+        "nestjs-microservices",
+        folder,
+        payloads=(
+            () if data is None else (("request", data.start_byte, data.end_byte, None),)
+        ),
+    )
 
 
 def extract_javascript(sites, language):
@@ -2649,7 +2740,8 @@ def extract_javascript(sites, language):
     # AngularJS ngStomp's injected service, read as $http is in web.py.
     if b"$stomp" in content:
         names["$stomp"] = "stompjs"
-    if not names:
+    stomp_calls = any(c == "stomp" for c, _ in sites.library_calls.values())
+    if not names and not stomp_calls:
         return
     folder = Folder(language, root, content)
     for node in _walk(root):
@@ -2661,8 +2753,13 @@ def extract_javascript(sites, language):
             continue
         owner = text(function.child_by_field_name("object"), content)
         kind = names.get(owner)
+        found_by = None
         if kind is None:
-            continue
+            # A STOMP client only the access path shows (made elsewhere).
+            client, kind = library_kind(sites, node)
+            if client != "stomp":
+                continue
+            found_by = "access-path"
         verb = text(function.child_by_field_name("property"), content)
         positional = [c for c in arguments.named_children if c.type != "comment"]
         if not positional:
@@ -2677,7 +2774,11 @@ def extract_javascript(sites, language):
                 if "destination" not in found:
                     continue
                 target = found["destination"]
-            sites.add_folded(node, role, "stomp", _evaluator(target), kind, folder)
+            sites.found_by = found_by
+            try:
+                sites.add_folded(node, role, "stomp", _evaluator(target), kind, folder)
+            finally:
+                sites.found_by = None
             continue
         if verb == "publish":
             role, topics = "publish", [positional[0]]

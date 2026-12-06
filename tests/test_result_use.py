@@ -1,0 +1,53 @@
+"""How a caller uses a call's result, read from the syntax tree alone."""
+
+import unittest
+
+from deepthought.result_use import result_use
+
+PY = """def a():
+    return helper()
+
+def b():
+    x = helper() + 1
+    return x
+
+def c():
+    helper()
+"""
+
+TS = """function a() { return helper(); }
+const b = () => helper();
+function c() { const x = helper(); return x + 1; }
+function d() { helper(); }
+"""
+
+GO = """package p
+
+func a() int { return helper() }
+func b() int { x := helper(); return x + 1 }
+func c() { helper() }
+func d() { _ = helper() }
+"""
+
+
+class ResultUseTests(unittest.TestCase):
+    def check(self, path, code, expected):
+        got = {line: result_use(path, code, 1, [line], {"helper"}) for line in expected}
+        self.assertEqual(got, expected)
+
+    def test_python(self):
+        self.check("m.py", PY, {2: "returns", 5: "uses", 9: "ignores"})
+
+    def test_typescript(self):
+        self.check("m.ts", TS, {1: "returns", 2: "returns", 3: "uses", 4: "ignores"})
+
+    def test_go(self):
+        self.check("m.go", GO, {3: "returns", 4: "uses", 5: "ignores", 6: "ignores"})
+
+    def test_an_argument_is_not_the_call(self):
+        code = "def a():\n    return other(helper)\n"
+        self.assertIsNone(result_use("m.py", code, 1, [2], {"helper"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
