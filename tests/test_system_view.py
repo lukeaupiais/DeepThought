@@ -242,6 +242,16 @@ class FakeViews:
     async def data_map(self, repo, snapshot, line=None):
         return {"data": [repo, snapshot, line]}
 
+    async def plan_history(self, repo, plan):
+        return {"history": [repo, plan]}
+
+    merging = True
+
+    async def merge_plan(self, repo, plan, person):
+        if not self.merging:
+            raise PermissionError("read only")
+        return {"merged": [repo, plan, person]}
+
 
 class ServerTests(unittest.TestCase):
     def request(self, head, app_dir=None):
@@ -351,6 +361,46 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual(self.request("POST /api/repositories HTTP/1.1")[0], 405)
         self.assertEqual(self.request("GET /api/other HTTP/1.1")[0], 404)
+
+    def test_a_person_at_the_viewer_merges_a_plan(self):
+        server = ViewServer(FakeViews(), app_dir=tempfile.gettempdir())
+
+        def post(headers, body):
+            head = "POST /api/plan/merge HTTP/1.1\r\n" + "\r\n".join(
+                f"{k}: {v}" for k, v in headers.items()
+            )
+            status, _, out = asyncio.run(
+                server.respond(head.encode() + b"\r\n\r\n", json.dumps(body).encode())
+            )
+            return status, json.loads(out)
+
+        own = {
+            "Host": "127.0.0.1:8765",
+            "Origin": "http://127.0.0.1:8765",
+            "Content-Type": "application/json",
+        }
+        body = {"repo": "r", "plan": "graph:plan-1", "person": "Ana"}
+        self.assertEqual(
+            post(own, body), (200, {"merged": ["r", "graph:plan-1", "Ana"]})
+        )
+        # Another site open in the same browser, a rebound host name, a
+        # form post and a request without a person are all refused.
+        self.assertEqual(post({**own, "Origin": "http://evil.test"}, body)[0], 403)
+        self.assertEqual(
+            post(
+                {**own, "Host": "evil.test:8765", "Origin": "http://evil.test:8765"},
+                body,
+            )[0],
+            403,
+        )
+        self.assertEqual(post({**own, "Content-Type": "text/plain"}, body)[0], 400)
+        self.assertEqual(post(own, {**body, "person": ""})[0], 400)
+        server.views.merging = False
+        self.assertEqual(post(own, body)[0], 403)
+        status, _, out = self.request(
+            "GET /api/plan/history?repo=r&plan=graph:p HTTP/1.1"
+        )
+        self.assertEqual(json.loads(out), {"history": ["r", "graph:p"]})
 
     def test_static_files_stay_inside_the_app(self):
         with tempfile.TemporaryDirectory() as directory:

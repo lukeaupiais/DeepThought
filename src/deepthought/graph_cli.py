@@ -353,6 +353,11 @@ def parser():
         default=None,
         help="Directory of plan files (*.json, as check-plan reads) to draw on the map",
     )
+    view.add_argument(
+        "--allow-merge",
+        action="store_true",
+        help="Let the person at the viewer merge a graph plan's draft (writes plan nodes)",
+    )
     radius = commands.add_parser(
         "blast-radius",
         help="Everything a change can reach, grouped by the entry points that run it",
@@ -1046,7 +1051,12 @@ async def _serve_view(args, driver, database):
 
     try:
         await serve(
-            SystemViews(driver, database=database, plans=args.plans),
+            SystemViews(
+                driver,
+                database=database,
+                plans=args.plans,
+                merging=args.allow_merge,
+            ),
             port=args.port,
             app_dir=args.app or APP_DIR,
             ready=ready,

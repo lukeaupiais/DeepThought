@@ -1340,6 +1340,9 @@ the chat model. The port answers from stored edges only:
   longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `followed_code`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
+  The viewer reads the same history (`GET /api/plan/history`), and with
+  `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
+  from the viewer's own loopback page only). Agents have no merge tool.
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
 
