@@ -462,6 +462,18 @@ def _callable_name(function, content):
         # the function.
         member = function if function.type == "method_definition" else function.parent
         return text(name, content), member
+    if (
+        function.type == "method_definition"
+        and function.parent is not None
+        and function.parent.type == "class_body"
+        and any(c.type == "static" for c in function.children)
+        and not any(c.type in ("get", "set") for c in function.children)
+    ):
+        # A static method: its calls (``Class.name(...)``) are the ones the
+        # index resolves to it.
+        name = function.child_by_field_name("name")
+        if name is not None and name.type == "property_identifier":
+            return text(name, content), function
     return None
 
 
