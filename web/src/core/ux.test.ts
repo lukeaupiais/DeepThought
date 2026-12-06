@@ -192,13 +192,13 @@ describe('plan headline', () => {
 
 describe('a plan reads like a diff', () => {
   it('counts decisions to change as changed code and leaves the rest out', () => {
-    expect(diffStat({ added: 1, removed: 2, changed: 3, change: 4, open: 9, covered: 5 })).toEqual({ added: 1, removed: 2, changed: 7 });
+    expect(diffStat({ added: 1, removed: 2, changed: 3, change: 4, open: 9, covered: 5 })).toEqual({ added: 1, removed: 2, changed: 7, written: 3 });
   });
   it('strikes a box out only when everything there is removed', () => {
-    expect(diffKind({ added: 0, removed: 2, changed: 0 })).toBe('removed');
-    expect(diffKind({ added: 0, removed: 40, changed: 600 })).toBe('changed');
-    expect(diffKind({ added: 3, removed: 0, changed: 0 })).toBe('added');
-    expect(diffKind({ added: 0, removed: 0, changed: 0 })).toBeNull();
+    expect(diffKind({ added: 0, removed: 2, changed: 0, written: 0 })).toBe('removed');
+    expect(diffKind({ added: 0, removed: 40, changed: 600, written: 0 })).toBe('changed');
+    expect(diffKind({ added: 3, removed: 0, changed: 0, written: 0 })).toBe('added');
+    expect(diffKind({ added: 0, removed: 0, changed: 0, written: 0 })).toBeNull();
   });
   it('notes a box with its stat and the code it is most about', () => {
     const w = noteWords(
@@ -214,7 +214,9 @@ describe('a plan reads like a diff', () => {
     expect(w.lines).toEqual(['OldHook']);
     expect(noteWords([{ role: 'open', name: 'x' }], 400, { open: 1 })).toBeNull();
     const one = noteWords([{ role: 'change', reason: '3. Use the open transaction' }], 400, { change: 1 })!;
-    expect(one.stat.map((x) => x.n)).toEqual(['1 changed']);
+    expect(one.stat.map((x) => x.n)).toEqual(['1 to change']);
+    const both = noteWords([{ role: 'change', name: 'a' }], 400, { change: 151, changed: 40 })!;
+    expect(both.stat.map((x) => x.n)).toEqual(['191 to change (40 written)']);
     expect(one.lines).toEqual(['Use the open transaction']);
   });
 });

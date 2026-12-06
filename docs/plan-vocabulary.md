@@ -51,8 +51,10 @@ gutter uses: green added, blue changed, red removed. A decision to `change` a
 place counts as changed. A box gets one stripe: red only when everything the
 plan does there is a removal, green only when everything is an addition, blue
 otherwise. Its note counts pieces of code (functions, classes, fields, files; not
-lines), in words and the same colours (`8 new · 40 deleted · 600 changed`),
-each counted once, and names the code it is most about; tapping the note opens that code. Boxes the plan does not change are
+lines), in words and the same colours (`8 new · 40 deleted · 600 to change
+(150 written)`), each counted once. A change the plan already has proposed code
+for is `written`; one only decided is `to change`; when every change is written
+the words are just `changed`. and names the code it is most about; tapping the note opens that code. Boxes the plan does not change are
 faded (wide screens) or left out (phones).
 
 Decisions still to make (`open`) are not drawn on boxes: the plan's note says
