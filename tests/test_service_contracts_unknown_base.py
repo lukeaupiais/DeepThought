@@ -114,8 +114,8 @@ class UnknownBaseTests(unittest.TestCase):
                 (13, "{?}/books", "linked", None, "books"),
                 # Only the gateway serves /authors, so nothing is left.
                 (19, "{?}/authors", "unresolved", "no_route", None),
-                # The unknown base's own path is not known: not matched.
-                (25, "{?}books", "unresolved", "base_not_separated", None),
+                # A path relative to the base is read as following it.
+                (25, "{?}books", "linked", None, "books"),
                 # No base: a relative URL may well be the service's own.
                 (31, "/authors", "linked", None, "gateway"),
             ],
