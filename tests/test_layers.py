@@ -78,7 +78,7 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def read(self, query, base, view=None):
-        params = view or checkout_cypher.checkout_params(base, [], [])
+        params = view or checkout_cypher.checkout_params(self.repo, base, [], [])
         rows = await self.run_query(checkout_cypher.rewrite(query), **params)
         # A checkout also shows its Layer and Decision nodes; they have no
         # code key, so rows about them are left out of the comparison.
@@ -129,6 +129,7 @@ class LayerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_checkout_reads_like_the_code_with_the_layer_applied(self):
         repo, snapshot, names = await self.write(SOURCES)
+        self.repo = repo
         helper, use, top = names["helper"], names["use"], names["top"]
         mirror = repo + "::mirror"
         nodes, rels = await self.snapshot_graph(repo, snapshot)

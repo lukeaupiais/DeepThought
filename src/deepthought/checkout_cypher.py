@@ -26,7 +26,8 @@ from __future__ import annotations
 import re
 
 VISIBLE = (
-    "(({v}.snapshot_id = $__dt_base AND NOT coalesce({v}.qualified_name, '')"
+    "(({v}.snapshot_id = $__dt_base AND {v}.repo_url = $__dt_repo"
+    " AND NOT coalesce({v}.qualified_name, '')"
     " IN $__dt_touched) OR elementId({v}) IN $__dt_visible)"
 )
 
@@ -331,9 +332,10 @@ def _group(r, text, out, m, close):
     return [left, group], nxt
 
 
-def checkout_params(base: str, touched, visible) -> dict:
+def checkout_params(repo: str, base: str, touched, visible) -> dict:
     """The parameters every rewritten query needs."""
     return {
+        "__dt_repo": repo,
         "__dt_base": base,
         "__dt_touched": sorted(touched),
         "__dt_visible": sorted(visible),
