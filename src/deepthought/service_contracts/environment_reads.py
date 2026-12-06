@@ -41,7 +41,7 @@ read.
 from dataclasses import dataclass
 import re
 
-from .folding import Folder, text
+from .folding import ALTERNATIVES, Folder, alternatives, lists_folding, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls, function_name, method_name
 from .web import _js_modules, _python_imports
@@ -394,20 +394,40 @@ def environment_value(name, fallback, units, case_sensitive=True):
     (``deployed.Deployed``): what they all set it to, else ``fallback`` (the
     code's own text for an unset or empty variable, None when it gives none)
     where they leave it unset; with no unit, ``fallback``. PLACEHOLDER when
-    a unit sets it to text that is not literal, or the units disagree. A
+    a unit sets it to text that is not literal, or the units disagree
+    (where values are used one at a time, ``alternatives_fold``, each
+    unit's text is an alternative). A
     name not ``case_sensitive`` matches the variables of any case (as
     pydantic settings read them by default)."""
     if not _known(name):
         return PLACEHOLDER
     found = set()
     for unit in units or (None,):
+        if unit is not None and unit is _unseen():
+            # Taken as unset, as with no deployment: the code's own text.
+            found.add(PLACEHOLDER if fallback is None else fallback)
+            continue
         value = "" if unit is None else _unit_env(unit, name, case_sensitive)
         if value is None:
             return PLACEHOLDER
         found.add(value if value else fallback)
-    if len(found) != 1 or None in found:
+    if None in found:
+        return PLACEHOLDER
+    if len(found) != 1:
+        values = [v for each in sorted(found) for v in alternatives(each)]
+        if lists_folding() and all(
+            v and (v == PLACEHOLDER or PLACEHOLDER not in v) for v in values
+        ):
+            # Where a value is used one at a time: each environment's.
+            return ALTERNATIVES.join(dict.fromkeys(values))
         return PLACEHOLDER
     return found.pop()
+
+
+def _unseen():
+    from .dotenv_files import UNSEEN
+
+    return UNSEEN
 
 
 class EnvironmentValues:
