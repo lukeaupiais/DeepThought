@@ -441,9 +441,15 @@ def plan_notes(placed):
     rank = {role: i for i, role in enumerate(NOTE_ORDER)}
     reach = {kind: i for i, kind in enumerate(REACH_ORDER)}
 
+    from .source_roles import source_roles
+
     def order(n):
+        # Code that runs comes before tests, examples and generated code
+        # (the same source roles every answer uses).
+        side = bool(source_roles(n["file"] or "")) if n["file"] else False
         return (
             rank.get(n["role"], len(rank)),
+            side,
             reach.get(n.pop("reach", None), len(reach)),
             n["name"] or "",
         )
