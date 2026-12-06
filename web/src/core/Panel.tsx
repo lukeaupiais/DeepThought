@@ -483,7 +483,6 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           width={pictureWidth}
           places={plan && planView ? planView.places : undefined}
           overlay={plan && planView ? ((planView.report as unknown as { overlay?: OverlayEntry[] }).overlay ?? []) : undefined}
-          stepOrder={plan && planView ? ((planView.report as unknown as { steps?: { step_id?: string }[] }).steps ?? []).map((s, i) => s.step_id ?? `s-${i + 1}`) : undefined}
           onName={(name) => learn([[codeKey(spot.lens!), name]])}
           goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)}
           onContract={(id, name) => {
@@ -617,12 +616,10 @@ function PlanBar({ view, error, onShow }: { view: PlanView | null; error: string
   const open = view.places.filter((p) => p.role === 'open').length;
   return (
     <div className="dt-planbar-slim">
-      <span>
-        Showing the plan · {open ? <b className="is-open">{open} open</b> : 'all decided'}
-      </span>
       <button type="button" onClick={onShow}>
-        ‹ Back to the plan
+        ‹ Plan
       </button>
+      {open > 0 && <span className="dt-plan-count">{open}</span>}
     </div>
   );
 }

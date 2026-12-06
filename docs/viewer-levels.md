@@ -197,28 +197,18 @@ listed beside plan files when the panel opens (`/api/plans?repo=`), named
 `graph:PLAN_ID`. Nothing is written: the viewer reads the plan's commits and
 replays its steps in memory once per head commit.
 
-A picked plan is read first, as a page, one question at a time (words,
-colours and marks: [plan-vocabulary.md](plan-vocabulary.md)):
+A picked plan is read first, as one short page (words, colours and marks:
+[plan-vocabulary.md](plan-vocabulary.md)): its title, two large numbers,
+**open** and **change**, and its steps, one line each as a mark and a name
+(`~ Convert`, `+ roundToCents`, `→ convert → roundToCents`) with a red count
+when places it reaches are still open. A step opens to the parts of the
+system it reaches, a part to its places (a coloured edge says each one's
+decision), and a place to its code, where one word says what was decided.
+Tapping **open** lists only the open places.
 
-1. **What is this plan?** Its intent in one line, one sentence saying how
-   many steps reach how many places in how many parts of the system, and
-   up to four large numbers: **open**, **change**, and, when the plan
-   proposes code, **add** and **remove**. One button leads on: decide the
-   open places when there are any, otherwise go through the steps.
-2. **What does each step do?** The steps as a numbered list, one line each
-   with its status (`3 open` in red, or `all decided`). A step opens to the
-   parts of the system it reaches (`4 places · 1 open`), a part to its
-   places, and a place to its code.
-3. **What happens to this code?** On the code level, one card under the
-   declaration: the decision as one word, its reason, why the plan reaches
-   it (`planned · step 2`, `must change · step 2`, `re-test · step 3`), and
-   any proposed code there drawn as a before and after.
-
-The map shows nothing about plans until "Show it on the map" is picked.
-Then only the parts the plan touches stay dark, each saying `N open` or
-`in the plan` on its edge, and the rest fade; a slim bar on top says the
-plan is shown and leads back to it. A plan made on an older snapshot is
-still drawn; the page says it is stale.
+The map shows nothing about plans until **Map** is picked. Then the parts
+the plan touches stay dark, each saying `N open` or `in the plan` on its
+edge, the rest fade, and a slim bar leads back to the plan.
 
 ### Proposed code
 

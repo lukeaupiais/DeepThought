@@ -440,10 +440,17 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-plan-partrow { display: flex; width: 100%; justify-content: space-between; gap: 8px; padding: 10px 12px; margin: 0 0 6px; border: 1px solid var(--dt-line); border-radius: 8px; background: var(--dt-surface, #fff); font: inherit; font-size: 15px; font-weight: 600; color: inherit; cursor: pointer; }
 .dt-plan-places { padding: 2px 0 6px 12px; }
 .dt-planbar-slim { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; padding: 10px 12px; border-radius: 10px; background: var(--dt-accent-soft); font-size: 14px; }
-.dt-planbar-slim span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.dt-planbar-slim b.is-open { color: #c62828; }
 .dt-planbar-slim button { border: 0; background: none; padding: 0; color: var(--dt-accent); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .dt-decision .dt-decision-v { font-size: 18px; font-weight: 700; }
 .dt-decision.is-bad .dt-decision-v { color: #c62828; }
 .dt-decision.is-edit .dt-decision-v { color: #3949ab; }
 .dt-decision.is-quiet .dt-decision-v { color: #6b7280; }
+.dt-plan-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.dt-plan-head .dt-linkbtn { font-size: 15px; padding-top: 8px; }
+.dt-plan-tile.is-on { background: #fdecea; }
+.dt-plan-place { font-size: 16px; font-weight: 600; border-left: 4px solid #bbb; overflow-wrap: anywhere; }
+.dt-plan-place.is-change { border-left-color: var(--dt-plan-accent); }
+.dt-plan-place.is-open { border-left-color: var(--dt-plan-open); }
+.dt-plan-steptext { flex: 1; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.dt-plan-count { min-width: 24px; height: 24px; padding: 0 7px; box-sizing: border-box; border-radius: 12px; background: #c62828; color: #fff; font-size: 14px; font-weight: 700; line-height: 24px; text-align: center; }
+.dt-plan-partrow { align-items: center; }

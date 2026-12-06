@@ -6,7 +6,6 @@ import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
 import { OverlayPicture, overlayAt, overlayWords } from './Overlay';
-import { reachedWords } from './PlanPage';
 import { DECISIONS, contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
 
 const SHOWN = 3;
@@ -104,8 +103,6 @@ export interface CodeLevelProps {
   places?: PlanPlace[];
   /** The plan's proposed code (its overlay). */
   overlay?: OverlayEntry[];
-  /** The plan's step ids in order, so steps read by their number. */
-  stepOrder?: string[];
 }
 
 /** The plan's decision on a declaration: matched by file and line, else by file and name. */
@@ -115,19 +112,12 @@ export function decisionAt(places: PlanPlace[], at: { file: string | null; line:
   return inFile.find((p) => p.line != null && p.line === at.line) ?? (at.name ? inFile.find((p) => p.name === at.name) : undefined) ?? null;
 }
 
-function DecisionRow({ place, order }: { place: PlanPlace; order?: string[] }) {
+function DecisionRow({ place }: { place: PlanPlace }) {
   const d = DECISIONS.find((x) => x.role === place.role);
-  const why: Record<string, string> = {
-    open: 'The plan reaches it. Nothing is decided yet.',
-    change: 'It needs its own work.',
-    covered: 'A step already handles it.',
-    not_affected: 'The plan reaches it but nothing changes here.',
-  };
   return (
     <div className={`dt-decision is-${d?.tone ?? 'quiet'}`}>
       <div className="dt-decision-v">{d?.words ?? place.role}</div>
-      <div>{place.reason || why[place.role]}</div>
-      {place.edits.length > 0 && <div className="dt-muted dt-small">{reachedWords(place, order)}</div>}
+      {place.reason && <div>{place.reason}</div>}
     </div>
   );
 }
@@ -138,7 +128,7 @@ function DecisionRow({ place, order }: { place: PlanPlace; order?: string[] }) {
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
-export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places, overlay, stepOrder }: CodeLevelProps) {
+export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places, overlay }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
@@ -275,7 +265,6 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
       }
     }
   }
-  const inFile = places ? places.filter((p) => p.file === here.file).length : 0;
   const plain = { kind: 'CALLS', reads_as: '', links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] };
   // What is not drawn is said on the last line of its row.
   const lines = [
@@ -307,23 +296,12 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
       />
       {places && (
         <section className="dt-code-section">
-          <h3>In the plan</h3>
-          {decided ? (
-            <DecisionRow place={decided} order={stepOrder} />
-          ) : proposed.length ? null : (
-            <p className="dt-muted dt-small">The plan does not reach this declaration.</p>
-          )}
+          {decided && <DecisionRow place={decided} />}
           {proposed.map((e, i) => (
             <div key={i} className="dt-ov-row" aria-label={overlayWords(e)}>
-              <div className="dt-ov-step">Step {stepOrder?.includes(e.step) ? stepOrder.indexOf(e.step) + 1 : e.step} · {overlayWords(e)}</div>
               <OverlayPicture entry={e} />
             </div>
           ))}
-          {inFile > (decided ? 1 : 0) && (
-            <p className="dt-muted dt-small">
-              {inFile} place{inFile === 1 ? '' : 's'} in this file {inFile === 1 ? 'is' : 'are'} in the plan.
-            </p>
-          )}
         </section>
       )}
       {!flow.callers.count && !flow.callees.count && (
