@@ -2839,7 +2839,9 @@ ENV_READ_RULES = {
                 " or a module- or class-level string constant of the distribution",
                 "names its module defines or imports, self/cls/super() "
                 "methods of the class and its bases, functions of imported "
-                "modules, and functions a module-level name is bound to",
+                "modules, and functions a module-level name is bound to; a "
+                "symbol the index only sees as a stub in the workspace is "
+                "read in the installed distribution owning its module",
             ),
             (
                 "library process.env",
@@ -2866,11 +2868,13 @@ ENV_READ_RULES = {
             "literal or a constant the package declares) in the called "
             "function, in a function of the package it reaches through calls "
             "(f() to the package's function, recv.M() on a method's own "
-            "receiver to the type's method), or when the package loads (init "
-            "functions, package-level variables). Placed at the first such "
-            "call in each function; via names the package and where it reads "
-            "the variable. Code in other packages and methods of other values "
-            "are not followed.",
+            "receiver to the type's method, any call the type checker "
+            "resolves to the package, and an interface call to the method of "
+            "each type of the package implementing it), or when the package "
+            "loads (init functions, package-level variables). Placed at the "
+            "first such call in each function; via names the package and "
+            "where it reads the variable. Code in other packages and methods "
+            "of unresolved values are not followed.",
         )
     ),
     **{
