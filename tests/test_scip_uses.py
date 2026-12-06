@@ -658,6 +658,39 @@ class FieldTypeUsesTest(unittest.TestCase):
         self.assertIn(("USES_TYPE", ("Class", "StreamStore"), "Stream"), edges)
         self.assertNotIn(("USES_TYPE", ("Class", "StreamStore"), "Store"), edges)
 
+    def test_typescript_parameter_properties_are_fields(self):
+        # `constructor(private readonly x: T)` declares a field the class
+        # holds: its type is the field's, the constructor sets it, and the
+        # members reading `this.x` read it. A plain parameter is no field.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "package.json").write_text('{"name": "app"}')
+            (root / "tsconfig.json").write_text('{"compilerOptions": {"strict": true}}')
+            (root / "app.ts").write_text(
+                "export class Store { load(): number { return 1 } }\n"
+                "export class Clock { now(): number { return 2 } }\n"
+                "export class Log { write(): void {} }\n"
+                "export class Service {\n"
+                "  constructor(\n"
+                "    private readonly store: Store,\n"
+                "    public clock: Clock, log: Log,\n"
+                "  ) { log.write() }\n"
+                "  read(): number { return this.store.load() + this.clock.now() }\n"
+                "}\n"
+            )
+            _, edges = _edges(root, ("typescript",))
+        self.assertIn(("CONTAINS", "Service", "Service.store"), edges, edges)
+        self.assertIn(("USES_TYPE", "Service.store", "Store"), edges)
+        self.assertIn(("USES_TYPE", "Service.clock", "Clock"), edges)
+        self.assertIn(("WRITES_FIELD", "Service.constructor", "Service.store"), edges)
+        self.assertIn(("READS_FIELD", "Service.read", "Service.store"), edges)
+        self.assertIn(("READS_FIELD", "Service.read", "Service.clock"), edges)
+        # `log` has no modifier: a parameter, read by the constructor only.
+        self.assertNotIn(("CONTAINS", "Service", "Service.log"), edges)
+        self.assertIn(("USES_TYPE", "Service.constructor", "Log"), edges)
+        self.assertNotIn(("USES_TYPE", "Service.clock", "Log"), edges)
+
     @unittest.skipUnless(
         indexers.locate(indexers.INDEXERS["scip-go"]) and shutil.which("go"),
         "Install scip-go and Go",
