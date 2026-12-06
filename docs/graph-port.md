@@ -8068,7 +8068,12 @@ a slice's case reducer, and a `builder.addCase(creator, ...)` or
 `{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
 consume them. Calls are resolved through SCIP to Redux Toolkit, in every file of the package (one importing `createSlice` through a module of its own is read too), and through names an app binds to a Toolkit function (`const createAppSlice = buildCreateSlice(...)`, or a plain alias); a slice's
 `reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
-the store gives the slice its store key. scip-typescript gives a
+the store gives the slice its store key, also when the module exports it as
+its default (`export default slice.reducer`) and the store imports that
+default: a default import names the module's default export, since
+scip-typescript resolves it to the library's `Slice#reducer` property
+instead (untuned: the TypeScript Redux essentials app's `auth` and
+`notifications` slices, unread before). scip-typescript gives a
 destructured export, and an import renamed with `as`, only a local symbol,
 so both readers follow such names through the module's export of that name;
 local symbols are never compared across files (they repeat in every
