@@ -692,6 +692,47 @@ class FieldTypeUsesTest(unittest.TestCase):
         self.assertNotIn(("USES_TYPE", "Service.clock", "Log"), edges)
 
     @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-python"]),
+        "Install scip-python",
+    )
+    def test_python_fields_stored_from_annotated_parameters(self):
+        # `self.store = store` where `store: Store`: the field holds a Store,
+        # as a class-level `store: Store` says. A computed value is not the
+        # parameter's type, and the method keeps its own signature use.
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "app.py").write_text(
+                "class Store:\n"
+                "    def load(self) -> int:\n"
+                "        return 1\n"
+                "\n"
+                "\n"
+                "class Clock:\n"
+                "    pass\n"
+                "\n"
+                "\n"
+                "class Service:\n"
+                "    def __init__(self, store: Store, clock: Clock, *, other: Clock):\n"
+                "        self.store = store\n"
+                "        self.clock = make(clock)\n"
+                "        self.other = other\n"
+                "\n"
+                "    def read(self) -> int:\n"
+                "        return self.store.load()\n"
+                "\n"
+                "\n"
+                "def make(x):\n"
+                "    return x\n"
+            )
+            _, edges = _edges(root, ("python",))
+        self.assertIn(("USES_TYPE", "Service.store", "Store"), edges, edges)
+        self.assertIn(("USES_TYPE", "Service.other", "Clock"), edges)
+        self.assertNotIn(("USES_TYPE", "Service.clock", "Clock"), edges)
+        self.assertIn(("USES_TYPE", "Service.__init__", "Store"), edges)
+        self.assertIn(("READS_FIELD", "Service.read", "Service.store"), edges)
+
+    @unittest.skipUnless(
         indexers.locate(indexers.INDEXERS["scip-go"]) and shutil.which("go"),
         "Install scip-go and Go",
     )
