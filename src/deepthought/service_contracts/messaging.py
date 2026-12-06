@@ -1519,7 +1519,8 @@ def extract_go(sites, facts):
             and found.type == "identifier"
         ):
             folder = Folder("go", sites.root, sites.content)
-            folder.evaluate(found)
+            with lists_fold():
+                folder.evaluate(found)
             if folder.parameters_seen:
                 sites.add_folded(
                     node,
