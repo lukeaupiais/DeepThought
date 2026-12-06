@@ -197,18 +197,23 @@ listed beside plan files when the panel opens (`/api/plans?repo=`), named
 `graph:PLAN_ID`. Nothing is written: the viewer reads the plan's commits and
 replays its steps in memory once per head commit.
 
-A picked plan is read first, as one short page (words, colours and marks:
-[plan-vocabulary.md](plan-vocabulary.md)): its title, two large numbers,
-**open** and **change**, and its steps, one line each as a mark and a name
-(`~ Convert`, `+ roundToCents`, `→ convert → roundToCents`) with a red count
-when places it reaches are still open. A step opens to the parts of the
-system it reaches, a part to its places (a coloured edge says each one's
-decision), and a place to its code, where one word says what was decided.
-Tapping **open** lists only the open places.
+A picked plan is drawn in place, on the pictures themselves (words,
+colours and marks: [plan-vocabulary.md](plan-vocabulary.md)). Picking one
+opens the system picture, centred on what the plan changes most:
 
-The map shows nothing about plans until **Map** is picked. Then the parts
-the plan touches stay dark, each saying `N open` or `in the plan` on its
-edge, the rest fade, and a slim bar leads back to the plan.
+- the plan's intent as a note above the picture;
+- a note beside each box the plan decides something on, joined to it by a
+  thin line: the verdict in one word (`open` in red first) and its reason
+  in a line, `+N more` when the box has more; tapping a note opens the code
+  it is about;
+- parts the plan adds as dashed boxes (`+ add`), parts it removes struck
+  through, planned links as one dashed line (`link: requests`,
+  `unlink: requests`); boxes it does not touch fade on a wide screen and are
+  left out on a phone.
+
+Opening a box repeats the same picture one level down, to the code level,
+where the declaration's note gives its decision and the links the plan adds
+or takes away are drawn to their boxes (new code dashed).
 
 ### Proposed code
 

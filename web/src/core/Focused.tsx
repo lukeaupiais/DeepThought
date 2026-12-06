@@ -38,6 +38,46 @@ export interface FocusedProps {
   marks?: Marks;
   /** Links a plan proposes to add or take away between the boxes drawn. */
   planned?: PlannedLine[];
+  /** The plan's intent, drawn as a note above the picture. */
+  planTitle?: string | null;
+  /** What the plan decided or proposes on each box, drawn as notes beside it. */
+  notes?: Record<string, PlanNote[]>;
+  /** Parts the plan adds that are not in the code yet: dashed boxes. */
+  newBoxes?: { id: string; name: string }[];
+  /** Tap a note: open the code it is about. */
+  onNote?(note: PlanNote): void;
+}
+
+/** One thing a plan says about a box: a decision or a proposed change. */
+export interface PlanNote {
+  role: string;
+  name?: string | null;
+  reason?: string | null;
+  file?: string | null;
+  line?: number | null;
+}
+
+const NOTE_SIZE = 13.5;
+const NOTE_LINE = 17;
+const NOTE_ROLE: Record<string, { word: string; tone: 'bad' | 'edit' | 'quiet' }> = {
+  open: { word: 'open', tone: 'bad' },
+  change: { word: 'change', tone: 'edit' },
+  covered: { word: 'covered', tone: 'quiet' },
+  not_affected: { word: 'not affected', tone: 'quiet' },
+  added: { word: '+ add', tone: 'edit' },
+  removed: { word: '− remove', tone: 'edit' },
+  changed: { word: '~ modify', tone: 'edit' },
+};
+const NOTE_ORDER = ['open', 'removed', 'added', 'changed', 'change', 'covered', 'not_affected'];
+
+/** The note beside a box: the most pressing thing the plan says there, in a verdict and a line. */
+export function noteWords(notes: PlanNote[], room: number): { word: string; tone: string; lines: string[]; more: number; note: PlanNote } | null {
+  if (!notes.length) return null;
+  const sorted = [...notes].sort((a, b) => NOTE_ORDER.indexOf(a.role) - NOTE_ORDER.indexOf(b.role));
+  const top = sorted[0];
+  const role = NOTE_ROLE[top.role] ?? { word: top.role, tone: 'quiet' };
+  const text = top.reason || top.name || '';
+  return { word: role.word, tone: role.tone, lines: text ? wrap(text, room, NOTE_SIZE, 400, 2) : [], more: sorted.length - 1, note: top };
 }
 
 // Sizes in picture units: a phone shows the picture at about 0.85 of them.
@@ -268,7 +308,7 @@ export function withPlanned(
   return { lines: out, kinds };
 }
 
-export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned }: FocusedProps) {
+export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -279,24 +319,44 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
     setPins(next);
     if (saveKey) savePins(saveKey, next);
   };
-  const boxes = useMemo(() => applyPins(given, pins), [given, pins]);
-  const { lines, kinds } = useMemo(() => withPlanned(boxes, drawnLines, planned), [boxes, drawnLines, planned]);
+  const withNew = useMemo(
+    () => (newBoxes?.length ? [...given, ...newBoxes.map((b) => ({ ...b, kind: 'planned', group: 'inside' }) as unknown as Shown)] : given),
+    [given, newBoxes],
+  );
+  const pinnedBoxes = useMemo(() => applyPins(withNew, pins), [withNew, pins]);
+  const { lines, kinds } = useMemo(() => withPlanned(pinnedBoxes, drawnLines, planned), [pinnedBoxes, drawnLines, planned]);
   // Both ends of a link the plan adds or takes away are part of the plan.
   const planEnds = new Set(lines.filter((l) => kinds.has(l.id)).flatMap((l) => [l.from, l.to]));
+  const touched = (b: Shown) => b.kind === 'planned' || planEnds.has(b.id) || !!notes?.[b.id]?.length;
+  const W = width ?? FOCUS_WIDTH;
+  // On a narrow screen a plan keeps only what it touches; a wide one keeps the rest faded around it.
+  const boxes = notes && W < 700 ? pinnedBoxes.filter(touched) : pinnedBoxes;
   useEffect(() => setPicked(null), [given, here]);
   const pinned = pins.centre && boxes.some((b) => b.id === pins.centre) ? pins.centre : null;
-  const centre = picked ?? (here && boxes.some((b) => b.id === here) ? here : pinned ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
-  const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : drawnMeta(b));
+  // With a plan, the picture starts on what it changes.
+  const planStart = notes ? busiest(boxes.filter(touched), lines) : null;
+  const hereOk = here && boxes.some((b) => b.id === here) && (!planStart || touched(boxes.find((b) => b.id === here)!));
+  const centre = picked ?? (hereOk ? here : pinned ?? planStart ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
+  // Notes take a column on the right; the boxes keep the rest.
+  const side = notes ? (W >= 700 ? 280 : 170) : 0;
+  const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : b.kind === 'planned' ? '+ add' : drawnMeta(b));
   const placed = useMemo(
     () =>
       centre
         ? layoutFocus(boxes, lines, centre, {
-            width: width ?? FOCUS_WIDTH,
+            width: W - side,
             heightOf: (b, w, isFocus) => boxWords(b as Shown, w, isFocus, metaOf(b as Shown)).height,
             widthOf: (b) => wantWidth(b as Shown),
+            first: notes
+              ? (id) => {
+                  const b = boxes.find((x) => x.id === id)!;
+                  return b.kind === 'planned' ? 3 : planEnds.has(id) ? 2 : touched(b) ? 1 : 0;
+                }
+              : undefined,
+            perRow: notes && W < 700 ? 2 : undefined,
           })
         : null,
-    [boxes, lines, centre, width, here, hereWords], // eslint-disable-line react-hooks/exhaustive-deps
+    [boxes, lines, centre, width, here, hereWords, side], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const centreBox = boxes.find((b) => b.id === centre);
   useEffect(() => {
@@ -323,9 +383,33 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   };
   const chosen = editing ? boxes.find((b) => b.id === editing) : null;
   const hasRow = left.length > 0 || !!note || !!saveKey;
+  // The plan's note on top, the picture under it, a box's note beside it.
+  const titleLines = planTitle ? wrap(planTitle, W - 40, 15.5, 600, 3) : [];
+  const top = titleLines.length ? titleLines.length * 20 + 28 : 0;
+  const noteAt: { id: string; x: number; y: number; h: number; words: NonNullable<ReturnType<typeof noteWords>>; path: string }[] = [];
+  if (notes) {
+    let floor = top;
+    const order = boxes
+      .map((b) => ({ b, at: placed.boxes.get(b.id) }))
+      .filter((x) => x.at && notes[x.b.id]?.length)
+      .sort((a, b) => a.at!.y - b.at!.y || a.at!.x - b.at!.x);
+    for (const { b, at } of order) {
+      const words = noteWords(notes[b.id], side - 24);
+      if (!words) continue;
+      const h = 30 + words.lines.length * NOTE_LINE + (words.more ? NOTE_LINE : 0);
+      const y = Math.max(floor, top + at!.y);
+      const rightmost = ![...placed.boxes.values()].some((o) => o !== at && o.x > at!.x && o.y < at!.y + at!.height && o.y + o.height > at!.y);
+      const path = rightmost
+        ? `M${at!.x + at!.width} ${top + at!.y + 14} H${W - side + 2} V${y + 14} H${W - side + 8}`
+        : `M${at!.x + at!.width - 12} ${top + at!.y + at!.height} V${top + at!.y + at!.height + 10} H${W - side + 2} V${y + 14} H${W - side + 8}`;
+      noteAt.push({ id: b.id, x: W - side + 8, y, h, words, path });
+      floor = y + h + 8;
+    }
+  }
+  const svgHeight = Math.max(top + placed.height, ...noteAt.map((n) => n.y + n.h + 8));
   return (
     <div className="dt-focused">
-      <svg viewBox={`0 0 ${placed.width} ${placed.height}`} role="img" aria-label={label} style={width ? { maxWidth: placed.width } : undefined}>
+      <svg viewBox={`0 0 ${placed.width + side} ${svgHeight}`} role="img" aria-label={label} style={width ? { maxWidth: placed.width + side } : undefined}>
         <defs>
           <marker id="dt-f-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
             <path d="M0 0L10 5L0 10z" className="dt-f-head" />
@@ -334,6 +418,36 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             <path d="M0 0L10 5L0 10z" className="dt-f-head-hot" />
           </marker>
         </defs>
+        {titleLines.length > 0 && (
+          <g className="dt-f-plannote">
+            <rect x={6} y={6} width={W - 12} height={top - 14} rx={8} />
+            {titleLines.map((t, i) => (
+              <text key={i} x={20} y={30 + i * 20}>
+                {t}
+              </text>
+            ))}
+          </g>
+        )}
+        {noteAt.map((n) => (
+          <g key={`note:${n.id}`} className={`dt-f-note is-${n.words.tone}`} role="button" onClick={() => (onNote && n.words.note.file && n.words.note.line ? onNote(n.words.note) : tap(boxes.find((b) => b.id === n.id)!))}>
+            <path className="dt-f-notelink" d={n.path} />
+            <rect x={n.x} y={n.y} width={side - 14} height={n.h} rx={6} />
+            <text x={n.x + 10} y={n.y + 20} className="dt-f-noteword">
+              {n.words.word}
+            </text>
+            {n.words.lines.map((t, i) => (
+              <text key={i} x={n.x + 10} y={n.y + 20 + (i + 1) * NOTE_LINE} className="dt-f-notetext">
+                {t}
+              </text>
+            ))}
+            {n.words.more > 0 && (
+              <text x={n.x + 10} y={n.y + 20 + (n.words.lines.length + 1) * NOTE_LINE} className="dt-f-notemore">
+                +{n.words.more} more
+              </text>
+            )}
+          </g>
+        ))}
+        <g transform={`translate(0 ${top})`}>
         {box && (
           <g className="dt-f-frame">
             <path d={box.d} />
@@ -363,7 +477,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${b.kind === 'planned' ? ' is-planned' : ''}${marks && !marks[b.id] && b.kind !== 'planned' && !planEnds.has(b.id) ? ' is-faded' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${b.kind === 'planned' ? ' is-planned' : ''}${notes?.[b.id]?.some((n) => n.role === 'removed') ? ' is-removed' : ''}${marks && !marks[b.id] && b.kind !== 'planned' && !planEnds.has(b.id) ? ' is-faded' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}
@@ -373,10 +487,11 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
-              {marks && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
+              {marks && !notes && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>
           );
         })}
+        </g>
       </svg>
       {hasRow && editing === null && (
         <div className="dt-f-row">

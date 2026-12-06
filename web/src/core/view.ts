@@ -235,6 +235,10 @@ export interface ServiceMap {
   plan?: PlanSummary;
   marks?: Marks;
   planned_lines?: PlannedLine[];
+  /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
+  plan_notes?: Record<string, { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[]>;
+  /** Parts the plan adds that are not in the code yet. */
+  planned_boxes?: { id: string; name: string }[];
   repo_url: string;
   snapshot_id: string;
   boxes: Box[];
@@ -256,6 +260,10 @@ export interface InsideView {
   plan?: PlanSummary;
   marks?: Marks;
   planned_lines?: PlannedLine[];
+  /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
+  plan_notes?: Record<string, { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[]>;
+  /** Parts the plan adds that are not in the code yet. */
+  planned_boxes?: { id: string; name: string }[];
   repo_url: string;
   snapshot_id: string;
   scope: {
@@ -675,6 +683,10 @@ export interface ArchitectureView {
   plan?: PlanSummary;
   marks?: Marks;
   planned_lines?: PlannedLine[];
+  /** What the plan says on each drawn box: decisions and proposed changes, most pressing first. */
+  plan_notes?: Record<string, { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[]>;
+  /** Parts the plan adds that are not in the code yet. */
+  planned_boxes?: { id: string; name: string }[];
 }
 
 /** The view a line of code opens, and why. */

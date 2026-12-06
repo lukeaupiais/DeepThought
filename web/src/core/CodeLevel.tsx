@@ -5,8 +5,8 @@ import { contractMark } from './marks';
 import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
-import { OverlayPicture, overlayAt, overlayWords } from './Overlay';
-import { DECISIONS, contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
+import { overlayAt, overlayWords } from './Overlay';
+import { contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type OverlayEntry, type PlanPlace, type PlannedLine, type RequestPathView } from './view';
 
 const SHOWN = 3;
 
@@ -110,16 +110,6 @@ export function decisionAt(places: PlanPlace[], at: { file: string | null; line:
   if (!at.file) return null;
   const inFile = places.filter((p) => p.file === at.file);
   return inFile.find((p) => p.line != null && p.line === at.line) ?? (at.name ? inFile.find((p) => p.name === at.name) : undefined) ?? null;
-}
-
-function DecisionRow({ place }: { place: PlanPlace }) {
-  const d = DECISIONS.find((x) => x.role === place.role);
-  return (
-    <div className={`dt-decision is-${d?.tone ?? 'quiet'}`}>
-      <div className="dt-decision-v">{d?.words ?? place.role}</div>
-      {place.reason && <div>{place.reason}</div>}
-    </div>
-  );
 }
 
 /**
@@ -241,7 +231,7 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
     const drawn = boxes.find((b) => b.name === name || b.name.endsWith(`.${name}`));
     if (drawn) return drawn.id;
     const id = `plan:${name}`;
-    if (!ghosts.some((g) => g.id === id)) ghosts.push({ id, name: isNew ? `${name} (new)` : name, kind: isNew ? 'planned' : 'function', group: 'outside', root: null, manifest: null, files: 1, shared_name: false });
+    if (!ghosts.some((g) => g.id === id)) ghosts.push({ id, name, kind: isNew ? 'planned' : 'function', group: 'outside', root: null, manifest: null, files: 1, shared_name: false });
     // Drawn for the plan's sake, so never faded as untouched.
     planMarks[id] ??= {};
     return id;
@@ -288,22 +278,13 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
         label={`${here.name}, who calls it and what it calls`}
         tapOpens
         marks={places || overlay ? planMarks : undefined}
+        notes={places || overlay ? { [hereId]: decided ? [{ role: decided.role, reason: decided.reason || null }] : proposed.length ? [{ role: 'changed', name: overlayWords(proposed[0]) }] : [] } : undefined}
         note={tests > 0 ? `${tests} test${tests === 1 ? '' : 's'} call it` : undefined}
         onOpen={(b) => {
           const p = b as unknown as { file?: string | null; line?: number | null; name: string };
           if (p.file && p.line) goTo(p.file, p.line, p.name);
         }}
       />
-      {places && (
-        <section className="dt-code-section">
-          {decided && <DecisionRow place={decided} />}
-          {proposed.map((e, i) => (
-            <div key={i} className="dt-ov-row" aria-label={overlayWords(e)}>
-              <OverlayPicture entry={e} />
-            </div>
-          ))}
-        </section>
-      )}
       {!flow.callers.count && !flow.callees.count && (
         <p className="dt-muted dt-small">Nothing in the graph calls it, and it calls nothing stored.</p>
       )}
