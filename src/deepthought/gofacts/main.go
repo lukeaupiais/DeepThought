@@ -3,6 +3,8 @@
 // data-contracts tool reads from Go:
 //
 //   - "file": every file the type checker read, with its package name.
+//   - "query_builder": a package a call uses that has a SQL query builder's
+//     API (queryBuilderShape), by path: a fork of one, whatever its name.
 //   - "call": every method call, with its receiver's type, the package
 //     declaring the method (also when promoted from an embedded field), the
 //     packages of its named result types, and for each of its first three
@@ -1539,10 +1541,151 @@ func main() {
 			constantMethods(c.files, c.info, emit, where, named, seenMethods, withMethods)
 		}
 	}
+	builderTables(units, emit, where, named, key)
 	seenArguments := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
 			argumentTypes(c.files, c.info, emit, where, named, withMethods, seenArguments)
+		}
+	}
+}
+
+// builderTableMethods are the query builder methods and package functions
+// whose first argument names a table.
+var builderTableMethods = map[string]bool{
+	"From": true, "Join": true, "LeftJoin": true, "RightJoin": true, "InnerJoin": true,
+	"CrossJoin": true, "FullJoin": true, "FullOuterJoin": true, "JoinClause": true,
+	"Insert": true, "Replace": true, "Into": true, "Update": true, "Table": true, "Delete": true,
+}
+
+// isQueryBuilder reports whether a package is a SQL query builder: squirrel,
+// goqu, or one with squirrel's API (queryBuilderShape).
+func isQueryBuilder(pkg *types.Package) bool {
+	if pkg == nil {
+		return false
+	}
+	path := pkg.Path()
+	return path == "github.com/Masterminds/squirrel" || path == "github.com/doug-martin/goqu" ||
+		strings.HasPrefix(path, "github.com/doug-martin/goqu/") || queryBuilderShape(pkg)
+}
+
+// tableUse is a query builder call in a module function whose table is one
+// of the function's string parameters.
+type tableUse struct {
+	index    int
+	method   string
+	declared string
+	receiver *namedType
+}
+
+// builderTables emits a "builder_table" fact for each call of a module
+// function that passes a query builder call's table on (a wrapper:
+// func Insert(into string) sq.InsertBuilder { return sq.Insert(into) }):
+// where the call is, the text its argument for that parameter has (a
+// constant), the builder method, its package and its receiver's type, and
+// the wrapper (Callee). One level: a wrapper of a wrapper gives none.
+func builderTables(units []*checkedPackage, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, key func(*types.Func) string) {
+	// By declaration (key): each package checks its imports on its own.
+	wrappers := map[string][]tableUse{}
+	for _, c := range units {
+		for _, file := range c.files {
+			for _, decl := range file.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				fn, _ := c.info.Defs[fd.Name].(*types.Func)
+				if fn == nil {
+					continue
+				}
+				params := map[*types.Var]int{}
+				sig := fn.Type().(*types.Signature)
+				for i := 0; i < sig.Params().Len(); i++ {
+					if b, ok := sig.Params().At(i).Type().Underlying().(*types.Basic); ok && b.Kind() == types.String {
+						params[sig.Params().At(i)] = i
+					}
+				}
+				if len(params) == 0 {
+					continue
+				}
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					call, ok := n.(*ast.CallExpr)
+					if !ok || len(call.Args) == 0 {
+						return true
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok || !builderTableMethods[sel.Sel.Name] {
+						return true
+					}
+					callee, ok := c.info.Uses[sel.Sel].(*types.Func)
+					if !ok || !isQueryBuilder(callee.Pkg()) {
+						return true
+					}
+					id, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
+					if !ok {
+						return true
+					}
+					v, ok := c.info.Uses[id].(*types.Var)
+					if !ok {
+						return true
+					}
+					index, ok := params[v]
+					if !ok {
+						return true
+					}
+					use := tableUse{index: index, method: sel.Sel.Name, declared: callee.Pkg().Path()}
+					if recv := callee.Type().(*types.Signature).Recv(); recv != nil {
+						use.receiver = named(recv.Type())
+					}
+					if k := key(fn); k != "" {
+						wrappers[k] = append(wrappers[k], use)
+					}
+					return true
+				})
+			}
+		}
+	}
+	if len(wrappers) == 0 {
+		return
+	}
+	for _, c := range units {
+		for _, file := range c.files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var ident *ast.Ident
+				switch f := ast.Unparen(call.Fun).(type) {
+				case *ast.Ident:
+					ident = f
+				case *ast.SelectorExpr:
+					ident = f.Sel
+				default:
+					return true
+				}
+				fn, ok := c.info.Uses[ident].(*types.Func)
+				if !ok {
+					return true
+				}
+				uses := wrappers[key(fn.Origin())]
+				for _, use := range uses {
+					if use.index >= len(call.Args) {
+						continue
+					}
+					tv, ok := c.info.Types[call.Args[use.index]]
+					if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+						continue
+					}
+					f, line, column := where(call.Pos())
+					emit(fact{
+						Kind: "builder_table", File: f, Line: line, Column: column,
+						Method: use.method, Declared: use.declared, Receiver: use.receiver,
+						Value: constant.StringVal(tv.Value), Callee: key(fn.Origin()),
+					})
+				}
+				return true
+			})
 		}
 	}
 }
@@ -3256,14 +3399,15 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// Job queue constructors whose first argument names the job's
 		// type (asynq.NewTask(typename, payload)).
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok && len(call.Args) >= 1 {
-			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name()) > 0 {
+			if pkg := function.Pkg(); pkg != nil && describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg)) > 0 {
+				noteQueryBuilder(pkg, emit)
 				f, line, column := where(call.Pos())
 				out := fact{
 					Kind: "call", File: f, Line: line, Column: column,
 					Method: function.Name(), Declared: pkg.Path(),
 				}
 				for i, arg := range call.Args {
-					if i >= describedFunction(pkg.Path(), function.Name()) {
+					if i >= describedFunction(pkg.Path(), function.Name(), queryBuilderShape(pkg)) {
 						break
 					}
 					out.Arguments = append(out.Arguments, describe(arg))
@@ -3326,6 +3470,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out := fact{Kind: "call", File: f, Line: line, Column: column, Method: selector.Sel.Name, Receiver: named(selection.Recv())}
 		if pkg := selection.Obj().Pkg(); pkg != nil {
 			out.Declared = pkg.Path()
+			noteQueryBuilder(pkg, emit)
 		}
 		results := selection.Obj().Type().(*types.Signature).Results()
 		for i := 0; i < results.Len(); i++ {
@@ -3403,17 +3548,103 @@ var returnedJobs = map[string]int{
 	"github.com/riverqueue/river.NewPeriodicJob": 1,
 }
 
+// notedBuilders holds the paths noteQueryBuilder emitted.
+var notedBuilders = map[string]bool{}
+
+// noteQueryBuilder emits a "query_builder" fact for a package with a query
+// builder's API (queryBuilderShape), once per path.
+func noteQueryBuilder(pkg *types.Package, emit func(fact)) {
+	if notedBuilders[pkg.Path()] || !queryBuilderShape(pkg) {
+		return
+	}
+	notedBuilders[pkg.Path()] = true
+	emit(fact{Kind: "query_builder", Path: pkg.Path()})
+}
+
+// builderShapes caches queryBuilderShape by package.
+var builderShapes = map[*types.Package]bool{}
+
+// queryBuilderShape reports whether a package has a SQL query builder's
+// API, whatever its path or name (a fork, a vendored copy): package
+// functions Insert, Update and Delete each taking a string (or ...string)
+// and returning a named type of the package, and Select taking ...string
+// and returning a named type whose From method takes a string and returns
+// that type.
+func queryBuilderShape(pkg *types.Package) bool {
+	if pkg == nil {
+		return false
+	}
+	if known, ok := builderShapes[pkg]; ok {
+		return known
+	}
+	own := func(t types.Type) *types.Named {
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		n, ok := types.Unalias(t).(*types.Named)
+		if !ok || n.Obj().Pkg() != pkg {
+			return nil
+		}
+		return n
+	}
+	isString := func(t types.Type) bool {
+		b, ok := t.Underlying().(*types.Basic)
+		return ok && b.Kind() == types.String
+	}
+	// One table, or several (Update(tables ...string)).
+	tableParameter := func(sig *types.Signature) bool {
+		t := sig.Params().At(0).Type()
+		if slice, ok := t.(*types.Slice); ok && sig.Variadic() {
+			t = slice.Elem()
+		}
+		return isString(t)
+	}
+	signature := func(name string) *types.Signature {
+		fn, ok := pkg.Scope().Lookup(name).(*types.Func)
+		if !ok {
+			return nil
+		}
+		return fn.Type().(*types.Signature)
+	}
+	shaped := true
+	for _, name := range []string{"Insert", "Update", "Delete"} {
+		sig := signature(name)
+		if sig == nil || sig.Params().Len() != 1 || !tableParameter(sig) || sig.Results().Len() != 1 || own(sig.Results().At(0).Type()) == nil {
+			shaped = false
+			break
+		}
+	}
+	if shaped {
+		sig := signature("Select")
+		shaped = false
+		if sig != nil && sig.Variadic() && sig.Params().Len() == 1 && sig.Results().Len() == 1 {
+			if slice, ok := sig.Params().At(0).Type().(*types.Slice); ok && isString(slice.Elem()) {
+				if result := own(sig.Results().At(0).Type()); result != nil {
+					if from, _, _ := types.LookupFieldOrMethod(result, true, pkg, "From"); from != nil {
+						if fn, ok := from.(*types.Func); ok {
+							fs := fn.Type().(*types.Signature)
+							shaped = fs.Params().Len() == 1 && isString(fs.Params().At(0).Type()) && fs.Results().Len() == 1 && own(fs.Results().At(0).Type()) == result
+						}
+					}
+				}
+			}
+		}
+	}
+	builderShapes[pkg] = shaped
+	return shaped
+}
+
 // describedFunction is how many arguments of a package function call to
 // describe: a job queue function's (queueFunctions), or the first of a SQL
 // query builder's package function that names the table a statement reads
 // or writes (squirrel's Insert, Replace, Update and Delete; goqu's From,
 // Insert, Update and Delete); 0 for other functions.
-func describedFunction(path, name string) int {
+func describedFunction(path, name string, shaped bool) int {
 	if n := queueFunctions[path+"."+name]; n > 0 {
 		return n
 	}
 	switch {
-	case path == "github.com/Masterminds/squirrel":
+	case path == "github.com/Masterminds/squirrel" || shaped:
 		if name == "Insert" || name == "Replace" || name == "Update" || name == "Delete" {
 			return 1
 		}
