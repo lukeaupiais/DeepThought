@@ -3095,7 +3095,12 @@ func writtenFields(sources []environmentSource, key func(*types.Func) string, he
 								}
 							}
 						} else if i < st.NumFields() {
-							write(st.Field(i), nil)
+							// An unkeyed literal lists every field in order.
+							if decoded {
+								write(st.Field(i), nil)
+							} else {
+								write(st.Field(i), element)
+							}
 						}
 					}
 				case *ast.AssignStmt:
