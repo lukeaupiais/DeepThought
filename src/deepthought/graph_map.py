@@ -180,8 +180,12 @@ async def snapshot_facts(tx, repo_url, snapshot_id):
     )
     services = await _rows(
         tx,
-        "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[:NAMES_SERVICE]"
+        "MATCH (k {repo_url:$repo_url,snapshot_id:$snapshot_id})-[n:NAMES_SERVICE]"
         "->(v:Component) "
+        # A bare word names a service only for a client built from it.
+        "WHERE NOT n.rule_id ENDS WITH '-bare-service-name' "
+        "OR EXISTS { (:Datastore)-[:ADDRESSED_BY]->(k) } "
+        "WITH DISTINCT k, v "
         "RETURN v.qualified_name AS name, count(DISTINCT k) AS keys, "
         # Infrastructure: a service a datastore client's address names.
         "EXISTS { (:Datastore)-[:ADDRESSED_BY]->(:GraphNode)-[:NAMES_SERVICE]->(v) } "
@@ -634,8 +638,9 @@ def guidance(*, query_tool=False):
             "the change is thought about, read what it reaches, then add the "
             "preparations and consumer work that impact needs and decide the "
             "rest (change, covered by a step, or not_affected with a reason). "
-            "checkPlan lists what is still open; stop when the wider impact "
-            "is covered. The plan and its history are kept in the graph."
+            "checkPlan shows what is new since the last check; stop when the "
+            "wider impact is covered, then checkPlan(report=true) lists the "
+            "whole plan. The plan and its history are kept in the graph."
         )
     if query_tool:
         text += " queryGraph runs read-only Cypher; its description holds the schema."

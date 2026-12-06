@@ -222,9 +222,11 @@ class DeployedServiceTests(unittest.TestCase):
         files["src/loadgenerator/Dockerfile"] = "FROM python\nENTRYPOINT locust\n"
         _, output = self.analyze(files)
         self.assertFalse([r for r in output.relationships if r.type == "REQUESTS"])
+        # /cart fits both services; / fits no route by path alone, since a
+        # route with no literal segment tells no server apart.
         self.assertEqual(
             output.metadata.custom_metrics["http_request_resolution"],
-            {"ambiguous:several_routes": 2},
+            {"ambiguous:several_routes": 1, "unresolved:no_route": 1},
         )
 
 

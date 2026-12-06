@@ -1001,10 +1001,17 @@ the chat model. The port answers from stored edges only:
   message destination, else a deployed service, else a key. On Gitpod, G5's agent
   walked `mutex.ts` (1,357 dependents), `data-cache.ts` and `publisher.ts`
   one at a time and never the `redis` datastore that reaches them all.
-  A code subject's answer also lists, under `same_data`, the tables at
+  A code subject's answer also lists, under `same_data`, the tables the
+  subject checks that two or more of its non-test callers read too: first
+  the table of the model it is a method of (a class holding it, the Go
+  type of its receiver), then tables it reads itself (three calls deep),
+  nearest first; then the tables at
   least half of its non-test callers go on to read (themselves, or
   through what they call: two hops, an interface's implementations
-  included), up to 3, each with how many callers read it and the guarded
+  included, never through the subject: a lookup's callers reading its
+  result are not reading the table on their own; callers include those
+  calling an interface method dispatching to it), up to 3 in all, each
+  with how many callers read it and the guarded
   call that lists the code reading it without the subject:
   "projects: read by 2 of the 2 callers; code reading it without allowed:
   getBlastRadius(subject=<table>, guard=<subject>)". It is keyed on the
@@ -1014,6 +1021,13 @@ the chat model. The port answers from stored edges only:
   think to pass `guard`. On healthchecks a project-access check names
   api_check and api_channel (33 of 38 callers); on immich an access check
   names asset (39 of 70); a time helper with 155 callers names none.
+  On an untuned Go task manager, its project read check (a method of the
+  project model, 16 callers through the generic handlers' interface,
+  only 3 reading projects on their own) named nothing until the model's
+  table counted; its guarded walk then lists 305 places in 146 files
+  reading projects without the check (migrations, trash, admin overview,
+  notification listeners). A map a finder fills (`Find(&map[int64]*T{})`)
+  holds T, as a slice does (gofacts call arguments).
 
   A Redis pub/sub channel lives on the datastore: service-contracts links
   each MessageDestination whose broker is a datastore it reads (`redis`) to
@@ -1318,8 +1332,10 @@ the chat model. The port answers from stored edges only:
   (`ABOUT` the place), on a `PlanBranch` (draft, main) with `HEAD`. Plan nodes
   carry `plan_id`, `plan_repo` and `plan_snapshot`, never `repo_url`, so the
   snapshot's facts are untouched. Each answer lists what the plan newly
-  reaches with no decision, coarse first; `checkPlan` lists everything still
-  open, decisions the graph contradicts (not affected on a place a step
+  reaches with no decision, coarse first; `checkPlan` lists what changed since
+  the last check (newly open places, newly contradicted or stale decisions,
+  one line of counts) and `checkPlan(report=true)` the whole plan with
+  `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
   longer reached). A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),

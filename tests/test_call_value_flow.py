@@ -385,18 +385,18 @@ class CatchHandlingTests(unittest.TestCase):
             {
                 2: "rethrows as LockError",
                 3: "rethrows",
-                4: "logs and continues (silent)",
+                4: "calls log.warn and carries on",
                 5: "returns nothing (silent)",
                 6: "returns false (silent)",
                 7: "returns [] (silent)",
                 8: "falls back to defaultProvider",
                 9: "ignores it (silent)",
-                10: "handles with inc",
+                10: "calls metrics.inc and carries on",
                 12: "skips this iteration (silent)",
                 14: "returns nothing (silent)",
-                15: "logs and continues (silent)",
+                15: "calls console.error and carries on",
                 16: "passes to handleError",
-                17: "handles with fallback",
+                17: "calls fallback and carries on",
             },
         )
 
@@ -427,7 +427,7 @@ class CatchHandlingTests(unittest.TestCase):
             found,
             {
                 3: "rethrows as LookupFailed",
-                7: "logs and continues (silent)",
+                7: "calls logger.exception and carries on",
                 11: "returns nothing (silent)",
                 15: "ignores it (silent)",
             },
@@ -437,7 +437,7 @@ class CatchHandlingTests(unittest.TestCase):
         found = self.handling(
             "go",
             ".go",
-            """package x
+            """package x; import "google.golang.org/grpc/status"
 
 func f() (int, error) {
 	v, err := a.Get(ctx)
@@ -481,6 +481,62 @@ func f() (int, error) {
                 16: "falls back to defaultCount",
                 20: "panics",
                 24: "skips this iteration (silent)",
-                28: "logs and continues (silent)",
+                28: "calls log.Printf and carries on",
+            },
+        )
+
+    def test_go_error_result_decides_returned_errors(self):
+        # Whether a return hands its caller an error is read from the
+        # function's declared ``error`` result, never from the callee's name.
+        found = self.handling(
+            "go",
+            ".go",
+            """package x
+
+import (
+	"errors"
+	pkgerrors "github.com/pkg/errors"
+)
+
+func f() (int, error) {
+	v, err := a.Get(ctx)
+	if err != nil {
+		return 0, ErrNotFound
+	}
+	w, err := b.Get(ctx)
+	if err != nil {
+		return 0, pkgerrors.New("b")
+	}
+	u, err := e.Get(ctx)
+	if err != nil {
+		return 0, respond(ctx, 404)
+	}
+	return v + w + u, nil
+}
+
+func g() error {
+	if err := c.Do(); err != nil {
+		return errors.New("c failed")
+	}
+	return nil
+}
+
+func h() (int, string) {
+	z, err := d.Get()
+	if err != nil {
+		return 0, errors.New("not an error result")
+	}
+	return z, ""
+}
+""",
+        )
+        self.assertEqual(
+            found,
+            {
+                9: "returns the error as ErrNotFound",
+                13: "returns the error as pkgerrors.New",
+                17: "returns 0 (silent)",
+                25: "returns the error as errors.New",
+                32: "returns 0 (silent)",
             },
         )

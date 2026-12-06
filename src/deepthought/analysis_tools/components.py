@@ -256,6 +256,32 @@ CONNECTS_RULES = {
             "them. A Service selecting the workload itself is not counted.",
         )
     ),
+    environment.COMPOSE_BARE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.COMPOSE_BARE_DNS,
+            "name_matched",
+            "A literal environment value of the Compose service is a bare "
+            "word (no scheme, port or dot) equal to the name of another "
+            "service of the same Compose project. The word may be a user, "
+            "database or password rather than a host, so the variable only "
+            "NAMES_SERVICE the service, which a client whose address the "
+            "code builds from the variable reaches; the unit gets no "
+            "CONNECTS_TO.",
+        )
+    ),
+    environment.KUBERNETES_BARE_DNS: register_rule(
+        EvidenceRule(
+            "components." + environment.KUBERNETES_BARE_DNS,
+            "name_matched",
+            "A literal environment value of the workload is a bare word (no "
+            "scheme, port or dot) equal to the name of a Kubernetes Service "
+            "in the workload's namespace, as for kubernetes-service-name. "
+            "The word may be a user, database or password rather than a "
+            "host, so the variable only NAMES_SERVICE the Service, which a "
+            "client whose address the code builds from the variable "
+            "reaches; the workload gets no CONNECTS_TO.",
+        )
+    ),
     environment.KUBERNETES_CONFIG_DNS: register_rule(
         EvidenceRule(
             "components." + environment.KUBERNETES_CONFIG_DNS,
@@ -767,6 +793,10 @@ def _environment(repo_url, scan):
                     },
                 )
             )
+        if reference.bare:
+            # A bare word is no address by itself: only a client built from
+            # the variable connects.
+            continue
         edges.append(
             RelationshipData(
                 "CONNECTS_TO",

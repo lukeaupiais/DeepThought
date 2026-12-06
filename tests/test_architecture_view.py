@@ -157,6 +157,19 @@ class ConnectionWords(unittest.TestCase):
         to_db = [ln for ln in plain["lines"] if ln["to"] == "r::db"]
         self.assertEqual(to_db[0]["label"], "")
 
+    def test_connection_without_scheme_or_port_reads_as_its_setting(self):
+        bare = {**line("CONNECTS_TO", "gateway-svc", "db"), "settings": ["DB_ADDR"]}
+        lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [bare]
+        view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
+        to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
+        self.assertEqual(to_db[0]["label"], "DB_ADDR")
+        # An address that names its port wins over the setting's name.
+        both = {**bare, "wire": ["port 5432"]}
+        lines = [ln for ln in SYSTEM["lines"] if ln["kind"] != "CONNECTS_TO"] + [both]
+        view = assemble_architecture("repo", "snap", {**SYSTEM, "lines": lines}, ROLES)
+        to_db = [ln for ln in view["lines"] if ln["to"] == "r::db"]
+        self.assertEqual(to_db[0]["label"], "port 5432")
+
 
 class Areas(unittest.TestCase):
     def test_large_system_splits_by_folder(self):
@@ -402,10 +415,16 @@ class ManyFolders(unittest.TestCase):
         area = {b: a["id"] for a in view["boxes"] for b in a["members"]}
         self.assertEqual(area["r::c00"], area["r::c03"])
         self.assertEqual(area["r::c06"], area["r::c09"])
-        # A merged area is named by its parts, busiest first, not by folders.
+        # A merged area is named after its busiest part, not after a folder,
+        # and lists its parts busiest first.
         names = {a["id"]: a["name"] for a in view["areas"]}
-        self.assertTrue(names[area["r::c00"]].startswith("c00, "))
-        self.assertTrue(names[area["r::c06"]].startswith("c06, "))
+        self.assertEqual(names[area["r::c00"]], "c00")
+        self.assertEqual(names[area["r::c06"]], "c06")
+        drawn = next(a for a in view["boxes"] if "r::c06" in a["members"])
+        self.assertEqual(drawn["part_names"][0], "c06")
+        self.assertEqual(
+            sorted(drawn["part_names"]), [f"c{i:02}" for i in range(6, 12)]
+        )
 
     def test_area_sits_in_the_layer_of_its_busiest_box(self):
         roles = [r for r in self.roles if r["component"] != "r::c07"]

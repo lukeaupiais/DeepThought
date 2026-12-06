@@ -365,6 +365,69 @@ class PlanCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("app/views.py: show", guarded["paste"])
         self.assertNotIn("same_data", guarded)
 
+    async def test_a_check_on_a_model_offers_the_code_reading_its_table_without(
+        self,
+    ):
+        # The check is a method of the model: what it guards is the model's
+        # table, though only two of its five callers read it themselves.
+        # What callers read only through the subject does not count.
+        files = {
+            "app/models.py": (
+                "from sqlalchemy import Column, Integer\n"
+                "from sqlalchemy.orm import declarative_base\n"
+                "Base = declarative_base()\n"
+                "class Project(Base):\n"
+                '    __tablename__ = "projects"\n'
+                "    id = Column(Integer, primary_key=True)\n"
+                "    owner = Column(Integer)\n"
+                "    def visible_to(self, user):\n"
+                "        return self.owner == user.id\n"
+            ),
+            "app/views.py": (
+                "from .models import Project\n"
+                "def load(session, project_id):\n"
+                "    return session.query(Project).filter_by(id=project_id).one()\n"
+                "def show(session, user, project):\n"
+                "    Project().visible_to(user)\n"
+                "    return session.query(Project).filter_by(id=project.id).all()\n"
+                "def edit(session, user, project):\n"
+                "    Project().visible_to(user)\n"
+                "    return session.query(Project).filter_by(owner=user.id).all()\n"
+                "def badge(user, project):\n"
+                "    return Project().visible_to(user)\n"
+                "def title(user, project):\n"
+                "    return Project().visible_to(user) and 'x'\n"
+                "def icon(user, project):\n"
+                "    return Project().visible_to(user) and 'y'\n"
+                "def page(session, a):\n"
+                "    return load(session, a)\n"
+                "def row(session, b):\n"
+                "    return load(session, b)\n"
+                "def report(session):\n"
+                "    return session.query(Project).filter_by(owner=1).all()\n"
+            ),
+        }
+        repo, snapshot, names = await self.write(files, data=True)
+        check = names["Project.visible_to"]
+        radius = await self.service.get_blast_radius(
+            check, repo, snapshot_id=snapshot, view="places"
+        )
+        self.assertEqual(len(radius["same_data"]), 1, radius.get("same_data"))
+        line = radius["same_data"][0]
+        self.assertTrue(
+            line.startswith(
+                "projects: the table of Project.visible_to's model, read by 2 of "
+                "the 5 callers"
+            ),
+            line,
+        )
+        self.assertIn(f"guard={check!r}", line)
+        # A lookup's callers read the table only through it.
+        lookup = await self.service.get_blast_radius(
+            names["load"], repo, snapshot_id=snapshot, view="places"
+        )
+        self.assertNotIn("same_data", lookup)
+
     async def test_a_wrapper_of_the_same_interface_method_changes_with_it(self):
         # A cache layer implements the interface and calls through it to
         # the next store: a change to the store's method reaches it.

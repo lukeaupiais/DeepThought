@@ -107,8 +107,13 @@ function roleWords(role: string): string {
     .replace('message destination', 'message topic');
 }
 
-export function drawnMeta(box: Box & { role?: string; role_known?: boolean; runs_as?: { name: string; kind: string }[]; members?: string[]; area_name?: string; outside?: boolean }): string {
-  if (box.members) return `${box.members.length} part${box.members.length === 1 ? '' : 's'}`;
+export function drawnMeta(box: Box & { role?: string; role_known?: boolean; runs_as?: { name: string; kind: string }[]; members?: string[]; part_names?: string[]; area_name?: string; outside?: boolean }): string {
+  if (box.members) {
+    // An area says which parts it holds, busiest first.
+    const names = box.part_names ?? [];
+    if (names.length > 1) return names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', ');
+    return `${box.members.length} part${box.members.length === 1 ? '' : 's'}`;
+  }
   if (box.outside && box.area_name) return `in ${box.area_name}`;
   const does = box.role ? roleWords(box.role) : '';
   if (does) return does;

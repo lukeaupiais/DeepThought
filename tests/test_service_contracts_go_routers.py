@@ -58,7 +58,7 @@ func main() {
 
 func auth() gin.HandlerFunc { return nil }
 
-func method() string { return http.MethodGet }
+func method() string { return http.StatusText(http.StatusOK) }
 """
 
 HTTPROUTER = """package main
@@ -497,6 +497,48 @@ func auth(c fiber.Ctx) error { return c.Next() }
 """
 
 
+HELPER_CONFIG = """package config
+
+type Config struct{ site string }
+
+func (c *Config) SiteUrl() string { return c.site }
+
+func (c *Config) BasePath() string {
+	if c.SiteUrl() == "" {
+		return ""
+	}
+	return c.site[1:]
+}
+
+func (c *Config) BaseUri(res string) string {
+	if c.SiteUrl() == "" {
+		return res
+	}
+	return c.BasePath() + res
+}
+
+func ApiUri(version string) string { return "/api/" + version }
+"""
+
+HELPER_ROUTES = """package server
+
+import (
+	"example.com/app/config"
+
+	"github.com/gin-gonic/gin"
+)
+
+func Share(c *gin.Context) {}
+
+func Register(router *gin.Engine, conf *config.Config) {
+	s := router.Group(conf.BaseUri("/s"))
+	s.GET("/:token", Share)
+	api := router.Group(config.ApiUri("v1"))
+	api.GET("/status", Share)
+}
+"""
+
+
 @unittest.skipUnless(READY, "tree-sitter-go is not installed")
 @needs_go
 class FiberRouterTests(unittest.TestCase):
@@ -622,6 +664,25 @@ class FiberRouterTests(unittest.TestCase):
         self.assertEqual(
             found,
             [(10, "chi", ("GET",), "/items/{id}", True, "Show")],
+        )
+
+    def test_a_prefix_a_helper_builds_keeps_its_known_parts(self):
+        # A helper of another package returns its argument, or a base the
+        # flow cannot value before it: the prefix is an unknown base and the
+        # argument. A helper joining constants gives its whole text.
+        found = self.routes(
+            {
+                "app/go.mod": go_mod("example.com/app", "github.com/gin-gonic/gin"),
+                "app/config/config.go": HELPER_CONFIG,
+                "app/server/routes.go": HELPER_ROUTES,
+            }
+        )
+        self.assertEqual(
+            found,
+            [
+                (13, "gin", ("GET",), "/s/{token}", True, "Share"),
+                (15, "gin", ("GET",), "/api/v1/status", False, "Share"),
+            ],
         )
 
     def test_gorilla_mux(self):

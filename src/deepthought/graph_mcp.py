@@ -68,10 +68,11 @@ PLAN_IN_ROUNDS = (
     "further steps, and decide the rest: change, covered (by a step) or "
     "not_affected with a reason. Decide by file or component when one "
     "reason holds for all of them.\n"
-    "4. Repeat: each new step reaches further. Call checkPlan to see "
-    "everything still open. Stop when you judge the wider impact covered; "
+    "4. Repeat: each new step reaches further. checkPlan shows what is new "
+    "since the last check. Stop when you judge the wider impact covered; "
     "whatever stays open is listed as undecided.\n"
-    "5. Report the plan: every line of checkPlan's plan_places, grouped by "
+    "5. Call checkPlan(report=true) once and report the plan: every line of "
+    "its plan_places, grouped by "
     "component or step, then the places you decided not affected with "
     "their reasons, then anything left open."
 )
@@ -396,7 +397,7 @@ def create_server(instructions=None):
         then says what happens at the first places of each component
         (``file:line Name: how the change reaches it, what happens there``:
         ``calls DataCache.get, falls back to the database``); ``group`` (a
-        component, ``tests`` or ``logging``) describes all of one. A
+        component, ``tests`` or ``mocks``) describes all of one. A
         datastore or a deployed service is walked as a failure (``failure``
         overrides): where a caller handles the error and carries on, the walk
         stops, and what lies behind is counted under
@@ -412,8 +413,9 @@ def create_server(instructions=None):
         is not walked past. With the subject the protected data (a table,
         a model, a store method), it answers "what reads this without the
         check": jobs, notifications, search, commands and handlers that
-        skip it. ``same_data`` names the tables most of the subject's callers
-        go on to read, each with that call ready to make.
+        skip it. ``same_data`` names the tables the subject checks (its
+        model's, what it reads itself) and those most of its callers go on
+        to read, each with that call ready to make.
         """
         return await ctx.request_context.lifespan_context.get_blast_radius(
             subject,
@@ -758,23 +760,31 @@ def create_server(instructions=None):
 
         @server.tool()
         async def checkPlan(
-            plan: str, ctx: Context, snapshot_id: str | None = None
+            plan: str,
+            ctx: Context,
+            snapshot_id: str | None = None,
+            report: bool = False,
         ) -> dict:
-            """Where a plan stands: what it reaches that has no decision yet,
-            coarse first (``open_by_component``, then ``open``: one line per
-            file, every place, tagged breaks, taken or re-test), the
-            decisions the graph contradicts, the stale ones (places the plan
-            no longer reaches), ``plan_places`` (every place in the plan, one
-            line per file, to report as is) and ``next``. A newer
-            ``snapshot_id`` re-reads the plan on that snapshot first. Read
-            the plan's history with queryGraph: ``PlanCommit`` nodes
-            (``PARENT``), ``PlanStep`` (``TARGETS``) and ``PlanDecision``
-            (``ABOUT``) nodes, by ``plan_id``."""
+            """What changed in a plan since the last check: places newly
+            reached with no decision (coarse first, ``open_by_component``,
+            then ``open``: one line per file, tagged breaks, taken or
+            re-test), decisions newly contradicted by the graph or stale (no
+            longer reached), and one line of counts. Earlier checks are not
+            repeated. ``report=true`` lists the whole plan once, for the
+            final report: every step, everything open and ``plan_places``
+            (every place the plan changes, one line per file, to report as
+            is). A newer ``snapshot_id`` re-reads the plan on that snapshot
+            first. The plan's history is in the graph for queryGraph:
+            ``PlanCommit`` (``PARENT``), ``PlanStep`` (``TARGETS``) and
+            ``PlanDecision`` (``ABOUT``) nodes, by ``plan_id``."""
             from . import plan_loop
 
             try:
                 return await plan_loop.check_plan(
-                    ctx.request_context.lifespan_context, plan, snapshot_id=snapshot_id
+                    ctx.request_context.lifespan_context,
+                    plan,
+                    snapshot_id=snapshot_id,
+                    report=report,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
