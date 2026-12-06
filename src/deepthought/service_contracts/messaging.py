@@ -36,7 +36,7 @@ import re
 
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
-from ..syntax import identifier
+from ..syntax import decorated_members, identifier
 from .folding import ITEMS, Folder, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
@@ -2545,15 +2545,9 @@ def extract_nest_microservices(sites, language):
         ):
             continue
         body = node.child_by_field_name("body")
-        pending = []
-        for member in [] if body is None else body.named_children:
-            if member.type == "decorator":
-                pending.append(member)
-                continue
+        for member, decorators in decorated_members(body):
             if member.type != "method_definition":
-                pending = []
                 continue
-            decorators, pending = pending, []
             for item in decorators:
                 name, arguments = decorator_call(item)
                 if name not in ("MessagePattern", "EventPattern") or not (
