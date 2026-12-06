@@ -406,6 +406,129 @@ def lines(items):
     return out
 
 
+# What a class must hold for the proposed code to work, read from the
+# graph's own fields, the same way for every language that records them
+# (Python ``self.x``, Go struct fields, TypeScript properties and parameter
+# properties): a class that starts calling a member of a type it holds no
+# field of must take one (its constructor, or what writes its fields,
+# changes), and a field whose last reader the plan removes is written for
+# nothing (what writes it changes).
+_HOLDERS = """
+UNWIND $src AS id MATCH (s) WHERE elementId(s) = id
+OPTIONAL MATCH (o:Symbol)-[:CONTAINS]->(s)
+OPTIONAL MATCH (s)-[:READS_FIELD|WRITES_FIELD]->(:Field)<-[:CONTAINS]-(r:Symbol)
+WITH [x IN [s, o, r] WHERE x IS NOT NULL
+      AND EXISTS { MATCH (x)-[:CONTAINS]->(:Field) }] AS cs
+UNWIND cs AS c
+WITH DISTINCT c
+UNWIND $dst AS id MATCH (t) WHERE elementId(t) = id
+OPTIONAL MATCH (to:Symbol)-[:CONTAINS]->(t)
+WITH c, [x IN [t, to] WHERE x IS NOT NULL AND (
+       x:Class OR x:Struct OR x:Interface
+       OR EXISTS { MATCH ()-[:USES_TYPE]->(x) }
+       OR EXISTS { MATCH (x)-[:CONTAINS]->(:Field) }
+     )] AS ts
+UNWIND ts AS t
+WITH DISTINCT c, t WHERE c <> t
+OPTIONAL MATCH (t)-[:IMPLEMENTS|INHERITS_FROM*1..3]->(sup)
+WITH c, t, [t] + collect(DISTINCT sup) AS kinds
+WHERE NOT EXISTS {
+  MATCH (c)-[:CONTAINS]->(:Field)-[:USES_TYPE]->(k) WHERE k IN kinds
+}
+  // A member that already names the type or calls into it has a way to
+  // reach one (a parameter, a local, a field the graph did not type).
+  AND NOT EXISTS {
+  MATCH (c)-[:CONTAINS]->()-[:USES_TYPE]->(k) WHERE k IN kinds
+}
+  AND NOT EXISTS {
+  MATCH (c)-[:CONTAINS]->()-[:CALLS]->()<-[:CONTAINS]-(k) WHERE k IN kinds
+}
+OPTIONAL MATCH (w)-[:WRITES_FIELD]->(:Field)<-[:CONTAINS]-(c)
+WITH c, t, collect(DISTINCT w) AS ws
+WITH c, t, CASE WHEN size(ws) = 0 THEN [c] ELSE ws END AS places
+UNWIND places AS p
+RETURN DISTINCT c.name AS holder, t.name AS type, p.name AS name,
+       coalesce(p.file_path, p.path) AS file,
+       coalesce(p.source_start_line, p.start_line) AS line, elementId(p) AS id
+"""
+
+_LAST_READER = """
+MATCH (m) WHERE elementId(m) IN $removed
+MATCH (m)-[:READS_FIELD]->(f:Field)
+WHERE NOT EXISTS {
+  MATCH (r)-[:READS_FIELD]->(f) WHERE NOT elementId(r) IN $removed
+}
+  AND NOT elementId(f) IN $removed
+OPTIONAL MATCH (w)-[:WRITES_FIELD]->(f) WHERE NOT elementId(w) IN $removed
+WITH f, [f] + collect(DISTINCT w) AS places
+UNWIND places AS w
+RETURN DISTINCT f.name AS field, w.name AS name,
+       coalesce(w.file_path, w.path) AS file,
+       coalesce(w.source_start_line, w.start_line) AS line, elementId(w) AS id
+"""
+
+
+async def _read(service, query, timeout=30, **params):
+    async with service.driver.session(
+        database=service.database,
+        default_access_mode="READ",
+        notifications_min_severity="OFF",
+    ) as session:
+        tx = await session.begin_transaction(timeout=timeout)
+        try:
+            return await (await tx.run(query, params)).data()
+        finally:
+            await tx.rollback()
+
+
+async def holds(service, items, repo_url, snapshot_id):
+    """Places the proposed code makes change through what classes hold:
+    ``[{step, file, line, name, id, why}]``."""
+    out = []
+    removed = []
+    for e in items:
+        if e["op"] in ("remove", "replace") and e.get("target"):
+            _, ids = await lookup(service, e["target"], repo_url, snapshot_id)
+            removed += [(e["step"], i) for i in ids]
+        if e["op"] == "unlink" or not e.get("links") or not e.get("target"):
+            continue
+        _, src = await lookup(service, e["target"], repo_url, snapshot_id)
+        if not src:
+            continue
+        for link in e["links"]:
+            if link.get("resolved") == "proposed":
+                continue
+            _, dst = await lookup(service, link["to"], repo_url, snapshot_id)
+            if not dst:
+                continue
+            rows = await _read(service, _HOLDERS, src=src, dst=dst)
+            out += [
+                {
+                    **r,
+                    "step": e["step"],
+                    "why": f"{r['holder']} holds no {r['type']}: it must take one",
+                }
+                for r in rows
+            ]
+    if removed:
+        rows = await _read(service, _LAST_READER, removed=[i for _, i in removed])
+        steps = sorted({s for s, _ in removed})
+        out += [
+            {
+                **r,
+                "step": steps[0],
+                "why": (
+                    f"{r['field']} is read by nothing once the plan's removals are done"
+                    if r["name"] == r["field"]
+                    else f"writes {r['field']}, which nothing reads once the "
+                    "plan's removals are done"
+                ),
+            }
+            for r in rows
+        ]
+    return [r for r in out if r.get("file")]
+
+
 _CLEAR = """
 MATCH (n:PlanChange {plan_id: $plan_id, branch: $branch}) DETACH DELETE n
 """

@@ -246,7 +246,54 @@ def _reached(plan):
             site["edits"],
             auto="covered" if site["covered_by"] else None,
         )
+    for h in plan.get("holds", {}).get("rows") or ():
+        put(
+            h["id"],
+            fmt.Place(
+                file=h["file"],
+                line=h.get("line"),
+                name=h["name"],
+                mechanism=h["why"],
+                test=ps._is_test(h["file"]),
+            ),
+            "forced",
+            [h["step"]],
+        )
+        row = out.get(
+            _anchor(
+                fmt.Place(
+                    file=h["file"], line=h.get("line"), name=h["name"], mechanism=""
+                )
+            )
+        )
+        if row is not None:
+            row["why"] = h["why"]
     return out
+
+
+async def _refresh_holds(plan):
+    """What the proposed code makes change through what classes hold
+    (``plan_overlay.holds``), read again only when the overlay or the
+    snapshot changes."""
+    items = _overlay(plan)
+    key = json.dumps(
+        [plan["snapshot_id"]]
+        + [[e["step"], e["op"], e.get("target"), e.get("links")] for e in items],
+        sort_keys=True,
+        default=str,
+    )
+    cached = plan.get("holds") or {}
+    if cached.get("key") == key:
+        return
+    rows = []
+    if items:
+        try:
+            rows = await ov.holds(
+                plan["service"], items, plan["repo_url"], plan["snapshot_id"]
+            )
+        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
+            rows = []
+    plan["holds"] = {"key": key, "rows": rows}
 
 
 _SOURCES = """
@@ -409,6 +456,8 @@ def _by_file(rows):
         }.get(row.get("use"))
         if row["kind"] == "retest" and use:
             tag += ": " + use
+        if row.get("why"):
+            tag += ": " + row["why"]
         places.append(
             fmt.Place(
                 file=p.file,
@@ -894,6 +943,7 @@ async def edit_plan(
             raise ValueError("pass a step, remove_step, decide, document or revert")
     record = await _load(service, plan)
     session_id = record["session_id"]
+    await _refresh_holds(record)
     before = _reached(record)
     await _uses(record, before)
     decided = _decisions(record)
@@ -936,6 +986,7 @@ async def edit_plan(
             commit = await _commit(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
@@ -958,6 +1009,7 @@ async def edit_plan(
             f"remove {remove_step}",
             author,
         )
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(
@@ -1055,11 +1107,13 @@ async def edit_plan(
         record["reverted"].add(revert)
         await _rebuild(record)
         decided = _decisions(record)
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
     if commit:
         out["commit"] = commit["commit_id"]
+    await _refresh_holds(record)
     await _materialize(record, _reached(record), _decisions(record))
     flagged = await _documents(record)
     if kinds == ["document"] and flagged.get(doc["id"]):
@@ -1108,6 +1162,7 @@ async def check_plan(
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
+    await _refresh_holds(record)
     reached = _reached(record)
     await _uses(record, reached)
     decided = _decisions(record)
@@ -1317,6 +1372,7 @@ async def export_plan(service, plan, branch="draft"):
     """The plan as data for review and scoring: one entry per place with its
     verdict and reason, plus the places still open."""
     record = await _load(service, plan, branch)
+    await _refresh_holds(record)
     reached = _reached(record)
     decided = _decisions(record)
     places = []
