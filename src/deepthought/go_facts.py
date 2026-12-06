@@ -437,9 +437,10 @@ class GoFacts:
     # library_env): (file, line, 0-based column, import path, variable,
     # where the package reads it).
     library_env: list[tuple] = field(default_factory=list)
-    # {import path: (package name, ((variable, where read), ...))} of the
-    # libraries the module imports that read a variable (gofacts
-    # package_env).
+    # {import path: (package name, {function: ((variable, where read),
+    # ...)})} of the libraries the module imports that read a variable:
+    # what each exported function reaches, "" what loading the package
+    # reads (gofacts package_env).
     package_env: dict = field(default_factory=dict)
     # Fields the module writes once with a []string literal of constants,
     # where read: (file, line, 0-based column, (element, ...)).
@@ -1655,13 +1656,15 @@ def _read(text, directory, members, facts):
                 )
             )
         elif kind == "package_env":
-            name, reads = facts.package_env.get(item.get("package", ""), ("", ()))
+            name, functions = facts.package_env.get(item.get("package", ""), ("", {}))
             read = (item.get("value", ""), item.get("path", ""))
+            reads = functions.setdefault(item.get("method", ""), ())
             if read not in reads:
-                facts.package_env[item.get("package", "")] = (
-                    item.get("declared") or name,
-                    (*reads, read),
-                )
+                functions[item.get("method", "")] = (*reads, read)
+            facts.package_env[item.get("package", "")] = (
+                item.get("declared") or name,
+                functions,
+            )
         elif kind == "field_param":
             file = relative(item["file"])
             key = (file, item["line"], item["column"], "field_param")

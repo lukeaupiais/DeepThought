@@ -870,6 +870,11 @@ class AnalysisResult:
     # whole workspace rather than parsed from one file, so it is not part of
     # the artifact.
     compiler_modules: object = field(default=None, compare=False, repr=False)
+    # The environment variables the symbols of installed packages the index
+    # names reach in their own package, from the index's receipt
+    # (``deepthought.library_env``): {(manager, package, descriptors):
+    # ((variable, where), ...)}.
+    library_env: object = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.status not in {"succeeded", "partial", "failed", "cancelled"}:
@@ -951,8 +956,11 @@ class AnalysisResult:
             )
 
     def to_dict(self) -> dict:
-        data = json.loads(json.dumps(asdict(replace(self, compiler_modules=None))))
+        data = json.loads(
+            json.dumps(asdict(replace(self, compiler_modules=None, library_env=None)))
+        )
         del data["compiler_modules"]
+        del data["library_env"]
         # Arity is recorded for Java only; other facts keep their serialized
         # identity.
         for item in data["definitions"]:

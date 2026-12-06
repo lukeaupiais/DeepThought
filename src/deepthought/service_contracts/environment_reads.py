@@ -212,13 +212,79 @@ def go_library_reads(library_env):
     ]
 
 
+# What a library's own lookup is called, by the manager its packages come
+# from.
+LIBRARY_LOOKUPS = {"python": "library os.environ", "npm": "library process.env"}
+_IMPORT_LINE = re.compile(
+    rb"^\s*(?:import\b|from\s+\S+\s+import\b|export\s+\*?\s*\{?[^;]*\bfrom\b)"
+    rb"|\brequire\s*\("
+)
+# SCIP's Import role.
+_IMPORT_ROLE = 0x2
+
+
+def indexed_library_reads(indexes, sources):
+    """EnvReads of the references a Python or JavaScript file makes to a
+    symbol of an installed package whose code, inside that package, reaches
+    a read of a variable (an ingested index's ``library_env``, see
+    ``deepthought.library_env``): the reference reads it through the
+    package, ``via`` the package and where it reads it.
+
+    ``sources`` maps the files to read to their content. A reference on an
+    import line reads what the symbol's file reads when it loads; any other
+    what the symbol's function reaches. The caller keeps the first in each
+    function (or file, outside any function)."""
+    from ..library_env import symbol_key
+
+    found = []
+    for index, _ in indexes:
+        symbols = getattr(index, "library_env", None)
+        if not symbols:
+            continue
+        lines = {}
+        for reference in index.references:
+            content = sources.get(reference.file)
+            if content is None:
+                continue
+            key = symbol_key(reference.native_id)
+            reads = symbols.get(key) if key is not None else None
+            if not reads:
+                continue
+            if reference.file not in lines:
+                lines[reference.file] = content.split(b"\n")
+            text = lines[reference.file]
+            # An import loads the symbol's file: what that reads is read
+            # there, once for the file. Any other reference uses the
+            # symbol: what its function reaches is read there.
+            imports = bool(reference.symbol_roles & _IMPORT_ROLE) or (
+                0 < reference.line <= len(text)
+                and _IMPORT_LINE.search(text[reference.line - 1]) is not None
+            )
+            for name, at, how in reads:
+                if (how == "load") != imports:
+                    continue
+                if _known(name):
+                    found.append(
+                        EnvRead(
+                            reference.file,
+                            reference.line,
+                            reference.column,
+                            name,
+                            LIBRARY_LOOKUPS[key[0]],
+                            f"{key[1]} {at}",
+                        )
+                    )
+    return found
+
+
 _GO_IMPORT_BLOCK = re.compile(rb"(?m)^import\s*(?:\(([^)]*)\)|([^\n]*))")
 _GO_IMPORT_SPEC = re.compile(rb'(?:([A-Za-z_]\w*|\.)\s+)?"([^"]+)"')
 
 
 def go_imported_library_reads(sources, package_env):
     """EnvReads of the calls ``name.F(`` a Go file writes into a library it
-    imports that reads a variable (go_facts.GoFacts.package_env), as
+    imports whose function F reaches a read of a variable, or whose loading
+    reads one (go_facts.GoFacts.package_env), as
     go_library_reads gives them for the files the type checker read: where
     the call's file imports the package, by its name or alias. One per
     variable at each call; the caller keeps the first in each function."""
@@ -244,13 +310,19 @@ def go_imported_library_reads(sources, package_env):
         pattern = re.compile(
             rb"(?<![\w.])("
             + b"|".join(re.escape(n.encode()) for n in names)
-            + rb")\.[A-Za-z_]\w*\s*\("
+            + rb")\.([A-Za-z_]\w*)\s*\("
         )
         for match in pattern.finditer(content):
             path = names[match.group(1).decode()]
             line = content.count(b"\n", 0, match.start()) + 1
             column = match.start() - (content.rfind(b"\n", 0, match.start()) + 1)
-            for name, at in package_env[path][1]:
+            functions = package_env[path][1]
+            # What the called function reaches, and what loading the
+            # package reads.
+            reads = dict.fromkeys(
+                (*functions.get(match.group(2).decode(), ()), *functions.get("", ()))
+            )
+            for name, at in reads:
                 if _known(name):
                     found.append(
                         EnvRead(

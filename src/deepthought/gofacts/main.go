@@ -8273,18 +8273,19 @@ func typeParameter(t types.Type) string {
 }
 
 // libraryEnv emits a "library_env" fact for each environment variable a
-// package outside the module and the standard library reads, at the first
-// call of the package's functions or methods in each function of the
-// module (or each file, outside any function): the variable is read by the
-// library code the call runs, as the module's own reads are. A package
-// reads a variable where one of its own non-test files calls os.Getenv or
-// os.LookupEnv with a constant string (a literal, or a constant the package
-// declares); the files of the packages it imports in turn are not read.
+// package outside the module and the standard library reads in the code a
+// call of one of its functions or methods runs (libraryPackage.reach), at
+// the first such call in each function of the module (or each file,
+// outside any function): the variable is read by the library code the call
+// runs, as the module's own reads are. A package reads a variable where one
+// of its own non-test files calls os.Getenv or os.LookupEnv with a constant
+// string (a literal, or a constant the package declares); the files of the
+// packages it imports in turn are not read.
 // Value is the variable, Package the import path, Path where the package
 // reads it (its file, relative to the package's directory, and line).
 func libraryEnv(units []*checkedPackage, root, module string, emit func(fact), where func(token.Pos) (string, int, int)) {
 	defer packageEnv(module, emit)
-	readsOf := func(pkg *types.Package) []libraryRead {
+	readsOf := func(pkg *types.Package) *libraryPackage {
 		path := pkg.Path()
 		if strings.Contains(strings.SplitN(path, "/", 2)[0], ".") && !(module != "" && (path == module || strings.HasPrefix(path, module+"/"))) {
 			if bp, err := build.Default.Import(path, root, build.FindOnly); err == nil {
@@ -8310,13 +8311,17 @@ func libraryEnv(units []*checkedPackage, root, module string, emit func(fact), w
 				if !ok || fn.Pkg() == nil {
 					return true
 				}
-				found := readsOf(fn.Pkg())
-				if len(found) == 0 || done[scope+"\x00"+fn.Pkg().Path()] {
+				library := readsOf(fn.Pkg())
+				if library == nil {
 					return true
 				}
-				done[scope+"\x00"+fn.Pkg().Path()] = true
 				f, line, column := where(n.Pos())
-				for _, r := range found {
+				for _, r := range library.reach(libraryKey(fn)) {
+					key := scope + "\x00" + fn.Pkg().Path() + "\x00" + r.name
+					if done[key] {
+						continue
+					}
+					done[key] = true
 					emit(fact{Kind: "library_env", File: f, Line: line, Column: column, Package: fn.Pkg().Path(), Value: r.name, Path: r.at})
 				}
 				return true
@@ -8354,18 +8359,95 @@ var listedDirs map[string]string
 
 type libraryRead struct{ name, at string }
 
-var libraryReadsCache = map[string][]libraryRead{}
+// libraryFunction is one function or method of a library package: the
+// variables it reads and the functions of the package it calls.
+type libraryFunction struct {
+	reads []libraryRead
+	calls []string
+}
+
+// libraryPackage is a library package's functions by key (libraryKey),
+// and the variables it reads when it is loaded (init functions and
+// package-level variables).
+type libraryPackage struct {
+	functions map[string]*libraryFunction
+	loaded    []libraryRead
+	reached   map[string][]libraryRead
+}
+
+// libraryKey is a function's key in its package: Name, or Type.Name for a
+// method of Type.
+func libraryKey(fn *types.Func) string {
+	signature, ok := fn.Type().(*types.Signature)
+	if !ok || signature.Recv() == nil {
+		return fn.Name()
+	}
+	t := signature.Recv().Type()
+	if pointer, ok := t.(*types.Pointer); ok {
+		t = pointer.Elem()
+	}
+	if named, ok := t.(*types.Named); ok {
+		return named.Obj().Name() + "." + fn.Name()
+	}
+	return ""
+}
+
+// reach is what the package loading reads and what the function key
+// reaches through the calls its package makes: f() to the package's
+// function f, recv.M() on the method's own receiver to the type's method M,
+// T.M and (&T{}).M not followed. Calls into other packages and methods of
+// other values (types the parser cannot tell) are not followed.
+func (p *libraryPackage) reach(key string) []libraryRead {
+	if p == nil {
+		return nil
+	}
+	if found, ok := p.reached[key]; ok {
+		return found
+	}
+	seen := map[string]bool{}
+	names := map[string]bool{}
+	var found []libraryRead
+	add := func(reads []libraryRead) {
+		for _, r := range reads {
+			if !names[r.name] {
+				names[r.name] = true
+				found = append(found, r)
+			}
+		}
+	}
+	add(p.loaded)
+	stack := []string{key}
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[current] {
+			continue
+		}
+		seen[current] = true
+		function := p.functions[current]
+		if function == nil {
+			continue
+		}
+		add(function.reads)
+		stack = append(stack, function.calls...)
+	}
+	p.reached[key] = found
+	return found
+}
+
+var libraryReadsCache = map[string]*libraryPackage{}
 
 // libraryNames is the package name libraryReads read each package as.
 var libraryNames = map[string]string{}
 
-// libraryReads are the environment variables the package at dir (named
-// name; "" for the name most of its files declare) reads in its own
-// non-test files with os.Getenv or os.LookupEnv and a constant name: a
-// literal, or a constant the package declares. Only a library counts: a
-// downloaded module (in the module cache) or a vendored copy, not a module
-// of the repository.
-func libraryReads(path, dir, name string) []libraryRead {
+// libraryReads is the package at dir (named name; "" for the name most of
+// its files declare): the environment variables each of its functions and
+// its loading read in its own non-test files with os.Getenv or
+// os.LookupEnv and a constant name (a literal, or a constant the package
+// declares), and the package's functions each calls. Only a library
+// counts: a downloaded module (in the module cache) or a vendored copy, not
+// a module of the repository.
+func libraryReads(path, dir, name string) *libraryPackage {
 	if found, ok := libraryReadsCache[path]; ok {
 		return found
 	}
@@ -8427,8 +8509,8 @@ func libraryReads(path, dir, name string) []libraryRead {
 			}
 		}
 	}
-	seen := map[string]bool{}
-	var found []libraryRead
+	library := &libraryPackage{functions: map[string]*libraryFunction{}, reached: map[string][]libraryRead{}}
+	hasReads := false
 	for _, file := range files {
 		osName := ""
 		for _, spec := range file.Imports {
@@ -8439,47 +8521,114 @@ func libraryReads(path, dir, name string) []libraryRead {
 				}
 			}
 		}
-		if osName == "" || osName == "_" || osName == "." {
-			continue
+		if osName == "_" || osName == "." {
+			osName = ""
 		}
-		ast.Inspect(file, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) == 0 {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
-				return true
-			}
-			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != osName {
-				return true
-			}
-			variable := ""
-			switch arg := call.Args[0].(type) {
-			case *ast.BasicLit:
-				if arg.Kind == token.STRING {
-					variable, _ = strconv.Unquote(arg.Value)
+		// reads are the lookups under n; calls the package functions it
+		// calls, and the methods of recv (the method's receiver name) of
+		// type owner.
+		collect := func(n ast.Node, recv, owner string) ([]libraryRead, []string) {
+			var reads []libraryRead
+			var calls []string
+			ast.Inspect(n, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
 				}
-			case *ast.Ident:
-				variable = constants[arg.Name]
-			}
-			if variable == "" || seen[variable] {
+				switch fun := call.Fun.(type) {
+				case *ast.Ident:
+					calls = append(calls, fun.Name)
+				case *ast.SelectorExpr:
+					x, ok := fun.X.(*ast.Ident)
+					if !ok {
+						return true
+					}
+					if recv != "" && x.Name == recv {
+						calls = append(calls, owner+"."+fun.Sel.Name)
+						return true
+					}
+					if osName == "" || x.Name != osName || (fun.Sel.Name != "Getenv" && fun.Sel.Name != "LookupEnv") || len(call.Args) == 0 {
+						return true
+					}
+					variable := ""
+					switch arg := call.Args[0].(type) {
+					case *ast.BasicLit:
+						if arg.Kind == token.STRING {
+							variable, _ = strconv.Unquote(arg.Value)
+						}
+					case *ast.Ident:
+						variable = constants[arg.Name]
+					}
+					if variable != "" {
+						position := fset.Position(call.Pos())
+						reads = append(reads, libraryRead{variable, fmt.Sprintf("%s:%d", filepath.Base(position.Filename), position.Line)})
+						hasReads = true
+					}
+				}
 				return true
+			})
+			return reads, calls
+		}
+		for _, decl := range file.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				key, recv, owner := d.Name.Name, "", ""
+				if d.Recv != nil && len(d.Recv.List) > 0 {
+					t := d.Recv.List[0].Type
+					if star, ok := t.(*ast.StarExpr); ok {
+						t = star.X
+					}
+					switch x := t.(type) {
+					case *ast.IndexExpr:
+						t = x.X
+					case *ast.IndexListExpr:
+						t = x.X
+					}
+					ident, ok := t.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					owner = ident.Name
+					key = owner + "." + d.Name.Name
+					if names := d.Recv.List[0].Names; len(names) > 0 {
+						recv = names[0].Name
+					}
+				}
+				if d.Body == nil {
+					continue
+				}
+				reads, calls := collect(d.Body, recv, owner)
+				if d.Recv == nil && d.Name.Name == "init" {
+					library.loaded = append(library.loaded, reads...)
+					continue
+				}
+				function := library.functions[key]
+				if function == nil {
+					function = &libraryFunction{}
+					library.functions[key] = function
+				}
+				function.reads = append(function.reads, reads...)
+				function.calls = append(function.calls, calls...)
+			case *ast.GenDecl:
+				if d.Tok == token.VAR {
+					reads, _ := collect(d, "", "")
+					library.loaded = append(library.loaded, reads...)
+				}
 			}
-			seen[variable] = true
-			position := fset.Position(call.Pos())
-			found = append(found, libraryRead{variable, fmt.Sprintf("%s:%d", filepath.Base(position.Filename), position.Line)})
-			return true
-		})
+		}
 	}
-	libraryReadsCache[path] = found
-	return found
+	if !hasReads {
+		return nil
+	}
+	libraryReadsCache[path] = library
+	return library
 }
 
-// packageEnv emits a "package_env" fact for each variable each library
-// package the module (and its tests) imports reads (libraryReads), with the
-// package's name in Declared, so a call written in a file the type checker
-// did not check names it too.
+// packageEnv emits a "package_env" fact for each variable each exported
+// function of each library package the module (and its tests) imports
+// reaches (libraryPackage.reach), with the function in Method ("" for what
+// loading the package reads) and the package's name in Declared, so a call
+// written in a file the type checker did not check names it too.
 func packageEnv(module string, emit func(fact)) {
 	paths := make([]string, 0, len(listedDirs))
 	for path := range listedDirs {
@@ -8493,16 +8642,25 @@ func packageEnv(module string, emit func(fact)) {
 		if module != "" && (path == module || strings.HasPrefix(path, module+"/")) {
 			continue
 		}
-		reads := libraryReads(path, listedDirs[path], "")
-		if len(reads) == 0 {
+		library := libraryReads(path, listedDirs[path], "")
+		if library == nil {
 			continue
 		}
-		name := ""
-		if cached, ok := libraryNames[path]; ok {
-			name = cached
-		}
-		for _, r := range reads {
+		name := libraryNames[path]
+		for _, r := range library.reach("") {
 			emit(fact{Kind: "package_env", Package: path, Declared: name, Value: r.name, Path: r.at})
+		}
+		keys := make([]string, 0, len(library.functions))
+		for key := range library.functions {
+			if !strings.Contains(key, ".") && ast.IsExported(key) {
+				keys = append(keys, key)
+			}
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			for _, r := range library.reach(key) {
+				emit(fact{Kind: "package_env", Package: path, Declared: name, Method: key, Value: r.name, Path: r.at})
+			}
 		}
 	}
 }
