@@ -18,6 +18,7 @@ import re
 
 from ..syntax import decorated_members, identifier
 from .folding import (
+    ALTERNATIVES,
     MISSING,
     Folder,
     alternatives,
@@ -2011,14 +2012,24 @@ def axios_base(value, modules, folder, content):
     owner = owner[: -len(".default")] if owner.endswith(".default") else owner
     if modules.get(owner) != "axios":
         return None
-    return _client_base(value, folder, content, "baseURL")
+    # A base that is one of several texts (the environments a dotenv file
+    # and the code's own fallback give) is each of them (``axios_url``).
+    with alternatives_fold():
+        return _client_base(value, folder, content, "baseURL")
 
 
 def axios_url(base, url):
     """``url`` sent from an axios instance with base URL ``base``, as axios
     joins them: an absolute or protocol-relative URL ignores the base,
     otherwise the two are joined with one slash. A protocol-relative result
-    is read as http."""
+    is read as http. A base or URL that is one of several texts gives
+    each joined URL."""
+    if ALTERNATIVES in base or ALTERNATIVES in url:
+        return ALTERNATIVES.join(
+            dict.fromkeys(
+                axios_url(b, u) for b in alternatives(base) for u in alternatives(url)
+            )
+        )
     if base and not re.match(r"(?i)^([a-z][a-z0-9+.-]*:)?//", url):
         url = base.rstrip("/") + "/" + url.lstrip("/") if url else base
     return "http:" + url if url.startswith("//") else url
