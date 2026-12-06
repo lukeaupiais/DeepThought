@@ -1323,7 +1323,7 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `followed_code`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `moved`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
@@ -1343,8 +1343,13 @@ the chat model. The port answers from stored edges only:
   taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
   newer snapshot with the overlay: each change done or missing, plus the
   declarations added or removed that the plan did not propose (tests left
-  out). A modification that leaves the node's graph facts unchanged is
-  reported as unchanged, since a body edit may not show.
+  out, reported as unplanned). A modification that leaves the node's graph
+  facts unchanged is reported as missing with a note that a body edit may not
+  show. Every plan text uses the shared words of `docs/plan-vocabulary.md`:
+  why a place is in the plan (planned, must change, re-test), the decision
+  (open, change, covered, not affected), proposed code (+ add, − remove,
+  ~ modify, → link, ↛ unlink), after the code exists (done, missing,
+  unplanned), and the warnings contradicted, stale and moved.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and

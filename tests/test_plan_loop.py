@@ -102,7 +102,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="only reads the result",
         )
         self.assertTrue(
-            any("app.py" in c and "breaks" in c for c in answer["contradicted"]),
+            any("app.py" in c and "must change" in c for c in answer["contradicted"]),
             answer,
         )
         bad = answer["commit"]
@@ -221,7 +221,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        self.assertIn("1 added", answer["proposed_code"], answer)
+        self.assertIn("add 1", answer["proposed_code"], answer)
         self.assertNotIn("overlay_conflicts", answer)
         # Removing what the new code calls is flagged.
         answer = await plan_loop.edit_plan(
@@ -316,7 +316,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             g["change"].split(":", 1)[1].strip().split()[0]: g["status"]
             for g in gate["changes"]
         }
-        self.assertEqual(status, {"~": "done", "+": "done", "-": "missing"}, gate)
+        self.assertEqual(status, {"~": "done", "+": "done", "\u2212": "missing"}, gate)
         self.assertTrue(any("extra" in line for line in gate["unplanned_added"]), gate)
 
     async def test_decisions_follow_their_code_to_a_newer_snapshot(self):
@@ -351,7 +351,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service, plan, snapshot_id=later, report=True
         )
         self.assertNotIn("stale", report)
-        self.assertTrue(report["followed_code"], report)
+        self.assertTrue(report["moved"], report)
         self.assertNotIn("open", report)
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):

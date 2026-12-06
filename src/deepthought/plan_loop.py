@@ -352,7 +352,7 @@ def _contradicted(reached, decided):
             steps = ", ".join(sorted(row["steps"]))
             out.append(
                 f"{anchor} {row['place'].name}: marked not affected, but step "
-                f"{steps} breaks it ({row['place'].mechanism or 'it uses what changes'})"
+                f"{steps} makes it a must change ({row['place'].mechanism or 'it uses what changes'})"
             )
         if (
             d["verdict"] == "covered"
@@ -393,9 +393,13 @@ def _by_file(rows):
     places = []
     for row in rows:
         p = row["place"]
-        tag = {"forced": "breaks", "member": "taken", "retest": "re-test"}.get(
-            row["kind"], row["kind"]
-        )
+        # The shared planning words (docs/plan-vocabulary.md).
+        tag = {
+            "step": "planned",
+            "forced": "must change",
+            "member": "must change",
+            "retest": "re-test",
+        }.get(row["kind"], row["kind"])
         use = {
             "returns": "returns the result as is",
             "uses": "uses the result",
@@ -655,7 +659,7 @@ async def _materialize(plan, reached, decided):
                 "verdict": verdict,
                 "reason": (d or {}).get("reason")
                 or (
-                    "step target"
+                    "planned"
                     if row["auto"] == "step"
                     else "a step covers it"
                     if row["auto"]
@@ -1074,7 +1078,7 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         else [f for f in followed if f"follow:{f}" not in seen["flags"]]
     )
     if shown_followed:
-        out["followed_code"] = shown_followed
+        out["moved"] = shown_followed
     shown_clash = (
         clash if report else [c for c in clash if f"overlay:{c}" not in seen["flags"]]
     )
