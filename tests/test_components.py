@@ -926,6 +926,55 @@ class ComposeTests(unittest.TestCase):
         )
 
     @needs_deploy_tools
+    def test_an_image_running_the_mounted_directory_its_service_names(self):
+        # One image for every service: its entrypoint script starts a file
+        # watcher whose configuration runs a start script, which runs the
+        # mounted directory the service's environment names.
+        files = {
+            "compose.yaml": "services:\n"
+            "  orders:\n    build: docker/app\n    working_dir: /src\n"
+            "    volumes: ['./services:/src']\n"
+            "    environment:\n      SERVICE: orders\n"
+            "  billing:\n    build: docker/app\n    working_dir: /src\n"
+            "    volumes: ['./services:/src']\n"
+            "    environment:\n      SERVICE: billing\n"
+            # A service whose variable is not set runs none.
+            "  unknown:\n    build: docker/app\n    working_dir: /src\n"
+            "    volumes: ['./services:/src']\n",
+            "docker/app/Dockerfile": "FROM golang:1.23\nCOPY watch.conf /etc/\n"
+            "COPY start.sh entrypoint.sh /\n"
+            'ENTRYPOINT ["/entrypoint.sh"]\n',
+            "docker/app/entrypoint.sh": "#!/bin/sh\nwatcher -c /etc/watch.conf\n",
+            "docker/app/watch.conf": "-r '\\.go$' -s sh /start.sh\n",
+            "docker/app/start.sh": "#!/bin/sh\ncd $SERVICE && go run .\n",
+            "services/orders/go.mod": "module example.com/orders\n",
+            "services/orders/main.go": "package main\n",
+            "services/billing/go.mod": "module example.com/billing\n",
+            "services/billing/main.go": "package main\n",
+        }
+        output = self.analyze(files)
+        edges = sorted(
+            (
+                r.source_match["qualified_name"].split("::")[-2],
+                r.target_match["qualified_name"].split("::")[1],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "DEPLOYS"
+        )
+        self.assertEqual(
+            edges,
+            [
+                (
+                    "billing",
+                    "services/billing/go.mod",
+                    "components.compose-mounted-run",
+                ),
+                ("orders", "services/orders/go.mod", "components.compose-mounted-run"),
+            ],
+        )
+
+    @needs_deploy_tools
     def test_invalid_compose_file(self):
         output = self.analyze({"compose.yaml": "services: [\n"})
         self.assertEqual(output.metadata.custom_metrics["analysis_status"], "partial")
