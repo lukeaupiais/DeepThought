@@ -1160,6 +1160,75 @@ def _subpath_source(here, subpath):
     return None
 
 
+def _unbuilt_entries(directory, root=None):
+    """(package directory, subpath, source file, built targets) of each
+    entry point of a package.json under ``directory`` (outside
+    ``node_modules``) none of whose built targets exists, here or under
+    ``root`` (the workspace ``directory`` copies), and whose source is one
+    file: a condition naming an existing source file, else the file the
+    subpath names (``_subpath_source``)."""
+    directory = Path(directory)
+    for walked, names, filenames in os.walk(directory):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        here = Path(walked)
+        if "package.json" not in filenames:
+            continue
+        package = _package(here) or {}
+        if not package.get("name"):
+            continue
+        for subpath, targets in sorted(_subpath_targets(package).items()):
+            paths = [here / t for t in targets]
+            built = [
+                p
+                for p in paths
+                if p.suffix in _DECLARATIONS or p.name.endswith(_DECLARATION_SUFFIXES)
+            ]
+            if not built or any(
+                os.path.lexists(p)
+                or (
+                    root is not None
+                    and os.path.lexists(root / p.relative_to(directory))
+                )
+                for p in built
+            ):
+                continue
+            # A condition naming the source (``"source": "./src/index.ts"``)
+            # says which file it is; else the subpath does.
+            named = sorted(
+                {
+                    p
+                    for p in paths
+                    if p.suffix in _SOURCES
+                    and not p.name.endswith(_DECLARATION_SUFFIXES)
+                    and p.is_file()
+                }
+            )
+            source = (
+                named[0]
+                if len(named) == 1
+                else _subpath_source(here, subpath)
+                if not named
+                else None
+            )
+            if source is None:
+                continue
+            yield here, subpath, source, built
+
+
+def unbuilt_entries(root):
+    """{"package/subpath": absolute source path} of the workspace packages'
+    entry points that are not built (``_unbuilt_entries``), the module
+    names importers write for them (``pkg`` for ``.``)."""
+    found = {}
+    for here, subpath, source, _ in _unbuilt_entries(root):
+        package = (_package(here) or {}).get("name")
+        name = package if subpath == "." else f"{package}/{subpath[2:]}"
+        found.setdefault(name, str(source.resolve()))
+    return found
+
+
 def stub_unbuilt_entries(root, copy):
     """Write, in ``copy`` (a scratch copy of ``root``; never in ``root``), a
     declaration file for each unbuilt entry point of a workspace package
@@ -1184,74 +1253,33 @@ def stub_unbuilt_entries(root, copy):
     them out."""
     root, copy = Path(root), Path(copy)
     written = []
-    for directory, names, filenames in os.walk(copy):
-        names[:] = sorted(
-            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
-        )
-        here = Path(directory)
-        if "package.json" not in filenames:
-            continue
-        package = _package(here) or {}
-        if not package.get("name"):
-            continue
-        for subpath, targets in sorted(_subpath_targets(package).items()):
-            paths = [here / t for t in targets]
-            built = [
-                p
-                for p in paths
-                if p.suffix in _DECLARATIONS or p.name.endswith(_DECLARATION_SUFFIXES)
-            ]
-            if not built or any(
-                os.path.lexists(p) or os.path.lexists(root / p.relative_to(copy))
-                for p in built
+    for here, _, source, built in _unbuilt_entries(copy, root):
+        default = bool(_DEFAULT_EXPORT.search(source.read_bytes()))
+        for path in built:
+            if path.name.endswith(_DECLARATION_SUFFIXES):
+                declaration = path
+            elif path.suffix in _DECLARATIONS:
+                declaration = path.with_suffix(_DECLARATIONS[path.suffix])
+            else:
+                continue
+            # The compiler itself reads ``x.ts`` for ``x.js``.
+            if os.path.lexists(declaration) or (
+                declaration != path
+                and any(os.path.lexists(path.with_suffix(s)) for s in _SOURCES)
             ):
                 continue
-            # A condition naming the source (``"source": "./src/index.ts"``)
-            # says which file it is; else the subpath does.
-            named = sorted(
-                {
-                    p
-                    for p in paths
-                    if p.suffix in _SOURCES
-                    and not p.name.endswith(_DECLARATION_SUFFIXES)
-                    and p.is_file()
-                }
+            module = os.path.relpath(
+                source.with_suffix(_SOURCES[source.suffix]), declaration.parent
             )
-            source = (
-                named[0]
-                if len(named) == 1
-                else _subpath_source(here, subpath)
-                if not named
-                else None
-            )
-            if source is None:
-                continue
-            default = bool(_DEFAULT_EXPORT.search(source.read_bytes()))
-            for path in built:
-                if path.name.endswith(_DECLARATION_SUFFIXES):
-                    declaration = path
-                elif path.suffix in _DECLARATIONS:
-                    declaration = path.with_suffix(_DECLARATIONS[path.suffix])
-                else:
-                    continue
-                # The compiler itself reads ``x.ts`` for ``x.js``.
-                if os.path.lexists(declaration) or (
-                    declaration != path
-                    and any(os.path.lexists(path.with_suffix(s)) for s in _SOURCES)
-                ):
-                    continue
-                module = os.path.relpath(
-                    source.with_suffix(_SOURCES[source.suffix]), declaration.parent
-                )
-                module = Path(module).as_posix()
-                if not module.startswith("."):
-                    module = "./" + module
-                text = f'export * from "{module}";\n'
-                if default:
-                    text += f'export {{ default }} from "{module}";\n'
-                declaration.parent.mkdir(parents=True, exist_ok=True)
-                declaration.write_text(text)
-                written.append(declaration.relative_to(copy).as_posix())
+            module = Path(module).as_posix()
+            if not module.startswith("."):
+                module = "./" + module
+            text = f'export * from "{module}";\n'
+            if default:
+                text += f'export {{ default }} from "{module}";\n'
+            declaration.parent.mkdir(parents=True, exist_ok=True)
+            declaration.write_text(text)
+            written.append(declaration.relative_to(copy).as_posix())
     return sorted(set(written))
 
 
