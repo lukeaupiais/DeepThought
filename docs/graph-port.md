@@ -3480,6 +3480,19 @@ differed by 127 lines. It now keeps only complete answers and gives the
 same edges on every run. On prometheus (Go 1.26, 4 GB GOMEMLIMIT, 4 cores)
 the step went from 1,464 s to 447 s, peak program memory from 13.0 to
 12.1 GB, and edges from 42,532 to 43,317 with none of the earlier ones lost.
+RTA is asked only about the edges VTA found: it follows only their call
+sites, and finds an interface's implementations among the runtime types
+having its rarest method before testing each, so the edges are the same
+while argo-cd's `./cmd` program went from 354 s to 139 s (the earlier
+answer spent most of its time testing every runtime type against every
+interface and formatting edges nobody asked for, and the collector most of
+the rest). A run the kernel kills (a crowded moment: the runs beside it
+held memory too) runs its unfinished programs together once more after the
+others, instead of one by one: alone, each loads again what they share.
+On argo-cd (281 packages, 4 cores, 14.3 GB) one of three runs was killed
+before it printed anything, and its programs, run one by one at 3 to 15
+minutes each, left the step unfinished after 52 minutes with 154 programs
+done; run together again it finished in 28 minutes.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
