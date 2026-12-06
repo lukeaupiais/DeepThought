@@ -565,6 +565,17 @@ new one finds where the class receives it. On the NestJS realworld example
 this adds 14 fields (each a `private readonly` service or repository) and 53
 reads, none wrong.
 
+A Python method that stores a parameter unchanged in its instance
+(`def __init__(self, store: Store): self.store = store`) gives the field
+that parameter's annotation: the annotation's references are the Field's
+uses as well as the method's own signature use, read from Python's own
+parser (an assignment `self.x = p` in a class's method, `self` its first
+parameter, `p` an annotated parameter; static and class methods are
+skipped). A value computed from the parameter (`self.x = make(p)`) is not
+its type. On cosmicpython's code (not tuned on) this adds 5 field types
+(a message bus's unit of work and handler maps, a product's batches), none
+wrong.
+
 Fields are not parsed declarations: each term the index defines on a type
 (`T#name.`) inside a parsed class, struct, interface or enum is a
 `Field`/`Symbol` node of that type (its name `Type.name`). Whether a use
