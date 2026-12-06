@@ -7,7 +7,7 @@ import { Focused, Skeleton } from './Focused';
 import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
-import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, DECISIONS } from './view';
+import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView, DECISIONS } from './view';
 
 /**
  * The side panel: one focused picture of where the cursor is, at one of five
@@ -27,7 +27,7 @@ import { contractKindWords, kindWords, type ArchitectureView, type Box, type Dra
  * the rest, so it stays readable in a narrow panel.
  */
 
-export type Level = 'system' | 'area' | 'service' | 'folder' | 'code' | 'data';
+export type Level = 'system' | 'area' | 'service' | 'folder' | 'code' | 'data' | 'field';
 const KIND_WORDS: Record<string, string> = {
   node_package: 'JavaScript package',
   go_module: 'Go module',
@@ -55,6 +55,8 @@ export interface Spot {
   lens?: { path: string; line: number } | null;
   toward?: string | null;
   contract?: string;
+  /** The field or column whose path is drawn. */
+  field?: string;
   reason?: string;
 }
 
@@ -123,13 +125,23 @@ export function repoName(url: string): string {
 function crumbWords(level: Level, spot: Spot, names: Map<string, string>): string {
   if (level === 'system') return 'System';
   if (level === 'area') return spot.area && names.get(spot.area) ? `${names.get(spot.area)} area` : 'Area';
-  if (level === 'service') return (spot.drawn && names.get(spot.drawn)) || (spot.component && names.get(spot.component)) || shortName(spot.component ?? 'Service');
+  if (level === 'service') return (spot.drawn && names.get(spot.drawn)) || (spot.component && names.get(spot.component)) || componentWords(spot.component);
   if (level === 'folder') {
     const name = spot.folder?.split('/').slice(-1)[0] ?? '';
     return name.includes('.') ? name : `${name}/`;
   }
   if (level === 'data') return (spot.contract && names.get(spot.contract)) || 'who uses it';
+  if (level === 'field') return (spot.field && names.get(spot.field)) || 'where it travels';
   return (spot.lens && names.get(codeKey(spot.lens))) || (spot.lens ? `${spot.lens.path.split('/').pop()}:${spot.lens.line}` : 'Code');
+}
+
+/** A component by its id when no picture has named it yet: the folder its manifest sits in. */
+export function componentWords(id: string | null | undefined): string {
+  if (!id) return 'Service';
+  const parts = id.split('::');
+  const manifest = parts.length >= 3 ? parts[1] : id;
+  const folder = manifest.includes('/') ? manifest.slice(0, manifest.lastIndexOf('/')) : '';
+  return shortName(folder || manifest || id);
 }
 
 function codeKey(at: { path: string; line: number }): string {
@@ -392,11 +404,12 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     folder: !!spot?.component && spot?.folder !== undefined,
     code: !!spot?.lens,
     data: !!spot?.contract,
+    field: !!spot?.field,
   };
   // With one area, the system is that area: one picture, one step.
   const whole = spot?.area === 'area:.';
   if (whole) can.area = false;
-  const shown: Level = !spot ? 'system' : spot.level === 'data' ? 'code' : whole && spot.level === 'area' ? 'system' : spot.level;
+  const shown: Level = !spot ? 'system' : spot.level === 'data' || spot.level === 'field' ? 'code' : whole && spot.level === 'area' ? 'system' : spot.level;
   const order: Level[] = ['system', 'area', 'service', 'folder', 'code'];
   const at = order.indexOf(shown);
   const inPicture = shown === 'service' || shown === 'folder';
@@ -427,7 +440,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
       if (l === 'folder' && l !== shown && !spot.folder) continue;
       crumbs.push({ label: crumbWords(l, spot, names), to: l === shown && spot.level !== 'data' ? null : { ...spot, level: l, toward: null, reason: undefined } });
     }
-    if (spot.level === 'data') crumbs.push({ label: crumbWords('data', spot, names), to: null });
+    if (spot.level === 'data' || spot.level === 'field') crumbs.push({ label: crumbWords(spot.level, spot, names), to: null });
   }
   const trailKey = crumbs.map((c) => c.label).join('>');
   useEffect(() => {
@@ -468,6 +481,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onMiddle={onMiddle} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
+      {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
       {spot.level === 'code' && spot.lens && (
         <CodeLevel
           client={client}
@@ -480,6 +494,10 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           places={plan && planView ? planView.places : undefined}
           onName={(name) => learn([[codeKey(spot.lens!), name]])}
           goTo={(path, line, name) => go({ ...spot, level: 'code', lens: { path, line }, file: path, folder: dirname(path) }, name)}
+          onField={(id, name) => {
+            learn([[id, name]]);
+            go({ ...spot, level: 'field', field: id }, name);
+          }}
           onContract={(id, name) => {
             learn([[id, name]]);
             go({ ...spot, level: 'data', contract: id }, name);
@@ -890,6 +908,25 @@ function DataLevel({ client, elk, repo, snapshot, spot, opening, width }: Omit<L
 const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'declares', 'maps to', 'handles']);
 
 /** The contract in the data layer, the components touching it above, arrows the way the data goes. */
+/** Where one field's value travels: copied into other fields, mapped to columns, the same field on the wire. */
+function FieldLevel({ client, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
+  const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? ''), [client, repo, snapshot, spot.field]);
+  if (error) return <p className="dt-error dt-small">{error}</p>;
+  if (!view) return <Loading name={opening} width={width} />;
+  const start = view.boxes.find((b) => b.id === view.start);
+  return (
+    <>
+      <h2 className="dt-panel-title">{start?.name ?? opening}</h2>
+      <p className="dt-muted dt-small">
+        Where its value goes: {view.summary.places} place{view.summary.places === 1 ? '' : 's'} in {view.summary.components} part
+        {view.summary.components === 1 ? '' : 's'}
+        {view.complete ? '' : ' · the walk stopped early'}
+      </p>
+      <Focused boxes={view.boxes} lines={view.lines} here={view.start} width={width} label={`Where ${start?.name ?? 'the field'} travels`} />
+    </>
+  );
+}
+
 export function dataPicture(lens: LensView, contract?: string) {
   const entry = lens.coupling.find((c) => c.contract.id === contract) ?? lens.coupling[0];
   if (!entry) return null;

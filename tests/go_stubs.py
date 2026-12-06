@@ -1195,6 +1195,25 @@ func (b DeleteBuilder) From(from string) DeleteBuilder                    { retu
 """,
 }
 
+# A fork of squirrel under another path and package name.
+STUBS["github.com/acme/sqlbuild"] = {
+    "sqlbuild.go": STUBS["github.com/Masterminds/squirrel"]["squirrel.go"].replace(
+        "package squirrel", "package sqlbuild"
+    ),
+}
+
+# Named squirrel, but no query builder: no Insert, Update or Delete.
+STUBS["github.com/other/squirrel"] = {
+    "squirrel.go": """package squirrel
+
+type Nest struct{}
+
+func Select(names ...string) Nest { return Nest{} }
+
+func (n Nest) From(tree string) Nest { return n }
+""",
+}
+
 STUBS["github.com/doug-martin/goqu/v9"] = {
     "goqu.go": """package goqu
 
@@ -1322,5 +1341,45 @@ STUBS["github.com/caarlos0/env/v11"] = {
     "env.go": """package env
 
 func Parse(v interface{}) error { return nil }
+""",
+}
+
+STUBS["github.com/zeromicro/go-zero"] = {
+    "core/conf/config.go": """package conf
+
+func MustLoad(path string, v any) {}
+""",
+}
+
+STUBS["github.com/zeromicro/go-queue"] = {
+    "kq/kq.go": """package kq
+
+import "context"
+
+type KqConf struct {
+\tBrokers []string
+\tGroup   string
+\tTopic   string
+\tOffset  string `json:",options=first|last,default=last"`
+}
+
+type ConsumeHandler interface {
+\tConsume(ctx context.Context, key, value string) error
+}
+
+type MessageQueue interface {
+\tStart()
+\tStop()
+}
+
+type Pusher struct{}
+
+func NewPusher(addrs []string, topic string) *Pusher { return &Pusher{} }
+
+func (p *Pusher) Push(ctx context.Context, v string) error { return nil }
+
+func MustNewQueue(c KqConf, handler ConsumeHandler) MessageQueue { return nil }
+
+func NewQueue(c KqConf, handler ConsumeHandler) (MessageQueue, error) { return nil, nil }
 """,
 }

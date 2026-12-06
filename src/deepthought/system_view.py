@@ -1026,6 +1026,21 @@ class SystemViews:
             snapshot_id,
             id=here["id"],
         )
+        # Fields of this code whose values travel elsewhere (copied into
+        # other fields, mapped to columns, or the same wire field): each can
+        # be followed as a field path.
+        fields = await self._rows(
+            scope + "UNWIND scope AS s "
+            "MATCH (s) WHERE s:Field "
+            "OPTIONAL MATCH (s)-[r:COPIES_FIELD|MAPS_COLUMN|SAME_FIELD]-() "
+            "WITH s, count(r) AS links WHERE links > 0 "
+            "RETURN s.qualified_name AS id, coalesce(s.display_name, s.name) AS name, "
+            "coalesce(s.start_line, s.line) AS line, links "
+            "ORDER BY links DESC, name LIMIT 12",
+            repo_url,
+            snapshot_id,
+            id=here["id"],
+        )
         contracts = await self._rows(
             scope + "UNWIND scope AS s "
             "MATCH (s)-[r]->(k:Contract {repo_url:$repo_url,snapshot_id:$snapshot_id}) "
@@ -1069,6 +1084,7 @@ class SystemViews:
             ],
             contracts=contracts,
             members=members[0]["members"] if members else 0,
+            fields=fields,
         )
 
     async def lens_impact(self, repo_url, snapshot_id, path, line):

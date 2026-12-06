@@ -697,7 +697,8 @@ async def blast_radius(
                     exclude_tests,
                     failure,
                 )
-            return await _walk(
+            trace = {}
+            answer = await _walk(
                 tx,
                 subject,
                 repo_url,
@@ -712,9 +713,71 @@ async def blast_radius(
                 view,
                 failure,
                 stops,
+                trace=trace,
             )
+            if group is None:
+                await _text_search(
+                    service, tx, answer, trace, exclude_tests, repo_url, snapshot_id
+                )
+            return answer
         finally:
             await tx.rollback()
+
+
+# Contracts code names by a string it writes out whole: a text search for
+# that string finds their uses.
+_TEXT_CONTRACTS = ("EnvironmentVariable", "MessageDestination")
+
+
+async def _text_search(service, tx, answer, trace, exclude, repo_url, snapshot_id):
+    """Whether a text search for the subject's name would find more than
+    the answer: every line of the analyzed files naming a declaration
+    subject is accounted for (a link from a place the walk reached, the
+    declaration, an import, a comment, a string, another declaration of the
+    name, a call no resolver linked and why, a test the answer leaves out)
+    and what is left is named. Said in ``text_search``; when nothing is
+    left, ``completeness`` says a text search adds nothing. Needs the
+    service's workspace (the files as analyzed); it only adds to an answer
+    and never fails it."""
+    root = trace.get("root") or {}
+    named = root.get("contract_kind") in _TEXT_CONTRACTS
+    if (
+        getattr(service, "workspace", None) is None
+        or not isinstance(answer, dict)
+        or (root.get("contract") and not named)
+        or root.get("file_node")
+        or not root.get("name")
+    ):
+        return
+    # A declaration by the last part of its name; a variable or a message
+    # destination by its whole name, as code writes it in a string.
+    name = root["name"] if named else root["name"].rsplit(".", 1)[-1]
+    ids = {
+        id
+        for id, node in trace["seeds"].items()
+        if node is root or node.get("qualified_name") == root.get("qualified_name")
+    }
+    try:
+        check = await service.account_mentions(
+            tx, name, ids, set(trace["nodes"]), repo_url, snapshot_id
+        )
+    except Exception:  # noqa: BLE001 - an answer never fails for its check
+        return
+    if not check:
+        return
+    from .result_text import text_search_sentence
+
+    if exclude:
+        tests = [e for e in check.get("left_out") or () if _is_test(e["file"])]
+        check["left_out"] = [e for e in check["left_out"] if e not in tests]
+        check["excluded_tests"] = len(tests)
+    said, settled = text_search_sentence(check)
+    answer["text_search"] = said
+    if settled and isinstance(answer.get("completeness"), str):
+        answer["completeness"] = (
+            answer["completeness"].rstrip(".")
+            + f"; a text search for {name} finds nothing more."
+        )
 
 
 async def _rows(tx, query, **parameters):
@@ -1931,6 +1994,7 @@ async def _walk(
     failure=None,
     stops=None,
     reached_only=False,
+    trace=None,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     if failure is None:
@@ -1939,6 +2003,10 @@ async def _walk(
     # reached from, not walked past.
     stopped = {}
     nodes = dict(seeds)
+    if trace is not None:
+        # What the answer reached, for its text search (``_text_search``):
+        # ``nodes`` loses what the answer drops as it goes.
+        trace.update(root=root, seeds=seeds, nodes=nodes)
     # A declaration (or a file) that changes changes what it produces: what
     # it and the declarations it calls write, publish and set, whose
     # readers and consumers depend on it though they never call it. They
@@ -3474,24 +3542,57 @@ _CODE_LINES = (
 # reaching each.
 _SAME_DATA = (
     "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
-    "MATCH (c)-[:CALLS]->(s) "
+    "MATCH (c)-[:CALLS]->()-[:DISPATCHES_TO*0..1]->(s) "
     "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
     "AND NOT elementId(c) IN $ids "
     "WITH DISTINCT c "
-    "MATCH (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
-    "WHERE t:DbTable OR t:DbColumn "
+    # What a caller reads on its own, not through the subject.
+    "MATCH path = (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
+    "WHERE (t:DbTable OR t:DbColumn) "
+    "AND NONE(n IN nodes(path) WHERE elementId(n) IN $ids) "
     "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
     "WITH coalesce(table, t) AS table, c "
     "RETURN table.qualified_name AS table, table.name AS name, "
     "collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) AS callers"
 )
 _SAME_DATA_SHOWN = 3
+_SUBJECT_CALLERS = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (c)-[:CALLS]->()-[:DISPATCHES_TO*0..1]->(s) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND NOT elementId(c) IN $ids "
+    "RETURN DISTINCT elementId(c) AS id, coalesce(c.file_path, c.path) AS path"
+)
+# The data a check is about: the table of the model it is a method of (a
+# class holding it, or the Go type its receiver is), and the tables it
+# reads itself, through at most three calls.
+_CHECKED_DATA = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "CALL { WITH s "
+    "MATCH (owner)-[:CONTAINS]->(s) WHERE NOT owner:File "
+    "RETURN owner "
+    "UNION WITH s "
+    "MATCH (s)-[:SIGNATURE_USES]->(owner) "
+    "WHERE s.name = owner.name + '.' + split(s.name, '.')[-1] "
+    "RETURN owner } "
+    "MATCH (owner)-[:MAPS_TO]->(t:DbTable) "
+    "RETURN t.qualified_name AS table, t.name AS name, 0 AS hops "
+    "UNION "
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH path = (s)-[:CALLS|DISPATCHES_TO*0..3]->(x)-[:READS|READS_COLUMN]->(t) "
+    "WHERE (t:DbTable OR t:DbColumn) AND x.repo_url = $repo_url "
+    "AND x.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
+    "WITH coalesce(table, t) AS t, min(length(path)) AS hops "
+    "RETURN t.qualified_name AS table, t.name AS name, hops"
+)
 
 
 async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
-    """The data most of the subject's callers go on to read (``_SAME_DATA``),
-    most callers first, and how to list the code reaching the same data
-    without the subject: a guarded walk from each table. When the subject
+    """The data the subject checks (``_CHECKED_DATA``: its model's table,
+    what it reads itself) that its callers read too, and the data most of
+    its callers go on to read (``_SAME_DATA``), most callers first, and how
+    to list the code reaching the same data without the subject: a guarded walk from each table. When the subject
     is a check (a permission, a lookup scoped to a user), that is the code
     reading the data without it; tests are left out."""
     rows = await _rows(
@@ -3502,7 +3603,15 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
         snapshot_id=snapshot_id,
     )
     callers = {
-        ident for row in rows for ident, path in row["callers"] if not _is_test(path)
+        row["id"]
+        for row in await _rows(
+            tx,
+            _SUBJECT_CALLERS,
+            ids=sorted(seeds),
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        if not _is_test(row["path"])
     }
     found = []
     for row in rows:
@@ -3512,11 +3621,46 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
         if len(reach) > 1 and 2 * len(reach) >= len(callers):
             found.append((-len(reach), row["name"] or "", row["table"], len(reach)))
     found.sort()
+    short = _short_subject(subject)
+    said = {}
+    # What the subject checks comes first: its model's table, then what it
+    # reads itself, nearest first; then what most of its callers read.
+    checked = await _rows(
+        tx,
+        _CHECKED_DATA,
+        ids=sorted(seeds),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    # Only data two or more of its callers read on their own too: a check
+    # guards what is read after it.
+    read_after = {
+        row["table"]: {i for i, path in row["callers"] if not _is_test(path)}
+        for row in rows
+    }
+    best = {}
+    for row in checked:
+        if len(read_after.get(row["table"], ())) > 1 and (
+            row["table"] not in best or row["hops"] < best[row["table"]]["hops"]
+        ):
+            best[row["table"]] = row
+    for row in sorted(best.values(), key=lambda r: (r["hops"], r["name"] or "")):
+        count = len(read_after[row["table"]])
+        said[row["table"]] = (
+            row["name"],
+            (
+                f"the table of {short}'s model"
+                if row["hops"] == 0
+                else f"read by {short} itself"
+            )
+            + f", read by {count} of the {len(callers)} callers",
+        )
+    for _, name, table, count in found:
+        said.setdefault(table, (name, f"read by {count} of the {len(callers)} callers"))
     return [
-        f"{name}: read by {count} of the {len(callers)} callers; code reading it "
-        f"without {_short_subject(subject)}: getBlastRadius(subject={table!r}, "
-        f"guard={subject!r})"
-        for _, name, table, count in found[:_SAME_DATA_SHOWN]
+        f"{name}: {why}; code reading it without {short}: "
+        f"getBlastRadius(subject={table!r}, guard={subject!r})"
+        for table, (name, why) in list(said.items())[:_SAME_DATA_SHOWN]
     ]
 
 

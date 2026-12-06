@@ -45,7 +45,9 @@ class HttpTemplateTests(unittest.TestCase):
         self.assertEqual(request_target(U + "/a/" + U + U).segments, ("a", U))
         self.assertIsNone(request_target("http://" + U + "/a").host)
         self.assertEqual(request_target("http://" + U + "/a").segments, ("a",))
-        self.assertEqual(request_target(U + "a").reason, "base_not_separated")
+        # A path written relative to the base starts where the base ends.
+        self.assertEqual(request_target(U + "a/" + U).segments, ("a", U))
+        self.assertEqual(request_target(U + ".json").reason, "base_not_separated")
         self.assertEqual(request_target(U + ":" + U + "/a").segments, ("a",))
         self.assertEqual(request_target(U + ":8080/a/b").segments, ("a", "b"))
         self.assertIsNone(request_target(U + ":8080/a").host)
@@ -500,8 +502,9 @@ class SpringContractTests(unittest.TestCase):
                     "linked",
                     "/stats/{accountName}",
                 ),
-                # The field has a setter, so its value is not fixed.
-                ("PUT", U + "stats/" + U, "unresolved", "base_not_separated"),
+                # The field has a setter, so its value is not fixed; the
+                # path written relative to it still fits the route.
+                ("PUT", U + "stats/" + U, "linked", "/stats/{accountName}"),
             ],
         )
         self.assertIn(
