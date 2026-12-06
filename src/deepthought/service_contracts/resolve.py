@@ -9,7 +9,13 @@ with a reason, and produces no link.
 from dataclasses import dataclass
 
 from .gateways import forward
-from .http import PLACEHOLDER, best_routes, request_target, route_template
+from .http import (
+    PLACEHOLDER,
+    best_routes,
+    match_rank,
+    request_target,
+    route_template,
+)
 from .listeners import LOOPBACK, under
 
 HTTP_SERVICE_PATH = "service-contracts.http-service-path"
@@ -17,6 +23,7 @@ HTTP_PATH = "service-contracts.http-path"
 HTTP_GATEWAY = "service-contracts.http-gateway"
 HTTP_LOCAL_PORT = "service-contracts.http-local-port"
 HTTP_UNKNOWN_BASE = "service-contracts.http-path-unknown-base"
+HTTP_REQUEST_BASE = "service-contracts.http-path-request-base"
 
 
 @dataclass(frozen=True)
@@ -33,7 +40,14 @@ class RequestResolution:
 
 
 def resolve_requests(
-    routes, requests, gateways=(), hosts=None, project=None, ports=None, served=None
+    routes,
+    requests,
+    gateways=(),
+    hosts=None,
+    project=None,
+    ports=None,
+    served=None,
+    handlers=None,
 ):
     """One resolution per request, in request order.
 
@@ -83,6 +97,16 @@ def resolve_requests(
     request links only when exactly one route fits with that many. A
     request with a literal host names its server, so it does not take part:
     only a relative path, or one under an unknown base of its own, does.
+
+    The other way round, a request under an unknown base of its own
+    (``baseUrl + "/version"``) that still fits no route matches a route's
+    path after one or more of the route's leading literal segments, which
+    stand for the path that base adds (rule ``http-path-request-base``;
+    ``_below_request_base``). That base may name any server, the request's
+    own program or an outside API among them, so only the routes of another
+    known project of the repository take part (none for a request naming a
+    service the repository does not serve), and the request links only when
+    one route fits.
     """
     templates = [
         (
@@ -97,6 +121,7 @@ def resolve_requests(
     unknown_base = {r.id for r in routes if r.base_unknown and r.base_written}
     services = {r.service for r in routes if r.service}
     route_files = {r.id: r.file for r in routes}
+    by_id = {r.id: r for r in routes}
     resolutions = []
     for request in requests:
         target = request_target(request.url)
@@ -200,12 +225,39 @@ def resolve_requests(
             )
             if best:
                 rule = HTTP_UNKNOWN_BASE
+        own = (
+            project(request.file)
+            if project is not None
+            and not best
+            and not forwarded
+            and target.host is None
+            and request.url.startswith(PLACEHOLDER)
+            and (request.target_service is None or request.target_service in services)
+            else None
+        )
+        if own is not None:
+            # A base the source does not fix may name any server, the
+            # request's own program or an outside API among them: only the
+            # routes of another project of the repository take part, and a
+            # request naming a service nothing here serves takes none.
+            best = _below_request_base(
+                request.method,
+                segments,
+                [
+                    c
+                    for c in candidates
+                    if _literal(c[2]) and project(route_files[c[0]]) not in (None, own)
+                ],
+            )
+            if best:
+                rule = HTTP_REQUEST_BASE
         shown = "/" + "/".join(s.replace(PLACEHOLDER, "{?}") for s in segments)
         common = {
             "path": shown,
             "target_service": service,
             "gateway": gateway,
         }
+        best = _one_handler(best, by_id, handlers)
         if len(best) == 1:
             resolutions.append(
                 RequestResolution(request.id, "linked", best[0], rule, **common)
@@ -227,6 +279,29 @@ def resolve_requests(
                 )
             )
     return resolutions
+
+
+def _one_handler(best, by_id, handlers=None):
+    """The tied routes as one when they are one endpoint: the same
+    registration reached through several routers whose prefixes spell the
+    same path, or registrations of one handler on the same path (a server
+    mounting its API on two routers). Whichever serves the request, the
+    same code handles it, so it links to one of them: a route with a fully
+    known path first, then the first declared. Routes with different
+    handlers stay tied, as do routes whose handler is not known apart from
+    the declaration around them (``handlers``: route id -> the handler it
+    names as a declaration of its own; None takes ``handler_id``)."""
+    if len(best) < 2:
+        return best
+    tied = [by_id[key] for key in best]
+    named = {
+        (handlers or {}).get(r.id) if handlers is not None else r.handler_id
+        for r in tied
+    }
+    if len({(r.file, r.line) for r in tied}) > 1 and (len(named) > 1 or None in named):
+        return best
+    chosen = min(tied, key=lambda r: (r.base_unknown, r.file, r.line, r.id))
+    return (chosen.id,)
 
 
 def _literal(template):
@@ -263,3 +338,47 @@ def _under_unknown_base(method, segments, candidates):
         if found:
             return found
     return ()
+
+
+def _below_request_base(method, segments, candidates):
+    """The routes whose path, after one or more leading literal segments,
+    the request's path fits, when the request's own base is unknown
+    (``baseUrl + "/tasks/" + id``): the skipped route segments are taken as
+    the path the base adds (``/api/v1``). The base may add any number of
+    segments, so every route that fits with some number skipped is
+    returned, sorted: the request links only when that is one route. The
+    request's path must hold two segments of literal text.
+
+    Where the base ends is a guess, so the fit must be exact: the path's
+    first segment is literal text equal to the route literal it lands on,
+    and no literal text of the path stands for a route variable or pattern
+    (``/rag/{?}`` does not fit ``/wf/{id}/reset``)."""
+    # One literal segment (``/latest``) is too little to tell this
+    # repository's route from an outside API's under a configured base.
+    if sum(PLACEHOLDER not in s for s in segments) < 2:
+        return ()
+    longest = max((len(c[2]) for c in candidates), default=0)
+    found = set()
+    for skip in range(1, longest):
+        shortened = [
+            (key, methods, template[skip:], *rest)
+            for key, methods, template, *rest in candidates
+            if len(template) > skip
+            and all(s.kind == "literal" for s in template[:skip])
+            and _joined(segments, template[skip:], rest)
+        ]
+        found.update(best_routes(method, segments, shortened))
+    return tuple(sorted(found))
+
+
+def _joined(segments, template, folded):
+    """Whether ``segments`` fit ``template`` exactly enough to place the end
+    of an unknown base before them (``_below_request_base``)."""
+    if folded and folded[0]:
+        segments = tuple(s.lower() for s in segments)
+    ranks = match_rank(segments, template)
+    if ranks is None or PLACEHOLDER in segments[0] or ranks[0] != 3:
+        return False
+    return all(
+        rank >= 2 or PLACEHOLDER in segment for rank, segment in zip(ranks, segments)
+    )

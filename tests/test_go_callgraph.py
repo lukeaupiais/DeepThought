@@ -254,6 +254,55 @@ class FailureTests(unittest.TestCase):
         runs = Path(str(binary) + ".runs").read_text().splitlines()
         self.assertEqual([run.split()[1:] for run in runs], [["./a", "./b"], ["./b"]])
 
+    @unittest.skipUnless(GO_READY, "Provision Go")
+    def test_a_killed_batch_runs_its_unfinished_programs_together_again(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/m\n\ngo 1.21\n",
+                "a/a.go": "package a\n",
+                "b/b.go": "package b\n",
+                "c/c.go": "package c\n",
+            },
+        )
+        binary = Path(root) / "gocallgraph"
+        # Killed while loading the first time, once a's edges are whole the
+        # second;
+        # the third run, of b and c, ends well.
+        binary.write_text(
+            "#!/bin/sh\n"
+            'echo "$@" >> "$0.runs"\n'
+            'tries=$(wc -l < "$0.runs")\n'
+            'if [ "$tries" = 1 ]; then kill -9 $$; fi\n'
+            "i=0\n"
+            'for p in "$@"; do case $p in ./*)\n'
+            '  i=$((i + 1)); echo "## $p"; n=${p#./}\n'
+            '  if [ "$tries" = 2 ] && [ "$i" = 2 ]; then kill -9 $$; fi\n'
+            f'  printf "{root}/$n/$n.go\\t1\\t2\\t{root}/$n/$n.go\\t3\\t4\\tM\\n";;\n'
+            "esac; done\n"
+        )
+        binary.chmod(0o755)
+        environ = {"DEEPTHOUGHT_CACHE": tempfile.mkdtemp()}
+        self.addCleanup(shutil.rmtree, environ["DEEPTHOUGHT_CACHE"])
+        # One worker: the three programs are one batch.
+        with (
+            mock.patch.dict(os.environ, environ),
+            mock.patch.object(go_callgraph, "callgraph_workers", return_value=1),
+        ):
+            calls, failures = dynamic_calls(root, {"": ["a", "b", "c"]}, binary)
+        self.assertEqual(failures, {})
+        self.assertEqual(
+            calls,
+            [DynamicCall(f"{n}/{n}.go", 1, 1, f"{n}/{n}.go", 3, 3, "M") for n in "abc"],
+        )
+        runs = Path(str(binary) + ".runs").read_text().splitlines()
+        self.assertEqual(
+            [run.split()[1:] for run in runs],
+            [["./a", "./b", "./c"], ["./a", "./b", "./c"], ["./b", "./c"]],
+        )
+
     def test_a_program_killed_every_time_says_so(self):
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root)
@@ -774,6 +823,73 @@ class FunctionValueTests(unittest.TestCase):
             edges,
             [("Client.Do", "f", 9, "double"), ("Client.Do", "f", 9, "inc")],
         )
+
+
+# Wrappers calling each other in a cycle: A and B each embed an interface
+# the other implements, and only A's leads on to C. The call in callB can
+# reach B only.
+WRAPPER_CYCLE = """package main
+
+type P interface {
+	M()
+	p()
+}
+
+type Q interface{ M() }
+
+type R interface {
+	M()
+	r()
+}
+
+type C struct{}
+
+func (C) M() {}
+
+type A struct{ Q }
+
+func (A) p() {}
+
+type B struct{ P }
+
+func (B) r() {}
+
+func callP(p P) { p.M() }
+
+func callB(r R) { r.M() }
+
+func main() {
+	callP(A{C{}})
+	callB(B{A{C{}}})
+}
+"""
+
+
+@unittest.skipUnless(GO_READY and _pinned(), "go and the pinned call graph tool")
+class WrapperCycleTests(unittest.TestCase):
+    def test_a_call_through_a_cycle_of_wrappers_reaches_what_they_lead_to(self):
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        _write(
+            root,
+            {
+                "go.mod": "module example.com/cycle\n\ngo 1.21\n",
+                "main.go": WRAPPER_CYCLE,
+            },
+        )
+        cache = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, cache)
+        # Which wrapper was met first depended on map order, and the one met
+        # second was kept as reaching nothing: run it a few times.
+        for _ in range(4):
+            with mock.patch.dict(os.environ, {"DEEPTHOUGHT_CACHE": cache}):
+                shutil.rmtree(Path(cache) / "gocallgraph-results", ignore_errors=True)
+                calls, failures = dynamic_calls(root, {"": ["."]}, _pinned())
+            self.assertEqual(failures, {})
+            self.assertEqual(
+                sorted((c.line, c.callee_line, c.callee_name) for c in calls),
+                [(27, 17, "M"), (29, 17, "M")],
+            )
 
 
 if __name__ == "__main__":

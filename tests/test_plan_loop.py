@@ -1,5 +1,6 @@
 """Plans refined in rounds and kept in the graph like commits."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -37,9 +38,41 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(
             self.plan_nodes,
             plan,
-            "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n",
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         return plan, names
+
+    @unittest.skipUnless(
+        os.environ.get("DEEPTHOUGHT_NEO4J_SINGLE_SNAPSHOT_TEST") == "1",
+        "Raw Cypher needs a database holding only this test's snapshot",
+    )
+    async def test_raw_cypher_still_works_once_a_plan_is_kept(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        repo, snapshot = exported["repo"], exported["snapshot"]
+        query = "MATCH (n:Symbol) RETURN count(n) > 0 AS any"
+        raw = await self.service.query_cypher(
+            query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
+        )
+        self.assertEqual(raw["items"], [{"any": True}])
+        # A plan of another repository in the same database still blocks it.
+        other = "plan-other-" + plan
+        await self.plan_nodes(
+            other,
+            "CREATE (:Layer {layer_id: $plan, repo_url: 'elsewhere'})",
+        )
+        self.addAsyncCleanup(
+            self.plan_nodes, other, "MATCH (n) WHERE n.layer_id = $plan DETACH DELETE n"
+        )
+        with self.assertRaises(ValueError):
+            await self.service.query_cypher(
+                query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
+            )
 
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
         from deepthought.system_view import SystemViews
@@ -55,7 +88,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         exported = await plan_loop.export_plan(self.service, plan)
         repo, snapshot = exported["repo"], exported["snapshot"]
-        count = "MATCH (n) WHERE n.plan_id = $plan RETURN count(n) AS n"
+        count = "MATCH (n) WHERE n.layer_id STARTS WITH $plan RETURN count(n) AS n"
         before = await self.plan_nodes(plan, count)
 
         views = SystemViews(self.manager.driver, database=self.manager.database)
@@ -67,7 +100,48 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         roles = {(p["file"], p["role"]) for p in drawn["places"]}
         self.assertIn(("app.py", "change"), roles)
         self.assertEqual(len(drawn["places"]), len(exported["places"]), drawn["places"])
-        summary, _ = await views._plan_marks(repo, snapshot, f"graph:{plan}")
+        summary, marked, lines = await views._plan_marks(
+            repo, snapshot, f"graph:{plan}"
+        )
+        # A change_signature step proposes one modified piece of code.
+        self.assertEqual(summary["planned"], {"added": 0, "removed": 0, "changed": 1})
+        self.assertEqual(lines, [])
+        self.assertGreaterEqual(len(marked), len(drawn["places"]))
+        # Proposed code is drawn where it goes: by the file it is about, by
+        # the first file under a folder, or by the file declaring a name.
+        anchored = await views._anchor_overlay(
+            repo,
+            snapshot,
+            [
+                {
+                    "step": "e1",
+                    "op": "add",
+                    "name": "n",
+                    "target": "app.py",
+                    "node": None,
+                    "links": [],
+                },
+                {
+                    "step": "e2",
+                    "op": "add",
+                    "name": "m",
+                    "target": names["helper"],
+                    "node": None,
+                    "links": [],
+                },
+                {
+                    "step": "e3",
+                    "op": "add",
+                    "name": "z",
+                    "target": "nowhere/",
+                    "node": None,
+                    "links": [],
+                },
+            ],
+        )
+        self.assertEqual(anchored[0]["anchor"], "app.py")
+        self.assertIsNotNone(anchored[1]["anchor"])
+        self.assertIsNone(anchored[2]["anchor"])
         self.assertEqual(summary["source"], "graph")
         self.assertEqual(sum(summary["places"].values()), len(drawn["places"]))
         self.assertFalse(summary["other_snapshot"])
@@ -89,6 +163,120 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("library rpclib", again["next"])
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertIn("intent_not_covered", report)
+
+    async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertIn("kept_open", answer, answer)
+        self.assertIn("a step makes a must change", answer["kept_open"][0])
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertTrue(use, exported["places"])
+        self.assertEqual(use[0]["verdict"], "open", use)
+        # Nor by its own file:line.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[f"app.py:{use[0]['line']}"],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertIn("kept_open", answer, answer)
+        exported = await plan_loop.export_plan(self.service, plan)
+        use = [p for p in exported["places"] if p["name"].endswith("use")]
+        self.assertEqual(use[0]["verdict"], "open", use)
+
+    async def test_a_contract_changed_with_its_other_side_left_alone(self):
+        repo, snapshot, names = await self.write(
+            test_plan_check.SERVICES, contracts=True
+        )
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Retire the item endpoint",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service, plan=plan, steps=[{"op": "remove", "target": names["item"]}]
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        lines = report.get("contracts_changed") or []
+        self.assertTrue(
+            any("not in the plan" in c and "fetch" in c for c in lines), report
+        )
+
+    async def test_re_test_places_can_be_kept_until_decided_one_by_one(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        retest = [p for p in exported["places"] if p["kind"] == "retest"]
+        self.assertTrue(retest, exported["places"])
+        os.environ["DEEPTHOUGHT_PLAN_RETEST"] = "keep"
+        self.addCleanup(os.environ.pop, "DEEPTHOUGHT_PLAN_RETEST", None)
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[retest[0]["file"]],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        self.assertTrue(
+            any("stay re-test" in k for k in answer.get("kept_open", [])), answer
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("re-test", report["plan_places"], report)
+        # Decided by its own file:line, it is settled.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[f"{retest[0]['file']}:{retest[0]['line']}"],
+            verdict="not_affected",
+            reason="reads only the unchanged return value",
+        )
+        self.assertIn("1 place(s) decided not affected", answer["says"], answer)
+
+    async def test_a_reloaded_plan_reads_its_intent_again(self):
+        plan, names = await self.open()
+        plan_loop._plans(self.service).clear()
+        record = await plan_loop._load(self.service, plan)
+        session = plan_session._sessions(self.service)[record["session_id"]]
+        # The replayed session keeps the intent, so what the intent names
+        # (start items, libraries no step covers) survives a reload.
+        self.assertEqual(session["title"], "Make helper take a flag")
+
+    async def test_the_plan_reads_as_its_answer(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        text = plan_loop.places_text(await plan_loop.export_plan(self.service, plan))
+        changes, _, still_open = text.partition("## Places still open")
+        self.assertIn("## Places the plan changes", changes, text)
+        self.assertIn("helper", changes, text)
+        self.assertIn("app.py", text, text)
 
     async def test_a_person_merges_a_plan_from_the_viewer(self):
         from deepthought.system_view import SystemViews
@@ -120,6 +308,69 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         listed = await views.graph_plans(repo)
         self.assertEqual(listed[0]["branch"], "main")
 
+    async def test_what_a_class_holds_changes_with_the_proposed_code(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "class Store:\n    def get(self, key):\n        return key\n",
+                "clock.py": "class Clock:\n    def now(self):\n        return 1\n",
+                "service.py": "from store import Store\n\nclass Service:\n"
+                "    def __init__(self, store: Store):\n        self.store = store\n\n"
+                "    def read(self, key):\n        return self.store.get(key)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Stamp reads", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        # Calling into a type the class already takes changes nothing it holds.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "link",
+                    "target": names["Service.read"],
+                    "to": names["Store.get"],
+                    "kind": "calls",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("holds no", json.dumps(report))
+        # A type it holds no way to reach: the class must take one.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "link",
+                    "target": names["Service.read"],
+                    "to": names["Clock.now"],
+                    "kind": "calls",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("Service holds no Clock", json.dumps(report), report)
+        # Removing a field's only reader leaves it read by nothing.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["Service.read"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn(
+            "Service.store [must change: Service.store is read by nothing",
+            report["open"],
+            report,
+        )
+        self.assertTrue(answer)
+
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
@@ -137,21 +388,25 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             await plan_loop.edit_plan(
                 self.service, plan=plan, decide=["app.py"], verdict="not_affected"
             )
-        # Marking a place the step breaks as not affected is contradicted.
+        # A place the step breaks is not marked not affected: the step
+        # says it changes, so the answer points at narrowing the step.
         answer = await plan_loop.edit_plan(
             self.service,
             plan=plan,
-            decide=["app.py"],
+            decide=["app.py:4"],
             verdict="not_affected",
             reason="only reads the result",
         )
-        self.assertTrue(
-            any("app.py" in c and "must change" in c for c in answer["contradicted"]),
-            answer,
+        self.assertIn("kept_open", answer, answer)
+        self.assertIn("step e1 forces 1", answer["kept_open"][0])
+        self.assertIn("narrow it", answer["kept_open"][1])
+        # A decision can be undone with a revert: a new commit, nothing erased.
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, decide=["app.py:4"], verdict="change"
         )
-        bad = answer["commit"]
-        # Undo it with a revert: a new commit, nothing erased.
-        answer = await plan_loop.edit_plan(self.service, plan=plan, revert=bad)
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, revert=answer["commit"]
+        )
         self.assertNotIn("contradicted", answer)
         answer = await plan_loop.edit_plan(
             self.service, plan=plan, decide=["app.py"], verdict="change"
@@ -168,21 +423,23 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         log = await plan_loop.log_plan(self.service, plan)
         self.assertEqual([c["seq"] for c in log], [1, 2, 3, 4, 5])
         rows = await self.plan_nodes(
-            plan,
-            "MATCH (c:PlanCommit {plan_id: $plan})-[:PARENT]->(p:PlanCommit) "
-            "RETURN count(*) AS n",
+            plan, "MATCH (l:Layer {layer_id: $plan}) RETURN size(l.log) AS n"
         )
-        self.assertEqual(rows[0]["n"], 4)
-        # The current decisions are graph nodes linked to the code.
+        self.assertEqual(rows[0]["n"], 5)
+        # The plan is a layer: changed copies of the code it changes.
         rows = await self.plan_nodes(
             plan,
-            "MATCH (d:PlanDecision {plan_id: $plan})-[:ABOUT]->(n) "
-            "RETURN d.verdict AS verdict, n.name AS name",
+            "MATCH (n:GraphNode {layer_id: $plan}) WHERE n.plan_verdict IS NOT NULL "
+            "RETURN n.plan_verdict AS verdict, n.name AS name",
         )
         self.assertIn({"verdict": "change", "name": "use"}, rows)
+        exported = await plan_loop.export_plan(self.service, plan)
+        roles = {n["name"]: n["role"] for n in exported["layer"]["nodes"]}
+        self.assertEqual(roles.get("use"), "changed", roles)
         rows = await self.plan_nodes(
             plan,
-            "MATCH (s:PlanStep {plan_id: $plan})-[:TARGETS]->(n) RETURN n.name AS name",
+            "MATCH (n:GraphNode {layer_id: $plan}) WHERE n.plan_change IS NOT NULL "
+            "RETURN n.name AS name",
         )
         self.assertEqual(rows, [{"name": "helper"}])
 
@@ -312,16 +569,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # graph itself is untouched.
         rows = await self.plan_nodes(
             plan,
-            "MATCH (c:PlanChange {plan_id: $plan})-[:CHANGES]->(n) "
-            "RETURN c.op AS op, n.name AS name ORDER BY op, name",
+            "MATCH (n:GraphNode {layer_id: $plan}) "
+            "RETURN n.name AS name, coalesce(n.deleted, false) AS deleted "
+            "ORDER BY name",
         )
-        self.assertIn({"op": "remove", "name": "helper"}, rows)
-        rows = await self.plan_nodes(
-            plan,
-            "MATCH (c:PlanChange {plan_id: $plan, op: 'add'})"
-            "-[l:PROPOSES_LINK]->(n) RETURN l.type AS type, n.name AS name",
-        )
-        self.assertEqual(rows, [{"type": "CALLS", "name": "helper"}])
+        self.assertIn({"name": "helper", "deleted": True}, rows)
+        self.assertIn({"name": "helper_v2", "deleted": False}, rows)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertTrue(any("add helper_v2" in line for line in report["overlay"]))
 
@@ -335,7 +588,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
-            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         await plan_loop.edit_plan(
             self.service,
@@ -373,7 +628,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
-            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         await plan_loop.edit_plan(
             self.service,
@@ -398,6 +655,176 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report["moved"], report)
         self.assertNotIn("open", report)
 
+    async def test_decisions_follow_renamed_code_and_flag_changed_code(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py", "base.py", "tests/test_base.py"],
+            verdict="change",
+        )
+        record = await plan_loop._load(self.service, plan)
+        repo = record["repo_url"]
+        # use() renamed and moved to another file, its text otherwise the
+        # same: its decision follows it.
+        renamed = dict(SOURCES)
+        renamed["app.py"] = (
+            "from base import Base, helper\n"
+            "from tools import use_helper\n"
+            "\n"
+            "def top():\n"
+            "    return use_helper()\n"
+            "\n"
+            "top()\n"
+        )
+        renamed["tools.py"] = (
+            "from base import helper\n\n# moved here\n\n"
+            "def use_helper():\n"
+            "        return helper()\n"
+        )
+        later = await self.snapshot_of(repo, renamed)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        moved = report.get("moved") or []
+        self.assertTrue(
+            any("tools.py" in m and "use renamed use_helper" in m for m in moved),
+            report,
+        )
+        self.assertFalse(
+            any("tools.py" in s for s in report.get("stale", [])),
+            report,
+        )
+        # use() kept its name and place but its text changed: the decision
+        # stays and is flagged.
+        changed = dict(SOURCES)
+        changed["app.py"] = SOURCES["app.py"].replace(
+            "    return helper()\n", "    return helper() + 1\n"
+        )
+        later = await self.snapshot_of(repo, changed)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        stale = report.get("stale") or []
+        self.assertTrue(
+            any(
+                s.startswith("app.py:")
+                and s.endswith("code changed since the decision (change)")
+                for s in stale
+            ),
+            stale,
+        )
+        self.assertFalse(any(s.startswith("base.py") for s in stale), stale)
+
+    async def test_a_decision_does_not_follow_to_a_twin_that_already_existed(self):
+        twin = dict(SOURCES)
+        twin["app.py"] = (
+            "from base import Base, helper\n"
+            "\n"
+            "def also():\n"
+            "    return helper()\n"
+            "\n"
+            "def use():\n"
+            "    return helper()\n"
+            "\n"
+            "def top():\n"
+            "    return use() + also()\n"
+            "\n"
+            "top()\n"
+        )
+        repo, snapshot, names = await self.write(twin)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make helper take a flag",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, decide="app.py:7", verdict="change"
+        )
+        self.assertNotIn("not_found", answer)
+        # use() is deleted; also() has the same text but was there already,
+        # so the decision about use() does not move to it.
+        gone = dict(twin)
+        gone["app.py"] = (
+            "from base import Base, helper\n"
+            "\n"
+            "def also():\n"
+            "    return helper()\n"
+            "\n"
+            "# one\n# two\n# three\n# four\n"
+            "def top():\n"
+            "    return also()\n"
+            "\n"
+            "top()\n"
+        )
+        later = await self.snapshot_of(repo, gone)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        self.assertFalse(report.get("moved"), report)
+        self.assertIn("app.py:7: no longer reached by the plan", report["stale"])
+        # The same deletion where also() is new code: that is where use()
+        # went (renamed), so the decision follows.
+        record = await plan_loop._load(self.service, plan)
+        record["twins"] = set()
+        reached = plan_loop._reached(record)
+        prints = record["current_prints"]
+        followed = plan_loop._follow(reached, plan_loop._recorded(record), prints)
+        self.assertTrue(
+            any(d.get("renamed_from") == "use" for d in followed.values()), followed
+        )
+
+    async def test_a_step_follows_its_renamed_target(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service, plan=plan, decide=["app.py", "base.py"], verdict="change"
+        )
+        before = await plan_loop.check_plan(self.service, plan, report=True)
+        record = await plan_loop._load(self.service, plan)
+        # helper renamed to compute everywhere, its code otherwise the same.
+        renamed = {
+            path: text.replace("helper", "compute") for path, text in SOURCES.items()
+        }
+        later = await self.snapshot_of(record["repo_url"], renamed)
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        moved = report.get("moved") or []
+        self.assertTrue(
+            any(m.startswith("step e1: ") and "compute" in m for m in moved), report
+        )
+        # The step still reaches the callers, and their decisions hold.
+        self.assertEqual(
+            len(report["plan_places"].splitlines()),
+            len(before["plan_places"].splitlines()),
+            report,
+        )
+        self.assertFalse(
+            [s for s in report.get("stale", []) if "no longer reached" in s], report
+        )
+
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(
@@ -415,3 +842,158 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(
+    READY and os.environ.get("DEEPTHOUGHT_NEO4J_URI"),
+    "Provision isolated Neo4j and the python extra",
+)
+class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
+    """Decision documents: kept in the graph with the plan, stale when their
+    code changes, exported as a design document."""
+
+    asyncSetUp = PlanLoopTests.asyncSetUp
+    remove = PlanLoopTests.remove
+    write = PlanLoopTests.write
+    plan_nodes = PlanLoopTests.plan_nodes
+    open = PlanLoopTests.open
+    snapshot_of = PlanLoopTests.snapshot_of
+
+    async def test_a_document_follows_renamed_code_and_flags_removed_code(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={"title": "use passes the flag on", "about": [names["use"]]},
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={"title": "top stays as it is", "about": [names["top"]]},
+        )
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        # use() renamed and moved to another module with the same code;
+        # top() removed.
+        renamed = dict(SOURCES)
+        renamed["app.py"] = "from tools import use_helper\n\nuse_helper()\n"
+        renamed["tools.py"] = (
+            "from base import helper\n\n\ndef use_helper():\n    return helper()\n"
+        )
+        later = await self.snapshot_of(repo, renamed)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=later)
+        stale = checked.get("stale_documents") or []
+        self.assertEqual(len(stale), 1, checked)
+        self.assertTrue(stale[0].startswith("d2: top"), stale)
+        self.assertIn("is gone from the code", stale[0])
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:Decision {layer_id: $plan, decision_id: 'd1'})"
+            "-[:ABOUT]->(n) RETURN DISTINCT n.name AS name",
+        )
+        self.assertEqual([r["name"] for r in rows], ["use_helper"], rows)
+
+    async def test_a_document_is_linked_flagged_stale_and_exported(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        step = (await plan_loop.export_plan(self.service, plan))["steps"][0]["id"]
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={
+                "title": "helper takes a flag",
+                "rationale": "callers need to choose the result",
+                "constraints": ["no caller changes behaviour by default"],
+                "acceptance": ["every caller passes the flag"],
+                "about": [names["helper"], "app.py", "brand_new_thing"],
+                "steps": [step],
+            },
+        )
+        self.assertIn("Document d1 recorded", answer["says"], answer)
+        self.assertEqual(len(answer["about_not_in_code"]), 1, answer)
+        self.assertNotIn("document_stale", answer)
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:Decision {layer_id: $plan}) "
+            "OPTIONAL MATCH (d)-[:ABOUT]->(n) "
+            "RETURN d.title AS title, collect(DISTINCT coalesce(n.name, n.path)) "
+            "AS about, d.steps AS steps, d.stale AS stale",
+        )
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(rows[0]["title"], "helper takes a flag")
+        self.assertEqual(sorted(rows[0]["about"]), ["app.py", "helper"])
+        self.assertEqual(rows[0]["steps"], [step])
+        self.assertFalse(rows[0]["stale"])
+        checked = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("stale_documents", checked)
+
+        # A revision changes only the fields given and is a new version.
+        await plan_loop.edit_plan(
+            self.service, plan=plan, document={"id": "d1", "status": "accepted"}
+        )
+        doc = (await plan_loop.export_plan(self.service, plan))["documents"][0]
+        self.assertEqual((doc["status"], doc["version"]), ("accepted", 2))
+        self.assertEqual(doc["rationale"], "callers need to choose the result")
+        with self.assertRaisesRegex(ValueError, "no document"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, document={"id": "d9", "status": "accepted"}
+            )
+        with self.assertRaisesRegex(ValueError, "no step"):
+            await plan_loop.edit_plan(
+                self.service, plan=plan, document={"title": "x", "steps": ["e99"]}
+            )
+
+        # Indexed again with helper only moved down the file: nothing is
+        # stale.
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        moved = dict(SOURCES)
+        moved["base.py"] = "# moved down\n\n" + moved["base.py"]
+        same = await self.snapshot_of(repo, moved)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=same)
+        self.assertNotIn("stale_documents", checked)
+
+        # Indexed again after helper changed: the document is stale, and only
+        # helper is named.
+        changed = dict(SOURCES)
+        changed["base.py"] = changed["base.py"].replace(
+            "def helper():\n    return 1\n",
+            "def helper():\n    return len(str(Base()))\n",
+        )
+        newer = await self.snapshot_of(repo, changed)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=newer)
+        self.assertEqual(len(checked["stale_documents"]), 1, checked)
+        self.assertIn("helper", checked["stale_documents"][0])
+        self.assertIn("changed since the decision", checked["stale_documents"][0])
+        self.assertNotIn("app.py", checked["stale_documents"][0])
+        # Not repeated by the next check.
+        again = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("stale_documents", again)
+
+        markdown = await plan_loop.export_markdown(self.service, plan)
+        self.assertIn("### d1: helper takes a flag", markdown)
+        self.assertIn("**Stale.**", markdown)
+        self.assertIn("- every caller passes the flag", markdown)
+        self.assertIn("## History", markdown)
+
+        # Reverting the revision brings back version 1.
+        log = await plan_loop.log_plan(self.service, plan)
+        revision = [c for c in log if c["message"].startswith("revise d1")][0]
+        await plan_loop.edit_plan(self.service, plan=plan, revert=revision["commit_id"])
+        doc = (await plan_loop.export_plan(self.service, plan))["documents"][0]
+        self.assertEqual((doc["status"], doc["version"]), ("proposed", 1))
+
+        # After the merge the decision stays on main as history.
+        await plan_loop.merge_plan(self.service, plan, "reviewer")
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:Decision {layer_id: $plan + '@main'}) RETURN d.title AS title",
+        )
+        self.assertEqual(rows, [{"title": "helper takes a flag"}])

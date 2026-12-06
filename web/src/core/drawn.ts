@@ -438,3 +438,8 @@ function properCross(
   const d4 = d(p1, p2, p4);
   return d1 * d2 < 0 && d3 * d4 < 0;
 }
+
+/** An SVG path through a route's points. */
+export function routePath(points: { x: number; y: number }[]): string {
+  return points.map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join(' ');
+}

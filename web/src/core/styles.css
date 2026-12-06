@@ -91,7 +91,6 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-details dd { margin: 0; word-break: break-word; }
 
 /* Canvas */
-.react-flow { background: var(--dt-bg); }
 .dt-box { width: 100%; height: 100%; padding: 10px 12px; border-radius: 8px; border: 1.25px solid var(--dt-edge); background: var(--dt-surface); overflow: hidden; cursor: pointer; }
 .dt-box-deployment { background: var(--dt-deploy-soft); border-style: dashed; }
 .dt-box.is-selected { border: 2px solid var(--dt-accent); background: var(--dt-accent-soft); }
@@ -99,12 +98,6 @@ button.dt-file { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; fo
 .dt-box-name { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dt-box-meta { font-size: 11.5px; color: var(--dt-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dt-handle { opacity: 0; pointer-events: none; }
-.react-flow__edge-path.dt-line { stroke: var(--dt-edge); fill: none; }
-.react-flow__edge-path.dt-line.is-selected { stroke: var(--dt-accent); }
-.react-flow__edge.selected .react-flow__edge-path.dt-line { stroke: var(--dt-accent); }
-.react-flow__arrowhead polyline { stroke: var(--dt-edge); fill: var(--dt-edge); }
-.react-flow__controls button { background: var(--dt-surface); color: var(--dt-fg); border-color: var(--dt-line); }
-.react-flow__controls button svg { fill: currentColor; }
 .dt-minimap { background: var(--dt-surface); }
 @media (max-width: 860px) { .dt-main { grid-template-columns: 1fr; grid-template-rows: 1fr 40%; } .dt-inspector { border-left: 0; border-top: 1px solid var(--dt-line); } }
 
@@ -318,26 +311,66 @@ ul.dt-f-left { margin: 4px 0; padding-left: 18px; }
 .dt-panel-hold { border: 1px solid var(--dt-line); background: var(--dt-surface); color: inherit; border-radius: 6px; padding: 3px 8px; font: inherit; font-size: 12.5px; cursor: pointer; }
 ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-accent); cursor: pointer; font: inherit; font-size: 13px; }
 
-/* A plan's decisions: counts on a box's top edge, and the bar that names the plan. */
+/* A plan: read first as a page, then drawn on every picture. */
+.dt-f-box.is-faded, .dt-f-line.is-faded { opacity: 0.3; }
 .dt-f-box .dt-chip rect { stroke-width: 1.5; stroke-dasharray: none; }
-.dt-f-box .dt-chip text { font-weight: 700; fill: #fff; }
-.dt-f-box .dt-chip.is-edit rect, .dt-planbar .is-edit::before { fill: #3949ab; stroke: #3949ab; background: #3949ab; }
-.dt-f-box .dt-chip.is-ok rect, .dt-planbar .is-ok::before { fill: #2e7d32; stroke: #2e7d32; background: #2e7d32; }
-.dt-f-box .dt-chip.is-quiet rect, .dt-planbar .is-quiet::before { fill: #80868f; stroke: #80868f; background: #80868f; }
+.dt-f-box .dt-chip text { font-weight: 600; fill: #fff; }
+.dt-f-box .dt-chip.is-edit rect { fill: #3949ab; stroke: #3949ab; }
+.dt-f-box .dt-chip.is-ok rect { fill: #2e7d32; stroke: #2e7d32; }
+.dt-f-box .dt-chip.is-quiet rect { fill: #80868f; stroke: #80868f; }
 .dt-f-box .dt-chip.is-bad rect { fill: #fff; stroke: #c62828; }
 .dt-f-box .dt-chip.is-bad text { fill: #c62828; }
-.dt-planbar .is-bad::before { background: #fff; border: 1.5px solid #c62828; box-sizing: border-box; }
 .dt-planpick { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; }
-.dt-planpick select { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--dt-border, #ccd); border-radius: 6px; background: var(--dt-surface, #fff); color: inherit; }
-.dt-planbar { margin: 8px 0 4px; padding: 8px 10px; border-radius: 8px; background: var(--dt-accent-soft); font-size: 13px; line-height: 1.4; }
-.dt-planbar b { font-weight: 600; }
-.dt-planbar-counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; }
-.dt-planbar-counts span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.dt-planbar-counts span::before { content: ''; width: 11px; height: 11px; border-radius: 6px; display: inline-block; }
+.dt-planpick select { flex: 1; min-width: 0; font: inherit; padding: 4px 6px; border: 1px solid var(--dt-line); border-radius: 6px; background: var(--dt-surface, #fff); color: inherit; }
 .dt-decision { border-left: 3px solid #80868f; padding: 6px 10px; margin: 6px 0; background: var(--dt-surface, #fff); }
 .dt-decision.is-edit { border-color: #3949ab; }
 .dt-decision.is-ok { border-color: #2e7d32; }
 .dt-decision.is-bad { border-color: #c62828; }
 .dt-decision-v { font-weight: 600; }
+
+/* A plan's proposed code: one accent for every change (docs/plan-vocabulary.md). */
+.dt-f-box .dt-f-planned rect { stroke-width: 1.5; stroke-dasharray: 4 3; fill: #fff; }
+.dt-f-box .dt-f-planned text { font-weight: 600; }
+.dt-f-box .dt-f-planned.is-add rect { stroke: #3949ab; } .dt-f-box .dt-f-planned.is-add text { fill: #3949ab; }
+.dt-f-box .dt-f-planned.is-gone rect { stroke: #3949ab; } .dt-f-box .dt-f-planned.is-gone text { fill: #3949ab; }
+.dt-f-box .dt-f-planned.is-change rect { stroke: #3949ab; } .dt-f-box .dt-f-planned.is-change text { fill: #3949ab; }
+.dt-f-line.is-plan-adds polyline { stroke: #3949ab; stroke-width: 2.2; stroke-dasharray: 7 5; }
+.dt-f-line.is-plan-adds .dt-f-words { fill: #3949ab; font-weight: 600; }
+.dt-f-line.is-plan-removes polyline { stroke: #3949ab; stroke-width: 2.2; stroke-dasharray: 7 5; }
+.dt-f-line.is-plan-removes .dt-f-words { fill: #3949ab; font-weight: 600; }
+.dt-f-line.is-plan-extends .dt-f-words { fill: #3949ab; font-weight: 600; }
+/* The plan's proposed code, drawn as small before and after boxes. */
+.dt-f-line.is-plan-trims .dt-f-words { fill: #3949ab; font-weight: 600; }
+/* Plans, one idea at a time: red = needs a decision, the accent = what the plan changes. */
+.dt-decision .dt-decision-v { font-size: 18px; font-weight: 700; }
+.dt-decision.is-bad .dt-decision-v { color: #c62828; }
+.dt-decision.is-edit .dt-decision-v { color: #3949ab; }
+.dt-decision.is-quiet .dt-decision-v { color: #6b7280; }
+
+/* A plan in context: its intent above the picture, notes beside the boxes it decides. */
+.dt-f-plannote rect { fill: #e8eaf6; stroke: #3949ab; stroke-width: 1.2; }
+.dt-f-plannote text { font-size: 15.5px; font-weight: 600; fill: #1a237e; }
+.dt-f-note { cursor: pointer; }
+.dt-f-note rect { fill: #fff; stroke: #9e9e9e; stroke-width: 1.2; }
+.dt-f-note .dt-f-notelink { fill: none; stroke: #9e9e9e; stroke-width: 1; }
+.dt-f-note .dt-f-notetext { font-size: 13.5px; fill: #333; }
 .dt-f-load input { display: none; }
 .dt-f-load { cursor: pointer; }
+
+/* A plan reads like a diff, in an editor gutter's colours. */
+.dt-f-box.is-removed .dt-f-name { text-decoration: line-through; }
+.dt-f-stat { font-size: 14px; font-weight: 700; }
+.dt-f-stat .is-added { fill: #2e7d32; }
+.dt-f-stat .is-changed { fill: #1565c0; }
+.dt-f-stat .is-removed { fill: #c62828; }
+.dt-f-undecided { font-size: 13px; font-weight: 600; fill: #6b7280; }
+.dt-f-box.is-added > rect, .dt-f-box.is-here.is-added > rect { stroke: #2e7d32; stroke-width: 3; stroke-dasharray: 6 4; }
+.dt-f-box.is-changed > rect, .dt-f-box.is-here.is-changed > rect { stroke: #1565c0; stroke-width: 3; }
+.dt-f-box.is-removed > rect, .dt-f-box.is-here.is-removed > rect { stroke: #c62828; stroke-width: 3; }
+.dt-planhere { margin-top: 8px; font-size: 13.5px; }
+.dt-planhere-head { margin: 0 0 4px; font-weight: 700; }
+.dt-planhere-head .is-added, .dt-planhere .dt-linkbtn.is-added { color: #2e7d32; }
+.dt-planhere-head .is-changed, .dt-planhere .dt-linkbtn.is-changed { color: #1565c0; }
+.dt-planhere-head .is-removed, .dt-planhere .dt-linkbtn.is-removed { color: #c62828; }
+.dt-planhere ul { margin: 0; padding-left: 18px; }
+.dt-planhere .dt-linkbtn.is-removed { text-decoration: line-through; }

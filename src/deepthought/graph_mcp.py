@@ -69,7 +69,8 @@ PLAN_IN_ROUNDS = (
     "Add the preparations and consumer work that impact calls for as "
     "further steps, and decide the rest: change, covered (by a step) or "
     "not_affected with a reason. Decide by file or component when one "
-    "reason holds for all of them.\n"
+    "reason holds for all of them. A must change (forced by a step) is never "
+    "not_affected: if it does not change, narrow or remove the step.\n"
     "4. Repeat: each new step reaches further. checkPlan shows what is new "
     "since the last check. Stop when you judge the wider impact covered; "
     "whatever stays open is listed as undecided.\n"
@@ -704,6 +705,7 @@ def create_server(instructions=None):
             reason: str | None = None,
             covered_by: str | None = None,
             revert: str | None = None,
+            document: dict | None = None,
         ) -> dict:
             """Make one recorded change to a plan kept in the graph.
 
@@ -732,7 +734,16 @@ def create_server(instructions=None):
             - a decision: ``decide`` (places as ``file:line``, whole files or
               component names), ``verdict`` change (needs its own work),
               covered (a step handles it; ``covered_by`` names the step) or
-              not_affected (``reason`` required: why it does not change).
+              not_affected (``reason`` required: why it does not change;
+              a place a step makes a must change stays open instead, and
+              the answer names the step to narrow).
+            - a decision document: ``document`` with ``title``,
+              ``rationale``, ``context``, ``constraints`` and ``acceptance``
+              (lists), ``about`` (the code it concerns, named as for
+              ``target``), ``steps`` (the step ids it motivates) and
+              ``status`` (proposed, accepted, superseded, rejected). Pass
+              its ``id`` to revise one: only the fields given change. A
+              document goes stale when code it is about changes or goes.
             - ``remove_step`` (a step id) or ``revert`` (a commit id).
 
             Every change is a commit: nothing is overwritten, and the code
@@ -782,6 +793,7 @@ def create_server(instructions=None):
                     reason=reason,
                     covered_by=covered_by,
                     revert=revert,
+                    document=document,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
@@ -792,6 +804,7 @@ def create_server(instructions=None):
             ctx: Context,
             snapshot_id: str | None = None,
             report: bool = False,
+            diff: str = "",
         ) -> dict:
             """What changed in a plan since the last check: places newly
             reached with no decision (coarse first, ``open_by_component``,
@@ -802,9 +815,17 @@ def create_server(instructions=None):
             final report: every step, everything open and ``plan_places``
             (every place the plan changes, one line per file, to report as
             is). A newer ``snapshot_id`` re-reads the plan on that snapshot
-            first. The plan's history is in the graph for queryGraph:
-            ``PlanCommit`` (``PARENT``), ``PlanStep`` (``TARGETS``) and
-            ``PlanDecision`` (``ABOUT``) nodes, by ``plan_id``."""
+            first. ``stale_documents`` lists decision documents whose code
+            changed or went since they were written. ``diff`` (a unified
+            diff of proposed .proto or OpenAPI files, against the snapshot's
+            source) is checked with buf breaking and oasdiff breaking:
+            ``contract_breaks`` lists each break with the RPC, field or
+            operation it is about and the step that covers it, if any. The
+            plan is
+            kept in the graph as a layer of proposed code beside the
+            snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
+            copies of the code it changes, ``CLEARS`` for places decided not
+            affected and ``Decision`` nodes ``ABOUT`` code."""
             from . import plan_loop
 
             try:
@@ -813,6 +834,7 @@ def create_server(instructions=None):
                     plan,
                     snapshot_id=snapshot_id,
                     report=report,
+                    diff=diff or None,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}

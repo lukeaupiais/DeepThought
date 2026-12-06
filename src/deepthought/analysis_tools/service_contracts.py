@@ -34,7 +34,7 @@ from ..data_contracts import (
 from .. import ts_modules
 from .. import grammar_gaps
 from ..engine import analyze_repository, source_languages
-from .. import go_callgraph, go_facts, js_callgraph, ts_facts
+from .. import go_callgraph, go_facts, js_callgraph, js_dependencies, ts_facts
 from ..service_contracts import grpc as grpc_contracts
 from ..service_contracts import jsonrpc as jsonrpc_contracts
 from ..service_contracts import openapi_specs
@@ -45,6 +45,7 @@ from ..service_contracts.config_documents import (
     FileConfig,
     GoValueReads,
     NodeConfig,
+    PythonConfigReads,
     ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
@@ -53,6 +54,7 @@ from ..service_contracts.tornado_routes import tornado_routes
 from ..service_contracts.falcon_routes import falcon_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
+from ..service_contracts.ts_rest import TsRest
 from ..service_contracts.deployed import (
     Deployments,
     command_line,
@@ -63,12 +65,14 @@ from ..service_contracts.folding import (
     Folder,
     compiler_values,
     config_values,
+    environment_readers,
     environment_values,
     module_constants,
 )
 from ..service_contracts.python_constants import ModuleConstants
 from ..service_contracts.go_payloads import handler_payloads
 from ..service_contracts import environment_reads
+from ..service_contracts.dotenv_files import dotenv_units, with_dotenv
 
 from .components import config_key_name, environment_name
 from ..service_contracts import go_modules
@@ -442,6 +446,16 @@ FIELD_TYPE_RULES = {
     ),
 }
 
+_GO_FORWARDED_ROUTES = (
+    " A module function or method whose parameters the router call takes as "
+    "its path (and method, handlers or router) declares the route where it "
+    "is called, with the literal path and the handlers that call passes, "
+    "through functions passing their own parameters on (a route group type, "
+    "a helper looping over paths); a router a wrapper value holds is the one "
+    "the function making the value set its field from."
+)
+
+
 ROUTE_RULES = {
     "aspnet-controller": register_rule(
         EvidenceRule(
@@ -704,6 +718,33 @@ ROUTE_RULES = {
             "this path; prefixes given to use are joined.",
         )
     ),
+    "ts-rest-indexed": register_rule(
+        EvidenceRule(
+            "service-contracts.ts-rest-route",
+            "pattern_matched",
+            "A call of a ts-rest server, which the scip-typescript index "
+            "resolves to a server package of ts-rest (router of initServer or "
+            "tsr, createNextHandler, createLambdaHandler, tsRestHandler, ...), "
+            "given a contract and an implementation object implements the "
+            "contract: each member of the implementation holding a function "
+            "handles the route of the same key, whose method and path the "
+            "contract declares (routes made with router of @ts-rest/core's "
+            "initContract, followed through names, member reads and imports "
+            "by the index; pathPrefix options are joined).",
+        )
+    ),
+    "express-indexed-access-path": register_rule(
+        EvidenceRule(
+            "service-contracts.express-route-access-path",
+            "pattern_matched",
+            "A call Jelly's access-path patterns match as a route method (get, "
+            "post, ..., all) of an Express app (express()) or Router, or of a "
+            "route(path) chain on one, with a handler argument declares this "
+            "path: the app or router flows from express to the call across "
+            "modules and parameters (a routes module given the app). Prefixes "
+            "given to use are joined.",
+        )
+    ),
     "koa-router-indexed": register_rule(
         EvidenceRule(
             "service-contracts.koa-router-route",
@@ -769,7 +810,7 @@ ROUTE_RULES = {
             "Handle/Handler/HandlerFunc call (method, path, handler) on a "
             "julienschmidt/httprouter Router declares this path. The Go type "
             "checker types the receiver as the library's Router, so the "
-            "router is known by its type, not its name.",
+            "router is known by its type, not its name." + _GO_FORWARDED_ROUTES,
         )
     ),
     "gin": register_rule(
@@ -787,7 +828,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "echo": register_rule(
@@ -804,7 +845,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "chi": register_rule(
@@ -823,7 +864,7 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
     "fiber": register_rule(
@@ -843,7 +884,26 @@ ROUTE_RULES = {
             "function that callers pass it to, or a func literal's parameter; "
             "a root router adds no prefix, and one no assignment or caller "
             "gives adds an unknown base. The handler is the module function "
-            "or method the handler argument names or calls.",
+            "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
+        )
+    ),
+    "go-own-router": register_rule(
+        EvidenceRule(
+            "service-contracts.go-own-router-route",
+            "pattern_matched",
+            "A router the module writes itself: a method of a module type "
+            "serving HTTP (a ServeHTTP(http.ResponseWriter, *http.Request) "
+            "method, as the Go type checker reads it) taking two strings and "
+            "handlers, one string an HTTP method wherever a caller writes "
+            "one and the other a path; or routes kept as struct records "
+            "whose fields such a call or a known router call registers "
+            "later, read where each record is made from what its fields are "
+            "made of (the making function's parameters, constants, the "
+            "fields of the value it is called on). A group's func literal "
+            "gets the prefix the record the group makes sets; calls through "
+            "an interface reach each module method the type checker says "
+            "implements it. The router's own prefix is not known: an unknown "
+            "base before each path." + _GO_FORWARDED_ROUTES,
         )
     ),
     "grpc-http-annotation": register_rule(
@@ -2070,6 +2130,17 @@ REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            contract_rules.HTTP_REQUEST_BASE,
+            "pattern_matched",
+            "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_LOCAL_PORT: register_rule(
         EvidenceRule(
             contract_rules.HTTP_LOCAL_PORT,
@@ -2286,6 +2357,18 @@ OPENAPI_REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_CLIENT
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_GATEWAY: register_rule(
         EvidenceRule(
             "service-contracts.openapi-client-gateway",
@@ -2327,6 +2410,18 @@ OPENAPI_FEIGN_REQUEST_RULES = {
             "settings or a variable, so its path is stored without it). The "
             "request's path, after one or more leading literal segments that "
             "stand for that base, fits this route, and no other such route fits.",
+        )
+    ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-feign-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_FEIGN
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
         )
     ),
     contract_rules.HTTP_GATEWAY: register_rule(
@@ -2649,7 +2744,14 @@ CONFIG_VALUE_RULE = register_rule(
         "the one the repository's configuration documents (YAML, JSON and "
         "TOML files that are not package, build, deployment or API "
         "manifests) nearest the reading file (the deepest directory holding "
-        "both) set at that key path, matched without case. TypeScript "
+        "both) set at that key path, matched without case. scip-python: "
+        "the destination is read by subscripts or .get from the mapping a "
+        "YAML, JSON or TOML loader the index resolves (yaml.safe_load, "
+        "json.load, tomllib.load) returns for a file whose path is fixed "
+        "in the code (text, __file__, pathlib and os.path joins of them); "
+        "the text is the one that file sets at that key path, matched with "
+        "case. "
+        "TypeScript "
         "compiler (JavaScript/TypeScript): the destination is a setting "
         "read by key path from node-config (the npm package config) or "
         "convict, as the compiler resolves the name to the package; the "
@@ -2774,6 +2876,73 @@ ERROR_CODE_RULES = {
     ),
 }
 ENV_READ_RULES = {
+    **{
+        function: register_rule(
+            EvidenceRule(
+                f"service-contracts.env-{language}-library",
+                "pattern_matched",
+                f"The code refers (as the {indexer} index resolves the name) "
+                f"to a function or class of an installed {kind} whose "
+                "non-test source, as installed for the index, reads the "
+                f"variable with {how} and this constant name (a literal"
+                f"{constant}) in the file that declares it when that file "
+                "loads, or in code the function (a class's constructor) "
+                f"reaches through calls inside the {kind}: {follows}. Calls "
+                "on values of unknown type, and code in other packages, are "
+                "not followed. What the declaring file reads when it loads is "
+                "placed at the import of the symbol; what the function reaches "
+                "at the first other reference in each function. via names the "
+                "package and where it reads the variable.",
+            )
+        )
+        for function, language, indexer, kind, how, constant, follows in (
+            (
+                "library os.environ",
+                "python",
+                "scip-python",
+                "distribution",
+                "os.environ[...], os.environ.get or os.getenv",
+                " or a module- or class-level string constant of the distribution",
+                "names its module defines or imports, self/cls/super() "
+                "methods of the class and its bases, functions of imported "
+                "modules, and functions a module-level name is bound to; a "
+                "symbol the index only sees as a stub in the workspace is "
+                "read in the installed distribution owning its module",
+            ),
+            (
+                "library process.env",
+                "javascript",
+                "scip-typescript",
+                "npm package",
+                "process.env.NAME or process.env['NAME']",
+                "",
+                "functions the file defines or imports by name from another "
+                "of its files (require or import of a relative path), "
+                "functions of a module so imported, and this.method() in the "
+                "same file",
+            ),
+        )
+    },
+    "library os.Getenv": register_rule(
+        EvidenceRule(
+            "service-contracts.env-go-library",
+            "pattern_matched",
+            "The code calls a function or method (resolved by the Go type "
+            "checker) of a package outside the module and the standard "
+            "library whose own non-test source, as the go command finds it, "
+            "calls os.Getenv or os.LookupEnv with this constant name (a "
+            "literal or a constant the package declares) in the called "
+            "function, in a function of the package it reaches through calls "
+            "(f() to the package's function, recv.M() on a method's own "
+            "receiver to the type's method, any call the type checker "
+            "resolves to the package, and an interface call to the method of "
+            "each type of the package implementing it), or when the package "
+            "loads (init functions, package-level variables). Placed at the "
+            "first such call in each function; via names the package and "
+            "where it reads the variable. Code in other packages and methods "
+            "of unresolved values are not followed.",
+        )
+    ),
     **{
         function: register_rule(
             EvidenceRule(
@@ -3593,7 +3762,9 @@ def _script_constants(root, sources):
         except OSError:
             continue
         defines.extend(angular_defines(path, content))
-    facts = ts_facts.collect(root, list(scripts), defines)
+    facts = ts_facts.collect(
+        root, list(scripts), defines, unbuilt=js_dependencies.unbuilt_entries(root)
+    )
     return ScriptConstants(scripts, facts, defines)
 
 
@@ -3902,6 +4073,41 @@ def _script_route_resolver(references):
         return found.pop() if len(found) == 1 else None
 
     return route_of
+
+
+def _with_access_paths(route_of, library_calls):
+    """``route_of`` that, where the index resolves nothing, takes a call
+    Jelly's access paths match as a route method (messaging.
+    JS_CLIENT_PATTERNS ``http-route``): (framework, HTTP method,
+    "access-path")."""
+
+    def resolved(file, name):
+        found = route_of(file, name)
+        if found is not None or name is None:
+            return found
+        member = name.parent
+        call = member.parent if member is not None else None
+        if call is None or call.type != "call_expression":
+            return None
+        client, kind = library_calls.get(file, {}).get(
+            (
+                call.start_point.row,
+                call.start_point.column,
+                call.end_point.row,
+                call.end_point.column,
+            ),
+            (None, None),
+        )
+        if client != "http-route":
+            return None
+        framework, verb = kind.split(":")
+        return (
+            framework,
+            ANY_METHOD if verb == "all" else verb.upper(),
+            "access-path",
+        )
+
+    return resolved
 
 
 # Request methods of HTTP client libraries, by the SCIP symbol the index
@@ -4429,7 +4635,13 @@ def _go_messaging_facts(root, sources):
         if c.language == "go"
         and go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
     ]
-    if not routers:
+    # Or a type of the module serving HTTP itself (a ServeHTTP method),
+    # which may be a router the module writes.
+    serving = any(
+        c.language == "go" and b"ServeHTTP(" in content and b'"net/http"' in content
+        for c, content, _ in sources
+    )
+    if not routers and not serving:
         routing = []
     # protoc-gen-go output: its TypeBuilder names the Go type of each
     # message and enum of the .proto file.
@@ -4602,6 +4814,17 @@ def _go_messaging_facts(root, sources):
         environment_reads.go_reads(c for c in facts.calls if c.file in set(environment))
         + environment_reads.go_sets(
             item for item in facts.literals if item.file in set(environment)
+        )
+        + environment_reads.go_library_reads(facts.library_env)
+        + environment_reads.go_imported_library_reads(
+            [
+                (c.file, content)
+                for c, content, _ in sources
+                if c.language == "go"
+                and c.file.endswith(".go")
+                and not c.file.endswith("_test.go")
+            ],
+            facts.package_env,
         ),
         (
             datastores.go_uses(
@@ -5948,6 +6171,14 @@ class ServiceContractTool(AnalysisTool):
             environment_found += environment_reads.python_helper_reads(
                 environment_helpers, indexed, python_trees
             )
+        environment_found += environment_reads.indexed_library_reads(
+            scip_indexes,
+            {
+                c.file: content
+                for c, content, _ in sources
+                if c.language in ("python", "javascript", "typescript")
+            },
+        )
         # Go handler declarations by (file, line) of their name.
         go_declarations = defaultdict(list)
         for definition in result.definitions:
@@ -6070,11 +6301,13 @@ class ServiceContractTool(AnalysisTool):
         )
         laravel_prefixes = _laravel_route_prefixes(root, sources, composer)
         deployments = Deployments(deployed_units(root))
+        # The dotenv files beside code no deployment runs (dotenv_files).
+        dotenv = Deployments(dotenv_units(root))
 
         def environment_of(file):
             """The text an environment variable read holds where ``file``
             runs (environment_reads.environment_value)."""
-            units = deployments.running(file)
+            units = with_dotenv(deployments.running(file), dotenv.running(file))
             return lambda name, fallback, case_sensitive=True: (
                 environment_reads.environment_value(
                     name, fallback, units, case_sensitive
@@ -6179,6 +6412,19 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in [*sources, *test_sources]
             if c.language == "python"
         }
+        # Values Python code reads from a configuration document it loads
+        # (yaml.safe_load, json.load, tomllib.load of a fixed file).
+        python_config = PythonConfigReads(
+            config_documents,
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language == "python"
+            },
+            config_used,
+        )
+        python_config_readers = dict.fromkeys(python_constants, python_config)
 
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
@@ -6196,6 +6442,7 @@ class ServiceContractTool(AnalysisTool):
                 # Every Python file's: a value folded through the calls of
                 # a function (indexed_calls) is read in the calling file.
                 scope.enter_context(module_constants(python_constants))
+                scope.enter_context(config_values(python_config_readers))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
@@ -6219,7 +6466,53 @@ class ServiceContractTool(AnalysisTool):
                 )
             return scope
 
+        # A file a value folds through (a caller of the function holding the
+        # site) reads the environment of the deployments running it.
+        environment_files = {
+            id(content): (c.file, c.language, tree, content)
+            for c, content, tree in [*sources, *test_sources]
+            if c.language in ("python", "javascript", "typescript")
+        }
+        environment_readers_made = {}
+
+        def environment_reader(content):
+            key = id(content)
+            if key not in environment_readers_made:
+                found = environment_files.get(key)
+                environment_readers_made[key] = (
+                    None
+                    if found is None or found[3] is not content
+                    else environment_reads.EnvironmentValues(
+                        found[1],
+                        found[2].root_node,
+                        content,
+                        environment_of(found[0]),
+                        found[0],
+                        environment_aliases,
+                    )
+                )
+            return environment_readers_made[key]
+
+        self._compiler_stack.enter_context(environment_readers(environment_reader))
+
         scripts = _script_constants(root, sources)
+        script_files = {
+            c.file: (tree, content)
+            for c, content, tree in [*sources, *test_sources]
+            if c.language in ("javascript", "typescript")
+        }
+
+        def resolve_script(file, specifier):
+            """The file a module specifier names: the compiler's resolution,
+            else a relative path."""
+            compiled = (
+                scripts.compiler.modules.get((file, specifier))
+                if scripts is not None
+                else None
+            )
+            return compiled or resolve_script_module(file, specifier, script_files)
+
+        ts_rest = TsRest(script_files, indexed, resolve_script)
         library_calls, library_failure = _library_calls(root, result, sources)
         if scripts is not None:
             self._compiler_stack.enter_context(
@@ -6279,11 +6572,15 @@ class ServiceContractTool(AnalysisTool):
                     return {}
                 if target not in axios_exported:
                     t, c, language = scripts.sources[target]
-                    axios_exported[target] = (
-                        axios_exports(t, c, language, scripts.externals(target))
-                        if b"axios" in c or b"openapi-fetch" in c
-                        else {}
-                    )
+                    if b"axios" in c or b"openapi-fetch" in c:
+                        # The client's base URL reads the environment in
+                        # its own module (``VITE_API_URL || "/api"``).
+                        with environment_scope(target, language, t, c):
+                            axios_exported[target] = axios_exports(
+                                t, c, language, scripts.externals(target)
+                            )
+                    else:
+                        axios_exported[target] = {}
                 return axios_exported[target]
 
             return axios_imports(tree, content, exports_of)
@@ -6344,6 +6641,25 @@ class ServiceContractTool(AnalysisTool):
                 return values
 
             return found
+
+        indexed_queues = (
+            script_jobs.IndexedQueues(
+                {
+                    c.file: (tree, content)
+                    for c, content, tree in [*sources, *test_sources]
+                    if c.language in ("javascript", "typescript")
+                },
+                indexed,
+                {c.file: c.language for c, _, _ in [*sources, *test_sources]},
+                lambda file: (
+                    scripts.externals(file)
+                    if scripts is not None and file in scripts.sources
+                    else None
+                ),
+            )
+            if indexed is not None
+            else None
+        )
 
         for coverage, content, tree in [*sources, *test_sources]:
             if coverage.language in ("javascript", "typescript"):
@@ -6444,44 +6760,48 @@ class ServiceContractTool(AnalysisTool):
                     constructions=constructions,
                 )
             else:
-                found = extract_web(
-                    tree,
-                    content,
-                    repo_url,
-                    coverage.file,
-                    result.definitions,
-                    coverage.language,
-                    package=packages.get(coverage.file.rpartition("/")[0]),
-                    nest=nest.get(_node_package(root, coverage.file)),
-                    mounts=python_mounts.get(coverage.file),
-                    parameter_routers=python_parameters.get(coverage.file),
-                    python_router_of=python_router_of,
-                    typed_routers=typed_routers.get(coverage.file),
-                    script_route_of=script_route_of,
-                    fastify_route_of=fastify.route_of,
-                    client_of=client_of,
-                    go_routes=go_routes.get(coverage.file, {}),
-                    externals=(
-                        scripts.externals(coverage.file)
-                        if scripts is not None
-                        else None
-                    ),
-                    calls_of=(
-                        functools.partial(
-                            indexed_calls[coverage.language].calls, coverage.file
-                        )
-                        if coverage.language in indexed_calls
-                        else script_calls_of(coverage.file)
-                        if coverage.language in ("javascript", "typescript")
-                        else None
-                    ),
-                    axios_imported=(
-                        axios_imported(coverage.file)
-                        if coverage.language in ("javascript", "typescript")
-                        else None
-                    ),
-                    spec_operations=spec_operations(),
-                )
+                with environment_scope(coverage.file, coverage.language, tree, content):
+                    found = extract_web(
+                        tree,
+                        content,
+                        repo_url,
+                        coverage.file,
+                        result.definitions,
+                        coverage.language,
+                        package=packages.get(coverage.file.rpartition("/")[0]),
+                        nest=nest.get(_node_package(root, coverage.file)),
+                        mounts=python_mounts.get(coverage.file),
+                        parameter_routers=python_parameters.get(coverage.file),
+                        python_router_of=python_router_of,
+                        typed_routers=typed_routers.get(coverage.file),
+                        script_route_of=_with_access_paths(
+                            script_route_of, library_calls
+                        ),
+                        fastify_route_of=fastify.route_of,
+                        ts_rest_routes=ts_rest.routes,
+                        client_of=client_of,
+                        go_routes=go_routes.get(coverage.file, {}),
+                        externals=(
+                            scripts.externals(coverage.file)
+                            if scripts is not None
+                            else None
+                        ),
+                        calls_of=(
+                            functools.partial(
+                                indexed_calls[coverage.language].calls, coverage.file
+                            )
+                            if coverage.language in indexed_calls
+                            else script_calls_of(coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        axios_imported=(
+                            axios_imported(coverage.file)
+                            if coverage.language in ("javascript", "typescript")
+                            else None
+                        ),
+                        spec_operations=spec_operations(),
+                    )
             if coverage.file in tests:
                 requests.extend(
                     dataclasses.replace(r, test_source=True) for r in found[1]
@@ -6625,6 +6945,7 @@ class ServiceContractTool(AnalysisTool):
                 messaging_unread.extend(found[1])
             if coverage.language in ("javascript", "typescript") and (
                 b"bull" in content
+                or (indexed_queues is not None and b".add" in content)
             ):
                 found = script_jobs.endpoints(
                     tree,
@@ -6636,6 +6957,8 @@ class ServiceContractTool(AnalysisTool):
                     scripts.externals(coverage.file)
                     if scripts is not None and coverage.file in scripts.sources
                     else None,
+                    calls_of=script_calls_of(coverage.file),
+                    queues=indexed_queues,
                 )
                 endpoints.extend(found[0])
                 messaging_unread.extend(found[1])
@@ -7419,6 +7742,17 @@ class ServiceContractTool(AnalysisTool):
             for route in routes
             if route.rpc is not None
         }
+        # The handler a route names, where it is a declaration of its own:
+        # a route anchored to the declaration around its registration (a
+        # handler the reader could not resolve) names none.
+        spans = {d.id: (d.file, d.line, d.end_line) for d in result.definitions}
+        handlers = {}
+        for r in routes:
+            span = spans.get(r.handler_id)
+            if span is not None and not (
+                span[0] == r.file and span[1] <= r.line <= span[2]
+            ):
+                handlers[r.id] = r.handler_id
         resolutions = contract_rules.resolve_requests(
             routes,
             requests,
@@ -7434,6 +7768,7 @@ class ServiceContractTool(AnalysisTool):
                 listeners.kratos_ports(root),
             ),
             served=served,
+            handlers=handlers,
         )
         # A NATS subscription with wildcards receives each subject published
         # in the graph that it matches.
@@ -7643,6 +7978,36 @@ class ServiceContractTool(AnalysisTool):
                 )
             return ["File"], files[path].properties["qualified_name"]
 
+        definitions_by_file = defaultdict(list)
+        for d in result.definitions:
+            definitions_by_file[d.file].append(d)
+
+        def argument_sources(argument_from, default):
+            """The nodes sending a value a helper is given: the functions or
+            methods around the calls (``argument_from``, "file:line") whose
+            arguments make it, rather than the helper every sender calls
+            (``doFetch(url)``), which would tie each request to all of them;
+            ``[default]`` when none is found."""
+            found = []
+            for site in argument_from:
+                file, _, line = str(site).rpartition(":")
+                if not line.isdigit():
+                    continue
+                line = int(line)
+                enclosing = [
+                    d
+                    for d in definitions_by_file.get(file, ())
+                    if d.line <= line <= (d.end_line or d.line)
+                ]
+                callable_ = [d for d in enclosing if d.kind in ("Function", "Method")]
+                if not (callable_ or enclosing):
+                    continue
+                inner = max(callable_ or enclosing, key=lambda d: (d.line, d.column))
+                node = symbol_node(inner.id)
+                if node not in found:
+                    found.append(node)
+            return found or [default]
+
         def symbol_node(definition_id):
             d = definitions[definition_id]
             name = f"{repo_url}::{d.file}::{d.symbol}::{d.id}"
@@ -7731,6 +8096,7 @@ class ServiceContractTool(AnalysisTool):
                             ROUTE_RULES[
                                 route.framework
                                 + ("-indexed" if route.receiver_indexed else "")
+                                + (f"-{route.found_by}" if route.found_by else "")
                             ]
                         ),
                     },
@@ -8006,73 +8372,77 @@ class ServiceContractTool(AnalysisTool):
                 ).add(written)
                 continue
             if request.caller_id is None:
-                source = file_node(request.file)
+                sender = file_node(request.file)
             else:
-                source = symbol_node(request.caller_id)
-            relationships.append(
-                RelationshipData(
-                    "REQUESTS",
-                    source[0],
-                    {"qualified_name": source[1], "repo_url": repo_url},
-                    ["HttpRoute", "Contract"],
-                    {
-                        "qualified_name": route_names[resolution.route_id],
-                        "repo_url": repo_url,
-                    },
-                    {
-                        "request_id": request.id,
-                        "client": request.client,
-                        "request": written,
-                        "line": request.line,
-                        "column": request.column,
-                        **(
-                            {"url_alternatives": request.alternatives}
-                            if request.alternatives > 1
-                            else {}
-                        ),
-                        **(
-                            {"argument_from": list(request.argument_from)}
-                            if request.argument_from
-                            else {}
-                        ),
-                        **(
-                            {"target_service": resolution.target_service}
-                            if resolution.target_service
-                            else {}
-                        ),
-                        **(
-                            {"gateway": resolution.gateway}
-                            if resolution.gateway
-                            else {}
-                        ),
-                        **(
-                            {"declared_in": request.declared_in}
-                            if request.declared_in
-                            else {}
-                        ),
-                        **(
-                            {"host_from": list(request.host_from)}
-                            if request.host_from
-                            else {}
-                        ),
-                        **({"test_source": True} if request.test_source else {}),
-                        **_evidence(
-                            (
-                                LOCUST_HOST_RULES
+                sender = symbol_node(request.caller_id)
+            for source in argument_sources(request.argument_from, sender):
+                relationships.append(
+                    RelationshipData(
+                        "REQUESTS",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["HttpRoute", "Contract"],
+                        {
+                            "qualified_name": route_names[resolution.route_id],
+                            "repo_url": repo_url,
+                        },
+                        {
+                            "request_id": request.id,
+                            "client": request.client,
+                            "request": written,
+                            # The helper making the call, when the request is
+                            # tied to the caller giving it the URL.
+                            **({"sent_through": sender[1]} if source != sender else {}),
+                            "line": request.line,
+                            "column": request.column,
+                            **(
+                                {"url_alternatives": request.alternatives}
+                                if request.alternatives > 1
+                                else {}
+                            ),
+                            **(
+                                {"argument_from": list(request.argument_from)}
+                                if request.argument_from
+                                else {}
+                            ),
+                            **(
+                                {"target_service": resolution.target_service}
+                                if resolution.target_service
+                                else {}
+                            ),
+                            **(
+                                {"gateway": resolution.gateway}
+                                if resolution.gateway
+                                else {}
+                            ),
+                            **(
+                                {"declared_in": request.declared_in}
+                                if request.declared_in
+                                else {}
+                            ),
+                            **(
+                                {"host_from": list(request.host_from)}
                                 if request.host_from
-                                else {
-                                    "openapi-java": OPENAPI_REQUEST_RULES,
-                                    "openapi-spring-cloud": OPENAPI_FEIGN_REQUEST_RULES,
-                                    "oapi-codegen": OAPI_CODEGEN_REQUEST_RULES,
-                                    "orval": ORVAL_REQUEST_RULES,
-                                    "hey-api": HEY_API_REQUEST_RULES,
-                                    "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
-                                }.get(request.client, REQUEST_RULES)
-                            )[resolution.rule_id]
-                        ),
-                    },
+                                else {}
+                            ),
+                            **({"test_source": True} if request.test_source else {}),
+                            **_evidence(
+                                (
+                                    LOCUST_HOST_RULES
+                                    if request.host_from
+                                    else {
+                                        "openapi-java": OPENAPI_REQUEST_RULES,
+                                        "openapi-spring-cloud": OPENAPI_FEIGN_REQUEST_RULES,
+                                        "oapi-codegen": OAPI_CODEGEN_REQUEST_RULES,
+                                        "orval": ORVAL_REQUEST_RULES,
+                                        "hey-api": HEY_API_REQUEST_RULES,
+                                        "openapi-spec": OPENAPI_SPEC_REQUEST_RULES,
+                                    }.get(request.client, REQUEST_RULES)
+                                )[resolution.rule_id]
+                            ),
+                        },
+                    )
                 )
-            )
         graphql_fields = {}
         graphql_project = _projects(root, sources)
 
@@ -8417,10 +8787,19 @@ class ServiceContractTool(AnalysisTool):
         for d in result.definitions:
             enclosing[d.file].append(d)
         environment_nodes = {}
+        # A library's own reads count for the variables a deployment of
+        # the repository sets: a library reads many (its debug and color
+        # switches) that nothing here configures.
+        library_seen = set()
+        deployed_names = {
+            name for unit in deployments.units for name, _ in unit.environment
+        }
         for read in sorted(
             set(environment_found), key=lambda r: (r.file, r.line, r.column, r.name)
         ):
             if read.file not in languages_by_file:
+                continue
+            if read.function.startswith("library ") and read.name not in deployed_names:
                 continue
             point = (read.line, read.column)
             around = [
@@ -8433,6 +8812,13 @@ class ServiceContractTool(AnalysisTool):
                 source = symbol_node(inner.id)
             else:
                 source = file_node(read.file)
+            if read.function.startswith("library "):
+                # A library's read once in each function (sorted: its first
+                # call there).
+                key = (source[1], read.name, read.via.split(" ")[0])
+                if key in library_seen:
+                    continue
+                library_seen.add(key)
             name = environment_name(repo_url, read.name)
             environment_nodes.setdefault(
                 name,
@@ -9083,71 +9469,83 @@ class ServiceContractTool(AnalysisTool):
                     SENT_PAYLOAD_RULES[endpoint.client][direction],
                 )
             if endpoint.declaration_id is None:
-                source = file_node(endpoint.file)
+                sender = file_node(endpoint.file)
             else:
-                source = symbol_node(endpoint.declaration_id)
-            relationships.append(
-                RelationshipData(
-                    "PUBLISHES" if endpoint.role == "publish" else "CONSUMES",
-                    source[0],
-                    {"qualified_name": source[1], "repo_url": repo_url},
-                    ["MessageDestination", "Contract"],
-                    {"qualified_name": name, "repo_url": repo_url},
-                    {
-                        "endpoint_id": endpoint.id,
-                        "client": endpoint.client,
-                        "line": endpoint.line,
-                        "column": endpoint.column,
-                        **({"service": endpoint.service} if endpoint.service else {}),
-                        **(
-                            {"service_module": endpoint.module}
-                            if endpoint.module
-                            else {}
-                        ),
-                        **(
-                            {
-                                "service_identity_rule": IDENTITY_RULES[
-                                    endpoint.service_identity
-                                ].rule_id
-                            }
-                            if endpoint.service_identity
-                            else {}
-                        ),
-                        **(
-                            {"deployed_as": list(endpoint.deployed_as)}
-                            if endpoint.deployed_as
-                            else {}
-                        ),
-                        **({"scope": list(endpoint.scope)} if endpoint.scope else {}),
-                        **(
-                            {"value_lines": list(endpoint.value_lines)}
-                            if endpoint.value_lines
-                            else {}
-                        ),
-                        **(
-                            {
-                                "argument_from": list(endpoint.argument_from),
-                                "site_rule": _endpoint_rule(endpoint).rule_id,
-                                **_evidence(ARGUMENT_RULE),
-                            }
-                            if endpoint.argument_from
-                            else _evidence(_endpoint_rule(endpoint))
-                        ),
-                        **(
-                            {
-                                "config_keys": sorted(
-                                    {key for key, _ in endpoint.config}
-                                ),
-                                "config_files": sorted({f for _, f in endpoint.config}),
-                                "site_rule": _endpoint_rule(endpoint).rule_id,
-                                **_evidence(CONFIG_VALUE_RULE),
-                            }
-                            if endpoint.config
-                            else {}
-                        ),
-                    },
+                sender = symbol_node(endpoint.declaration_id)
+            for source in argument_sources(endpoint.argument_from, sender):
+                relationships.append(
+                    RelationshipData(
+                        "PUBLISHES" if endpoint.role == "publish" else "CONSUMES",
+                        source[0],
+                        {"qualified_name": source[1], "repo_url": repo_url},
+                        ["MessageDestination", "Contract"],
+                        {"qualified_name": name, "repo_url": repo_url},
+                        {
+                            "endpoint_id": endpoint.id,
+                            "client": endpoint.client,
+                            **({"sent_through": sender[1]} if source != sender else {}),
+                            "line": endpoint.line,
+                            "column": endpoint.column,
+                            **(
+                                {"service": endpoint.service}
+                                if endpoint.service
+                                else {}
+                            ),
+                            **(
+                                {"service_module": endpoint.module}
+                                if endpoint.module
+                                else {}
+                            ),
+                            **(
+                                {
+                                    "service_identity_rule": IDENTITY_RULES[
+                                        endpoint.service_identity
+                                    ].rule_id
+                                }
+                                if endpoint.service_identity
+                                else {}
+                            ),
+                            **(
+                                {"deployed_as": list(endpoint.deployed_as)}
+                                if endpoint.deployed_as
+                                else {}
+                            ),
+                            **(
+                                {"scope": list(endpoint.scope)}
+                                if endpoint.scope
+                                else {}
+                            ),
+                            **(
+                                {"value_lines": list(endpoint.value_lines)}
+                                if endpoint.value_lines
+                                else {}
+                            ),
+                            **(
+                                {
+                                    "argument_from": list(endpoint.argument_from),
+                                    "site_rule": _endpoint_rule(endpoint).rule_id,
+                                    **_evidence(ARGUMENT_RULE),
+                                }
+                                if endpoint.argument_from
+                                else _evidence(_endpoint_rule(endpoint))
+                            ),
+                            **(
+                                {
+                                    "config_keys": sorted(
+                                        {key for key, _ in endpoint.config}
+                                    ),
+                                    "config_files": sorted(
+                                        {f for _, f in endpoint.config}
+                                    ),
+                                    "site_rule": _endpoint_rule(endpoint).rule_id,
+                                    **_evidence(CONFIG_VALUE_RULE),
+                                }
+                                if endpoint.config
+                                else {}
+                            ),
+                        },
+                    )
                 )
-            )
         nodes.extend(topics[name] for name in sorted(topics))
         for address, store, label, key, split in address_edges:
             # A client of unknown address may be built from any of them.

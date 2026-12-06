@@ -37,7 +37,7 @@ import re
 from . import mqtt_topics, nats, pg_notify, redis_lists, redis_streams
 
 from ..syntax import decorated_members, identifier
-from .folding import ITEMS, Folder, lists_fold, text
+from .folding import ALTERNATIVES, ITEMS, Folder, config_reader, lists_fold, text
 from .http import PLACEHOLDER
 from .script_constants import fold_through_calls
 from .stomp_clients import bound_kinds, value_kind
@@ -135,9 +135,15 @@ class _Sites:
         # config.values(key path): the ConfigValues the configuration
         # documents nearest the file set at the key (config_documents.
         # FileConfig), None when not read; config_used holds the (key path,
-        # document, text) of the values read for the site being read.
+        # document, text) of the values read for the site being read: the
+        # record of the configuration reader in force for the file
+        # (``folding.config_values``), which folders of the file add to.
         self.config = None
-        self.config_used = []
+        reader = config_reader(content)
+        self.config_used = getattr(reader, "used", None)
+        if self.config_used is None:
+            self.config_used = []
+        self.config_used.clear()
         # library_calls: {(start row, start column, end row, end column) of a
         # call expression (0-based, UTF-8 bytes): (client, kind)} for the
         # calls JS_CLIENT_PATTERNS match; found_by marks the sites added
@@ -167,10 +173,12 @@ class _Sites:
         scope=(),
         value_lines=(),
     ):
-        if ITEMS in destination:
-            # A list of destinations (topics split from one setting): a
-            # site for each.
-            for item in dict.fromkeys(destination.split(ITEMS)):
+        if ITEMS in destination or ALTERNATIVES in destination:
+            # A list of destinations (topics split from one setting), or
+            # the values a destination may have: a site for each.
+            for item in dict.fromkeys(
+                destination.replace(ALTERNATIVES, ITEMS).split(ITEMS)
+            ):
                 self.add(
                     node,
                     role,
@@ -286,8 +294,13 @@ class _Sites:
         takes, instead, each value that calls of the function give
         (``self.calls_of``)."""
         # A destination may be a list (topics split from one setting).
+        mark = len(self.config_used)
         with lists_fold():
             found = fold_through_calls(folder, compute, self.calls_of)
+        if len(self.config_used) > mark:
+            # The values this destination read, not those of an earlier
+            # site of the file.
+            self.config_used[:] = self.config_used[mark:]
         for destination, calls in found:
             self.add(
                 node,
@@ -717,6 +730,8 @@ def extract_python(sites, imports):
                 key = queue if key is None else value(key)
                 bindings.append((queue, key, exchange))
     for node in calls:
+        # Configuration values read for this call's sites only.
+        sites.config_used.clear()
         function = node.child_by_field_name("function")
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "argument_list":
@@ -947,6 +962,8 @@ def extract_python_clients(sites, imports):
             key = name if key is None or key.type == "none" else value(key)
             bindings.append((name, key, bound, queue[1].id))
     for node in calls:
+        # Configuration values read for this call's sites only.
+        sites.config_used.clear()
         function = node.child_by_field_name("function")
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "argument_list":
@@ -1286,6 +1303,23 @@ def extract_go(sites, facts):
         for node in _walk(sites.root)
         if node.type in ("call_expression", "composite_literal")
     }
+    # Method calls by where the method's name is written: a call made on
+    # another call's result (``s.Client().Consume(...)``) starts where that
+    # call starts.
+    named = {}
+    for node in _walk(sites.root):
+        function = (
+            node.child_by_field_name("function")
+            if node.type == "call_expression"
+            else None
+        )
+        field = (
+            function.child_by_field_name("field")
+            if function is not None and function.type == "selector_expression"
+            else None
+        )
+        if field is not None:
+            named[(field.start_point.row + 1, field.start_point.column)] = node
     # Elements of a slice or map literal that leave their type out
     # (``[]T{{...}}``): read only where a rule asks for them.
     elided = {
@@ -1484,10 +1518,18 @@ def extract_go(sites, facts):
             and sites.calls_of is not None
             and (item is None or (item.env is None and item.result is None))
             and found is not None
-            and found.type == "identifier"
+            and (
+                found.type == "identifier"
+                or (
+                    found.type == "selector_expression"
+                    and getattr(found.child_by_field_name("operand"), "type", None)
+                    == "identifier"
+                )
+            )
         ):
             folder = Folder("go", sites.root, sites.content)
-            folder.evaluate(found)
+            with lists_fold():
+                folder.evaluate(found)
             if folder.parameters_seen:
                 sites.add_folded(
                     node,
@@ -1503,7 +1545,11 @@ def extract_go(sites, facts):
 
     sited = []
     for call in calls:
-        node = nodes.get((call.line, call.column))
+        node = (
+            named.get((call.name_line, call.name_column))
+            if call.name_line is not None
+            else None
+        ) or nodes.get((call.line, call.column))
         if node is not None:
             sited.append((node, call))
 
@@ -1705,8 +1751,7 @@ def extract_go(sites, facts):
         client = _go_kafka_client(call.declared)
         if client == "sarama":
             if method == "ConsumePartition":
-                topic = value(argument(call, 0))
-                sites.add(node, "consume", "kafka", topic, "sarama")
+                add_argument(node, call, 0, "consume", "kafka", "sarama")
             elif method == "Consume" and call.receiver is not None:
                 if call.receiver[1] != "ConsumerGroup":
                     continue
@@ -2123,6 +2168,9 @@ def _evaluator(node):
     return lambda folder: PLACEHOLDER if node is None else folder.evaluate(node)
 
 
+# The Express methods that register a route for an HTTP method (all: any).
+EXPRESS_VERBS = ("get", "post", "put", "patch", "delete", "options", "head", "all")
+
 # The Redis pub/sub methods redis_pubsub reads (spublish and ssubscribe are
 # the sharded forms; a psubscribe pattern is left unread).
 REDIS_PUBSUB_METHODS = ("publish", "spublish", "subscribe", "ssubscribe", "psubscribe")
@@ -2195,6 +2243,19 @@ def _client_patterns():
                     f"call {start}.{verb}",
                     ("stomp", kind),
                 )
+    # Express routes (web._typed_script_route): a verb on an app
+    # (express()) or a Router, and on a route(path) chain of either, wherever
+    # the app or router is passed (a routes module given the app).
+    for verb in EXPRESS_VERBS:
+        for start in ("<express>()", "<express>.Router()"):
+            patterns[f"express-{start[10:-2] or 'app'}-{verb}"] = (
+                f"call {start}.{verb}",
+                ("http-route", f"express:{verb}"),
+            )
+            patterns[f"express-{start[10:-2] or 'app'}-route-{verb}"] = (
+                f"call {start}.route()**.{verb}",
+                ("http-route", f"express-route:{verb}"),
+            )
     return patterns
 
 
@@ -2285,11 +2346,24 @@ def extract_javascript_brokers(sites, language):
         client, kind = library_kind(sites, node)
         return kind if client in ("kafkajs", "amqplib") else None
 
+    asserted = _asserted_queues(calls, content)
+
+    def queue_of(node, owner, given):
+        """The queue a channel call names: ``q.queue`` of a const bound to
+        the same channel's ``assertQueue(name)`` (amqplib resolves it to
+        ``{queue: name, ...}``) is that name; any other argument as it
+        folds."""
+        found = _asserted_queue(node, owner, given, asserted, content)
+        name = None if found is None else folder.evaluate(found)
+        # assertQueue("") has the broker name the queue.
+        return folder.evaluate(given) if not name else name
+
     bindings = []
     for node, owner, verb, positional in calls:
         channel = owner in channels or matched(node) == "channel"
         if channel and verb == "bindQueue" and len(positional) >= 3:
-            queue, exchange, key = (folder.evaluate(a) for a in positional[:3])
+            queue = queue_of(node, owner, positional[0])
+            exchange, key = (folder.evaluate(a) for a in positional[1:3])
             bindings.append((queue, key, exchange))
     for node, owner, verb, positional in calls:
         kind = clients.get(owner)
@@ -2305,6 +2379,7 @@ def extract_javascript_brokers(sites, language):
                     matched(node),
                     verb,
                     positional,
+                    lambda given, n=node, o=owner: queue_of(n, o, given),
                 )
             finally:
                 sites.found_by = None
@@ -2317,12 +2392,82 @@ def extract_javascript_brokers(sites, language):
             "channel" if owner in channels else kind,
             verb,
             positional,
+            lambda given, n=node, o=owner: queue_of(n, o, given),
         )
 
 
-def _javascript_client_call(sites, folder, bindings, node, kind, verb, positional):
+def _asserted_queues(calls, content):
+    """{(enclosing function id, name): (channel receiver text, queue name
+    node)} of ``const name = [await] <channel>.assertQueue(queue, ...)``."""
+    found = {}
+    for node, owner, verb, positional in calls:
+        if verb != "assertQueue" or not positional:
+            continue
+        outer = node.parent
+        if outer is not None and outer.type == "await_expression":
+            outer = outer.parent
+        if outer is None or outer.type != "variable_declarator":
+            continue
+        name = outer.child_by_field_name("name")
+        declaration = outer.parent
+        if (
+            name is None
+            or name.type != "identifier"
+            or declaration is None
+            or declaration.type != "lexical_declaration"
+            or text(declaration.children[0], content) != "const"
+        ):
+            continue
+        key = (_enclosing_function(node), text(name, content))
+        # A name declared twice in one function is no one queue.
+        found[key] = None if key in found else (owner, positional[0])
+    return found
+
+
+def _enclosing_function(node):
+    """The id of the function around ``node``, None at module level."""
+    node = node.parent
+    while node is not None:
+        if node.type in (
+            "function_declaration",
+            "function_expression",
+            "function",
+            "arrow_function",
+            "method_definition",
+            "generator_function_declaration",
+        ):
+            return node.id
+        node = node.parent
+    return None
+
+
+def _asserted_queue(node, owner, given, asserted, content):
+    """The queue name node ``given`` (``q.queue``) stands for, where q is a
+    const of the call's own function bound to ``assertQueue`` on the same
+    channel receiver; else None."""
+    if given is None or given.type != "member_expression":
+        return None
+    target = given.child_by_field_name("object")
+    if (
+        target is None
+        or target.type != "identifier"
+        or text(given.child_by_field_name("property"), content) != "queue"
+    ):
+        return None
+    found = asserted.get((_enclosing_function(node), text(target, content)))
+    if found is None or found[0] != owner:
+        return None
+    return found[1]
+
+
+def _javascript_client_call(
+    sites, folder, bindings, node, kind, verb, positional, queue_of=None
+):
     """The sites of one call on a kafkajs producer or consumer, or on an
-    amqplib channel (``kind``)."""
+    amqplib channel (``kind``). ``queue_of`` folds a channel call's queue
+    argument."""
+    if queue_of is None:
+        queue_of = folder.evaluate
     content = sites.content
     if kind == "producer" and verb in ("send", "sendBatch") and positional:
         options = _js_object(positional[0], content)
@@ -2398,7 +2543,7 @@ def _javascript_client_call(sites, folder, bindings, node, kind, verb, positiona
                 folder,
             )
         elif verb == "consume" and positional:
-            queue = folder.evaluate(positional[0])
+            queue = queue_of(positional[0])
             sites.consume_queue(node, queue, bindings, "amqplib")
 
 

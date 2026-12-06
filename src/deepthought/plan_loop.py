@@ -11,14 +11,15 @@ choice, not a silent drop.
 Two calls do it all: ``edit_plan`` makes one recorded change (open a plan,
 add or remove a step, decide places, revert a commit) and ``check_plan``
 answers with the open places, the decisions the graph contradicts and the
-stale ones. Every change is a commit in the graph: ``PlanCommit`` nodes
-chained by ``PARENT``, append-only, on the plan's ``draft`` branch, each
-pinned to the code snapshot it was made against. The current steps and
-decisions are also written as ``PlanStep`` and ``PlanDecision`` nodes linked
-to the code nodes they are about (``TARGETS``, ``ABOUT``), so they are read
-with queryGraph like any other fact. A person merges the draft into ``main``
-(``merge_plan``); ``log_plan``, ``diff_plan`` and ``export_plan`` serve
-review and pull requests.
+stale ones. Every change is a commit, append-only, pinned to the code
+snapshot it was made against, kept in the history of the plan's layer
+(``plan_layer``): the ``draft`` branch is one layer and what a person merged
+(``merge_plan``) is another. The layer's code is what the plan proposes:
+changed copies of the code it changes, new code, tombstones for what it
+removes, ``CLEARS`` for places decided not affected and ``Decision`` nodes
+for its documents, so the plan reads with queryGraph like any other code.
+``log_plan``, ``diff_plan`` and ``export_plan`` serve review and pull
+requests.
 
 What a step reaches comes from the plan session engine
 (``plan_session``): the places a step forces, the members a remove, move or
@@ -31,9 +32,14 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
+import os
+import re
 from uuid import uuid4
 
 from . import answer_format as fmt
+from . import code_identity as ci
+from . import plan_docs as docs_
+from . import plan_layer as pl
 from . import plan_overlay as ov
 from . import plan_session as ps
 from .result_use import result_use
@@ -41,17 +47,6 @@ from .result_use import result_use
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")
 MAX_PLANS = 64
-
-# Plan nodes keep their own property names (not repo_url / snapshot_id), so
-# snapshot facts and graph maps never count them as code.
-_LABELS = (
-    "Plan",
-    "PlanBranch",
-    "PlanCommit",
-    "PlanStep",
-    "PlanDecision",
-    "PlanChange",
-)
 
 
 def _now():
@@ -66,93 +61,6 @@ def _plans(service):
 
 
 # --------------------------------------------------------------- the graph
-
-
-_WRITE_COMMIT = """
-MERGE (p:Plan {plan_id: $plan_id})
-  ON CREATE SET p.title = $title, p.plan_repo = $repo, p.plan_snapshot = $snapshot,
-                p.created_at = $at
-MERGE (b:PlanBranch {plan_id: $plan_id, name: $branch})
-MERGE (b)-[:OF_PLAN]->(p)
-CREATE (c:PlanCommit {commit_id: $commit_id, plan_id: $plan_id, seq: $seq,
-                      branch: $branch, author: $author, change: $change,
-                      message: $message, plan_snapshot: $snapshot, at: $at})
-CREATE (c)-[:IN_PLAN]->(p)
-WITH b, c
-OPTIONAL MATCH (b)-[h:HEAD]->(prev:PlanCommit)
-FOREACH (_ IN CASE WHEN prev IS NULL THEN [] ELSE [1] END |
-  CREATE (c)-[:PARENT]->(prev))
-DELETE h
-CREATE (b)-[:HEAD]->(c)
-"""
-
-_CLEAR_STATE = """
-MATCH (n) WHERE (n:PlanStep OR n:PlanDecision)
-  AND n.plan_id = $plan_id AND n.branch = $branch
-DETACH DELETE n
-"""
-
-_WRITE_STEPS = """
-UNWIND $rows AS r
-CREATE (s:PlanStep {plan_id: $plan_id, branch: $branch, step_id: r.step_id,
-                    op: r.op, target: r.target, replacement: r.replacement,
-                    note: r.note, file: r.file, line: r.line, name: r.name,
-                    commit_id: r.commit_id, plan_snapshot: $snapshot})
-WITH s, r
-OPTIONAL MATCH (n) WHERE elementId(n) IN r.seeds
-  AND coalesce(n.qualified_name, n.name, n.path) = r.key
-FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END |
-  MERGE (s)-[:TARGETS]->(n))
-"""
-
-_WRITE_DECISIONS = """
-UNWIND $rows AS r
-CREATE (d:PlanDecision {plan_id: $plan_id, branch: $branch, place: r.place,
-                        file: r.file, line: r.line, name: r.name,
-                        verdict: r.verdict, reason: r.reason, step: r.step,
-                        commit_id: r.commit_id, plan_snapshot: $snapshot})
-WITH d, r
-OPTIONAL MATCH (n) WHERE r.node IS NOT NULL AND elementId(n) = r.node
-FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END |
-  CREATE (d)-[:ABOUT]->(n))
-"""
-
-_READ_PLAN = """
-MATCH (p:Plan {plan_id: $plan_id})
-OPTIONAL MATCH (b:PlanBranch {plan_id: $plan_id, name: $branch})-[:HEAD]->(h:PlanCommit)
-RETURN p.title AS title, p.plan_repo AS repo, p.plan_snapshot AS snapshot,
-       h.commit_id AS head
-"""
-
-_READ_COMMITS = """
-MATCH (b:PlanBranch {plan_id: $plan_id, name: $branch})-[:HEAD]->(h:PlanCommit)
-MATCH path = (h)-[:PARENT*0..]->(c:PlanCommit)
-WITH c ORDER BY c.seq
-RETURN c.commit_id AS commit_id, c.seq AS seq, c.change AS change,
-       c.author AS author, c.message AS message, c.at AS at,
-       c.plan_snapshot AS snapshot
-"""
-
-_MERGE = """
-MATCH (d:PlanBranch {plan_id: $plan_id, name: 'draft'})-[:HEAD]->(h:PlanCommit)
-MATCH (p:Plan {plan_id: $plan_id})
-MERGE (m:PlanBranch {plan_id: $plan_id, name: 'main'})
-MERGE (m)-[:OF_PLAN]->(p)
-WITH m, h
-OPTIONAL MATCH (m)-[old:HEAD]->(:PlanCommit)
-DELETE old
-CREATE (m)-[:HEAD]->(h)
-SET m.merged_by = $person, m.merged_at = $at
-RETURN h.commit_id AS head
-"""
-
-
-async def _write(service, query, **params):
-    async with service.driver.session(
-        database=service.database, default_access_mode="WRITE"
-    ) as session:
-        result = await session.run(query, params)
-        return await result.data()
 
 
 async def _read(service, query, **params):
@@ -244,7 +152,54 @@ def _reached(plan):
             site["edits"],
             auto="covered" if site["covered_by"] else None,
         )
+    for h in plan.get("holds", {}).get("rows") or ():
+        put(
+            h["id"],
+            fmt.Place(
+                file=h["file"],
+                line=h.get("line"),
+                name=h["name"],
+                mechanism=h["why"],
+                test=ps._is_test(h["file"]),
+            ),
+            "forced",
+            [h["step"]],
+        )
+        row = out.get(
+            _anchor(
+                fmt.Place(
+                    file=h["file"], line=h.get("line"), name=h["name"], mechanism=""
+                )
+            )
+        )
+        if row is not None:
+            row["why"] = h["why"]
     return out
+
+
+async def _refresh_holds(plan):
+    """What the proposed code makes change through what classes hold
+    (``plan_overlay.holds``), read again only when the overlay or the
+    snapshot changes."""
+    items = _overlay(plan)
+    key = json.dumps(
+        [plan["snapshot_id"]]
+        + [[e["step"], e["op"], e.get("target"), e.get("links")] for e in items],
+        sort_keys=True,
+        default=str,
+    )
+    cached = plan.get("holds") or {}
+    if cached.get("key") == key:
+        return
+    rows = []
+    if items:
+        try:
+            rows = await ov.holds(
+                plan["service"], items, plan["repo_url"], plan["snapshot_id"]
+            )
+        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
+            rows = []
+    plan["holds"] = {"key": key, "rows": rows}
 
 
 _SOURCES = """
@@ -280,13 +235,89 @@ async def _uses(plan, reached):
         r["use"] = result_use(r["place"].file, code, start, lines, names)
 
 
+async def _prints(plan, rows):
+    """Fingerprints of the code at reached places (``code_identity``):
+    ``{anchor: fingerprint}`` for places whose node has source text."""
+    cache = plan.setdefault("prints", {})
+    wanted = {a: (r["node"], r["place"].name) for a, r in rows.items() if r.get("node")}
+    missing = sorted({node for node, _ in wanted.values()} - set(cache))
+    if missing:
+        try:
+            found = await _read(plan["service"], _SOURCES, ids=missing)
+        except Exception:  # noqa: BLE001 - no fingerprint, never a failure
+            found = []
+        for f in found:
+            cache[f["id"]] = f["code"]
+        for node in missing:
+            cache.setdefault(node, None)
+    return {
+        a: fp
+        for a, (node, name) in wanted.items()
+        if (fp := ci.fingerprint(cache.get(node), name))
+    }
+
+
+_EXISTED = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+WITH id, n
+WHERE EXISTS {
+  MATCH (o:GraphNode {repo_url: n.repo_url, snapshot_id: $then,
+                      qualified_name: n.qualified_name})
+}
+RETURN id
+"""
+
+
+async def _follow_code(plan, reached):
+    """Fingerprint the reached code when some decision was made on another
+    snapshot, so ``_follow`` can tell moved or renamed code from changed
+    code. Nothing is read while every decision is on the plan's snapshot.
+
+    Where a decision's code is no longer at its place, the places that hold
+    the same code are kept only if they are new since that decision's
+    snapshot: a declaration that already existed then (an identical twin,
+    such as two empty methods) is not where the decided code went."""
+    recorded = _recorded(plan)
+    later = {
+        a: d
+        for a, d in recorded.items()
+        if d.get("code") and d.get("snapshot") != plan["snapshot_id"]
+    }
+    if not later:
+        plan["current_prints"], plan["twins"] = {}, set()
+        return
+    prints = await _prints(plan, reached)
+    lost = [
+        d for a, d in later.items() if a not in reached or prints.get(a) != d["code"]
+    ]
+    twins = set()
+    for then in sorted({d["snapshot"] for d in lost}):
+        codes = {d["code"] for d in lost if d["snapshot"] == then}
+        found = [a for a, fp in prints.items() if fp in codes]
+        ids = sorted({reached[a]["node"] for a in found})
+        if not ids:
+            continue
+        try:
+            rows = await _read(plan["service"], _EXISTED, ids=ids, then=then)
+        except Exception:  # noqa: BLE001 - unknown means not followed
+            rows = [{"id": i} for i in ids]
+        old = {r["id"] for r in rows}
+        twins |= {a for a in found if reached[a]["node"] in old}
+    plan["current_prints"], plan["twins"] = prints, twins
+
+
 def _decisions(plan):
     """The decision in force for each anchor: the latest one, skipping
-    reverted commits, moved with its code when a newer snapshot shifted it
-    (see ``_follow``)."""
+    reverted commits, moved with its code when a newer snapshot moved or
+    renamed it (see ``_follow``)."""
     if "session_id" not in plan:
         return _recorded(plan)
-    return _follow(_reached(plan), _recorded(plan))
+    return _follow(
+        _reached(plan),
+        _recorded(plan),
+        plan.get("current_prints"),
+        plan.get("twins"),
+    )
 
 
 def _recorded(plan):
@@ -304,35 +335,65 @@ def _recorded(plan):
                 "step": change.get("step"),
                 "commit_id": commit["commit_id"],
                 "name": (change.get("names") or {}).get(anchor),
+                "code": (change.get("code") or {}).get(anchor),
+                "snapshot": commit.get("snapshot"),
             }
     return out
 
 
-def _follow(reached, decided):
-    """Decisions follow their code: a decision whose ``file:line`` the plan
-    no longer reaches moves to the place in the same file with the same
-    name (else the only reached place with that name anywhere, for code
-    moved to another file). Anything ambiguous stays put and shows as
-    stale."""
-    by_file, by_name = {}, {}
+def _follow(reached, decided, prints=None, twins=()):
+    """Decisions follow their code to a newer snapshot. A decision records
+    the fingerprint of the code it was made on (``code_identity``: its text
+    without positions, whitespace or its own name). When the code at its
+    ``file:line`` is gone or is other code, the decision moves to the one
+    reached place with the same fingerprint that is new since the decision
+    (``twins`` existed then; see ``_follow_code``): moved or renamed code;
+    without one, to the place in the same file with the same name, else the
+    only reached place with that name anywhere. A decision whose code is
+    found but whose text changed is kept and marked ``changed``. Where other
+    code now holds its place, the decision leaves the place (keyed
+    ``"file:line (name)"``) and is marked ``gone``, so the new code is open.
+    Anything ambiguous stays put and shows as stale."""
+    prints = prints or {}
+    by_file, by_name, by_print = {}, {}, {}
     for anchor, row in reached.items():
         p = row["place"]
         by_file.setdefault((p.file, p.name), []).append(anchor)
         by_name.setdefault(p.name, []).append(anchor)
+        if prints.get(anchor) and anchor not in twins:
+            by_print.setdefault(prints[anchor], []).append(anchor)
     out = dict(decided)
     for anchor, d in decided.items():
-        if anchor in reached or not d.get("name"):
-            continue
-        path = (
-            anchor.rpartition(":")[0]
-            if anchor.rpartition(":")[2].isdigit()
-            else (anchor.partition("#")[0])
+        code, now = d.get("code"), prints.get(anchor)
+        here = anchor in reached and (
+            not d.get("name") or reached[anchor]["place"].name == d["name"]
         )
-        hits = by_file.get((path, d["name"])) or by_name.get(d["name"]) or []
-        hits = [h for h in hits if h not in out]
+        if here and (not code or not now or now == code):
+            continue
+        hits = [h for h in by_print.get(code, []) if h not in out] if code else []
+        if len(hits) != 1 and not here and d.get("name"):
+            path = (
+                anchor.rpartition(":")[0]
+                if anchor.rpartition(":")[2].isdigit()
+                else (anchor.partition("#")[0])
+            )
+            hits = by_file.get((path, d["name"])) or by_name.get(d["name"]) or []
+            hits = [h for h in hits if h not in out]
         if len(hits) == 1:
+            hit = hits[0]
+            moved = {**d, "moved_from": anchor}
+            name = reached[hit]["place"].name
+            if d.get("name") and name and name != d["name"]:
+                moved |= {"name": name, "renamed_from": d["name"]}
+            if code and prints.get(hit) and prints[hit] != code:
+                moved["changed"] = True
             del out[anchor]
-            out[hits[0]] = {**d, "moved_from": anchor}
+            out[hit] = moved
+        elif here:
+            out[anchor] = {**d, "changed": True}
+        elif anchor in reached:
+            del out[anchor]
+            out[f"{anchor} ({d['name']})"] = {**d, "gone": True}
     return out
 
 
@@ -367,11 +428,32 @@ def _contradicted(reached, decided):
 
 
 def _stale(reached, decided):
-    """Decisions about places the plan no longer reaches (the code moved, or
-    the step that reached it was removed)."""
-    return sorted(a for a in decided if a not in reached)
+    """Decisions about places the plan no longer reaches (the code was
+    removed or could not be told apart, or the step that reached it was
+    removed), and decisions whose code changed since they were made."""
+    return sorted(a for a, d in decided.items() if a not in reached or d.get("changed"))
 
 
+def _stale_line(anchor, d):
+    if d.get("changed"):
+        return f"{anchor}: code changed since the decision ({d['verdict']})"
+    if d.get("gone"):
+        return f"{anchor}: other code is at this place now ({d['verdict']})"
+    return f"{anchor}: no longer reached by the plan"
+
+
+_MUST = ("forced", "member")
+_RETEST_KEPT = "\0retest"
+
+
+def _retest_kept():
+    """``DEEPTHOUGHT_PLAN_RETEST=keep``: a re-test place stays re-test until
+    it is decided by its own ``file:line``; a file or component decided not
+    affected as a whole leaves it re-test, and the report lists it."""
+    return os.environ.get("DEEPTHOUGHT_PLAN_RETEST") == "keep"
+
+
+_MUST_KEPT = "\0must"
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
 
 
@@ -407,6 +489,8 @@ def _by_file(rows):
         }.get(row.get("use"))
         if row["kind"] == "retest" and use:
             tag += ": " + use
+        if row.get("why"):
+            tag += ": " + row["why"]
         places.append(
             fmt.Place(
                 file=p.file,
@@ -483,11 +567,14 @@ async def _rebuild(plan):
     """Replay the plan's steps into a fresh session (after a revert, a
     removed step, a restart or a newer snapshot)."""
     service = plan["service"]
+    # The intent is read again so the replayed session keeps what it names
+    # (its start items, and the libraries no step covers yet).
     opened = await ps.open_plan(
-        service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=None
+        service, plan["repo_url"], snapshot_id=plan["snapshot_id"], title=plan["title"]
     )
     plan["session_id"] = opened["session_id"]
-    changes = [_change(step) for step in _steps(plan).values()]
+    await _follow_targets(plan)
+    changes = _changes(plan)
     for c in changes:
         edit = ov.session_edit(c, ov.proposed_names(changes))
         if edit:
@@ -509,9 +596,109 @@ def _change(step):
     return c
 
 
+def _changes(plan):
+    """The plan's steps in the general form, each on the code it names on
+    the plan's snapshot (see ``_follow_targets``)."""
+    moved = plan.get("target_moves") or {}
+    out = []
+    for step in _steps(plan).values():
+        c = _change(step)
+        if c["id"] in moved:
+            c["target"] = moved[c["id"]][1]
+        out.append(c)
+    return out
+
+
+_CODE_OF = """
+MATCH (n:GraphNode {repo_url: $repo_url, snapshot_id: $then,
+                    qualified_name: $qn})
+RETURN n.source_code AS code, n.name AS name, labels(n) AS labels
+LIMIT 1
+"""
+
+_NEW_OF_KIND = """
+MATCH (n:`{kind}` {{repo_url: $repo_url, snapshot_id: $snapshot_id}})
+WHERE n.source_code IS NOT NULL
+  AND NOT EXISTS {{
+    MATCH (o:GraphNode {{repo_url: $repo_url, snapshot_id: $then,
+                         qualified_name: n.qualified_name}})
+  }}
+RETURN n.qualified_name AS qn, n.name AS name, n.source_code AS code
+"""
+
+
+async def _same_code(plan, qualified_name, then):
+    """The qualified name, on the plan's snapshot, of the declaration
+    ``qualified_name`` named on snapshot ``then``: the same qualified name
+    if it is still there, else the one declaration of the same kind, new
+    since ``then``, holding the same code (renamed or moved). None when
+    there is none or more than one."""
+    service, repo = plan["service"], plan["repo_url"]
+    found, _ = await ov.lookup(service, qualified_name, repo, plan["snapshot_id"])
+    if found and found.get("qualified_name") == qualified_name:
+        return qualified_name
+    rows = await _read(service, _CODE_OF, repo_url=repo, then=then, qn=qualified_name)
+    if not rows:
+        return None
+    code = ci.fingerprint(rows[0]["code"], rows[0]["name"])
+    own = sorted(set(rows[0]["labels"] or ()) - {"GraphNode", "Symbol", "Contract"})
+    if not code or not own or not re.fullmatch(r"\w+", own[0]):
+        return None
+    cache = plan.setdefault("kind_codes", {})
+    memo = (own[0], then, plan["snapshot_id"])
+    if memo not in cache:
+        found_rows = await _read(
+            service,
+            _NEW_OF_KIND.format(kind=own[0]),
+            repo_url=repo,
+            snapshot_id=plan["snapshot_id"],
+            then=then,
+        )
+        by_code = {}
+        for r in found_rows:
+            fp = ci.fingerprint(r["code"], r["name"])
+            if fp:
+                by_code.setdefault(fp, []).append(r["qn"])
+        cache[memo] = by_code
+    hits = cache[memo].get(code) or []
+    return hits[0] if len(hits) == 1 else None
+
+
+async def _follow_targets(plan):
+    """Steps follow their code to a newer snapshot. A step added on another
+    snapshot whose target names code that is no longer there under that
+    name (renamed, moved, or a ``file:line`` now holding other code) is
+    pointed, in memory, at the same declaration on the plan's snapshot (see
+    ``_same_code``); the stored step keeps its target. ``target_moves`` is
+    ``{step id: (old target, new target)}``."""
+    added = {
+        s["id"]: c.get("snapshot")
+        for c in plan["commits"]
+        if c["change"].get("kind") == "add_step"
+        for s in c["change"]["steps"]
+    }
+    service, repo, now = plan["service"], plan["repo_url"], plan["snapshot_id"]
+    moves = {}
+    for step in _steps(plan).values():
+        c = _change(step)
+        then, target = added.get(c["id"]), c.get("target")
+        if not target or not then or then == now:
+            continue
+        old, _ = await ov.lookup(service, target, repo, then)
+        if not old or not old.get("qualified_name"):
+            continue  # code the plan adds, or not code
+        new, _ = await ov.lookup(service, target, repo, now)
+        if new and new.get("qualified_name") == old["qualified_name"]:
+            continue
+        to = await _same_code(plan, old["qualified_name"], then)
+        if to and (not new or new.get("qualified_name") != to):
+            moves[c["id"]] = (target, to)
+    plan["target_moves"] = moves
+
+
 def _overlay(plan):
     session = ps._session(plan["service"], plan["session_id"])
-    return ov.entries([_change(s) for s in _steps(plan).values()], session["edits"])
+    return ov.entries(_changes(plan), session["edits"])
 
 
 def _bump(ident, plan):
@@ -555,11 +742,9 @@ async def _load(service, plan_id, branch="draft"):
         if plan["session_id"] not in ps._sessions(service):
             await _rebuild(plan)
         return plan
-    rows = await _read(service, _READ_PLAN, plan_id=plan_id, branch=branch)
-    if not rows:
+    head, commits = await pl.read(service, plan_id, branch)
+    if head is None:
         raise ValueError(f"no plan {plan_id!r}; open one with editPlan(intent=...)")
-    head = rows[0]
-    commits = await _read(service, _READ_COMMITS, plan_id=plan_id, branch=branch)
     plan = {
         "service": service,
         "plan_id": plan_id,
@@ -567,7 +752,7 @@ async def _load(service, plan_id, branch="draft"):
         "repo_url": head["repo"],
         "snapshot_id": head["snapshot"],
         "branch": branch,
-        "commits": [{**c, "change": json.loads(c["change"])} for c in commits],
+        "commits": commits,
         "reverted": set(),
     }
     for c in plan["commits"]:
@@ -590,102 +775,44 @@ async def _commit(plan, change, message, author="agent"):
         "at": _now(),
         "snapshot": plan["snapshot_id"],
     }
-    await _write(
+    lid = await pl.ensure(
         plan["service"],
-        _WRITE_COMMIT,
-        plan_id=plan["plan_id"],
-        title=plan["title"],
-        repo=plan["repo_url"],
-        snapshot=plan["snapshot_id"],
-        branch=plan["branch"],
-        commit_id=commit["commit_id"],
-        seq=commit["seq"],
-        author=author,
-        change=json.dumps(change),
-        message=message,
-        at=commit["at"],
+        plan["plan_id"],
+        plan["branch"],
+        plan["title"],
+        plan["repo_url"],
+        plan["snapshot_id"],
+        author,
     )
+    await pl.append(plan["service"], lid, commit)
     plan["commits"].append(commit)
     return commit
 
 
 async def _materialize(plan, reached, decided):
-    """Write the current steps and decisions as nodes linked to the code."""
-    service = plan["service"]
-    session = ps._session(service, plan["session_id"])
-    step_commit = {}
-    for c in plan["commits"]:
-        if c["change"].get("kind") == "add_step":
-            for s in c["change"]["steps"]:
-                step_commit[s["id"]] = c["commit_id"]
-    steps = []
-    for ident, state in session["edits"].items():
-        root, edit = state["root"], state["edit"]
-        steps.append(
-            {
-                "step_id": ident,
-                "op": edit["op"],
-                "target": edit["target"],
-                "replacement": edit.get("replacement"),
-                "note": edit.get("note"),
-                "file": root.get("file"),
-                "line": root.get("start_line"),
-                "name": root.get("name"),
-                # The step's root among the code nodes it was resolved to.
-                "seeds": sorted(state["seeds"]),
-                "key": root.get("qualified_name")
-                or root.get("name")
-                or root.get("file"),
-                "commit_id": step_commit.get(ident),
-            }
-        )
-    rows = []
-    for anchor, row in reached.items():
-        d = decided.get(anchor)
-        verdict = (
-            d["verdict"]
-            if d
-            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
-        )
-        if not verdict:
-            continue
-        p = row["place"]
-        rows.append(
-            {
-                "place": anchor,
-                "file": p.file,
-                "line": p.line,
-                "name": p.name,
-                "verdict": verdict,
-                "reason": (d or {}).get("reason")
-                or (
-                    "planned"
-                    if row["auto"] == "step"
-                    else "a step covers it"
-                    if row["auto"]
-                    else ""
-                ),
-                "step": (d or {}).get("step") or ",".join(sorted(row["steps"])),
-                "commit_id": (d or {}).get("commit_id"),
-                "node": row["node"],
-            }
-        )
-    params = {
-        "plan_id": plan["plan_id"],
-        "branch": plan["branch"],
-        "snapshot": plan["snapshot_id"],
-    }
-    await _write(service, _CLEAR_STATE, **params)
-    if steps:
-        await _write(service, _WRITE_STEPS, rows=steps, **params)
-    if rows:
-        await _write(service, _WRITE_DECISIONS, rows=rows, **params)
-    await ov.write(service, plan, _overlay(plan))
+    """Write the plan's proposed code as its branch's layer."""
+    await pl.sync(plan, reached, decided, _overlay(plan))
+
+
+async def _documents(plan):
+    """Write the plan's decision documents on its branch and return the
+    stale ones: ``{document id: [reason, ...]}``."""
+    docs = docs_.documents(plan)
+    located = await docs_.locate(
+        plan["service"],
+        docs,
+        plan["repo_url"],
+        plan["snapshot_id"],
+        plan.setdefault("doc_follow", {}),
+    )
+    flagged = docs_.stale(docs, located, set(_steps(plan)))
+    await pl.write_documents(plan, docs, located, flagged)
+    return flagged
 
 
 def _resolve(spec, reached, open_only):
-    """Anchors a decision names: ``file:line``, ``file#Name``, a whole file,
-    or a component name (every open place in it)."""
+    """Anchors a decision names: ``file:line``, ``file#Name``, a whole
+    file, or a component name (every open place in it)."""
     pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
     if spec in reached:
         return [spec]
@@ -811,6 +938,7 @@ async def edit_plan(
     reason=None,
     covered_by=None,
     revert=None,
+    document=None,
     author="agent",
 ):
     """One recorded change to a plan. Exactly one of: ``intent`` with no
@@ -823,12 +951,13 @@ async def edit_plan(
             ("remove_step", remove_step),
             ("decide", decide),
             ("revert", revert),
+            ("document", document),
         )
         if v
     ]
     if len(kinds) > 1:
         raise ValueError(
-            "one change per call: a step, a removal, a decision or a revert"
+            "one change per call: a step, a removal, a decision, a document or a revert"
         )
     if plan is None:
         if not (intent and repo_url and snapshot_id):
@@ -875,18 +1004,20 @@ async def edit_plan(
     else:
         opened_answer = None
         if not kinds:
-            raise ValueError("pass a step, remove_step, decide or revert")
+            raise ValueError("pass a step, remove_step, decide, document or revert")
     record = await _load(service, plan)
     session_id = record["session_id"]
+    await _refresh_holds(record)
     before = _reached(record)
     await _uses(record, before)
+    await _follow_code(record, before)
     decided = _decisions(record)
     before_open = set(_open(before, decided))
 
     if kinds == ["step"]:
         given = list(steps or []) + ([step] if step else [])
         added, refused, lines = [], [], []
-        earlier = [_change(s) for s in _steps(record).values()]
+        earlier = _changes(record)
         for edit in given:
             c = ov.normal(edit)
             c["id"] = _new_id(record) if not added else _bump(added[-1]["id"], record)
@@ -920,11 +1051,19 @@ async def edit_plan(
             commit = await _commit(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
         if refused:
             out["not_added"] = refused
+        if added:
+            ids = {c["id"] for c in added}
+            broken = [
+                v["line"] for v in await _architecture(record) if v["step"] in ids
+            ]
+            if broken:
+                out["breaks_architecture_rules"] = broken
     elif kinds == ["remove_step"]:
         if remove_step not in _steps(record):
             raise ValueError(f"the plan has no step {remove_step!r}")
@@ -935,6 +1074,7 @@ async def edit_plan(
             f"remove {remove_step}",
             author,
         )
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(
@@ -948,21 +1088,35 @@ async def edit_plan(
                 "not_affected needs a reason: why this place does not change"
             )
         specs = [decide] if isinstance(decide, str) else list(decide)
-        anchors, unknown = [], []
+        anchors, unknown, kept = [], [], {}
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
+            if verdict == "not_affected":
+                # A place a step makes a must change is not settled by a
+                # verdict: the step says it changes. Narrowing the step
+                # (parts=[...], or a weaker op) or removing it does.
+                one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
+                for a in hit:
+                    if before[a]["kind"] in _MUST:
+                        kept.setdefault(_MUST_KEPT, set()).add(a)
+                    elif not one and before[a]["kind"] == "retest" and _retest_kept():
+                        kept.setdefault(_RETEST_KEPT, set()).add(a)
+            if kept:
+                hit = [a for a in hit if not any(a in v for v in kept.values())]
             if hit:
                 anchors.extend(a for a in hit if a not in anchors)
-            else:
+            elif not kept:
                 unknown.append(spec)
         commit = None
         if anchors:
+            code = await _prints(record, {a: before[a] for a in anchors})
             commit = await _commit(
                 record,
                 {
                     "kind": "decide",
                     "places": anchors,
                     "names": {a: before[a]["place"].name for a in anchors},
+                    "code": code,
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
@@ -980,10 +1134,93 @@ async def edit_plan(
             None,
             f"{len(anchors)} place(s) decided {verdict.replace('_', ' ')}.",
         )
+        must = kept.pop(_MUST_KEPT, set())
+        if must or kept:
+            out["kept_open"] = []
+        if must:
+            by_step = {}
+            for a in must:
+                for step in sorted(before[a]["steps"]) or ["?"]:
+                    by_step.setdefault(step, []).append(a)
+            out["kept_open"] += [
+                f"{len(must)} place(s) a step makes a must change were not "
+                "marked not affected: "
+                + "; ".join(
+                    f"step {step} forces {len(v)} ("
+                    + ", ".join(
+                        f"{a} {before[a]['place'].name}"
+                        + (
+                            f" [{before[a]['place'].mechanism}]"
+                            if before[a]["place"].mechanism
+                            else ""
+                        )
+                        for a in sorted(v)[:4]
+                    )
+                    + (" ..." if len(v) > 4 else "")
+                    + ")"
+                    for step, v in sorted(by_step.items())
+                ),
+                "The step says they change. If they do, decide them change or "
+                "covered. If they do not, the step is wider than the change: "
+                "narrow it (parts=[...] naming only the members that change, "
+                "or a weaker op such as behaviour instead of signature) or "
+                "remove it, and what no longer depends on it drops to re-test.",
+            ]
+        retest = kept.pop(_RETEST_KEPT, set())
+        if retest:
+            out.setdefault("kept_open", [])
+            out["kept_open"] += [
+                f"{len(retest)} re-test place(s) stay re-test: "
+                + ", ".join(
+                    f"{a} {before[a]['place'].name}" for a in sorted(retest)[:6]
+                )
+                + (" ..." if len(retest) > 6 else ""),
+                "A file or component decided not affected as a whole does not "
+                "settle re-test places. Decide one by its own file:line, with "
+                "what it reads that the change leaves alone, or leave it: the "
+                "report lists it as re-test.",
+            ]
         if unknown:
             out["not_found"] = [
                 f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
                 for u in unknown
+            ]
+    elif kinds == ["document"]:
+        known = docs_.documents(record)
+        doc = docs_.normal(document, known)
+        doc["id"] = doc.get("id") or docs_.next_id(record)
+        unknown_steps = [s for s in doc.get("steps") or () if s not in _steps(record)]
+        if unknown_steps:
+            raise ValueError(
+                f"the plan has no step {', '.join(unknown_steps)}; documents "
+                "motivate steps the plan has"
+            )
+        if "about" in doc:
+            doc["anchors"] = await docs_.anchors(
+                service, doc["about"], record["repo_url"], record["snapshot_id"]
+            )
+        revised = doc["id"] in known
+        commit = await _commit(
+            record,
+            {"kind": "document", "document": doc},
+            f"{'revise' if revised else 'document'} {doc['id']}: "
+            + (doc.get("title") or known.get(doc["id"], {}).get("title") or ""),
+            author,
+        )
+        decided = _decisions(record)
+        reached = before
+        out = _answer(
+            record,
+            reached,
+            decided,
+            None,
+            f"Document {doc['id']} {'revised' if revised else 'recorded'}.",
+        )
+        new = [a["about"] for a in doc.get("anchors") or () if a.get("status") == "new"]
+        if new:
+            out["about_not_in_code"] = [
+                f"{n}: not in the snapshot; kept as code the plan adds (never stale)"
+                for n in new
             ]
     else:
         target = next((c for c in record["commits"] if c["commit_id"] == revert), None)
@@ -995,18 +1232,45 @@ async def edit_plan(
         record["reverted"].add(revert)
         await _rebuild(record)
         decided = _decisions(record)
+        await _refresh_holds(record)
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
     if commit:
         out["commit"] = commit["commit_id"]
+    await _refresh_holds(record)
     await _materialize(record, _reached(record), _decisions(record))
+    flagged = await _documents(record)
+    if kinds == ["document"] and flagged.get(doc["id"]):
+        out["document_stale"] = flagged[doc["id"]]
     if opened_answer:
         out = {**opened_answer, **out}
     return json.loads(json.dumps(out, default=str))
 
 
-async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=False):
+def _step_nodes(plan):
+    """``{step id: (element ids, op)}``: what each step resolved to on the
+    snapshot, and what it does."""
+    edits = ps._session(plan["service"], plan["session_id"])["edits"]
+    out = {}
+    for ident, state in edits.items():
+        ids = set(state.get("seeds") or ())
+        if state["root"].get("id"):
+            ids.add(state["root"]["id"])
+        out[ident] = (ids, state["edit"]["op"])
+    return out
+
+
+async def check_plan(
+    service,
+    plan,
+    *,
+    snapshot_id=None,
+    branch="draft",
+    report=False,
+    diff=None,
+    own_edits=False,
+):
     """Where the plan stands since the last check: places newly open (coarse
     first: by component, then one line per file), decisions newly
     contradicted or stale, and one line of counts. Nothing is repeated that
@@ -1014,25 +1278,49 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     instead: every step, every open place and ``plan_places`` (every place
     the plan changes), for the final report. With a newer ``snapshot_id`` the
     plan is re-read on that snapshot first (decisions keep their anchors;
-    those it no longer reaches are stale)."""
+    those it no longer reaches are stale). With ``diff`` (a proposed change
+    to contract files, against the service's workspace) or ``own_edits``
+    (the workspace's edits since HEAD), buf breaking and oasdiff breaking
+    check the proposal and each break says which step covers it."""
     record = await _load(service, plan, branch)
-    if snapshot_id and snapshot_id != record["snapshot_id"]:
+    moved = bool(snapshot_id and snapshot_id != record["snapshot_id"])
+    if moved:
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
+    await _refresh_holds(record)
     reached = _reached(record)
     await _uses(record, reached)
+    await _follow_code(record, reached)
     decided = _decisions(record)
     open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
     stale = _stale(reached, decided)
-    followed = [
-        f"{d['moved_from']} -> {a} ({d['name']})"
-        for a, d in decided.items()
-        if d.get("moved_from")
-    ]
     items = _overlay(record)
     clash = ov.conflicts(items)
+    broken_rules = [v["line"] for v in await _architecture(record)]
+    contract_lines = await _layer_contracts(record)
+    if moved:
+        # The plan's layer moves onto the newer snapshot with it.
+        await _materialize(record, reached, decided)
+    flagged = await _documents(record)
+    stale_docs = [
+        f"{ident}: " + "; ".join(reasons) for ident, reasons in flagged.items()
+    ]
+    followed = [
+        f"{d['moved_from']} -> {a} ("
+        + (
+            f"{d['renamed_from']} renamed {d['name']}"
+            if d.get("renamed_from")
+            else d["name"]
+        )
+        + ")"
+        for a, d in decided.items()
+        if d.get("moved_from")
+    ] + [
+        f"step {ident}: {old} -> {fmt.short_name(new) or new}"
+        for ident, (old, new) in sorted((record.get("target_moves") or {}).items())
+    ]
     session = ps._sessions(service).get(record["session_id"]) or {}
     uncovered = [i["says"] for i in ps._start_uncovered(session)] if session else []
     seen = record.get("last_check") or {"open": set(), "flags": set()}
@@ -1041,6 +1329,9 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         "flags": set(contradicted)
         | {f"stale:{a}" for a in stale}
         | {f"overlay:{c}" for c in clash}
+        | {f"document:{d}" for d in stale_docs}
+        | {f"rule:{v}" for v in broken_rules}
+        | {f"contract:{c}" for c in contract_lines}
         | {f"follow:{f}" for f in followed}
         | {f"start:{u}" for u in uncovered},
     }
@@ -1083,7 +1374,7 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     if shown_flags:
         out["contradicted"] = shown_flags
     if shown_stale:
-        out["stale"] = [f"{a}: no longer reached by the plan" for a in shown_stale]
+        out["stale"] = [_stale_line(a, decided[a]) for a in shown_stale]
     shown_followed = (
         followed
         if report
@@ -1100,6 +1391,33 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
             out["overlay"] = ov.lines(items)
     if shown_clash:
         out["overlay_conflicts"] = shown_clash
+    shown_docs = (
+        stale_docs
+        if report
+        else [d for d in stale_docs if f"document:{d}" not in seen["flags"]]
+    )
+    if shown_docs:
+        out["stale_documents"] = shown_docs
+    shown_rules = (
+        broken_rules
+        if report
+        else [v for v in broken_rules if f"rule:{v}" not in seen["flags"]]
+    )
+    if shown_rules:
+        out["breaks_architecture_rules"] = shown_rules
+    shown_contracts = (
+        contract_lines
+        if report
+        else [c for c in contract_lines if f"contract:{c}" not in seen["flags"]]
+    )
+    if shown_contracts:
+        out["contracts_changed"] = shown_contracts
+    if (diff or "").strip() or own_edits:
+        out.update(await _contracts(record, diff))
+    if report:
+        docs = docs_.documents(record)
+        if docs:
+            out["documents"] = docs_.lines(docs, flagged)
     # What the intent names (contracts, libraries) that no step covers yet:
     # listed when it first shows and in the report, and named again by
     # ``next`` once nothing else is open, since plans worked through one
@@ -1118,16 +1436,163 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
                 for a, r in reached.items()
                 if r["auto"]
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
+                or (_retest_kept() and r["kind"] == "retest" and a not in decided)
             )
         )
     out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
 
 
-async def export_plan(service, plan, branch="draft"):
+async def _layer_contracts(plan):
+    """Contracts the plan's layer changes (the contract itself, or a
+    handler or client link to it) whose other side the plan leaves alone:
+    one line each, with the users not in the plan."""
+    from . import layer_checks
+
+    try:
+        found = await layer_checks.contract_changes(
+            plan["service"], pl.layer_id(plan["plan_id"], plan["branch"])
+        )
+    except Exception:  # noqa: BLE001 - a check beside the plan, never a failure
+        return []
+    out = []
+    for c in found:
+        if not c["unplanned"]:
+            continue
+        users = ", ".join(
+            f"{u.get('file') or u['key']}"
+            + (f":{u['line']}" if u.get("line") else "")
+            + (f" {u['name']}" if u.get("name") else "")
+            for u in c["unplanned"][:6]
+        )
+        more = len(c["unplanned"]) - 6
+        out.append(
+            f"{c['kind'] or 'contract'} {c['name'] or c['contract']}: "
+            + "; ".join(c["why"])
+            + f"; {len(c['unplanned'])} user(s) on its other side not in the plan: "
+            + users
+            + (f" and {more} more" if more > 0 else "")
+        )
+    return out
+
+
+async def _architecture(plan):
+    """Proposed links that break the repository's architecture rules: the
+    links the overlay adds (from where added code goes) and the links code
+    the plan moves keeps from its new place."""
+    from . import arch_rules as ar
+
+    service = plan["service"]
+    repo, snapshot = plan["repo_url"], plan["snapshot_id"]
+    rules = await ar.get_rules(service, repo)
+    if not rules:
+        return []
+    items = _overlay(plan)
+    links = ov.proposed_links(items)
+    where, moves = {}, []
+    for e in items:
+        node = e.get("node") or {}
+        if e["op"] == "add" and e.get("name"):
+            where[e["name"]] = node.get("file") or e.get("target")
+        if (
+            e["op"] == "modify"
+            and e.get("aspect") == "location"
+            and e.get("to")
+            and node.get("qualified_name")
+        ):
+            found, _ = await ov.lookup(service, e["to"], repo, snapshot)
+            moves.append(
+                {
+                    "qn": node["qualified_name"],
+                    "to": (found or {}).get("file") or e["to"],
+                    "step": e["step"],
+                }
+            )
+    for link in links:
+        if link["from"] in where and where[link["from"]]:
+            link["from_path"] = where[link["from"]]
+    links += await ar.moved_links(service, repo, snapshot, moves)
+    return await ar.check_links(service, repo, snapshot, links, rules)
+
+
+async def _contracts(plan, diff):
+    """The contract checkers' verdict on a proposal, against the plan."""
+    from . import contract_checks as cc
+
+    service = plan["service"]
+    workspace = getattr(service, "workspace", None)
+    if workspace is None:
+        return {
+            "contract_checks": "not run: checking a proposal needs the "
+            "snapshot's source (the server's workspace)"
+        }
+    checked = await cc.check_proposal(
+        service,
+        plan["repo_url"],
+        plan["snapshot_id"],
+        workspace,
+        diff,
+        _step_nodes(plan),
+    )
+    out = {"contract_checks": cc.summary(checked)}
+    breaks = checked["breaks"]
+    uncovered = [b for b in breaks if not b.get("planned")]
+    if breaks:
+        out["contract_breaks"] = cc.lines(breaks)
+    if uncovered:
+        name = uncovered[0]["step_targets"][0]
+        out["contract_next"] = (
+            f"{len(uncovered)} breaking contract change(s) have no step: add "
+            f'one for each (editPlan op="change_signature", target="{name}"; '
+            "each line names what it is about) or change the proposal so it "
+            "does not break them."
+        )
+    return out
+
+
+async def _export_contracts(record, diff, own_edits):
+    """Contract breaks of a proposal as export rows (empty without one)."""
+    from . import contract_checks as cc
+
+    workspace = getattr(record["service"], "workspace", None)
+    if workspace is None or not ((diff or "").strip() or own_edits):
+        return []
+    checked = await cc.check_proposal(
+        record["service"],
+        record["repo_url"],
+        record["snapshot_id"],
+        workspace,
+        diff,
+        _step_nodes(record),
+    )
+    return [
+        {
+            "file": b["file"],
+            "line": b.get("line"),
+            "name": ", ".join(
+                e.get("name") or cc.element_text(e) for e in b.get("elements") or ()
+            )
+            or b["file"],
+            "kind": b.get("rule"),
+            "tool": b.get("tool"),
+            "covered": bool(b.get("planned")),
+            "covered_by": b.get("planned_by") or [],
+            "step_targets": b.get("step_targets") or [],
+            "message": b.get("message"),
+        }
+        for b in checked["breaks"]
+    ]
+
+
+async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=False):
     """The plan as data for review and scoring: one entry per place with its
-    verdict and reason, plus the places still open."""
+    verdict and reason, plus the places still open. ``contract_breaks`` (for
+    a proposal given as ``diff`` or ``own_edits``) and
+    ``breaks_architecture_rules`` (the plan's proposed links against the
+    repository's rules) list what the checkers found, each with ``covered``:
+    whether a step of the plan covers it (a rule break never is)."""
     record = await _load(service, plan, branch)
+    await _refresh_holds(record)
     reached = _reached(record)
     decided = _decisions(record)
     places = []
@@ -1160,7 +1625,134 @@ async def export_plan(service, plan, branch="draft"):
         "steps": list(_steps(record).values()),
         "places": places,
         "overlay": _overlay(record),
+        "documents": [
+            {k: v for k, v in d.items() if k != "history"}
+            for d in docs_.documents(record).values()
+        ],
+        # What the plan's layer proposes: every changed, added and deleted
+        # code node with its file and line, the answer the plan gives.
+        "layer": await _layer_diff(service, plan, branch),
+        "contract_breaks": await _export_contracts(record, diff, own_edits),
+        "breaks_architecture_rules": [
+            {
+                "file": v.get("file"),
+                "line": None,
+                "name": v.get("name"),
+                "rule": v["rule"],
+                "kind": v.get("type"),
+                "to": v.get("to"),
+                "step": v.get("step"),
+                "covered": False,
+                "text": v["line"],
+            }
+            for v in await _architecture(record)
+        ],
     }
+
+
+async def _layer_diff(service, plan, branch):
+    from . import layers
+
+    try:
+        return await layers.layer_diff(service, pl.layer_id(plan, branch))
+    except ValueError:
+        return None
+
+
+def places_text(exported):
+    """The plan read as its answer: every place the plan's layer adds,
+    changes or deletes, then the places the plan decided change or covered
+    that the layer does not hold, then the places still open (reached, not
+    yet decided), then the places a step forces that the plan marks not
+    affected (the graph and the plan disagree; a reviewer settles it), one
+    line each and grouped by file. The list comes from the plan itself, so
+    nothing is lost retyping it."""
+    seen, changed, opened, overruled = set(), [], [], []
+
+    def line(file, at, name, how):
+        return f"- {file}:{at or ''} {name or ''}: {how}".rstrip()
+
+    for n in (exported.get("layer") or {}).get("nodes") or ():
+        if not n.get("file") or n.get("role") is None:
+            continue
+        seen.add((n["file"], n.get("name")))
+        how = n["role"] + (f" ({n['reason']})" if n.get("reason") else "")
+        changed.append(
+            (
+                n["file"],
+                n.get("line") or 0,
+                line(n["file"], n.get("line"), n.get("name"), how),
+            )
+        )
+    for p in exported.get("places") or ():
+        if not p.get("file") or (p["file"], p.get("name")) in seen:
+            continue
+        verdict = p.get("verdict")
+        if verdict in ("change", "covered"):
+            how = verdict + (f" ({p['reason']})" if p.get("reason") else "")
+            changed.append(
+                (
+                    p["file"],
+                    p.get("line") or 0,
+                    line(p["file"], p.get("line"), p.get("name"), how),
+                )
+            )
+        elif verdict == "not_affected" and p.get("kind") in _MUST:
+            how = "a step forces it; the plan says not affected" + (
+                f" ({p['reason']})" if p.get("reason") else ""
+            )
+            overruled.append(
+                (
+                    p["file"],
+                    p.get("line") or 0,
+                    line(p["file"], p.get("line"), p.get("name"), how),
+                )
+            )
+        elif verdict == "open":
+            how = "open: " + (p.get("kind") or "reached")
+            opened.append(
+                (
+                    p["file"],
+                    p.get("line") or 0,
+                    line(p["file"], p.get("line"), p.get("name"), how),
+                )
+            )
+
+    def section(title, rows):
+        out = [f"## {title} ({len(rows)})"]
+        last = None
+        for file, _, text in sorted(rows):
+            if file != last:
+                out.append(f"\n{file}")
+                last = file
+            out.append(text)
+        return out
+
+    head = [f"# {exported.get('intent') or exported.get('plan')}"]
+    return (
+        "\n".join(
+            head
+            + [""]
+            + section("Places the plan changes", changed)
+            + [""]
+            + section("Places still open", opened)
+            + [""]
+            + section(
+                "Places a step forces that the plan marks not affected", overruled
+            )
+        )
+        + "\n"
+    )
+
+
+async def export_markdown(service, plan, branch="draft"):
+    """The plan as a markdown design document: its decision documents
+    (stale ones flagged), steps, places by verdict and history."""
+    exported = await export_plan(service, plan, branch)
+    record = await _load(service, plan, branch)
+    flagged = await _documents(record)
+    history = await log_plan(service, plan, branch)
+    return docs_.markdown(exported, docs_.documents(record), flagged, history)
 
 
 async def conform_plan(service, plan, after_snapshot, branch="draft"):
@@ -1173,10 +1765,13 @@ async def conform_plan(service, plan, after_snapshot, branch="draft"):
 
 
 async def log_plan(service, plan, branch="draft"):
-    rows = await _read(service, _READ_COMMITS, plan_id=plan, branch=branch)
+    _, commits = await pl.read(service, plan, branch)
     return [
-        {k: r[k] for k in ("commit_id", "seq", "author", "message", "at", "snapshot")}
-        for r in rows
+        {
+            k: c.get(k)
+            for k in ("commit_id", "seq", "author", "message", "at", "snapshot")
+        }
+        for c in commits
     ]
 
 
@@ -1186,13 +1781,13 @@ async def diff_plan(service, plan, base="main", head="draft"):
 
     async def state(ref):
         branch = ref if ref in BRANCHES else "draft"
-        rows = await _read(service, _READ_COMMITS, plan_id=plan, branch=branch)
+        _, rows = await pl.read(service, plan, branch)
         if ref not in BRANCHES:
             cut = next((r["seq"] for r in rows if r["commit_id"] == ref), None)
             if cut is None:
                 raise ValueError(f"the plan has no commit {ref!r}")
             rows = [r for r in rows if r["seq"] <= cut]
-        rec = {"commits": [{**r, "change": json.loads(r["change"])} for r in rows]}
+        rec = {"commits": rows}
         rec["reverted"] = {
             c["change"]["commit"]
             for c in rec["commits"]
@@ -1220,7 +1815,14 @@ async def diff_plan(service, plan, base="main", head="draft"):
 
 async def merge_plan(service, plan, person):
     """A person accepts the draft: ``main`` moves to the draft's head."""
-    rows = await _write(service, _MERGE, plan_id=plan, person=person, at=_now())
-    if not rows:
+    head = await pl.merge(service, plan, person, _now())
+    if head is None:
         raise ValueError(f"plan {plan!r} has no draft to merge")
-    return {"plan": plan, "main": rows[0]["head"], "merged_by": person}
+    # The merged plan's decision documents stay as main's decision history.
+    store = _plans(service)
+    if plan in store and store[plan]["branch"] == "main":
+        del store[plan]
+    merged = await _load(service, plan, "main")
+    await _materialize(merged, _reached(merged), _decisions(merged))
+    await _documents(merged)
+    return {"plan": plan, "main": head, "merged_by": person}

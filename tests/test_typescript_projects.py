@@ -22,7 +22,7 @@ class ProjectsTest(unittest.TestCase):
             write(
                 scratch,
                 {
-                    "tsconfig.json": "{}",
+                    "tsconfig.json": json.dumps({"include": ["*.ts"]}),
                     "server/tsconfig.json": "{}",
                     "server/node_modules/x/tsconfig.json": "{}",
                     "web/app/tsconfig.json": "{}",
@@ -51,6 +51,15 @@ class ProjectsTest(unittest.TestCase):
                 indexers.typescript_projects(scratch), ["server", "web/app"]
             )
             write(scratch, {"pnpm-workspace.yaml": "packages: ['*']\n"})
+            self.assertEqual(indexers.typescript_projects(scratch), [])
+            # A root tsconfig compiling every file below it: scip-typescript
+            # would compile each package's files with the root's options
+            # first and then skip them, so each project is indexed alone.
+            write(scratch, {"tsconfig.json": "{}"})
+            self.assertEqual(
+                indexers.typescript_projects(scratch), ["server", "web/app"]
+            )
+            write(scratch, {"tsconfig.json": json.dumps({"extends": "./base.json"})})
             self.assertEqual(indexers.typescript_projects(scratch), [])
 
 

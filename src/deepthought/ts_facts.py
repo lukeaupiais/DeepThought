@@ -35,7 +35,8 @@ class TypeScriptMissing(RuntimeError):
 
 @dataclass
 class TsFacts:
-    # {file: {(start byte, end byte): value}}
+    # {file: {(start byte, end byte): value}}; a tuple of the string
+    # literals a name holds where the checker narrowed it to several.
     values: dict = field(default_factory=dict)
     # {file: {(start byte, end byte): (variable, fallback or None)}}: names,
     # member accesses and calls whose value an environment variable gives
@@ -140,7 +141,7 @@ def typescript(timeout=600):
     return package
 
 
-def collect(root, files, defines=(), *, timeout=1800):
+def collect(root, files, defines=(), *, timeout=1800, unbuilt=None):
     """TsFacts of the JavaScript/TypeScript ``files`` (relative paths) of
     ``root``; ``defines`` is [(directory, {global: string value})] of the
     globals a build defines (``script_constants.angular_defines``)."""
@@ -157,6 +158,7 @@ def collect(root, files, defines=(), *, timeout=1800):
                 str(typescript()),
                 str(Path(root).resolve()),
                 json.dumps([[d, dict(v)] for d, v in defines]),
+                json.dumps(unbuilt or {}),
             ],
             input="\n".join(files) + "\n",
             capture_output=True,
@@ -218,6 +220,13 @@ def collect(root, files, defines=(), *, timeout=1800):
             )
         elif "program" in item:
             facts.programs[item["file"]] = item["program"]
+        elif "alternatives" in item:
+            # The string literals the checker narrowed a name to: a tuple,
+            # which a folder takes only where a value may be one of several
+            # (``folding.alternatives_fold``).
+            facts.values.setdefault(item["file"], {})[(item["start"], item["end"])] = (
+                tuple(item["alternatives"])
+            )
         elif "env" in item:
             facts.environment.setdefault(item["file"], {})[
                 (item["start"], item["end"])

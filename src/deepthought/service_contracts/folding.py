@@ -25,6 +25,7 @@ Everything else is unknown text (PLACEHOLDER).
 
 from contextlib import contextmanager
 import contextvars
+import itertools
 import re
 
 from .http import HTTP_METHODS, PLACEHOLDER
@@ -70,6 +71,24 @@ def environment_values(readers):
             _ENVIRONMENT.pop(key, None)
 
 
+# [function(content) -> reader or None]: the reader of a file no
+# ``environment_values`` block names (a caller's file a value folds
+# through), ``environment_readers``.
+_ENVIRONMENT_OF = []
+
+
+@contextmanager
+def environment_readers(reader_of):
+    """Within the block, folders of a file ``environment_values`` does not
+    name fold its environment variable reads with ``reader_of(content)``
+    (None: not read)."""
+    _ENVIRONMENT_OF.append(reader_of)
+    try:
+        yield
+    finally:
+        _ENVIRONMENT_OF.remove(reader_of)
+
+
 # {id(file content): reader}: the files whose reads of configuration
 # values (a field chain through a struct decoded from configuration files)
 # fold to the value the repository's configuration documents set.
@@ -91,6 +110,12 @@ def config_values(readers):
     finally:
         for key in added:
             _CONFIG.pop(key, None)
+
+
+def config_reader(content):
+    """The reader of configuration values in force for the file whose
+    contents are ``content`` (``config_values``), else None."""
+    return _CONFIG.get(id(content))
 
 
 # {id(file content): {(start byte, end byte): (variable, fallback)}}: the
@@ -151,6 +176,8 @@ _JS_CLASSES = ("class_declaration", "class", "abstract_class_declaration")
 _JS_FIELDS = ("public_field_definition", "field_definition")
 _JS_FUNCTION_VALUES = ("arrow_function", "function_expression", "function")
 _MAX_DEPTH = 8
+# The most texts a concatenation of alternatives gives (Folder.concat).
+_CONCAT_CHOICES = 16
 # Separates the items of a folded list of strings (a list literal, or text
 # split on a fixed separator): a site given one takes each item.
 ITEMS = "\x1e"
@@ -160,19 +187,50 @@ ITEMS = "\x1e"
 _LISTS = contextvars.ContextVar("lists", default=False)
 
 
+# Separates the values an expression may have, one of which it holds (a
+# conditional's branches, the literals a type checker narrowed a name to):
+# a site given them takes each. Unlike a list, they are no one text.
+ALTERNATIVES = "\x1f"
+# Values fold to their alternatives only where a value given them is used
+# one at a time (a messaging site's destination, ``alternatives_fold``).
+_CHOICES = contextvars.ContextVar("choices", default=False)
+
+
 @contextmanager
 def lists_fold():
-    """Within the block, folders fold lists of strings (ITEMS)."""
+    """Within the block, folders fold lists of strings (ITEMS) and the
+    alternatives of a value (ALTERNATIVES)."""
     token = _LISTS.set(True)
     try:
-        yield
+        with alternatives_fold():
+            yield
     finally:
         _LISTS.reset(token)
 
 
+@contextmanager
+def alternatives_fold():
+    """Within the block, folders fold a value that may be one of several
+    strings to them, joined by ALTERNATIVES."""
+    token = _CHOICES.set(True)
+    try:
+        yield
+    finally:
+        _CHOICES.reset(token)
+
+
+def alternatives(value):
+    """The values ``value`` stands for: each of its alternatives, else
+    itself."""
+    if isinstance(value, str) and ALTERNATIVES in value:
+        return list(dict.fromkeys(value.split(ALTERNATIVES)))
+    return [value]
+
+
 def lists_folding():
-    """Whether folders fold lists of strings here (a cache key part)."""
-    return _LISTS.get()
+    """Whether folders fold lists of strings (and alternatives) here, or
+    only alternatives (a cache key part)."""
+    return _LISTS.get() or ("alternatives" if _CHOICES.get() else False)
 
 
 _MISSING = object()
@@ -240,6 +298,19 @@ class Fields(dict):
     {key: text}; only literals without spreads or computed keys."""
 
 
+class StructFields(Fields):
+    """The folded keyed fields of a Go struct literal passed as an
+    argument (``Config{Topic: "orders"}``), {field: text}. Hashable, and
+    ``text in fields`` asks whether a field's text holds ``text`` (the
+    folding asks whether a value is still unknown)."""
+
+    def __hash__(self):
+        return hash(tuple(sorted(self.items())))
+
+    def __contains__(self, part):
+        return any(part in value for value in self.values())
+
+
 class Methods(str):
     """A Go argument's text, with ``methods`` {name: text} of the methods
     of its type that take no arguments and return one string: a callee
@@ -275,8 +346,8 @@ def _python_string(node, content, folder=None, depth=0):
             if folder is None or len(inner) != 1:
                 parts.append(PLACEHOLDER)
             else:
-                parts.append(folder.part(folder.evaluate(inner[0], depth + 1)))
-    return "".join(parts)
+                parts.append(folder.evaluate(inner[0], depth + 1))
+    return folder.concat(parts) if folder is not None else "".join(parts)
 
 
 def _unescape(value):
@@ -298,6 +369,8 @@ class Folder:
             _COMPILER_ENVIRONMENT.get(id(content), {}) if script else {}
         )
         self.environment = _ENVIRONMENT.get(id(content))
+        if self.environment is None and _ENVIRONMENT_OF:
+            self.environment = _ENVIRONMENT_OF[-1](content)
         self.modules = _MODULES.get(id(content))
         self._bindings = {}
         self._active = set()
@@ -328,6 +401,17 @@ class Folder:
                 return current
             current = current.parent
         return self.root
+
+    def _binding_scope(self, node, name):
+        """The function whose own names include ``name``, from the one
+        around ``node`` outwards: a function that neither declares nor
+        assigns the name (a closure, a callback, ``go func() {...}()``)
+        reads the variable of the code around it. The file's root when no
+        function binds it."""
+        scope = self._scope_of(node)
+        while scope is not self.root and name not in self._collect(scope):
+            scope = self._scope_of(scope)
+        return scope
 
     def _collect(self, scope):
         """name -> list of (binding node, value node or None) in one scope."""
@@ -488,7 +572,7 @@ class Folder:
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
-        scope = self._scope_of(node)
+        scope = self._binding_scope(node, name)
         if scope is self.root:
             return None
         bindings = self._collect(scope).get(name)
@@ -521,10 +605,10 @@ class Folder:
         a positional parameter of the ``def`` around it that nothing in the
         function assigns again (index counted from the first parameter,
         ``self`` included), else None."""
-        scope = self._scope_of(node)
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
         if scope is self.root or scope.type != "function_definition":
             return None
-        name = text(node, self.content)
         bindings = self._collect(scope).get(name)
         if not bindings or len(bindings) != 1 or bindings[0][0].type != "parameters":
             return None
@@ -538,14 +622,15 @@ class Folder:
     def _go_parameter(self, node):
         """(function, index, None) when the Go identifier ``node`` names a
         parameter (not the receiver or a result) of the function or method
-        declaration around it that nothing in the function assigns again."""
-        scope = self._scope_of(node)
+        declaration around it that nothing in the function assigns again
+        (a closure reads it too: ``_binding_scope``)."""
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
         if scope is self.root or scope.type not in (
             "function_declaration",
             "method_declaration",
         ):
             return None
-        name = text(node, self.content)
         bindings = self._collect(scope).get(name)
         parameters = scope.child_by_field_name("parameters")
         if (
@@ -608,6 +693,85 @@ class Folder:
         # An argument the call leaves out takes the default.
         default = self._default(function, index)
         return None if default is None else self.argument(default, depth + 1)
+
+    def go_struct(self, node, depth=0):
+        """``StructFields`` of a Go struct literal whose elements are all
+        keyed by field name (``Config{Topic: t}``, ``&Config{...}``), each
+        field's value folded; None for anything else."""
+        if node is not None and node.type == "unary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is None or text(operator, self.content) != "&":
+                return None
+            node = node.child_by_field_name("operand")
+        if node is None or node.type != "composite_literal":
+            return None
+        kind = node.child_by_field_name("type")
+        body = node.child_by_field_name("body")
+        if kind is None or kind.type not in ("type_identifier", "qualified_type"):
+            return None
+        fields = StructFields()
+        for element in body.named_children if body is not None else ():
+            if element.type == "comment":
+                continue
+            if element.type != "keyed_element" or len(element.named_children) != 2:
+                return None
+            key, value = element.named_children
+            key = key.named_children[0] if key.named_children else key
+            value = value.named_children[0] if value.named_children else value
+            if key.type not in ("field_identifier", "identifier"):
+                return None
+            fields[text(key, self.content)] = self.evaluate(value, depth + 1)
+        return fields
+
+    def _parameter_field(self, node, depth):
+        """``p.F`` with ``p`` a Go parameter that its function neither
+        assigns, writes a field of, nor takes the address of: the text the
+        call passes for field ``F`` of a struct literal (``StructFields``);
+        PLACEHOLDER when not known, recording the parameter in
+        ``parameters_seen`` when no call passes it here. None for any other
+        selector."""
+        operand = node.child_by_field_name("operand")
+        field = node.child_by_field_name("field")
+        if operand is None or field is None or operand.type != "identifier":
+            return None
+        parameter = self.parameter(operand)
+        if parameter is None:
+            return None
+        function = parameter[0]
+        name = text(operand, self.content)
+        stack = [function.child_by_field_name("body")]
+        while stack:
+            current = stack.pop()
+            if current is None:
+                continue
+            if current.type in (
+                "assignment_statement",
+                "inc_statement",
+                "dec_statement",
+            ):
+                left = current.child_by_field_name("left") or current
+                for target in left.named_children:
+                    if (
+                        target.type == "selector_expression"
+                        and text(target.child_by_field_name("operand"), self.content)
+                        == name
+                    ):
+                        return None
+            if current.type == "unary_expression":
+                operator = current.child_by_field_name("operator")
+                inner = current.child_by_field_name("operand")
+                if (
+                    operator is not None
+                    and text(operator, self.content) == "&"
+                    and inner is not None
+                    and text(inner, self.content).split(".")[0] == name
+                ):
+                    return None
+            stack.extend(current.named_children)
+        passed = self._passed(operand, depth)
+        if isinstance(passed, StructFields):
+            return passed.get(text(field, self.content), PLACEHOLDER)
+        return PLACEHOLDER
 
     def _parameter_method(self, call, function):
         """``p.M()`` with ``p`` a Go parameter: the text method ``M`` of
@@ -828,9 +992,371 @@ class Folder:
             name = text(node, self.content)
             if name in self.externals and not self._bound(node):
                 return self.externals[name]
+            element = self._loop_element(node, depth)
+            if element is not None:
+                return element
+            invoked = self._invoked_argument(node)
+            if invoked is not None:
+                return self.evaluate(invoked, depth + 1)
+            value = self._reassigned(node, depth)
+            if value is not None:
+                return value
             value = self._passed(node, depth)
             return PLACEHOLDER if value is None or isinstance(value, Fields) else value
         return self._fold(found[0].id, found[1], depth)
+
+    def _reassigned(self, node, depth):
+        """The value of a function's local variable written more than once
+        (``let url = base; if (q) url = `${url}?${q}```, ``path += "/x"``)
+        where ``node`` reads it, from the writes before the read in source
+        order: a write in the statement list the read is in, or one around
+        it, replaces what came before; a write in a branch the read is not
+        in adds what it writes to the values. The values are the
+        alternatives of what the variable may hold (``alternatives_fold``),
+        else their one text, else PLACEHOLDER. None when this does not
+        apply: a name bound once, at module level, as a parameter, in a
+        loop or by any write the folder cannot read."""
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        if scope is self.root:
+            return None
+        bindings = self._collect(scope).get(name, [])
+        if len(bindings) < 2:
+            return None
+        return self._value_before(name, scope, bindings, node, depth)
+
+    def _value_before(self, name, scope, bindings, node, depth, position=None):
+        """What ``name`` holds at ``position`` (``node``'s start by default):
+        writes are taken statement by statement in the statement lists
+        around the position. A write that is itself such a statement
+        replaces the values; a compound statement holding writes adds what
+        they write, or replaces the values with what its branches end with
+        when it is an ``if`` with an ``else`` and every branch writes."""
+        if position is None:
+            position = node.start_byte
+        key = ("reassigned", name, scope.id, position)
+        if key in self._active or depth >= _MAX_DEPTH:
+            return PLACEHOLDER
+        for binding, _ in bindings:
+            if self._in_loop(binding, scope):
+                return None
+        groups = []
+        for binding, value in sorted(bindings, key=lambda b: b[0].start_byte):
+            if binding.start_byte >= position:
+                continue
+            if binding.start_byte <= position < binding.end_byte:
+                continue  # the read is part of this write's value
+            statement = self._statement_at(binding, scope, position)
+            if statement is None:
+                continue  # another branch than the one the read is in
+            if groups and groups[-1][0].id == statement.id:
+                groups[-1][1].append((binding, value))
+            else:
+                groups.append((statement, [(binding, value)]))
+        values = None
+        self._active.add(key)
+        try:
+            for statement, writes in groups:
+                direct = len(writes) == 1 and self._wraps(statement, writes[0][0])
+                if direct:
+                    binding, value = writes[0]
+                    if binding.type in ("variable_declarator", "var_spec") and (
+                        value is None
+                    ):
+                        continue  # ``let url;``: written later
+                    written = self._written(
+                        name, scope, bindings, binding, value, depth
+                    )
+                    if written is None:
+                        return None
+                    values = list(alternatives(written))
+                    continue
+                ends = self._branch_ends(statement)
+                if ends is not None:
+                    found = []
+                    for end in ends:
+                        held = self._value_before(
+                            name, scope, bindings, None, depth + 1, end
+                        )
+                        if held is None:
+                            return None
+                        found.extend(alternatives(held))
+                    values = found
+                    continue
+                for binding, value in writes:
+                    written = self._written(
+                        name, scope, bindings, binding, value, depth
+                    )
+                    if written is None:
+                        return None
+                    values = (values or []) + alternatives(written)
+        finally:
+            self._active.discard(key)
+        if values is None:
+            return None
+        values = list(dict.fromkeys(values))
+        if len(values) == 1:
+            return values[0]
+        if _CHOICES.get() and all(
+            isinstance(v, str) and v and ITEMS not in v for v in values
+        ):
+            return ALTERNATIVES.join(values)
+        return PLACEHOLDER
+
+    def _written(self, name, scope, bindings, binding, value, depth):
+        """The text one write of ``name`` gives it, None when unreadable."""
+        kind = binding.type
+        if kind in ("formal_parameters", "parameters", "parameter_list"):
+            return None
+        if value is not None:
+            return self.evaluate(value, depth + 1)
+        if kind == "assignment_expression":
+            return self.evaluate(binding.child_by_field_name("right"), depth + 1)
+        operator = binding.child_by_field_name("operator")
+        if (
+            kind
+            in (
+                "augmented_assignment_expression",
+                "augmented_assignment",
+                "assignment_statement",
+            )
+            and operator is not None
+            and text(operator, self.content) == "+="
+        ):
+            left = binding.child_by_field_name("left")
+            right = binding.child_by_field_name("right")
+            if kind == "assignment_statement":
+                if len(left.named_children) != 1 or len(right.named_children) != 1:
+                    return None
+                left, right = left.named_children[0], right.named_children[0]
+            before = self._value_before(name, scope, bindings, left, depth + 1)
+            if before is None:
+                return None
+            return self.concat([before, self.evaluate(right, depth + 1)])
+        return None
+
+    _STATEMENT_WRAPPERS = (
+        "expression_statement",
+        "lexical_declaration",
+        "variable_declaration",
+        "variable_declarator",
+        "assignment_expression",
+        "augmented_assignment_expression",
+        "assignment",
+        "augmented_assignment",
+        "short_var_declaration",
+        "assignment_statement",
+        "var_declaration",
+        "var_spec",
+        "expression_list",
+        "await_expression",
+    )
+
+    _STATEMENT_LISTS = (
+        "statement_block",
+        "block",
+        "program",
+        "module",
+        "source_file",
+        "statement_list",
+    )
+
+    def _statement_at(self, binding, scope, position):
+        """The statement holding ``binding`` that is in a statement list
+        around ``position`` (or is a branch reaching to it), None when the
+        write is in a branch the position is not in."""
+        current = binding
+        while current.parent is not None and current.id != scope.id:
+            parent = current.parent
+            if parent.id == scope.id or (
+                parent.type in self._STATEMENT_LISTS
+                and parent.start_byte <= position <= parent.end_byte
+            ):
+                if current.start_byte <= position < current.end_byte:
+                    return None  # a compound statement the read is in
+                return current
+            current = parent
+        return None
+
+    def _wraps(self, statement, binding):
+        """Whether ``statement`` is the write ``binding`` itself."""
+        current = binding
+        while current.id != statement.id:
+            if current.type not in self._STATEMENT_WRAPPERS:
+                return False
+            current = current.parent
+        return statement.type in self._STATEMENT_WRAPPERS
+
+    def _branch_ends(self, statement):
+        """The end positions of the branches of an ``if`` with a final
+        ``else``, when each branch is a block; None otherwise."""
+        if statement.type != "if_statement":
+            return None
+        ends = []
+        current = statement
+        while current is not None:
+            consequence = current.child_by_field_name("consequence")
+            if consequence is None:
+                return None
+            ends.append(consequence)
+            alternative = None
+            if self.language == "python":
+                for child in current.named_children:
+                    if child.type == "elif_clause":
+                        branch = child.child_by_field_name("consequence")
+                        if branch is None:
+                            return None
+                        ends.append(branch)
+                    elif child.type == "else_clause":
+                        alternative = child.child_by_field_name("body")
+                if alternative is None:
+                    return None
+                ends.append(alternative)
+                break
+            alternative = current.child_by_field_name("alternative")
+            if alternative is None:
+                return None
+            if alternative.type == "else_clause":
+                inner = [c for c in alternative.named_children if c.type != "comment"]
+                if len(inner) != 1:
+                    return None
+                alternative = inner[0]
+            if alternative.type == "if_statement":
+                current = alternative
+                continue
+            ends.append(alternative)
+            break
+        if any(b.type not in self._STATEMENT_LISTS for b in ends):
+            return None
+        return [b.end_byte for b in ends]
+
+    def _in_loop(self, binding, scope):
+        current = binding.parent
+        while current is not None and current.id != scope.id:
+            if current.type in (
+                "for_statement",
+                "for_in_statement",
+                "while_statement",
+                "do_statement",
+                "for_clause",
+                "range_clause",
+            ):
+                return True
+            current = current.parent
+        return False
+
+    def _loop_element(self, node, depth):
+        """The items of the list a loop variable ``node`` names takes, one
+        per pass (``for _, t := range topics``, ``for t in topics``,
+        ``for (const t of topics)``), where lists fold (``lists_fold``):
+        a site in the loop's body is one for each item. None for any other
+        name. In Go only a list of strings gives a string element; in
+        Python and JavaScript the iterable must fold to a list (a string
+        iterates over its characters)."""
+        if not _LISTS.get():
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        bindings = self._collect(scope).get(name)
+        if not bindings or len(bindings) != 1:
+            return None
+        loop = bindings[0][0]
+        iterable = None
+        if self.language == "go" and loop.type == "range_clause":
+            left = loop.child_by_field_name("left")
+            names = left.named_children if left is not None else []
+            if len(names) == 2 and text(names[1], self.content) == name:
+                iterable = loop.child_by_field_name("right")
+        elif self.language == "python" and loop.type == "for_statement":
+            left = loop.child_by_field_name("left")
+            if left is not None and left.type == "identifier":
+                iterable = loop.child_by_field_name("right")
+        elif self.language in ("javascript", "typescript") and (
+            loop.type == "for_in_statement"
+        ):
+            operator = loop.child_by_field_name("operator")
+            left = loop.child_by_field_name("left")
+            if (
+                operator is not None
+                and text(operator, self.content) == "of"
+                and left is not None
+                and left.type == "identifier"
+            ):
+                iterable = loop.child_by_field_name("right")
+        # The use is in the loop (a Go range clause's loop is its parent).
+        around = loop.parent if loop.type == "range_clause" else loop
+        if iterable is None or not (
+            iterable.end_byte <= node.start_byte and node.end_byte <= around.end_byte
+        ):
+            return None
+        value = self.evaluate(iterable, depth + 1)
+        if not isinstance(value, str) or PLACEHOLDER in value:
+            return PLACEHOLDER
+        if self.language != "go" and ITEMS not in value:
+            return PLACEHOLDER
+        return value
+
+    def _invoked_argument(self, node):
+        """The argument a function literal called where it is written
+        passes to its parameter ``node`` names (``go func(t string)
+        {...}(topic)``, ``((t) => ...)(topic)``), the literal neither
+        assigning it nor being called anywhere else. None otherwise."""
+        if self.language not in ("go", "javascript", "typescript"):
+            return None
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        if scope is self.root or scope.type not in (
+            "func_literal",
+            "arrow_function",
+            "function_expression",
+        ):
+            return None
+        bindings = self._collect(scope).get(name)
+        parameters = scope.child_by_field_name("parameters")
+        single = _single_parameter(scope)
+        if not bindings or len(bindings) != 1:
+            return None
+        if single is not None:
+            names = (
+                [text(single, self.content)] if bindings[0][0].id == single.id else []
+            )
+        elif parameters is None or bindings[0][0].id != parameters.id:
+            return None
+        elif self.language == "go":
+            names = go_parameters(scope, self.content)
+        else:
+            names = [
+                text(p.child_by_field_name("pattern") or p, self.content)
+                if (p.child_by_field_name("pattern") or p).type == "identifier"
+                else None
+                for p in parameters.named_children
+                if p.type != "comment"
+            ]
+        if name not in names:
+            return None
+        index = names.index(name)
+        callee, call = scope, scope.parent
+        while call is not None and call.type == "parenthesized_expression":
+            callee, call = call, call.parent
+        if (
+            call is None
+            or call.type != "call_expression"
+            or call.child_by_field_name("function") is None
+            or call.child_by_field_name("function").id != callee.id
+        ):
+            return None
+        arguments = call.child_by_field_name("arguments")
+        found = (
+            [a for a in arguments.named_children if a.type != "comment"]
+            if arguments is not None
+            else []
+        )
+        if index >= len(found) or found[index].type in (
+            "spread_element",
+            "variadic_argument",
+        ):
+            return None
+        return found[index]
 
     def _bound(self, node):
         """Some scope around ``node`` binds its name."""
@@ -1307,11 +1833,34 @@ class Folder:
         by a comma in JavaScript and TypeScript, as an array converts to a
         string, and is unknown text elsewhere (Python writes a list's
         repr, Go's fmt brackets a slice)."""
+        if isinstance(value, str) and ALTERNATIVES in value:
+            # One of several values is no one text.
+            return PLACEHOLDER
         if not isinstance(value, str) or ITEMS not in value:
             return value
         if self.language in ("javascript", "typescript"):
             return value.replace(ITEMS, ",")
         return PLACEHOLDER
+
+    def concat(self, values):
+        """The text of ``values`` written one after another. A value that is
+        one of several texts (ALTERNATIVES) gives the texts each choice
+        makes, up to _CONCAT_CHOICES of them; past that, unknown text."""
+        options = [
+            [self.part(a) for a in alternatives(v)]
+            if isinstance(v, str) and ALTERNATIVES in v
+            else [self.part(v)]
+            for v in values
+        ]
+        count = 1
+        for option in options:
+            count *= len(option)
+        if count == 1:
+            return "".join(o[0] for o in options)
+        if count > _CONCAT_CHOICES:
+            return "".join(self.part(v) for v in values)
+        texts = ["".join(chosen) for chosen in itertools.product(*options)]
+        return ALTERNATIVES.join(dict.fromkeys(texts))
 
     def _items(self, elements, depth):
         """A list of strings: its items' values joined by ITEMS; unknown
@@ -1325,7 +1874,7 @@ class Folder:
             if element.type in ("list_splat", "spread_element", "variadic_argument"):
                 return PLACEHOLDER
             value = self.evaluate(element, depth + 1)
-            if not isinstance(value, str) or ITEMS in value:
+            if not isinstance(value, str) or ITEMS in value or ALTERNATIVES in value:
                 return PLACEHOLDER
             values.append(value)
         if not values:
@@ -1345,7 +1894,12 @@ class Folder:
                 return PLACEHOLDER
             separator = given[0] if given else None
         whole = self.evaluate(subject, depth + 1)
-        if not isinstance(whole, str) or PLACEHOLDER in whole or ITEMS in whole:
+        if (
+            not isinstance(whole, str)
+            or PLACEHOLDER in whole
+            or ITEMS in whole
+            or ALTERNATIVES in whole
+        ):
             return PLACEHOLDER
         if separator is None:
             if self.language != "python":
@@ -1561,6 +2115,9 @@ class Folder:
         ):
             span = (node.start_byte, node.end_byte)
             value = self.compiler.get(span)
+            if isinstance(value, tuple):
+                # The literals the checker narrowed the name to here.
+                value = ALTERNATIVES.join(value) if _CHOICES.get() else None
             if value is not None:
                 return value
             read = self.compiler_environment.get(span)
@@ -1597,24 +2154,33 @@ class Folder:
                 branches = (values[0], values[2])
         if branches is not None:
             first, second = (self.evaluate(b, depth) for b in branches)
-            return (
-                first if first == second and PLACEHOLDER not in first else (PLACEHOLDER)
-            )
+            if first == second and PLACEHOLDER not in first:
+                return first
+            if _CHOICES.get() and all(
+                isinstance(v, str) and v and PLACEHOLDER not in v and ITEMS not in v
+                for v in (first, second)
+            ):
+                # Where a value is used one at a time: either branch's.
+                return ALTERNATIVES.join(
+                    dict.fromkeys(alternatives(first) + alternatives(second))
+                )
+            return PLACEHOLDER
         if self.language == "python":
             if kind == "string":
                 value = _python_string(node, content, self, depth)
                 return PLACEHOLDER if value is None else value
             if kind == "concatenated_string":
-                return "".join(
-                    self.part(self.evaluate(c, depth)) for c in node.named_children
+                return self.concat(
+                    [self.evaluate(c, depth) for c in node.named_children]
                 )
             if kind == "binary_operator":
                 operator = text(node.child_by_field_name("operator"), content)
-                left = self.part(self.evaluate(node.child_by_field_name("left"), depth))
+                left = self.evaluate(node.child_by_field_name("left"), depth)
                 if operator == "+":
-                    return left + self.part(
-                        self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.concat(
+                        [left, self.evaluate(node.child_by_field_name("right"), depth)]
                     )
+                left = self.part(left)
                 if operator == "%":
                     return re.sub(
                         r"%(?:\([^)]*\))?[-#0 +]*\d*(?:\.\d+)?[sdifr]",
@@ -1674,20 +2240,19 @@ class Folder:
                     elif child.type == "template_substitution":
                         inner = child.named_children
                         parts.append(
-                            self.part(self.evaluate(inner[0], depth))
-                            if inner
-                            else PLACEHOLDER
+                            self.evaluate(inner[0], depth) if inner else PLACEHOLDER
                         )
                     elif child.type == "escape_sequence":
                         parts.append(_unescape(text(child, content)))
-                return "".join(parts)
+                return self.concat(parts)
             if kind == "binary_expression":
                 operator = node.child_by_field_name("operator")
                 if operator is not None and operator.type == "+":
-                    return self.part(
-                        self.evaluate(node.child_by_field_name("left"), depth)
-                    ) + self.part(
-                        self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.concat(
+                        [
+                            self.evaluate(node.child_by_field_name("left"), depth),
+                            self.evaluate(node.child_by_field_name("right"), depth),
+                        ]
                     )
                 if operator is not None and operator.type in ("??", "||"):
                     # options.key ?? fallback, with options an object literal.
@@ -1742,10 +2307,11 @@ class Folder:
             if kind == "binary_expression":
                 operator = node.child_by_field_name("operator")
                 if operator is not None and operator.type == "+":
-                    return self.part(
-                        self.evaluate(node.child_by_field_name("left"), depth)
-                    ) + self.part(
-                        self.evaluate(node.child_by_field_name("right"), depth)
+                    return self.concat(
+                        [
+                            self.evaluate(node.child_by_field_name("left"), depth),
+                            self.evaluate(node.child_by_field_name("right"), depth),
+                        ]
                     )
             if kind == "composite_literal":
                 # []string{a, b}: its elements.
@@ -1766,6 +2332,9 @@ class Folder:
                     )
                 return PLACEHOLDER
             if kind == "selector_expression":
+                found = self._parameter_field(node, depth)
+                if found is not None:
+                    return found
                 # net/http's method constants (http.MethodPost is "POST").
                 written = text(node, content)
                 if written.startswith("http.Method"):

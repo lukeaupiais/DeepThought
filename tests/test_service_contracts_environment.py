@@ -9,6 +9,7 @@ from pathlib import Path
 
 from go_stubs import go_mod, go_stub_files, needs_go
 from typescript_ready import needs_typescript
+from deploy_tools_ready import needs_deploy_tools
 
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
@@ -285,6 +286,89 @@ class EnvironmentSetTests(unittest.TestCase):
                     "corev1.EnvVar",
                     "environment",
                     "service-contracts.env-go-set-corev1-envvar",
+                ),
+            ],
+        )
+
+
+LIBRARY = {
+    "compose.yaml": "services:\n  app:\n    build: ./app\n"
+    "    environment:\n      LIB_HOST: lib:9000\n      LIB_PORT: '9000'\n"
+    "      LIB_REGION: eu\n",
+    "app/go.mod": "module example.test/app\n\ngo 1.22\n\n"
+    "require example.test/lib v1.0.0\n",
+    "app/vendor/modules.txt": "# example.test/lib v1.0.0\n## explicit\nexample.test/lib\n",
+    "app/vendor/example.test/lib/lib.go": 'package lib\n\nimport "os"\n\n'
+    'const hostVariable = "LIB_HOST"\n\n'
+    'func Dial() string {\n\tif os.Getenv("LIB_DEBUG") != "" {\n'
+    '\t\treturn ""\n\t}\n\treturn address()\n}\n\n'
+    "func address() string { return os.Getenv(hostVariable) }\n\n"
+    # Set by the deployment, but read only where main.go never calls.
+    'func Unused() string { return os.Getenv("LIB_PORT") }\n\n'
+    # Reached through an interface method: the package's type implementing
+    # it reads the variable.
+    "type source interface{ Value() string }\n\n"
+    "type fromEnv struct{}\n\n"
+    'func (fromEnv) Value() string { return os.Getenv("LIB_REGION") }\n\n'
+    "func Region(s source) string { return s.Value() }\n",
+    # The type checker reads this file for its own lookup; main.go is
+    # matched by its imports.
+    "app/config.go": 'package main\n\nimport "os"\n\n'
+    'var mode = os.Getenv("APP_MODE")\n',
+    "app/main.go": "package main\n\n"
+    'import "example.test/lib"\n\n'
+    "func connect() string {\n\treturn lib.Dial()\n}\n\n"
+    "func main() { println(connect(), lib.Dial(), lib.Region(nil)) }\n",
+}
+
+
+@needs_go
+@needs_deploy_tools
+class LibraryReadTests(unittest.TestCase):
+    def test_a_library_reading_a_deployed_variable_reads_it_where_called(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in LIBRARY.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        reads = sorted(
+            (
+                r.target_match["qualified_name"].rsplit("::", 1)[-1],
+                r.properties["file_path"],
+                r.properties["line"],
+                r.source_match["qualified_name"].split("::")[-2],
+                r.properties["via"],
+                r.properties["rule_id"],
+            )
+            for r in output.relationships
+            if r.type == "READS_ENV" and r.properties["function"].startswith("library")
+        )
+        # Each function calling the library reads the variable a deployment
+        # sets that the called function reaches, once; the library's own
+        # debug switch nothing sets, and LIB_PORT, read in a function the
+        # call never reaches, are left out.
+        self.assertEqual(
+            reads,
+            [
+                *(
+                    (
+                        "LIB_HOST",
+                        "app/main.go",
+                        line,
+                        function,
+                        "example.test/lib lib.go:14",
+                        "service-contracts.env-go-library",
+                    )
+                    for line, function in ((6, "connect"), (9, "main"))
+                ),
+                (
+                    "LIB_REGION",
+                    "app/main.go",
+                    9,
+                    "main",
+                    "example.test/lib lib.go:22",
+                    "service-contracts.env-go-library",
                 ),
             ],
         )

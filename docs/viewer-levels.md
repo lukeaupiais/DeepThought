@@ -231,23 +231,51 @@ always reads from the clients at the top to the data at the bottom.
 Plans the planner keeps in the graph (`plan_loop`: refined in rounds, every
 change a commit on a `draft` branch, `main` once a person accepts it) are
 listed beside plan files when the panel opens (`/api/plans?repo=`), named
-`graph:PLAN_ID`. Picking one draws it on every level; nothing is written.
-The viewer reads the plan's commits, replays its steps in memory once per
-head commit and draws each place the plan reaches with the decision in
-force for it: **open** (reached, nothing decided yet), **change**,
-**covered** or **not affected**.
+`graph:PLAN_ID`. Nothing is written: the viewer reads the plan's commits and
+replays its steps in memory once per head commit.
 
-- System and area levels count the places on the drawn box each falls in
-  (by the file's component), shown as counts on the box's top edge, open
-  first. The bar above the picture names the plan, its branch, its steps
-  and the totals, and doubles as the key to the colours.
-- Service and folder levels count them on the folder or file box.
-- The code level shows the decision on the declaration in the middle (with
-  its reason and the steps that reach it) and marks the callers and callees
-  the plan decides on.
+A picked plan is drawn in place, on the pictures themselves (words,
+colours and marks: [plan-vocabulary.md](plan-vocabulary.md)). Picking one
+opens the system picture, centred on what the plan changes most:
 
-A plan made on an older snapshot is still drawn; the bar says so, since
-places that moved may land in other boxes.
+- the plan's headline as a note above the picture, with how many decisions
+  are still to make (`12 to decide`);
+- the plan read like a diff: each box it changes gets a gutter stripe (green
+  added, blue changed, red removed, name struck through) and a note joined to
+  it by a thin line, with how many pieces of code it adds, deletes and changes
+  (`8 new · 40 deleted · 600 changed`) and the code it
+  is most about; tapping a note opens that code;
+- parts the plan adds as dashed boxes, planned links as one dashed line
+  (`link: requests`, `unlink: requests`); boxes it does not change fade on a
+  wide screen and are left out on a phone.
+
+Opening a box repeats the same picture one level down, to the code level,
+where the declaration's note gives its decision and the links the plan adds
+or takes away are drawn to their boxes (new code dashed).
+
+### Proposed code
+
+A plan also says what the code should become, with five moves: add a node,
+remove one, modify one (its name, location, signature or behaviour), and
+link or unlink two (`plan_overlay`; replace, rename and the like are
+shorthands). The export carries these as `overlay`, and the viewer draws
+each move the same way at every level, for any language, all in the one
+colour that means "the plan changes it":
+
+- **+ add** in a dashed box, **− remove** struck through, **~ modify**
+  naming what changes;
+- a planned link is one dashed line labelled `link: calls`, and the same
+  line labelled `unlink: calls` when the plan takes it away; on the system,
+  area and service levels it joins the boxes its ends fall in, and boxes at
+  either end never fade;
+- on the code level, the change on the declaration in the middle and on
+  the code drawn around it, with a box of its own for the other end of a
+  link when that end is not drawn yet.
+
+The server places every change by the file it is about; new code by the
+file or folder it goes in (the first file under a folder), or by the file
+declaring the name it is put beside. A change it cannot place is listed on
+the plan page and not drawn.
 
 ## Why the rules are general
 

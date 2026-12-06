@@ -53,7 +53,7 @@ a name not fixed that way is unread (``destination_not_literal``).
 import re
 
 from ..syntax import adjacent_decorators
-from .folding import PLACEHOLDER, Folder
+from .folding import PLACEHOLDER, Folder, alternatives, alternatives_fold
 from .script_constants import fold_through_calls
 from .python_jobs import _at, _text, _walk
 
@@ -218,15 +218,18 @@ def endpoints(
         for item in names:
             # A name a parameter gives (a helper wrapping the library's call)
             # takes each value the helper's callers pass (``calls_of``).
-            found = (
-                [(None, ())]
-                if item is None
-                else fold_through_calls(
-                    folder, lambda f, i=item: f.evaluate(i), calls_of, _unknown
-                )
-            )
-            for name, calls in found:
-                add_one(node, role, broker, name, calls, declaration_id)
+            if item is None:
+                found = [(None, ())]
+            else:
+                # A name that may be one of several values (a conditional's
+                # branches) is a site for each.
+                with alternatives_fold():
+                    found = fold_through_calls(
+                        folder, lambda f, i=item: f.evaluate(i), calls_of, _unknown
+                    )
+            for value, calls in found:
+                for name in alternatives(value):
+                    add_one(node, role, broker, name, calls, declaration_id)
 
     def add_one(node, role, broker, name, calls, declaration_id):
         if not isinstance(name, str) or not name or PLACEHOLDER in name:

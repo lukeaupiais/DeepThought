@@ -87,6 +87,25 @@ const wanted = new Set(
     .filter((line) => line.length > 0),
 );
 const defines = JSON.parse(process.argv[4] || "[]");
+// {"package/subpath": absolute source file} of workspace packages whose
+// entry points name build output that does not exist
+// (js_dependencies.unbuilt_entries): an import of one reads its source, as
+// it would read the built declarations, through each program's paths.
+const unbuilt = JSON.parse(process.argv[5] || "{}");
+
+function withUnbuilt(options) {
+  const names = Object.keys(unbuilt);
+  if (names.length === 0) return options;
+  const paths = { ...(options.paths || {}) };
+  for (const name of names) {
+    if (!(name in paths)) paths[name] = [unbuilt[name]];
+  }
+  return {
+    ...options,
+    paths,
+    pathsBasePath: options.pathsBasePath || options.baseUrl || root,
+  };
+}
 const PLACEHOLDER = "\u0000";
 
 function defined(file, name) {
@@ -172,7 +191,7 @@ function programs() {
     const names = parsed.fileNames.filter((f) => wanted.has(relative(f)));
     if (names.length === 0) continue;
     names.forEach((f) => covered.add(relative(f)));
-    made.push([relative(config), names, { ...parsed.options, ...QUIET }]);
+    made.push([relative(config), names, withUnbuilt({ ...parsed.options, ...QUIET })]);
   }
   const rest = [...wanted]
     .filter((f) => !covered.has(f))
@@ -181,14 +200,14 @@ function programs() {
     made.push([
       "",
       rest,
-      {
+      withUnbuilt({
         allowJs: true,
         jsx: ts.JsxEmit.Preserve,
         module: ts.ModuleKind.ESNext,
         moduleResolution: ts.ModuleResolutionKind.Bundler,
         target: ts.ScriptTarget.ESNext,
         ...QUIET,
-      },
+      }),
     ]);
   }
   return made;
@@ -318,6 +337,58 @@ function analyze(program, checker, file, seen) {
     }
     const type = checker.getTypeAtLocation(node);
     return type && type.isStringLiteral() ? type.value : null;
+  }
+  // The string literals a name or member access may hold where the
+  // checker narrowed it (a switch case or equality test on it): its type
+  // there is a union of string literals that its declared type is not
+  // (string, or a wider union). Null otherwise: a declared union is every
+  // value the code allows, not one the code chose.
+  function alternatives(node) {
+    if (!(ts.isIdentifier(node) || ts.isPropertyAccessExpression(node))) return null;
+    const literals = (type) => {
+      const parts = type && type.isUnion() ? type.types : [type];
+      const values = [];
+      for (const part of parts) {
+        if (!part || !part.isStringLiteral()) return null;
+        values.push(part.value);
+      }
+      return values;
+    };
+    const here = literals(checker.getTypeAtLocation(node));
+    if (!here || here.length < 2) return null;
+    // Declared as text (string, possibly optional) or as a wider union of
+    // literals; a type parameter's constraint is every value its callers
+    // may pass, which they fold themselves.
+    const declaredType = declared(node, 0);
+    if (!declaredType) return null;
+    let text = false;
+    const allowed = new Set();
+    for (const part of declaredType.isUnion() ? declaredType.types : [declaredType]) {
+      if (part.flags & ts.TypeFlags.String) text = true;
+      else if (part.isStringLiteral()) allowed.add(part.value);
+      else if (!(part.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null))) return null;
+    }
+    if (!text && !(allowed.size > new Set(here).size && here.every((v) => allowed.has(v)))) {
+      return null;
+    }
+    return [...new Set(here)].sort();
+  }
+  // The type a name or member access has as declared, before the checker
+  // narrows it where it is read (a member access: the member of the
+  // declared type of what it is read from).
+  function declared(node, depth) {
+    if (depth > MAX_DEPTH || typeof checker.getTypeOfSymbol !== "function") return null;
+    node = unwrap(node);
+    if (ts.isIdentifier(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      return symbol ? checker.getTypeOfSymbol(symbol) : null;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      const holder = declared(node.expression, depth + 1);
+      const member = holder && checker.getPropertyOfType(holder, node.name.text);
+      return member ? checker.getTypeOfSymbol(member) : null;
+    }
+    return checker.getTypeAtLocation(node);
   }
   // The symbol a name or member access refers to, through imports and
   // re-exports; null for a name a module's export * gives ambiguously
@@ -872,8 +943,23 @@ function analyze(program, checker, file, seen) {
           // bundled library, say): it has no value.
           failures += 1;
         }
+        let choices = null;
+        if (value === null) {
+          try {
+            choices = alternatives(node);
+          } catch (error) {
+            failures += 1;
+          }
+        }
         if (value !== null) {
           emit({ file: out, start: offset(node.getStart(file)), end: offset(node.end), value });
+        } else if (choices !== null) {
+          emit({
+            file: out,
+            start: offset(node.getStart(file)),
+            end: offset(node.end),
+            alternatives: choices,
+          });
         } else if (!emitConfig(node)) {
           emitEnvironment(node);
         }
