@@ -409,6 +409,35 @@ def overlay_places(overlay):
     return places, lines
 
 
+def one_change_each(places, planned):
+    """Decision places and proposed code as one list, counting each piece
+    of code once: a decision that a place must change and a proposed edit
+    of that same code are one change (the proposed edit says more)."""
+
+    def tail(name):
+        return (name or "").replace("/", ".").split(".")[-1]
+
+    edited = set()
+    for p in planned:
+        if p.get("role") in ("changed", "removed") and p.get("file"):
+            if p.get("line"):
+                edited.add((p["file"], p["line"]))
+            edited.add((p["file"], tail(p.get("name"))))
+    kept = [
+        p
+        for p in places
+        if not (
+            p.get("role") == "change"
+            and p.get("file")
+            and (
+                (p["file"], p.get("line")) in edited
+                or (p["file"], tail(p.get("name"))) in edited
+            )
+        )
+    ]
+    return kept + list(planned)
+
+
 # A picture reads like a diff: what the plan removes, adds and changes
 # first; decisions still to make after.
 NOTE_ORDER = (

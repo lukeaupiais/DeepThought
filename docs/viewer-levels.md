@@ -242,7 +242,8 @@ opens the system picture, centred on what the plan changes most:
   are still to make (`12 to decide`);
 - the plan read like a diff: each box it changes gets a gutter stripe (green
   added, blue changed, red removed, name struck through) and a note joined to
-  it by a thin line, with the box's diff stat (`+8 −40 ~600`) and the code it
+  it by a thin line, with how many pieces of code it adds, deletes and changes
+  (`8 new · 40 deleted · 600 changed`) and the code it
   is most about; tapping a note opens that code;
 - parts the plan adds as dashed boxes, planned links as one dashed line
   (`link: requests`, `unlink: requests`); boxes it does not change fade on a

@@ -210,11 +210,11 @@ describe('a plan reads like a diff', () => {
       400,
       { open: 4, changed: 600, removed: 40 },
     )!;
-    expect(w.stat.map((x) => `${x.sign}${x.n}`)).toEqual(['−40', '~600']);
+    expect(w.stat.map((x) => x.n)).toEqual(['40 deleted', '600 changed']);
     expect(w.lines).toEqual(['OldHook']);
     expect(noteWords([{ role: 'open', name: 'x' }], 400, { open: 1 })).toBeNull();
     const one = noteWords([{ role: 'change', reason: '3. Use the open transaction' }], 400, { change: 1 })!;
-    expect(one.stat.map((x) => `${x.sign}${x.n}`)).toEqual(['~ changed']);
+    expect(one.stat.map((x) => x.n)).toEqual(['1 changed']);
     expect(one.lines).toEqual(['Use the open transaction']);
   });
 });

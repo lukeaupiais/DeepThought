@@ -108,15 +108,14 @@ export function noteWords(notes: PlanNote[], room: number, counts?: Record<strin
   const edits = notes.filter((n) => DIFF_ROLES.includes(n.role)).sort((a, b) => DIFF_ROLES.indexOf(a.role) - DIFF_ROLES.indexOf(b.role));
   const d = counts ? diffStat(counts) : diffStat(Object.fromEntries(DIFF_ROLES.map((r) => [r, edits.filter((n) => n.role === r).length])));
   if (!edits.length || !diffTotal(d)) return null;
-  // One change reads as its word; more read as a diff stat.
-  const one = diffTotal(d) === 1;
+  // Counts in words, in the gutter colours: "8 new · 27 deleted · 191 changed".
   const stat = [
-    { sign: one ? '+ ' : '+', n: d.added, kind: 'added', word: 'added' },
-    { sign: one ? '− ' : '−', n: d.removed, kind: 'removed', word: 'removed' },
-    { sign: one ? '~ ' : '~', n: d.changed, kind: 'changed', word: 'changed' },
+    { sign: '', n: d.added, kind: 'added', word: 'new' },
+    { sign: '', n: d.removed, kind: 'removed', word: 'deleted' },
+    { sign: '', n: d.changed, kind: 'changed', word: 'changed' },
   ]
     .filter((x) => x.n > 0)
-    .map(({ sign, n, kind, word }) => ({ sign, n: one ? word : n, kind }));
+    .map(({ n, kind, word }) => ({ sign: '', n: `${n} ${word}`, kind }));
   const top = edits[0];
   const why = (top.reason ?? '').replace(/^\s*(?:step\s*)?\d+[.):]\s*/i, '').trim();
   const lines = top.name ? wrap(top.name, room, NOTE_SIZE, 400, 1) : why ? wrap(why, room, NOTE_SIZE, 400, 2) : [];
@@ -355,6 +354,35 @@ export function withPlanned(
  * A plan's headline: its intent up to the first colon or sentence end, when
  * that leaves a few words; the whole intent stays in the note's tooltip.
  */
+/** What the plan does in the box in the middle: its counts, then the code, each opening it. */
+function PlanHere({ box, notes, counts, onNote }: { box?: Shown; notes: PlanNote[]; counts?: Record<string, number | undefined>; onNote?(n: PlanNote): void }) {
+  const words = noteWords(notes, 10000, counts);
+  if (!box || !words) return null;
+  const edits = notes.filter((n) => DIFF_ROLES.includes(n.role) && n.name);
+  return (
+    <div className="dt-planhere">
+      <p className="dt-planhere-head">
+        {words.stat.map((x, i) => (
+          <span key={x.kind} className={`is-${x.kind}`}>
+            {i ? ' · ' : ''}
+            {x.n}
+          </span>
+        ))}
+        <span className="dt-muted"> in {box.name}</span>
+      </p>
+      <ul>
+        {edits.map((n, i) => (
+          <li key={i}>
+            <button type="button" className={`dt-linkbtn is-${diffKind(diffStat({ [n.role]: 1 })) ?? 'changed'}`} disabled={!n.file || !n.line} onClick={() => onNote?.(n)}>
+              {n.name}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export function headline(intent: string): string {
   const text = intent.trim().replace(/\s+/g, ' ');
   const m = /^(.{12,}?)(?::\s|[.;!?](?:\s|$)|\s[-–—]\s)/.exec(text);
@@ -398,7 +426,8 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const hereOk = here && boxes.some((b) => b.id === here) && (!planStart || touched(boxes.find((b) => b.id === here)!));
   const centre = picked ?? (hereOk ? here : pinned ?? planStart ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
   // Notes take a column on the right; the boxes keep the rest.
-  const side = notes ? (W >= 700 ? 280 : 170) : 0;
+  // The plan is drawn on the boxes themselves: no column of notes beside them.
+  const side = 0;
   const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : b.kind === 'planned' ? 'new' : drawnMeta(b));
   const placed = useMemo(
     () =>
@@ -451,7 +480,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const titleLines = planTitle ? wrap(headline(planTitle), W - 40, 15.5, 600, 2) : [];
   const top = titleLines.length ? titleLines.length * 20 + 28 : 0;
   const noteAt: { id: string; x: number; y: number; h: number; words: NonNullable<ReturnType<typeof noteWords>>; path: string }[] = [];
-  if (notes) {
+  if (notes && side > 0) {
     let floor = top;
     const order = boxes
       .map((b) => ({ b, at: placed.boxes.get(b.id) }))
@@ -504,8 +533,8 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             <rect x={n.x} y={n.y} width={side - 14} height={n.h} rx={6} />
             <text x={n.x + 10} y={n.y + 20} className="dt-f-stat">
               {n.words.stat.map((x, i) => (
-                <tspan key={x.kind} className={`is-${x.kind}`} dx={i ? 10 : 0}>
-                  {x.sign}
+                <tspan key={x.kind} className={`is-${x.kind}`}>
+                  {i ? ' · ' : ''}
                   {x.n}
                 </tspan>
               ))}
@@ -556,7 +585,6 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             >
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
-              {kindOf(b) && <rect className="dt-f-gutter" x={0} y={0} width={6} height={at.height} rx={3} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
               {marks && !notes && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>
@@ -564,6 +592,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
         })}
         </g>
       </svg>
+      {notes && centre && editing === null && <PlanHere box={boxes.find((b) => b.id === centre)} notes={notes[centre] ?? []} counts={marks?.[centre]} onNote={onNote} />}
       {hasRow && editing === null && (
         <div className="dt-f-row">
           {left.length > 0 && (

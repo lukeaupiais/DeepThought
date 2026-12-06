@@ -455,6 +455,21 @@ class OverlayPlacesTests(unittest.TestCase):
         # New code has no line yet.
         self.assertIsNone(added["line"])
 
+    def test_a_decision_and_an_edit_of_the_same_code_count_once(self):
+        from deepthought.plan_view import one_change_each
+
+        places = [
+            {"role": "change", "file": "a/x.py", "line": 3, "name": "m.f"},
+            {"role": "change", "file": "a/x.py", "line": 9, "name": "m.g"},
+            {"role": "open", "file": "a/x.py", "line": 3, "name": "m.f"},
+        ]
+        planned = [{"role": "changed", "file": "a/x.py", "line": 3, "name": "f"}]
+        kept = one_change_each(places, planned)
+        self.assertEqual(
+            [(p["role"], p["line"]) for p in kept],
+            [("change", 9), ("open", 3), ("changed", 3)],
+        )
+
     def test_notes_on_a_box_put_changes_before_decisions(self):
         notes = plan_notes(
             [

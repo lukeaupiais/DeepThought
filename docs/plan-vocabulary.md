@@ -50,8 +50,9 @@ The viewer draws only what the plan does to code, in the colours an editor's
 gutter uses: green added, blue changed, red removed. A decision to `change` a
 place counts as changed. A box gets one stripe: red only when everything the
 plan does there is a removal, green only when everything is an addition, blue
-otherwise. Its note is a diff stat (`+8 −40 ~600`) and the code it is most
-about; tapping the note opens that code. Boxes the plan does not change are
+otherwise. Its note counts pieces of code (functions, classes, fields, files; not
+lines), in words and the same colours (`8 new · 40 deleted · 600 changed`),
+each counted once, and names the code it is most about; tapping the note opens that code. Boxes the plan does not change are
 faded (wide screens) or left out (phones).
 
 Decisions still to make (`open`) are not drawn on boxes: the plan's note says

@@ -365,14 +365,19 @@ ul.dt-f-left button { background: none; border: 0; padding: 0; color: var(--dt-a
 .dt-f-load { cursor: pointer; }
 
 /* A plan reads like a diff, in an editor gutter's colours. */
-.dt-f-box .dt-f-gutter { stroke: none; }
-.dt-f-box.is-added .dt-f-gutter { fill: #2e7d32; }
-.dt-f-box.is-changed .dt-f-gutter { fill: #1565c0; }
-.dt-f-box.is-removed .dt-f-gutter { fill: #c62828; }
-.dt-f-box.is-added > rect:first-of-type { stroke: #2e7d32; stroke-dasharray: 6 4; }
 .dt-f-box.is-removed .dt-f-name { text-decoration: line-through; }
 .dt-f-stat { font-size: 14px; font-weight: 700; }
 .dt-f-stat .is-added { fill: #2e7d32; }
 .dt-f-stat .is-changed { fill: #1565c0; }
 .dt-f-stat .is-removed { fill: #c62828; }
 .dt-f-undecided { font-size: 13px; font-weight: 600; fill: #6b7280; }
+.dt-f-box.is-added > rect, .dt-f-box.is-here.is-added > rect { stroke: #2e7d32; stroke-width: 3; stroke-dasharray: 6 4; }
+.dt-f-box.is-changed > rect, .dt-f-box.is-here.is-changed > rect { stroke: #1565c0; stroke-width: 3; }
+.dt-f-box.is-removed > rect, .dt-f-box.is-here.is-removed > rect { stroke: #c62828; stroke-width: 3; }
+.dt-planhere { margin-top: 8px; font-size: 13.5px; }
+.dt-planhere-head { margin: 0 0 4px; font-weight: 700; }
+.dt-planhere-head .is-added, .dt-planhere .dt-linkbtn.is-added { color: #2e7d32; }
+.dt-planhere-head .is-changed, .dt-planhere .dt-linkbtn.is-changed { color: #1565c0; }
+.dt-planhere-head .is-removed, .dt-planhere .dt-linkbtn.is-removed { color: #c62828; }
+.dt-planhere ul { margin: 0; padding-left: 18px; }
+.dt-planhere .dt-linkbtn.is-removed { text-decoration: line-through; }
