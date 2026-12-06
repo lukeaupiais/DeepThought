@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 
 from . import deploy_facts
 from .models import is_relative_file
+from .repo_files import LinkOutsideRepository, open_repository_file
 from .syntax import extract_go_module
 
 # Manifest file name -> component kind.
@@ -326,15 +327,16 @@ def scan_components(
                 diagnostics.append((relative, "Manifest path is not portable"))
                 continue
             try:
-                fd = os.open(
-                    name,
-                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                    dir_fd=directory_fd,
+                fd = open_repository_file(
+                    root, relative, name=name, directory_fd=directory_fd
                 )
                 with os.fdopen(fd, "rb") as source:
                     if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
                         raise OSError("Manifest must be a regular file")
                     content = source.read(max_file_bytes + 1)
+            except LinkOutsideRepository:
+                # Not this repository's manifest.
+                continue
             except OSError:
                 diagnostics.append((relative, "Manifest could not be read"))
                 continue
