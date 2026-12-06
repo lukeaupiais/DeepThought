@@ -5902,7 +5902,28 @@ which only client requests are read:
   sets the field to one value only. The router calls inside such functions
   are not reported as unreadable. On WeKnora (a route group type and a
   helper over Gin) this reads 415 more routes, on vikunja's CalDAV helper
-  6; 11 other Go repositories read the same routes as before. In every
+  6; 11 other Go repositories read the same routes as before. A router
+  the module writes itself (`go-own-router`) is read the same way: a
+  method of a module type serving HTTP (a `ServeHTTP(http.ResponseWriter,
+  *http.Request)` method) taking two strings and handlers, where the
+  calls writing an HTTP method (or a comma-separated list) to one string
+  write a path or nothing to the other, registers a route at each call
+  (and through its wrappers, `Get(p, h...)` calling `Handle("GET", p,
+  h)`). Routes kept as struct records and registered later (`for _, r :=
+  range rr.routes { router.Handle(r.method, r.pattern, r.handlers) }`) are
+  read where each record literal is made, from what its fields are made
+  of: the making function's parameters, constants, `path.Join`, and the
+  fields of the value it is called on. Such a field of a func literal's
+  parameter is what the record the call's function makes sets it to (a
+  group `Group("/api", func(api R) {...})` whose function makes
+  `{prefix: rr.prefix + pattern}`). A call through an interface method
+  reaches each module method the type checker says implements it; the
+  router that method holds is then not known. The own router's prefix is
+  never known (gitea keeps it on a stack), so each path gets an unknown
+  base. On gitea this reads 1,223 routes (none before, its chi calls
+  take built paths); pocketbase (records turned into `ServeMux` patterns
+  in loops) reads none, and 13 other Go repositories read the same routes
+  as before. In every
   framework, a handler argument that is a call given exactly one module
   function or method as a value (`auth(handler, false)`, `api.SessionRequired(handler)`) has that
   function as its handler. On statping's 70 gorilla routes all 70 get a

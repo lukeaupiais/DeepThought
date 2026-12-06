@@ -885,6 +885,25 @@ ROUTE_RULES = {
             "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
+    "go-own-router": register_rule(
+        EvidenceRule(
+            "service-contracts.go-own-router-route",
+            "pattern_matched",
+            "A router the module writes itself: a method of a module type "
+            "serving HTTP (a ServeHTTP(http.ResponseWriter, *http.Request) "
+            "method, as the Go type checker reads it) taking two strings and "
+            "handlers, one string an HTTP method wherever a caller writes "
+            "one and the other a path; or routes kept as struct records "
+            "whose fields such a call or a known router call registers "
+            "later, read where each record is made from what its fields are "
+            "made of (the making function's parameters, constants, the "
+            "fields of the value it is called on). A group's func literal "
+            "gets the prefix the record the group makes sets; calls through "
+            "an interface reach each module method the type checker says "
+            "implements it. The router's own prefix is not known: an unknown "
+            "base before each path." + _GO_FORWARDED_ROUTES,
+        )
+    ),
     "grpc-http-annotation": register_rule(
         EvidenceRule(
             "service-contracts.grpc-http-annotation-route",
@@ -4612,7 +4631,13 @@ def _go_messaging_facts(root, sources):
         if c.language == "go"
         and go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
     ]
-    if not routers:
+    # Or a type of the module serving HTTP itself (a ServeHTTP method),
+    # which may be a router the module writes.
+    serving = any(
+        c.language == "go" and b"ServeHTTP(" in content and b'"net/http"' in content
+        for c, content, _ in sources
+    )
+    if not routers and not serving:
         routing = []
     # protoc-gen-go output: its TypeBuilder names the Go type of each
     # message and enum of the .proto file.
