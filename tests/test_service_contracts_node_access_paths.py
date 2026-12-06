@@ -10,6 +10,7 @@ import unittest
 from deepthought import js_callgraph
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.analysis_tools.evidence import get_rule
+from deepthought.service_contracts.messaging import _NEST_CLIENT_METHOD
 from typescript_ready import needs_typescript
 
 READY = (
@@ -29,7 +30,15 @@ def _jelly():
 CLIENT = """const { Kafka } = require('kafkajs');
 const amqp = require('amqplib');
 
+const Redis = require('ioredis');
+const { createClient } = require('redis');
+const { Client } = require('@stomp/stompjs');
+
 const kafka = new Kafka({ clientId: 'shop', brokers: ['kafka:9092'] });
+
+module.exports.cache = new Redis();
+module.exports.redis = createClient();
+module.exports.stomp = new Client({ brokerURL: 'ws://broker/ws' });
 
 module.exports.kafka = kafka;
 module.exports.TOPIC = 'orders';
@@ -39,7 +48,7 @@ module.exports.channel = async () => {
 };
 """
 
-SERVICE = """import { kafka, channel, TOPIC } from './client';
+SERVICE = """import { kafka, channel, TOPIC, cache, redis, stomp } from './client';
 
 const producer = kafka.producer();
 const consumer = kafka.consumer({ groupId: 'billing' });
@@ -50,9 +59,16 @@ export async function run() {
   const ch = await channel();
   ch.publish('events', 'order.created', Buffer.from('x'));
   await ch.consume('invoices', () => {});
-  // Not a client: an object of the file's own with the same methods.
+  await cache.publish('prices', 'x');
+  const subscriber = redis.duplicate();
+  await subscriber.subscribe('stock', () => {});
+  stomp.publish({ destination: '/topic/orders' });
+  stomp.subscribe('/queue/replies', () => {});
+  // Not clients: objects of the file's own with the same methods.
   const outbox = { send: (message: object) => message };
   outbox.send({ topic: 'drafts' });
+  const bus = { publish: (name: string, value: string) => name + value };
+  bus.publish('local', 'x');
 }
 """
 
@@ -120,6 +136,30 @@ class AccessPathClientTests(unittest.TestCase):
                     "service-contracts.kafkajs-subscribe-access-path",
                     8,
                 ),
+                (
+                    "redis prices",
+                    "PUBLISHES",
+                    "service-contracts.ioredis-publish-access-path",
+                    12,
+                ),
+                (
+                    "redis stock",
+                    "CONSUMES",
+                    "service-contracts.node-redis-subscribe-access-path",
+                    14,
+                ),
+                (
+                    "stomp /queue/replies",
+                    "CONSUMES",
+                    "service-contracts.stompjs-subscribe-access-path",
+                    16,
+                ),
+                (
+                    "stomp /topic/orders",
+                    "PUBLISHES",
+                    "service-contracts.stompjs-send-access-path",
+                    15,
+                ),
             ],
         )
         self.assertNotIn("jelly_patterns_failed", self.output.metadata.custom_metrics)
@@ -130,8 +170,28 @@ class AccessPathClientTests(unittest.TestCase):
             "service-contracts.kafkajs-subscribe-access-path",
             "service-contracts.amqplib-publish-access-path",
             "service-contracts.amqplib-consume-access-path",
+            "service-contracts.ioredis-publish-access-path",
+            "service-contracts.node-redis-subscribe-access-path",
+            "service-contracts.stompjs-send-access-path",
+            "service-contracts.stompjs-subscribe-access-path",
+            "service-contracts.rx-stomp-watch-access-path",
+            "service-contracts.nestjs-client-send-symbol",
         ):
             self.assertEqual(get_rule(rule_id).evidence_type, "pattern_matched")
+
+
+class NestClientSymbolTests(unittest.TestCase):
+    def test_client_methods(self):
+        # scip-typescript's symbols for a client's send and emit, and for
+        # a method of another type with the same name.
+        prefix = "scip-typescript npm @nestjs/microservices 12.2.0 client/"
+        for symbol, matched in (
+            (prefix + "`client-proxy.d.ts`/ClientProxy#send().", True),
+            (prefix + "`client-kafka.d.ts`/ClientKafka#emit().", True),
+            (prefix + "`client-proxy.d.ts`/ClientProxy#connect().", False),
+            ("scip-typescript npm shop 1.0.0 src/`bus.ts`/Bus#send().", False),
+        ):
+            self.assertEqual(bool(_NEST_CLIENT_METHOD.match(symbol)), matched, symbol)
 
 
 if __name__ == "__main__":

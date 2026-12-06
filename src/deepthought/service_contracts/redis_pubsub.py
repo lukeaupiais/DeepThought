@@ -499,7 +499,7 @@ def _stream_keys(kind, target, values, content):
     return None
 
 
-def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
+def endpoints(root, found, indexed, parsed, declared=None, calls_of=None, library=None):
     """(MessageEndpoints, MessageUnreads) of the candidates the index
     resolves to a Redis client's method. ``indexed`` is the run's
     ``ScipReferences``; ``parsed`` maps the analyzed scripts to (tree,
@@ -509,8 +509,12 @@ def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
     resolve. ``calls_of(file)`` gives the ``calls_of(name)`` of a file's
     module-level functions (``script_constants.ScriptCalls``): a key built
     from parameters of the function around the call takes each value the
-    function's calls pass."""
+    function's calls pass. ``library`` maps a file's call spans that
+    Jelly's access paths match (messaging.JS_CLIENT_PATTERNS) to (client,
+    kind): a pub/sub call on a client made elsewhere, for calls nothing
+    else resolves."""
     files = _Files(root, parsed)
+    library = library or {}
     declared = declared or {}
     touched, out, unread = {}, [], []
     for node, name, method, sites in found:
@@ -528,6 +532,22 @@ def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
             client = "nats.js"
         elif at in declared:
             client = declared[at] + "-declared"
+        elif (
+            method in _METHODS
+            and (
+                matched := library.get(sites.file, {}).get(
+                    (
+                        node.start_point[0],
+                        node.start_point[1],
+                        node.end_point[0],
+                        node.end_point[1],
+                    )
+                )
+            )
+            and matched[1] == "redis"
+        ):
+            client = matched[0]
+            sites.found_by = "access-path"
         else:
             continue
         touched[id(sites)] = sites
@@ -605,6 +625,7 @@ def endpoints(root, found, indexed, parsed, declared=None, calls_of=None):
                 continue
             for channel in dict.fromkeys(channels):
                 sites.add(node, role, broker, channel, named)
+        sites.found_by = None
     for sites in touched.values():
         out.extend(sites.endpoints)
         unread.extend(sites.unread)

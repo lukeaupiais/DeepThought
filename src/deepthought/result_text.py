@@ -551,126 +551,152 @@ def text_check_lines(checks):
     """Sentences for ``GraphQueryService._text_check`` records: how every
     line of the analyzed source naming the result's declaration is
     accounted for, and which lines, if any, still need reading."""
-    lines = []
-    for c in checks or ():
-        name = c["name"]
-        if c.get("too_many"):
-            lines.append(
-                f"Text check of '{name}': more than {c['lines'] - 1} lines name it,"
-                " too common a word to account for line by line."
-            )
-            continue
-        where = (
-            f" (declared at {_some(c['declared_at'], 3)})"
-            if c.get("declared_at")
-            else ""
+    return [_text_check_line(c)[0] for c in checks or ()]
+
+
+def text_search_sentence(check):
+    """``_text_check_line`` for a walk's answer (getBlastRadius): (the
+    sentence, whether a text search for the name finds nothing more)."""
+    return _text_check_line(check, answer=True)
+
+
+def _text_check_line(c, answer=False):
+    """One check record in a sentence, and whether every line naming the
+    declaration is accounted for. ``answer``: the record is a walk's, whose
+    links come from the places it reached."""
+    name = c["name"]
+    label = "Text search for" if answer else "Text check of"
+    if c.get("too_many"):
+        return (
+            f"{label} '{name}': more than {c['lines'] - 1} lines name it,"
+            " too common a word to account for line by line.",
+            False,
         )
-        head = (
-            f"Text check of '{name}'{where}: "
-            + _plural(c["lines"], "line", "lines")
-            + " in "
-            + _plural(c["files"], "analyzed file", "analyzed files")
-            + (" names" if c["lines"] == 1 else " name")
-            + " it"
+    where = (
+        f" (declared at {_some(c['declared_at'], 3)})" if c.get("declared_at") else ""
+    )
+    head = (
+        f"{label} '{name}'{where}: "
+        + _plural(c["lines"], "line", "lines")
+        + " in "
+        + _plural(c["files"], "analyzed file", "analyzed files")
+        + (" names" if c["lines"] == 1 else " name")
+        + " it"
+    )
+    parts = []
+    if c.get("in_result"):
+        parts.append(
+            _plural(
+                c["in_result"],
+                *(
+                    (
+                        "is a use by a place this answer reached",
+                        "are uses by places this answer reached",
+                    )
+                    if answer
+                    else ("is a link in this result", "are links in this result")
+                ),
+            )
         )
-        parts = []
-        if c.get("in_result"):
-            parts.append(
-                _plural(
-                    c["in_result"],
-                    "is a link in this result",
-                    "are links in this result",
-                )
-            )
-        if c.get("declaration"):
-            parts.append(
-                _plural(c["declaration"], "is its declaration", "are its declaration")
-            )
-        left = c.get("left_out") or []
-        if left:
-            said = []
-            for link in left:
-                verb = RELATIONSHIP_SENTENCES.get(link["kind"], link["kind"].lower())
-                source = link["source"]
-                if link["start"] is None:
-                    source = f"{link['file']} (file)"
-                else:
-                    source += f" ({link['file']}:{link['start']})"
-                said.append(f"{source} {verb} {name} at line {link['line']}")
+    if c.get("declaration"):
+        parts.append(
+            _plural(c["declaration"], "is its declaration", "are its declaration")
+        )
+    left = c.get("left_out") or []
+    if left:
+        said = []
+        for link in left:
+            verb = RELATIONSHIP_SENTENCES.get(link["kind"], link["kind"].lower())
+            source = link["source"]
+            if link["start"] is None:
+                source = f"{link['file']} (file)"
+            else:
+                source += f" ({link['file']}:{link['start']})"
+            said.append(f"{source} {verb} {name} at line {link['line']}")
+        what = (
+            "is a link the graph holds that this result leaves out"
+            if len(left) == 1
+            else "are links the graph holds that this result leaves out"
+        )
+        if answer:
             what = (
-                "is a link the graph holds that this result leaves out"
+                "is a link the graph holds that this walk does not follow"
                 if len(left) == 1
-                else "are links the graph holds that this result leaves out"
+                else "are links the graph holds that this walk does not follow"
             )
-            if not c.get("result_links"):
-                what = (
-                    "is a link the graph holds to it"
-                    if len(left) == 1
-                    else "are links the graph holds to it"
-                )
-            parts.append(f"{len(left)} {what}: " + _some(said, 6))
-        if c.get("import"):
-            parts.append(_plural(c["import"], "is an import", "are imports"))
-        unlinked = c.get("unlinked") or []
-        external = [u for u in unlinked if u["reason"] in _EXTERNAL]
-        gaps = [u for u in unlinked if u["reason"] not in _EXTERNAL]
-        if external:
-            parts.append(
-                _plural(len(external), "is a call", "are calls")
-                + " the compiler index resolved outside the repository"
+        if not c.get("result_links"):
+            what = (
+                "is a link the graph holds to it"
+                if len(left) == 1
+                else "are links the graph holds to it"
             )
-        if gaps:
-            parts.append(
-                _plural(len(gaps), "is a call", "are calls")
-                + " no resolver linked: "
-                + _some([f"{u['at']} ({u['reason']})" for u in gaps], 5)
+        parts.append(f"{len(left)} {what}: " + _some(said, 6))
+    if c.get("excluded_tests"):
+        parts.append(
+            _plural(c["excluded_tests"], "is a test", "are tests")
+            + " this answer leaves out (exclude_tests)"
+        )
+    if c.get("import"):
+        parts.append(_plural(c["import"], "is an import", "are imports"))
+    unlinked = c.get("unlinked") or []
+    external = [u for u in unlinked if u["reason"] in _EXTERNAL]
+    gaps = [u for u in unlinked if u["reason"] not in _EXTERNAL]
+    if external:
+        parts.append(
+            _plural(len(external), "is a call", "are calls")
+            + " the compiler index resolved outside the repository"
+        )
+    if gaps:
+        parts.append(
+            _plural(len(gaps), "is a call", "are calls")
+            + " no resolver linked: "
+            + _some([f"{u['at']} ({u['reason']})" for u in gaps], 5)
+        )
+    others = c.get("other_targets") or []
+    if others:
+        parts.append(
+            _plural(len(others), "links", "link")
+            + f" another declaration named {name}"
+            + " ("
+            + _some(
+                [f"{o['at']} to {o['target']} at {o['target_at']}" for o in others],
+                3,
             )
-        others = c.get("other_targets") or []
-        if others:
-            parts.append(
-                _plural(len(others), "links", "link")
-                + f" another declaration named {name}"
-                + " ("
-                + _some(
-                    [f"{o['at']} to {o['target']} at {o['target_at']}" for o in others],
-                    3,
-                )
-                + ")"
-            )
-        if c.get("other_declaration"):
-            parts.append(
-                _plural(c["other_declaration"], "declares", "declare")
-                + f" another {name}"
-            )
-        if c.get("comment"):
-            parts.append(_plural(c["comment"], "is in a comment", "are in comments"))
-        strings = c.get("strings") or []
-        if strings:
-            parts.append(
-                _plural(len(strings), "is in a string", "are in strings")
-                + ": "
-                + _some(strings, 5)
-            )
-        missing = c.get("not_in_graph") or []
-        if missing:
-            parts.append(
-                _plural(len(missing), "is code", "are code")
-                + " the graph does not link: "
-                + _some(missing, 10)
-            )
-        text = head + (": " + "; ".join(parts) if parts else "") + "."
-        if missing or gaps or strings:
-            text += " Every other line is accounted for."
-        elif c["lines"]:
-            text += f" A text search for '{name}' finds nothing more than this."
-        if c.get("unchecked_files"):
-            text += (
-                " Not checked, edited since the graph was built: "
-                + _some(c["unchecked_files"], 5)
-                + "."
-            )
-        lines.append(text)
-    return lines
+            + ")"
+        )
+    if c.get("other_declaration"):
+        parts.append(
+            _plural(c["other_declaration"], "declares", "declare") + f" another {name}"
+        )
+    if c.get("comment"):
+        parts.append(_plural(c["comment"], "is in a comment", "are in comments"))
+    strings = c.get("strings") or []
+    if strings:
+        parts.append(
+            _plural(len(strings), "is in a string", "are in strings")
+            + ": "
+            + _some(strings, 5)
+        )
+    missing = c.get("not_in_graph") or []
+    if missing:
+        parts.append(
+            _plural(len(missing), "is code", "are code")
+            + " the graph does not link: "
+            + _some(missing, 10)
+        )
+    text = head + (": " + "; ".join(parts) if parts else "") + "."
+    settled = not (missing or gaps or strings or c.get("unchecked_files"))
+    if missing or gaps or strings:
+        text += " Every other line is accounted for."
+    elif c["lines"]:
+        text += f" A text search for '{name}' finds nothing more than this."
+    if c.get("unchecked_files"):
+        text += (
+            " Not checked, edited since the graph was built: "
+            + _some(c["unchecked_files"], 5)
+            + "."
+        )
+    return text, settled
 
 
 def _numbered(text, start):
