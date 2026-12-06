@@ -384,12 +384,60 @@ def _folded_sites(batch, depth):
     return found
 
 
+# The helpers between the listed calls and the site: what the function
+# a listed call calls reaches the site's function through (a client
+# method calls doFetch, doFetch calls doFetchWithResponse, which sends).
+_FOLDED_VIA = (
+    "UNWIND $pairs AS x "
+    "MATCH (t) WHERE elementId(t) = x.t "
+    "MATCH (c)-[:CALLS]->(t) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND EXISTS { "
+    "MATCH (f)-[k:CALLS]->(called) "
+    "WHERE f.repo_url = $repo_url AND f.snapshot_id = $snapshot_id "
+    "AND [coalesce(f.file_path, f.path), k.line] IN x.sites "
+    "MATCH (called)-[:CALLS*0..3]->(c) } "
+    "RETURN DISTINCT x.t AS id, elementId(c) AS via"
+)
+
+
+async def _folded_via(tx, entered, repo_url, snapshot_id):
+    """{helper id: (the calls giving its endpoint, the callers that pass
+    them on to it)} for ``entered`` (``_folded_sites``)."""
+    pairs = []
+    for target, calls in entered.items():
+        if not calls:
+            continue
+        sites = []
+        for call in sorted(calls):
+            file, _, line = call.rpartition(":")
+            if file and line.isdigit():
+                sites.append([file, int(line)])
+        pairs.append({"t": target, "sites": sites})
+    if not pairs:
+        return {}
+    via = defaultdict(set)
+    for row in await _rows(
+        tx, _FOLDED_VIA, pairs=pairs, repo_url=repo_url, snapshot_id=snapshot_id
+    ):
+        via[row["id"]].add(row["via"])
+    return {
+        target: (frozenset(calls), frozenset(via.get(target, ())))
+        for target, calls in entered.items()
+        if calls
+    }
+
+
 def _from_folded_call(row, folded):
     """Whether a CALLS row into a helper reached through endpoints its
-    callers' arguments give (``folded``) is one of those calls: the
-    helper's other callers send to other endpoints."""
-    sites = folded.get(row["target"])
-    if sites is None or row["type"] != "CALLS":
+    callers' arguments give (``folded``) is one of those calls, or a call
+    from a helper passing them on: the helper's other callers send to
+    other endpoints."""
+    given = folded.get(row["target"])
+    if given is None or row["type"] != "CALLS":
+        return True
+    sites, via = given
+    if row["dependent"] in via:
         return True
     file = row["node"].get("file")
     return isinstance(row["line"], int) and f"{file}:{row['line']}" in sites
@@ -2226,13 +2274,17 @@ async def _walk(
             # dispatcher calling the handler it holds), so what passes it as
             # a value (a route registration) only stores it.
             invoked.update(row["target"] for row in batch if row["type"] == "CALLS")
-            entered = _folded_sites(batch, depth)
+            entered = await _folded_via(
+                tx, _folded_sites(batch, depth), repo_url, snapshot_id
+            )
             for row in batch:
                 target, dependent = row["target"], row["dependent"]
                 if not _from_folded_call(row, folded):
                     # A shared helper (a fetch wrapper) sends to this
                     # endpoint only from the calls that give its address:
-                    # its other callers request other endpoints.
+                    # its other callers request other endpoints. It is
+                    # called all the same: no entry point.
+                    called.add(target)
                     continue
                 if row["type"] == "PUBLISHES":
                     handled = scopes.get(target) and any(
@@ -2388,8 +2440,16 @@ async def _walk(
                     break
                 depth[dependent] = depth[target] + 1
                 nodes[dependent] = row["node"]
-                if row["type"] in _FOLDED_HOPS and entered.get(dependent):
+                if row["type"] in _FOLDED_HOPS and dependent in entered:
                     folded[dependent] = entered[dependent]
+                elif (
+                    row["type"] == "CALLS"
+                    and target in folded
+                    and dependent in folded[target][1]
+                ):
+                    # A helper passing the calls' address on: its own
+                    # callers are the same calls.
+                    folded[dependent] = folded[target]
                 if _scope(row) is not None:
                     scopes[dependent] = [_scope(row)]
                 if row["type"] == SAME_FIELD or (
