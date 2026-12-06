@@ -21,7 +21,7 @@ from .folding import MISSING, Folder, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
-from .script_constants import fold_through_calls
+from .script_constants import fold_through_calls, script_callee
 from .stomp_clients import stomp_names, value_kind
 
 _VERBS = {m.lower(): m for m in HTTP_METHODS}
@@ -2474,7 +2474,7 @@ def extract_javascript(context, nest=None, axios_imports=None):
             continue
         if node.type != "call_expression":
             continue
-        function = node.child_by_field_name("function")
+        function = script_callee(node)
         arguments = node.child_by_field_name("arguments")
         if arguments is None or arguments.type != "arguments":
             continue
