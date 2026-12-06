@@ -1346,6 +1346,28 @@ the chat model. The port answers from stored edges only:
   out). A modification that leaves the node's graph facts unchanged is
   reported as unchanged, since a body edit may not show.
 
+- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
+  with `document` records why a plan changes what it changes: `title`,
+  `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
+  is done), `about` (code, named as for a step target) and `steps` (the
+  steps it motivates), with a `status` (proposed, accepted, superseded,
+  rejected). Each version is a plan commit of kind `document`, so documents
+  share the plan's history, revert and branches; a revision names the
+  document's `id` and changes only the fields given. The documents in force
+  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
+  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
+  merge they are written on main too and stay as decision history. An
+  anchor is the code's qualified name (a file's path) plus a fingerprint:
+  the digest of its own text where the index recorded one
+  (`source_sha256`, `file_sha256`), otherwise its properties other than
+  positions, its outgoing links and what it holds. A document is stale when
+  code it is about is gone or its fingerprint changed on the plan's
+  snapshot, or a step it motivates left the plan; code that only moved is
+  not. `checkPlan` lists newly stale documents (`stale_documents`);
+  `plan-export --format markdown` prints the plan as a design document
+  (decisions with stale flags, steps, places by verdict, history). Names the
+  snapshot does not hold are kept as code the plan adds and never go stale.
+
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete

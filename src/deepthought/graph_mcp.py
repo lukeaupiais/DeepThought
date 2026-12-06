@@ -697,6 +697,7 @@ def create_server(instructions=None):
             reason: str | None = None,
             covered_by: str | None = None,
             revert: str | None = None,
+            document: dict | None = None,
         ) -> dict:
             """Make one recorded change to a plan kept in the graph.
 
@@ -726,6 +727,13 @@ def create_server(instructions=None):
               component names), ``verdict`` change (needs its own work),
               covered (a step handles it; ``covered_by`` names the step) or
               not_affected (``reason`` required: why it does not change).
+            - a decision document: ``document`` with ``title``,
+              ``rationale``, ``context``, ``constraints`` and ``acceptance``
+              (lists), ``about`` (the code it concerns, named as for
+              ``target``), ``steps`` (the step ids it motivates) and
+              ``status`` (proposed, accepted, superseded, rejected). Pass
+              its ``id`` to revise one: only the fields given change. A
+              document goes stale when code it is about changes or goes.
             - ``remove_step`` (a step id) or ``revert`` (a commit id).
 
             Every change is a commit: nothing is overwritten, and the code
@@ -775,6 +783,7 @@ def create_server(instructions=None):
                     reason=reason,
                     covered_by=covered_by,
                     revert=revert,
+                    document=document,
                 )
             except ValueError as error:
                 return {"status": "invalid_input", "error": str(error)[:500]}
@@ -795,9 +804,12 @@ def create_server(instructions=None):
             final report: every step, everything open and ``plan_places``
             (every place the plan changes, one line per file, to report as
             is). A newer ``snapshot_id`` re-reads the plan on that snapshot
-            first. The plan's history is in the graph for queryGraph:
-            ``PlanCommit`` (``PARENT``), ``PlanStep`` (``TARGETS``) and
-            ``PlanDecision`` (``ABOUT``) nodes, by ``plan_id``."""
+            first. ``stale_documents`` lists decision documents whose code
+            changed or went since they were written. The plan's history is
+            in the graph for queryGraph: ``PlanCommit`` (``PARENT``),
+            ``PlanStep`` (``TARGETS``), ``PlanDecision`` (``ABOUT``) and
+            ``DesignDecision`` (``MOTIVATES`` steps, ``CONCERNS`` code)
+            nodes, by ``plan_id``."""
             from . import plan_loop
 
             try:
