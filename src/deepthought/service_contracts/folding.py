@@ -240,6 +240,19 @@ class Fields(dict):
     {key: text}; only literals without spreads or computed keys."""
 
 
+class StructFields(Fields):
+    """The folded keyed fields of a Go struct literal passed as an
+    argument (``Config{Topic: "orders"}``), {field: text}. Hashable, and
+    ``text in fields`` asks whether a field's text holds ``text`` (the
+    folding asks whether a value is still unknown)."""
+
+    def __hash__(self):
+        return hash(tuple(sorted(self.items())))
+
+    def __contains__(self, part):
+        return any(part in value for value in self.values())
+
+
 class Methods(str):
     """A Go argument's text, with ``methods`` {name: text} of the methods
     of its type that take no arguments and return one string: a callee
@@ -620,6 +633,85 @@ class Folder:
         # An argument the call leaves out takes the default.
         default = self._default(function, index)
         return None if default is None else self.argument(default, depth + 1)
+
+    def go_struct(self, node, depth=0):
+        """``StructFields`` of a Go struct literal whose elements are all
+        keyed by field name (``Config{Topic: t}``, ``&Config{...}``), each
+        field's value folded; None for anything else."""
+        if node is not None and node.type == "unary_expression":
+            operator = node.child_by_field_name("operator")
+            if operator is None or text(operator, self.content) != "&":
+                return None
+            node = node.child_by_field_name("operand")
+        if node is None or node.type != "composite_literal":
+            return None
+        kind = node.child_by_field_name("type")
+        body = node.child_by_field_name("body")
+        if kind is None or kind.type not in ("type_identifier", "qualified_type"):
+            return None
+        fields = StructFields()
+        for element in body.named_children if body is not None else ():
+            if element.type == "comment":
+                continue
+            if element.type != "keyed_element" or len(element.named_children) != 2:
+                return None
+            key, value = element.named_children
+            key = key.named_children[0] if key.named_children else key
+            value = value.named_children[0] if value.named_children else value
+            if key.type not in ("field_identifier", "identifier"):
+                return None
+            fields[text(key, self.content)] = self.evaluate(value, depth + 1)
+        return fields
+
+    def _parameter_field(self, node, depth):
+        """``p.F`` with ``p`` a Go parameter that its function neither
+        assigns, writes a field of, nor takes the address of: the text the
+        call passes for field ``F`` of a struct literal (``StructFields``);
+        PLACEHOLDER when not known, recording the parameter in
+        ``parameters_seen`` when no call passes it here. None for any other
+        selector."""
+        operand = node.child_by_field_name("operand")
+        field = node.child_by_field_name("field")
+        if operand is None or field is None or operand.type != "identifier":
+            return None
+        parameter = self.parameter(operand)
+        if parameter is None:
+            return None
+        function = parameter[0]
+        name = text(operand, self.content)
+        stack = [function.child_by_field_name("body")]
+        while stack:
+            current = stack.pop()
+            if current is None:
+                continue
+            if current.type in (
+                "assignment_statement",
+                "inc_statement",
+                "dec_statement",
+            ):
+                left = current.child_by_field_name("left") or current
+                for target in left.named_children:
+                    if (
+                        target.type == "selector_expression"
+                        and text(target.child_by_field_name("operand"), self.content)
+                        == name
+                    ):
+                        return None
+            if current.type == "unary_expression":
+                operator = current.child_by_field_name("operator")
+                inner = current.child_by_field_name("operand")
+                if (
+                    operator is not None
+                    and text(operator, self.content) == "&"
+                    and inner is not None
+                    and text(inner, self.content).split(".")[0] == name
+                ):
+                    return None
+            stack.extend(current.named_children)
+        passed = self._passed(operand, depth)
+        if isinstance(passed, StructFields):
+            return passed.get(text(field, self.content), PLACEHOLDER)
+        return PLACEHOLDER
 
     def _parameter_method(self, call, function):
         """``p.M()`` with ``p`` a Go parameter: the text method ``M`` of
@@ -1897,6 +1989,9 @@ class Folder:
                     )
                 return PLACEHOLDER
             if kind == "selector_expression":
+                found = self._parameter_field(node, depth)
+                if found is not None:
+                    return found
                 # net/http's method constants (http.MethodPost is "POST").
                 written = text(node, content)
                 if written.startswith("http.Method"):

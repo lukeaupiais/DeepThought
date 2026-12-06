@@ -1484,7 +1484,14 @@ def extract_go(sites, facts):
             and sites.calls_of is not None
             and (item is None or (item.env is None and item.result is None))
             and found is not None
-            and found.type == "identifier"
+            and (
+                found.type == "identifier"
+                or (
+                    found.type == "selector_expression"
+                    and getattr(found.child_by_field_name("operand"), "type", None)
+                    == "identifier"
+                )
+            )
         ):
             folder = Folder("go", sites.root, sites.content)
             with lists_fold():

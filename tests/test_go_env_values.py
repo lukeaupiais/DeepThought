@@ -219,6 +219,22 @@ func Run() {
 \tNewConsumer(topics).Start()
 \tWatch(conn, "bus.watch")
 \tFan([]string{"bus.fan.a", "bus.fan.b"})
+\tReadWith(ReadOptions{Topic: "bus.options.a"})
+\tReadWith(ReadOptions{Topic: "bus.options.b"})
+}
+"""
+
+BUS_OPTIONS = """package bus
+
+import "github.com/segmentio/kafka-go"
+
+type ReadOptions struct {
+\tTopic string
+}
+
+// A field of a struct parameter: what the caller's literal sets.
+func ReadWith(o ReadOptions) {
+\tkafka.NewReader(kafka.ReaderConfig{Topic: o.Topic})
 }
 """
 
@@ -279,6 +295,7 @@ BUS_FILES = {
     ),
     "bus/consumer.go": BUS_CONSUMER,
     "bus/fan.go": BUS_FAN,
+    "bus/options.go": BUS_OPTIONS,
     "bus/server.go": BUS_SERVER,
     "bus/main.go": BUS_MAIN,
     "bus/Dockerfile": 'FROM scratch\nCMD ["/bus"]\n',
@@ -345,6 +362,10 @@ class GoConstructorFieldTests(unittest.TestCase):
                 # A loop's items, through a closure called with each.
                 ("bus.fan.a", "CONSUMES", 9, ("bus/main.go:24",)),
                 ("bus.fan.b", "CONSUMES", 9, ("bus/main.go:24",)),
+                # A field of a struct parameter that more than one literal
+                # sets: each caller's.
+                ("bus.options.a", "CONSUMES", 11, ("bus/main.go:25",)),
+                ("bus.options.b", "CONSUMES", 11, ("bus/main.go:26",)),
                 # The field New sets from its parameter: the variable the
                 # caller passes, as the service's container sets it.
                 ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),
