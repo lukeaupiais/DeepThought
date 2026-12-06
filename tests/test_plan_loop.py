@@ -1,11 +1,15 @@
 """Plans refined in rounds and kept in the graph like commits."""
 
 import os
+from pathlib import Path
+import tempfile
 import unittest
 
 import test_plan_check
 from test_plan_check import READY, SOURCES
 from deepthought import plan_loop, plan_session
+from deepthought.analysis_tools import TreeSitterTool
+from deepthought.storage.graph import WriteCoordinator
 
 
 @unittest.skipUnless(
@@ -186,6 +190,183 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan)
         self.assertTrue(report["stale"], report)
         self.assertNotIn("open", report)
+
+    async def snapshot_of(self, repo, files):
+        """Index ``files`` as a newer snapshot of ``repo``: the code after the
+        change."""
+        with tempfile.TemporaryDirectory() as directory:
+            for path, content in files.items():
+                (Path(directory) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(directory) / path).write_text(content)
+            output = await TreeSitterTool(directory).analyze(repo)
+        snapshot = output.metadata.custom_metrics["snapshot_id"]
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_outputs([output], repo, snapshot_id=snapshot)
+        self.assertTrue(written.success, written.errors)
+        return snapshot
+
+    async def test_the_plan_proposes_code_beside_the_graph_and_is_checked(self):
+        plan, names = await self.open()
+        # New code that calls existing code.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "add",
+                    "name": "helper_v2",
+                    "target": "base.py",
+                    "links": ["CALLS " + names["helper"]],
+                }
+            ],
+        )
+        self.assertIn("1 added", answer["proposed_code"], answer)
+        self.assertNotIn("overlay_conflicts", answer)
+        # Removing what the new code calls is flagged.
+        answer = await plan_loop.edit_plan(
+            self.service, plan=plan, steps=[{"op": "remove", "target": names["helper"]}]
+        )
+        self.assertTrue(
+            any(
+                "which step" in c and "removes" in c
+                for c in answer["overlay_conflicts"]
+            ),
+            answer,
+        )
+        # A link to remove that the code does not have is flagged; one it has
+        # is not.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "unlink", "target": names["use"], "to": names["helper"]},
+                {"op": "unlink", "target": names["top"], "to": names["helper"]},
+            ],
+        )
+        missing = [c for c in answer["overlay_conflicts"] if "in the code" in c]
+        self.assertEqual(len(missing), 1, answer)
+        self.assertIn("top", missing[0])
+        # Shorthands are modify moves.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "rename", "target": names["use"], "replacement": "use_v2"}],
+        )
+        overlay = (await plan_loop.export_plan(self.service, plan))["overlay"]
+        self.assertEqual(
+            [(e["op"], e.get("aspect")) for e in overlay],
+            [
+                ("add", None),
+                ("remove", None),
+                ("unlink", None),
+                ("unlink", None),
+                ("modify", "name"),
+            ],
+        )
+        # The overlay is in the graph, linked to the code it changes; the code
+        # graph itself is untouched.
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (c:PlanChange {plan_id: $plan})-[:CHANGES]->(n) "
+            "RETURN c.op AS op, n.name AS name ORDER BY op, name",
+        )
+        self.assertIn({"op": "remove", "name": "helper"}, rows)
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (c:PlanChange {plan_id: $plan, op: 'add'})"
+            "-[l:PROPOSES_LINK]->(n) RETURN l.type AS type, n.name AS name",
+        )
+        self.assertEqual(rows, [{"type": "CALLS", "name": "helper"}])
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertTrue(any("add helper_v2" in line for line in report["overlay"]))
+
+    async def test_the_merge_gate_compares_new_code_with_the_proposal(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Rename helper and add a checker",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {"op": "rename", "target": names["helper"], "replacement": "compute"},
+                {"op": "add", "name": "check", "target": "base.py"},
+                {"op": "remove", "target": names["top"]},
+            ],
+        )
+        after = dict(SOURCES)
+        after["base.py"] = after["base.py"].replace("helper", "compute") + (
+            "\ndef check():\n    return compute()\n\ndef extra():\n    return 2\n"
+        )
+        after["app.py"] = after["app.py"].replace("helper", "compute")
+        after["tests/test_base.py"] = after["tests/test_base.py"].replace(
+            "helper", "compute"
+        )
+        later = await self.snapshot_of(repo, after)
+        gate = await plan_loop.conform_plan(self.service, plan, later)
+        status = {
+            g["change"].split(":", 1)[1].strip().split()[0]: g["status"]
+            for g in gate["changes"]
+        }
+        self.assertEqual(status, {"~": "done", "+": "done", "-": "missing"}, gate)
+        self.assertTrue(any("extra" in line for line in gate["unplanned_added"]), gate)
+
+    async def test_decisions_follow_their_code_to_a_newer_snapshot(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make helper take a flag",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py", "base.py", "tests/test_base.py"],
+            verdict="change",
+        )
+        self.assertEqual(answer["open_count"], 0, answer)
+        # The same code, three lines lower: decisions move with it.
+        later = await self.snapshot_of(
+            repo, {p: "# moved\n# down\n# three\n" + c for p, c in SOURCES.items()}
+        )
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        self.assertNotIn("stale", report)
+        self.assertTrue(report["followed_code"], report)
+        self.assertNotIn("open", report)
+
+    async def test_each_re_test_place_says_what_it_does_with_the_result(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        lines = report["open"].splitlines()
+        line = next(x for x in lines if x.startswith("app.py"))
+        self.assertIn("use [re-test: returns the result as is]", line, lines)
+        tests = report["open_tests_and_generated"]
+        self.assertIn("test_helper [re-test: uses the result]", tests)
 
 
 if __name__ == "__main__":

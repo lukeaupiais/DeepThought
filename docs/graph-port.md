@@ -1337,11 +1337,28 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `followed_code`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
+
+- Plan overlay (`src/deepthought/plan_overlay.py`): a plan says what the code
+  should become with five general moves on any node the graph holds or any
+  link between two: add, remove, modify (name, location, signature or
+  behaviour), link and unlink. rename, move, change_signature,
+  change_behaviour, deprecate and replace are shorthands. The overlay never
+  edits the code graph: each proposed change is a `PlanChange` node (from its
+  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
+  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
+  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  overlay's own checks flag a new link to code the plan removes or renames, a
+  link to remove that the code does not have, and an added name already
+  taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
+  newer snapshot with the overlay: each change done or missing, plus the
+  declarations added or removed that the plan did not propose (tests left
+  out). A modification that leaves the node's graph facts unchanged is
+  reported as unchanged, since a body edit may not show.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
