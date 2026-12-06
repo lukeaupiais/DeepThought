@@ -194,23 +194,26 @@ always reads from the clients at the top to the data at the bottom.
 Plans the planner keeps in the graph (`plan_loop`: refined in rounds, every
 change a commit on a `draft` branch, `main` once a person accepts it) are
 listed beside plan files when the panel opens (`/api/plans?repo=`), named
-`graph:PLAN_ID`. Picking one draws it on every level; nothing is written.
-The viewer reads the plan's commits, replays its steps in memory once per
-head commit and draws each place the plan reaches with the decision in
-force for it: **open** (reached, nothing decided yet), **change**,
-**covered** or **not affected**.
+`graph:PLAN_ID`. Nothing is written: the viewer reads the plan's commits and
+replays its steps in memory once per head commit.
 
-- System and area levels count the places on the drawn box each falls in
-  (by the file's component), shown as counts on the box's top edge, open
-  first. The bar above the picture names the plan, its branch, its steps
-  and the totals, and doubles as the key to the colours.
-- Service and folder levels count them on the folder or file box.
-- The code level shows the decision on the declaration in the middle (with
-  its reason and the steps that reach it) and marks the callers and callees
-  the plan decides on.
+A picked plan is read first, as a page:
 
-A plan made on an older snapshot is still drawn; the bar says so, since
-places that moved may land in other boxes.
+- the plan drawn as the tree it is in the graph: the plan, its steps, and
+  under each step the parts of the system (components) it reaches first,
+  each saying in words what was decided there (`3 open · 1 change`); a part
+  a later step also reaches says so, so no line crosses another;
+- every place the plan reaches, grouped by decision, **open** first, then
+  **will change**, **already handled by a step** and **not affected**, each
+  with its file and line, why the plan reaches it (the step's own target,
+  must change with it, part of what it takes away, or uses what it changes)
+  and the reason for its decision. A place opens its code.
+
+Then "see where this sits" draws it on every level: parts the plan touches
+stay dark with their decisions in words on the box's edge, the rest fade.
+The code level shows the decision on the declaration in the middle, with
+its reason and the steps that reach it. A plan made on an older snapshot is
+still drawn; the page says so.
 
 ## Why the rules are general
 
