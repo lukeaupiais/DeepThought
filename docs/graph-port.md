@@ -1392,6 +1392,25 @@ the chat model. The port answers from stored edges only:
   Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
   checker that cannot run is reported and the result marked incomplete.
 
+- Architecture rules (`src/deepthought/arch_rules.py`): a rule forbids
+  links from one set of graph nodes to another. A set is a selector of
+  `path` (globs on the node's file), `component` (component name or root),
+  `label` (node labels) and `name` (globs on the name); every key given must
+  hold, any value of a list may. `via` lists the forbidden link types (by
+  default every link but containment), `hops` (0 to 4) lets the source
+  reach the link through calls, and `except` exempts sources. Rules name the
+  person's own paths, components and labels; the engine knows none. They
+  are kept per repository as `ArchitectureRule` nodes (`rules-set
+  --repository-id R --file rules.yaml`). `rules-check --snapshot S` lists
+  violations by rule (source with file and line, the link, the target, and
+  the call it goes through), records an `ArchitectureCheck`, and reports
+  drift against the last other snapshot checked with the same rules, or
+  `--baseline`: violations added and gone. Plans are checked against the
+  same rules through the links they propose: the overlay's added links
+  (from where added code goes) and the links code the plan moves keeps from
+  its new place. `editPlan` answers `breaks_architecture_rules` for the
+  steps just added and `checkPlan` lists newly broken rules.
+
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
