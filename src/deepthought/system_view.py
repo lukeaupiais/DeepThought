@@ -1466,9 +1466,40 @@ class SystemViews:
         "line: coalesce(d.start_line, d.line, t.line)}"
     )
 
-    async def field_path(self, repo_url, snapshot_id, start, line=None):
+    async def field_path(self, repo_url, snapshot_id, start, line=None, plan=None):
         """The path of one field or column (see ``field_view``); with
-        ``line``, the stored links behind that line of it."""
+        ``line``, the stored links behind that line of it. With ``plan``,
+        the plan's decisions sit on the fields, columns and parts drawn."""
+        view = await self._field_path(repo_url, snapshot_id, start, line)
+        if plan is None or line is not None:
+            return view
+        from .plan_view import plan_notes
+        from .scope_view import home_component
+
+        summary, places, _ = await self._plan_marks(repo_url, snapshot_id, plan)
+        drawn = {box["id"] for box in view["boxes"]}
+        homes = await self._homes(
+            repo_url, snapshot_id, {p["file"] for p in places if p.get("file")}
+        )
+        marks, placed = {}, []
+        for place in places:
+            # The field or column itself, else the part its code is in.
+            key = place.get("id") if place.get("id") in drawn else None
+            if key is None:
+                home = home_component(homes.get(place.get("file"), []))
+                if home and home["qualified_name"] in drawn:
+                    key = home["qualified_name"]
+            if key is None:
+                continue
+            counts = marks.setdefault(key, {})
+            counts[place["role"]] = counts.get(place["role"], 0) + 1
+            placed.append((key, place))
+        view["plan"] = summary
+        view["marks"] = {key: marks[key] for key in sorted(marks)}
+        view["plan_notes"] = plan_notes(placed)
+        return view
+
+    async def _field_path(self, repo_url, snapshot_id, start, line=None):
         from .field_view import MAX_PLACES, MAX_STEPS, assemble_field_path
 
         _text(start, "field")

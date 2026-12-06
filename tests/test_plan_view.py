@@ -596,3 +596,37 @@ class OverlayPlacesTests(unittest.TestCase):
                 ("b/y.go", "a/x.py", "READS", True, False),
             ],
         )
+
+
+class FieldPlanTests(unittest.TestCase):
+    def test_a_plan_sits_on_the_field_or_the_part_its_code_is_in(self):
+        import asyncio
+
+        from deepthought.system_view import SystemViews
+
+        views = SystemViews(None)
+
+        async def path(repo, snapshot, start, line=None):
+            return {"boxes": [{"id": "f:total"}, {"id": "c:orders"}], "lines": []}
+
+        async def marks(repo, snapshot, plan):
+            places = [
+                {"id": "f:total", "role": "change", "name": "Order.total"},
+                {"id": "m:sum", "role": "open", "name": "sum", "file": "o/a.go"},
+                {"id": "m:far", "role": "open", "name": "far", "file": "x/b.go"},
+            ]
+            return {"title": "Make totals exact"}, places, []
+
+        async def homes(repo, snapshot, files):
+            return {"o/a.go": [{"qualified_name": "c:orders"}]}
+
+        views._field_path, views._plan_marks, views._homes = path, marks, homes
+        view = asyncio.run(views.field_path("r", "s", "f:total", plan="graph:p"))
+        self.assertEqual(
+            view["marks"], {"c:orders": {"open": 1}, "f:total": {"change": 1}}
+        )
+        self.assertEqual(view["plan_notes"]["c:orders"]["notes"][0]["name"], "sum")
+        self.assertEqual(view["plan"]["title"], "Make totals exact")
+        # An evidence read stays as it is.
+        plain = asyncio.run(views.field_path("r", "s", "f:total", line="l1"))
+        self.assertNotIn("marks", plain)

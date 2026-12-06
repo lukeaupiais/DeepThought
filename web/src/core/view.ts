@@ -333,8 +333,10 @@ export interface FieldView {
   };
   complete: boolean;
   reading: string;
-  plan?: undefined;
-  marks?: undefined;
+  /** With a plan: its decisions on the fields, columns and parts drawn. */
+  plan?: PlanSummary;
+  marks?: Marks;
+  plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
 }
 
 export type View = ServiceMap | InsideView | DataView | FieldView;

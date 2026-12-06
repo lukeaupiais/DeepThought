@@ -494,7 +494,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, openPlace }} onMiddle={onMiddle} />
       )}
       {spot.level === 'data' && <DataLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
-      {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth }} />}
+      {spot.level === 'field' && <FieldLevel {...{ client, elk, repo, snapshot, spot, opening: loadingName, width: pictureWidth, plan, openPlace }} />}
       {spot.level === 'code' && spot.lens && (
         <CodeLevel
           client={client}
@@ -910,8 +910,8 @@ const WRITE_WORDS = new Set(['writes', 'publishes to', 'defines', 'declares', 'm
 
 /** The contract in the data layer, the components touching it above, arrows the way the data goes. */
 /** Where one field's value travels: copied into other fields, mapped to columns, the same field on the wire. */
-function FieldLevel({ client, repo, snapshot, spot, opening, width }: Omit<LevelProps, 'go'>) {
-  const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? ''), [client, repo, snapshot, spot.field]);
+function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPlace }: Omit<LevelProps, 'go'>) {
+  const { value: view, error } = useLoad<FieldView>(() => client.fieldPath(repo, snapshot, spot.field ?? '', plan), [client, repo, snapshot, spot.field, plan]);
   if (error) return <p className="dt-error dt-small">{error}</p>;
   if (!view) return <Loading name={opening} width={width} />;
   const start = view.boxes.find((b) => b.id === view.start);
@@ -923,7 +923,17 @@ function FieldLevel({ client, repo, snapshot, spot, opening, width }: Omit<Level
         {view.summary.components === 1 ? '' : 's'}
         {view.complete ? '' : ' · the walk stopped early'}
       </p>
-      <Focused boxes={view.boxes} lines={view.lines} here={view.start} width={width} label={`Where ${start?.name ?? 'the field'} travels`} />
+      <Focused
+        boxes={view.boxes}
+        lines={view.lines}
+        here={view.start}
+        width={width}
+        label={`Where ${start?.name ?? 'the field'} travels`}
+        marks={view.marks}
+        planTitle={view.plan?.title}
+        {...splitNotes(view.plan_notes)}
+        onNote={openPlace}
+      />
     </>
   );
 }
