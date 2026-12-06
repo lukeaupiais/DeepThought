@@ -42,6 +42,39 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         return plan, names
 
+    @unittest.skipUnless(
+        os.environ.get("DEEPTHOUGHT_NEO4J_SINGLE_SNAPSHOT_TEST") == "1",
+        "Raw Cypher needs a database holding only this test's snapshot",
+    )
+    async def test_raw_cypher_still_works_once_a_plan_is_kept(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        repo, snapshot = exported["repo"], exported["snapshot"]
+        query = "MATCH (n:Symbol) RETURN count(n) > 0 AS any"
+        raw = await self.service.query_cypher(
+            query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
+        )
+        self.assertEqual(raw["items"], [{"any": True}])
+        # A plan of another repository in the same database still blocks it.
+        other = "plan-other-" + plan
+        await self.plan_nodes(
+            other,
+            "CREATE (:Plan {plan_id: $plan, plan_repo: 'elsewhere'})"
+            "<-[:IN_PLAN]-(:PlanCommit {plan_id: $plan})",
+        )
+        self.addAsyncCleanup(
+            self.plan_nodes, other, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        with self.assertRaises(ValueError):
+            await self.service.query_cypher(
+                query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
+            )
+
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
         from deepthought.system_view import SystemViews
 
@@ -668,6 +701,44 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
     plan_nodes = PlanLoopTests.plan_nodes
     open = PlanLoopTests.open
     snapshot_of = PlanLoopTests.snapshot_of
+
+    async def test_a_document_follows_renamed_code_and_flags_removed_code(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={"title": "use passes the flag on", "about": [names["use"]]},
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            document={"title": "top stays as it is", "about": [names["top"]]},
+        )
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        # use() renamed and moved to another module with the same code;
+        # top() removed.
+        renamed = dict(SOURCES)
+        renamed["app.py"] = "from tools import use_helper\n\nuse_helper()\n"
+        renamed["tools.py"] = (
+            "from base import helper\n\n\ndef use_helper():\n    return helper()\n"
+        )
+        later = await self.snapshot_of(repo, renamed)
+        checked = await plan_loop.check_plan(self.service, plan, snapshot_id=later)
+        stale = checked.get("stale_documents") or []
+        self.assertEqual(len(stale), 1, checked)
+        self.assertTrue(stale[0].startswith("d2: top"), stale)
+        self.assertIn("is gone from the code", stale[0])
+        rows = await self.plan_nodes(
+            plan,
+            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'draft', "
+            "doc_id: 'd1'})-[:CONCERNS]->(n) RETURN n.name AS name",
+        )
+        self.assertEqual([r["name"] for r in rows], ["use_helper"], rows)
 
     async def test_a_document_is_linked_flagged_stale_and_exported(self):
         plan, names = await self.open()

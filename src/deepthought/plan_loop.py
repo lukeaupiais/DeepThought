@@ -855,7 +855,11 @@ async def _documents(plan):
     stale ones: ``{document id: [reason, ...]}``."""
     docs = docs_.documents(plan)
     located = await docs_.locate(
-        plan["service"], docs, plan["repo_url"], plan["snapshot_id"]
+        plan["service"],
+        docs,
+        plan["repo_url"],
+        plan["snapshot_id"],
+        plan.setdefault("doc_follow", {}),
     )
     flagged = docs_.stale(docs, located, set(_steps(plan)))
     await docs_.write(plan["service"], plan, docs, located, flagged)
@@ -1109,6 +1113,13 @@ async def edit_plan(
         out = _answer(record, reached, decided, before_open, says or "No step added.")
         if refused:
             out["not_added"] = refused
+        if added:
+            ids = {c["id"] for c in added}
+            broken = [
+                v["line"] for v in await _architecture(record) if v["step"] in ids
+            ]
+            if broken:
+                out["breaks_architecture_rules"] = broken
     elif kinds == ["remove_step"]:
         if remove_step not in _steps(record):
             raise ValueError(f"the plan has no step {remove_step!r}")
@@ -1284,6 +1295,7 @@ async def check_plan(
     stale = _stale(reached, decided)
     items = _overlay(record)
     clash = ov.conflicts(items)
+    broken_rules = [v["line"] for v in await _architecture(record)]
     flagged = await _documents(record)
     stale_docs = [
         f"{ident}: " + "; ".join(reasons) for ident, reasons in flagged.items()
@@ -1308,6 +1320,7 @@ async def check_plan(
         | {f"stale:{a}" for a in stale}
         | {f"overlay:{c}" for c in clash}
         | {f"document:{d}" for d in stale_docs}
+        | {f"rule:{v}" for v in broken_rules}
         | {f"follow:{f}" for f in followed}
         | {f"start:{u}" for u in uncovered},
     }
@@ -1374,6 +1387,13 @@ async def check_plan(
     )
     if shown_docs:
         out["stale_documents"] = shown_docs
+    shown_rules = (
+        broken_rules
+        if report
+        else [v for v in broken_rules if f"rule:{v}" not in seen["flags"]]
+    )
+    if shown_rules:
+        out["breaks_architecture_rules"] = shown_rules
     if (diff or "").strip() or own_edits:
         out.update(await _contracts(record, diff))
     if report:
@@ -1402,6 +1422,45 @@ async def check_plan(
         )
     out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
+
+
+async def _architecture(plan):
+    """Proposed links that break the repository's architecture rules: the
+    links the overlay adds (from where added code goes) and the links code
+    the plan moves keeps from its new place."""
+    from . import arch_rules as ar
+
+    service = plan["service"]
+    repo, snapshot = plan["repo_url"], plan["snapshot_id"]
+    rules = await ar.get_rules(service, repo)
+    if not rules:
+        return []
+    items = _overlay(plan)
+    links = ov.proposed_links(items)
+    where, moves = {}, []
+    for e in items:
+        node = e.get("node") or {}
+        if e["op"] == "add" and e.get("name"):
+            where[e["name"]] = node.get("file") or e.get("target")
+        if (
+            e["op"] == "modify"
+            and e.get("aspect") == "location"
+            and e.get("to")
+            and node.get("qualified_name")
+        ):
+            found, _ = await ov.lookup(service, e["to"], repo, snapshot)
+            moves.append(
+                {
+                    "qn": node["qualified_name"],
+                    "to": (found or {}).get("file") or e["to"],
+                    "step": e["step"],
+                }
+            )
+    for link in links:
+        if link["from"] in where and where[link["from"]]:
+            link["from_path"] = where[link["from"]]
+    links += await ar.moved_links(service, repo, snapshot, moves)
+    return await ar.check_links(service, repo, snapshot, links, rules)
 
 
 async def _contracts(plan, diff):

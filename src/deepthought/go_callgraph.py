@@ -630,8 +630,8 @@ def _dynamic_calls(
             finished()
 
     def batched(batch):
-        """{program: result} for the programs of ``batch`` one run analyzed;
-        the others run alone after it."""
+        """({program: result} for the programs of ``batch`` one run analyzed,
+        whether the kernel killed the run): the others run after it."""
         admitted()
         try:
             status, found, errors, timed_out = run(batch[0], batch=batch)
@@ -642,19 +642,36 @@ def _dynamic_calls(
             found.pop(last, None)
         elif last is not None:
             kept(last, (0, found[last], "", False))
-        return {program: (0, edges_, "", False) for program, edges_ in found.items()}
+        return (
+            {program: (0, edges_, "", False) for program, edges_ in found.items()},
+            status < 0 and not timed_out,
+        )
 
     results = [_cached(keys.get(program)) for program in programs]
     pending = [n for n, result in enumerate(results) if result is None]
     workers = callgraph_workers()
     batches = program_batches([programs[n] for n in pending], closures, workers)
-    if batches:
+    # The unfinished programs of a batch the kernel killed (a crowded
+    # moment: programs beside it held memory too) run together once more,
+    # after the other batches: alone, each loads again what they share. On
+    # argo-cd a batch killed part way left 80 programs to run alone, each
+    # loading the module's 3 GB of dependencies for 3 minutes.
+    # A batch runs again while each try finishes some of its programs, and
+    # once more when its first try finished none (killed while it loaded
+    # them all); one killed then runs its programs alone.
+    first = True
+    while batches:
+        again = []
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for done in pool.map(batched, batches):
+            for batch, (done, killed) in zip(batches, pool.map(batched, batches)):
                 for number in pending:
                     if programs[number] in done:
                         results[number] = done[programs[number]]
-        pending = [n for n, result in enumerate(results) if result is None]
+                left = [program for program in batch if program not in done]
+                if killed and len(left) > 1 and (first or len(left) < len(batch)):
+                    again.append(left)
+        batches, first = again, False
+    pending = [n for n, result in enumerate(results) if result is None]
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for number, result in zip(
             pending, pool.map(analyze, [programs[n] for n in pending])

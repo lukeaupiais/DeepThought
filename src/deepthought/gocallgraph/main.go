@@ -214,24 +214,19 @@ func run(root string, args []string) error {
 // over the functions, kept where RTA from the program's main packages
 // reports them too.
 func programEdges(prog *ssa.Program, pkgs []*ssa.Package, functions map[*ssa.Function]bool, inside func(string) bool) []string {
-	reached := rtaEdges(prog, pkgs, inside)
-	// RTA's graph goes back to the system before VTA's grows.
-	debug.FreeOSMemory()
 	found := dynamicEdges(prog.Fset, vta.CallGraph(functions, nil), inside)
-	if reached != nil {
-		for edge := range found {
-			if !reached[edge] {
-				delete(found, edge)
-			}
-		}
+	// VTA's graph goes back to the system before RTA's grows.
+	debug.FreeOSMemory()
+	if reached := rtaEdges(prog, pkgs, found); reached != nil {
+		found = reached
 	}
 	return sortedLines(found)
 }
 
-// rtaEdges is the dynamic edges RTA reports from the init and main
-// functions of the program's main packages (a test binary's among them);
-// nil for a program without one, which has no root to reach from.
-func rtaEdges(prog *ssa.Program, pkgs []*ssa.Package, inside func(string) bool) map[string]bool {
+// rtaEdges is the edges of want that RTA reports too, from the init and
+// main functions of the program's main packages (a test binary's among
+// them); nil for a program without one, which has no root to reach from.
+func rtaEdges(prog *ssa.Program, pkgs []*ssa.Package, want map[edge]bool) map[edge]bool {
 	var roots []*ssa.Function
 	for _, p := range pkgs {
 		if p != nil && p.Pkg.Name() == "main" && p.Func("main") != nil {
@@ -241,14 +236,17 @@ func rtaEdges(prog *ssa.Program, pkgs []*ssa.Package, inside func(string) bool) 
 	if len(roots) == 0 {
 		return nil
 	}
+	if len(want) == 0 {
+		return map[edge]bool{}
+	}
 	result := rta.Analyze(roots, false)
-	return rtaDynamicEdges(prog, result, inside)
+	return rtaDynamicEdges(prog, result, want)
 }
 
-func sortedLines(found map[string]bool) []string {
+func sortedLines(found map[edge]bool) []string {
 	lines := make([]string, 0, len(found))
-	for edge := range found {
-		lines = append(lines, edge)
+	for e := range found {
+		lines = append(lines, e.String())
 	}
 	sort.Strings(lines)
 	return lines
@@ -258,7 +256,7 @@ func sortedLines(found map[string]bool) []string {
 // synthetic nodes are deleted) and its output line.
 type sharedEdge struct {
 	caller, callee *ssa.Function
-	line           string
+	line           edge
 }
 
 // sharedEdges is what dynamicEdges gives, with each edge's caller and
@@ -267,9 +265,9 @@ func sharedEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) b
 	cg.DeleteSyntheticNodes()
 	seen := make(map[sharedEdge]bool)
 	var found []sharedEdge
-	callgraph.GraphVisitEdges(cg, func(edge *callgraph.Edge) error {
-		if line, ok := edgeLine(fset, edge, inside); ok {
-			e := sharedEdge{edge.Caller.Func, edge.Callee.Func, line}
+	callgraph.GraphVisitEdges(cg, func(call *callgraph.Edge) error {
+		if line, ok := edgeLine(fset, call, inside); ok {
+			e := sharedEdge{call.Caller.Func, call.Callee.Func, line}
 			if !seen[e] {
 				seen[e] = true
 				found = append(found, e)
@@ -282,14 +280,18 @@ func sharedEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) b
 
 // programSharedEdges is the sorted output lines of a program of a shared
 // run: the shared edges between its functions, kept where its RTA reports
-// them too.
+// them too. RTA is asked only about those edges: its work is then
+// bounded by the call sites VTA found, not by every dynamic call the
+// program reaches.
 func programSharedEdges(prog *ssa.Program, pkgs []*ssa.Package, member func(*ssa.Function) bool, shared []sharedEdge, inside func(string) bool) []string {
-	reached := rtaEdges(prog, pkgs, inside)
-	found := make(map[string]bool)
+	found := make(map[edge]bool)
 	for _, e := range shared {
-		if member(e.caller) && member(e.callee) && (reached == nil || reached[e.line]) {
+		if member(e.caller) && member(e.callee) {
 			found[e.line] = true
 		}
+	}
+	if reached := rtaEdges(prog, pkgs, found); reached != nil {
+		found = reached
 	}
 	return sortedLines(found)
 }
@@ -298,11 +300,11 @@ func programSharedEdges(prog *ssa.Program, pkgs []*ssa.Package, member func(*ssa
 // static callee) whose site and callee are in files under the root, after
 // synthetic nodes are deleted as callgraph deletes them, each formatted as
 // one output line.
-func dynamicEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) bool) map[string]bool {
+func dynamicEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) bool) map[edge]bool {
 	cg.DeleteSyntheticNodes()
-	found := make(map[string]bool)
-	callgraph.GraphVisitEdges(cg, func(edge *callgraph.Edge) error {
-		if line, ok := edgeLine(fset, edge, inside); ok {
+	found := make(map[edge]bool)
+	callgraph.GraphVisitEdges(cg, func(call *callgraph.Edge) error {
+		if line, ok := edgeLine(fset, call, inside); ok {
 			found[line] = true
 		}
 		return nil
@@ -310,21 +312,44 @@ func dynamicEdges(fset *token.FileSet, cg *callgraph.Graph, inside func(string) 
 	return found
 }
 
+// An output line of a dynamic call: where its site is, and where and
+// what its callee is. Two calls at the same place (a package and its
+// test variant load a file twice) are one line.
+type edge struct {
+	site   place
+	callee place
+	name   string
+}
+
+// A position in a file.
+type place struct {
+	file         string
+	line, column int
+}
+
+func at(fset *token.FileSet, pos token.Pos) place {
+	p := fset.Position(pos)
+	return place{p.Filename, p.Line, p.Column}
+}
+
+func (e edge) String() string {
+	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s",
+		e.site.file, e.site.line, e.site.column,
+		e.callee.file, e.callee.line, e.callee.column, e.name)
+}
+
 // edgeLine is a dynamic call's output line; false for a static call or
 // one whose site or callee is outside the root.
-func edgeLine(fset *token.FileSet, edge *callgraph.Edge, inside func(string) bool) (string, bool) {
-	if edge.Site == nil || edge.Site.Common().StaticCallee() != nil {
-		return "", false
+func edgeLine(fset *token.FileSet, call *callgraph.Edge, inside func(string) bool) (edge, bool) {
+	if call.Site == nil || call.Site.Common().StaticCallee() != nil {
+		return edge{}, false
 	}
-	site := fset.Position(edge.Pos())
-	callee := fset.Position(edge.Callee.Func.Pos())
-	if !inside(site.Filename) || !inside(callee.Filename) {
-		return "", false
+	site := at(fset, call.Pos())
+	callee := at(fset, call.Callee.Func.Pos())
+	if !inside(site.file) || !inside(callee.file) {
+		return edge{}, false
 	}
-	return fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s",
-		site.Filename, site.Line, site.Column,
-		callee.Filename, callee.Line, callee.Column,
-		edge.Callee.Func.Name()), true
+	return edge{site, callee, call.Callee.Func.Name()}, true
 }
 
 // underRoot reports whether a file, with symbolic links resolved, is under
@@ -343,8 +368,9 @@ func underRoot(root string) func(string) bool {
 	}
 }
 
-// rtaDynamicEdges is what dynamicEdges gives for RTA's call graph, without
-// building that graph: rta.Analyze's call graph holds an edge for every
+// rtaDynamicEdges is the edges of want that dynamicEdges gives for RTA's
+// call graph, without building that graph: rta.Analyze's call graph holds
+// an edge for every
 // static call of every reachable function, most of the run's memory on a
 // large program, and none of them is printed. Its dynamic edges are
 // derived as rta.Analyze derives them: a call through a function value in a
@@ -353,7 +379,7 @@ func underRoot(root string) func(string) bool {
 // implementing the interface has for it. A callee DeleteSyntheticNodes
 // would delete (a wrapper without syntax) is replaced by the functions it
 // reaches in turn, as that inlining does.
-func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, inside func(string) bool) map[string]bool {
+func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, want map[edge]bool) map[edge]bool {
 	bySignature := new(typeutil.Map)
 	for fn, info := range result.Reachable {
 		if info.AddrTaken {
@@ -361,12 +387,26 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, inside func(string) 
 			bySignature.Set(fn.Signature, append(list, fn))
 		}
 	}
-	var concrete []types.Type
+	// The runtime types having each method: a type implements an
+	// interface only if it has each of its methods, so only those having
+	// its rarest method are tested.
+	having := make(map[string][]types.Type)
 	result.RuntimeTypes.Iterate(func(T types.Type, _ any) {
-		if !types.IsInterface(T) {
-			concrete = append(concrete, T)
+		if types.IsInterface(T) {
+			return
+		}
+		methods := prog.MethodSets.MethodSet(T)
+		for i := range methods.Len() {
+			id := methods.At(i).Obj().Id()
+			having[id] = append(having[id], T)
 		}
 	})
+	// The runtime types implementing each interface, and the methods an
+	// invoke of each of its methods reaches, worked out once.
+	type implementation struct {
+		types   []types.Type
+		methods map[*types.Func][]*ssa.Function
+	}
 	implementations := new(typeutil.Map)
 	targets := func(site ssa.CallInstruction) []*ssa.Function {
 		common := site.Common()
@@ -378,19 +418,30 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, inside func(string) 
 			return list
 		}
 		I := common.Value.Type().Underlying().(*types.Interface)
-		found, ok := implementations.At(I).([]types.Type)
+		found, ok := implementations.At(I).(*implementation)
 		if !ok {
-			found = []types.Type{}
-			for _, C := range concrete {
+			found = &implementation{methods: map[*types.Func][]*ssa.Function{}}
+			var candidates []types.Type
+			for i := range I.NumMethods() {
+				list := having[I.Method(i).Id()]
+				if i == 0 || len(list) < len(candidates) {
+					candidates = list
+				}
+			}
+			for _, C := range candidates {
 				if types.Implements(C, I) {
-					found = append(found, C)
+					found.types = append(found.types, C)
 				}
 			}
 			implementations.Set(I, found)
 		}
-		callees := make([]*ssa.Function, 0, len(found))
-		for _, C := range found {
-			callees = append(callees, prog.LookupMethod(C, common.Method.Pkg(), common.Method.Name()))
+		callees, ok := found.methods[common.Method]
+		if !ok {
+			callees = make([]*ssa.Function, 0, len(found.types))
+			for _, C := range found.types {
+				callees = append(callees, prog.LookupMethod(C, common.Method.Pkg(), common.Method.Name()))
+			}
+			found.methods[common.Method] = callees
 		}
 		return callees
 	}
@@ -450,7 +501,13 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, inside func(string) 
 		resolved[fn] = found
 		return found
 	}
-	edges := make(map[string]bool)
+	// Only the sites of the wanted edges are followed.
+	sites := make(map[place]bool)
+	for e := range want {
+		sites[e.site] = true
+	}
+	places := make(map[*ssa.Function]place)
+	edges := make(map[edge]bool)
 	for fn := range result.Reachable {
 		if !kept(fn) {
 			continue
@@ -461,19 +518,20 @@ func rtaDynamicEdges(prog *ssa.Program, result *rta.Result, inside func(string) 
 				if !ok || site.Common().StaticCallee() != nil {
 					continue
 				}
-				at := prog.Fset.Position(site.Pos())
-				if !inside(at.Filename) {
+				from := at(prog.Fset, site.Pos())
+				if !sites[from] {
 					continue
 				}
 				for _, callee := range targets(site) {
 					for _, real := range resolve(callee) {
-						to := prog.Fset.Position(real.Pos())
-						if !inside(to.Filename) {
-							continue
+						to, ok := places[real]
+						if !ok {
+							to = at(prog.Fset, real.Pos())
+							places[real] = to
 						}
-						edges[fmt.Sprintf("%s\t%d\t%d\t%s\t%d\t%d\t%s",
-							at.Filename, at.Line, at.Column,
-							to.Filename, to.Line, to.Column, real.Name())] = true
+						if e := (edge{from, to, real.Name()}); want[e] {
+							edges[e] = true
+						}
 					}
 				}
 			}

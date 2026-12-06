@@ -1395,6 +1395,52 @@ the chat model. The port answers from stored edges only:
   not. `checkPlan` lists newly stale documents (`stale_documents`);
   `plan-export --format markdown` prints the plan as a design document
   (decisions with stale flags, steps, places by verdict, history). Names the
+  snapshot does not hold are kept as code the plan adds and never go stale. A declaration's anchor also records its code fingerprint (`code_identity`), so code renamed or moved to another module is found again on a newer snapshot: the one declaration of the same kind, new since the document's snapshot, holding the same code; the document then concerns it and is not stale. Checked on httpx commit 41597adf (utilities moved from `_utils.py` to `_models.py` with a `_` prefix): a document about `parse_content_type_charset`, `is_known_encoding` and `primitive_value_to_str` stays current and concerns `_parse_content_type_charset`, `_is_known_encoding` and the unchanged `primitive_value_to_str`.
+
+- Contract checkers (`src/deepthought/contract_checks.py`): a proposed
+  change to contract files is checked by the standard tool for its format.
+  Protocol Buffers: `buf breaking` with the FILE rule set (buf's default),
+  on images protoc compiles from each side with the include roots contract
+  extraction uses. OpenAPI 3 and Swagger 2 documents: `oasdiff breaking`,
+  keeping ERR and WARN findings; a removed document removes every operation
+  it declared. The sides are the workspace and the workspace with the diff
+  applied (with no diff, the workspace's edits since HEAD and HEAD). Each
+  break is placed on the element it is about: the innermost declaration of
+  the new file whose source span holds buf's line, or, for a deletion buf
+  reports on the enclosing declaration, the elements the old side has under
+  it and the new side lacks; for OpenAPI, the operation oasdiff names. The
+  graph nodes follow (`GrpcMethod` by full name, `ProtoMessage`,
+  `ProtoEnum`, `ProtoField`, `HttpRoute` by method and path under the
+  document's base path), and a break is covered when a plan step resolved
+  to the element, a declaration holding it or its file. `checkPlan(diff=...)`
+  and `plan-check --diff FILE | --own-edits` list `contract_breaks` with the
+  covering step or "no step covers it"; the plan gate (`gate-plan`,
+  checkPlanImplementation) adds `contracts` and reads a break no edit plans
+  as divergence. buf (v1.61.0) and oasdiff (v1.42.0) are pinned in
+  `bufcheck/go.mod` and `oasdiffcheck/go.mod` and built into the cache with
+  Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
+  checker that cannot run is reported and the result marked incomplete.
+
+- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
+  with `document` records why a plan changes what it changes: `title`,
+  `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
+  is done), `about` (code, named as for a step target) and `steps` (the
+  steps it motivates), with a `status` (proposed, accepted, superseded,
+  rejected). Each version is a plan commit of kind `document`, so documents
+  share the plan's history, revert and branches; a revision names the
+  document's `id` and changes only the fields given. The documents in force
+  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
+  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
+  merge they are written on main too and stay as decision history. An
+  anchor is the code's qualified name (a file's path) plus a fingerprint:
+  the digest of its own text where the index recorded one
+  (`source_sha256`, `file_sha256`), otherwise its properties other than
+  positions, its outgoing links and what it holds. A document is stale when
+  code it is about is gone or its fingerprint changed on the plan's
+  snapshot, or a step it motivates left the plan; code that only moved is
+  not. `checkPlan` lists newly stale documents (`stale_documents`);
+  `plan-export --format markdown` prints the plan as a design document
+  (decisions with stale flags, steps, places by verdict, history). Names the
   snapshot does not hold are kept as code the plan adds and never go stale.
 
 - Contract checkers (`src/deepthought/contract_checks.py`): a proposed
@@ -1420,6 +1466,25 @@ the chat model. The port answers from stored edges only:
   `bufcheck/go.mod` and `oasdiffcheck/go.mod` and built into the cache with
   Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
   checker that cannot run is reported and the result marked incomplete.
+
+- Architecture rules (`src/deepthought/arch_rules.py`): a rule forbids
+  links from one set of graph nodes to another. A set is a selector of
+  `path` (globs on the node's file), `component` (component name or root),
+  `label` (node labels) and `name` (globs on the name); every key given must
+  hold, any value of a list may. `via` lists the forbidden link types (by
+  default every link but containment), `hops` (0 to 4) lets the source
+  reach the link through calls, and `except` exempts sources. Rules name the
+  person's own paths, components and labels; the engine knows none. They
+  are kept per repository as `ArchitectureRule` nodes (`rules-set
+  --repository-id R --file rules.yaml`). `rules-check --snapshot S` lists
+  violations by rule (source with file and line, the link, the target, and
+  the call it goes through), records an `ArchitectureCheck`, and reports
+  drift against the last other snapshot checked with the same rules, or
+  `--baseline`: violations added and gone. Plans are checked against the
+  same rules through the links they propose: the overlay's added links
+  (from where added code goes) and the links code the plan moves keeps from
+  its new place. `editPlan` answers `breaks_architecture_rules` for the
+  steps just added and `checkPlan` lists newly broken rules.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
@@ -3557,6 +3622,19 @@ differed by 127 lines. It now keeps only complete answers and gives the
 same edges on every run. On prometheus (Go 1.26, 4 GB GOMEMLIMIT, 4 cores)
 the step went from 1,464 s to 447 s, peak program memory from 13.0 to
 12.1 GB, and edges from 42,532 to 43,317 with none of the earlier ones lost.
+RTA is asked only about the edges VTA found: it follows only their call
+sites, and finds an interface's implementations among the runtime types
+having its rarest method before testing each, so the edges are the same
+while argo-cd's `./cmd` program went from 354 s to 139 s (the earlier
+answer spent most of its time testing every runtime type against every
+interface and formatting edges nobody asked for, and the collector most of
+the rest). A run the kernel kills (a crowded moment: the runs beside it
+held memory too) runs its unfinished programs together once more after the
+others, instead of one by one: alone, each loads again what they share.
+On argo-cd (281 packages, 4 cores, 14.3 GB) one of three runs was killed
+before it printed anything, and its programs, run one by one at 3 to 15
+minutes each, left the step unfinished after 52 minutes with 154 programs
+done; run together again it finished in 28 minutes.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the

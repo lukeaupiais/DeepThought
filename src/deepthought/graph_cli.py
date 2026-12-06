@@ -467,6 +467,21 @@ def parser():
                 required=True,
                 help="Snapshot of the code after the change",
             )
+    rules = commands.add_parser(
+        "rules-set",
+        help="Set a repository's architecture rules from a YAML or JSON file",
+    )
+    rules.add_argument("--repository-id", required=True)
+    rules.add_argument("--file", required=True, type=Path)
+    rules.add_argument("--person", default="person", help="Who sets the rules")
+    rules = commands.add_parser(
+        "rules-check",
+        help="Check a snapshot against the architecture rules, with drift "
+        "against the last snapshot checked (or --baseline)",
+    )
+    rules.add_argument("--repository-id", required=True)
+    rules.add_argument("--snapshot", required=True)
+    rules.add_argument("--baseline", help="A snapshot to compare with")
     gate = commands.add_parser(
         "gate-plan",
         help="Whether a diff carries out a plan: edits not done, changes not planned",
@@ -893,6 +908,19 @@ async def _execute(args, scip_report, scip_indexes):
             if args.command == "plan-conform":
                 return await plan_loop.conform_plan(service, args.plan, args.snapshot)
             return await plan_loop.merge_plan(service, args.plan, args.person)
+        if args.command in ("rules-set", "rules-check"):
+            from . import arch_rules
+
+            if args.command == "rules-set":
+                return await arch_rules.set_rules(
+                    service,
+                    args.repository_id,
+                    args.file.read_text(),
+                    person=args.person,
+                )
+            return await arch_rules.check_rules(
+                service, args.repository_id, args.snapshot, baseline=args.baseline
+            )
         if args.command == "gate-plan":
             return await service.gate_plan(
                 args.plan.read_text(),
