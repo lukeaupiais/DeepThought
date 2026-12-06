@@ -130,6 +130,18 @@ class OneEndpointTests(unittest.TestCase):
             },
         )
 
+    def test_a_handler_known_only_as_the_declaration_around_stays_tied(self):
+        # Two versions of a path whose handlers the reader anchored to the
+        # function registering both: one handler id, but not one handler.
+        routes = [
+            _route("v1", "/api/items", False, handler="MapApi"),
+            _route("v2", "/api/items", False, handler="MapApi"),
+        ]
+        found = resolve_requests(routes, [_request("list", "/api/items")], handlers={})
+        self.assertEqual(
+            [(r.status, r.candidates) for r in found], [("ambiguous", ("v1", "v2"))]
+        )
+
 
 class PathOnlyRequestTests(unittest.TestCase):
     def test_a_route_with_no_literal_segment_is_no_path_only_candidate(self):
