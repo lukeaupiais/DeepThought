@@ -840,6 +840,15 @@ def _grouping_out(grouping):
     }
 
 
+def _test_or_example(root):
+    """Whether a part's own folder is test or example code."""
+    from .source_roles import source_roles
+
+    if not root or root in (".", "/"):
+        return False
+    return bool(source_roles(root.rstrip("/") + "/part"))
+
+
 def assemble_architecture(
     repo_url, snapshot_id, service_map, role_rows, area=None, group_by=None
 ):
@@ -851,6 +860,19 @@ def assemble_architecture(
     drawn_ids = sorted(set(fold.values()))
     layers = _layers(drawn_ids, roles, pairs, boxes)
     shown = [boxes[i] for i in drawn_ids if layers[i]["layer"] is not None]
+    # A part that lives in test or example code (by the same source roles
+    # every answer uses: a test or testdata folder, an examples folder...)
+    # is not part of how the system runs: counted, not drawn.
+    test_parts = [
+        {"id": b["id"], "name": b.get("name"), "kind": b.get("kind")}
+        for b in shown
+        if _test_or_example(b.get("root"))
+    ]
+    if test_parts and len(test_parts) < len(shown):
+        hidden = {t["id"] for t in test_parts}
+        shown = [b for b in shown if b["id"] not in hidden]
+    else:
+        test_parts = []
     built_in = [
         {"id": i, "name": boxes[i].get("name"), "kind": boxes[i].get("kind")}
         for i in drawn_ids
@@ -1054,6 +1076,7 @@ def assemble_architecture(
         "lines": level_lines,
         "built_in": built_in,
         "not_linked": not_linked,
+        "test_parts": test_parts,
         "summary": {
             "drawn_boxes": len(shown),
             "areas": len(members),
@@ -1066,6 +1089,7 @@ def assemble_architecture(
             },
             "built_in": len(built_in),
             "not_linked": len(not_linked),
+            "test_parts": len(test_parts),
             "folded_deploy_units": sum(len(v) for v in runs_as.values()),
             "links_inside_boxes": inside,
         },

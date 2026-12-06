@@ -641,3 +641,15 @@ class DeclaredGroups(unittest.TestCase):
             "repo", "snap", self.system([]), self.roles, group_by="namespace"
         )
         self.assertEqual(fallback["grouping"]["by"], "folder")
+
+
+class TestPartsTests(unittest.TestCase):
+    def test_a_part_in_test_or_example_code_is_counted_not_drawn(self):
+        from deepthought.architecture_view import _test_or_example
+
+        self.assertTrue(_test_or_example("pkg/plugins/manager/testdata/app"))
+        self.assertTrue(_test_or_example("examples/hello"))
+        self.assertTrue(_test_or_example("services/api/__tests__"))
+        self.assertFalse(_test_or_example("services/api"))
+        self.assertFalse(_test_or_example("."))
+        self.assertFalse(_test_or_example(None))
