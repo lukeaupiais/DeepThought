@@ -515,6 +515,61 @@ def _mixed(notes, limit):
     return out
 
 
+LAYER_ROLES = {"added": "added", "changed": "changed", "deleted": "removed"}
+
+
+def layer_places(diff):
+    """A plan layer's diff (``layers.layer_diff``) as the places and lines
+    the pictures draw: changed nodes by their own file, deleted ones by the
+    original's, new ones by where they go; decisions on the code they are
+    about; links the layer adds or deletes as planned lines."""
+    nodes = {n["key"]: n for n in diff.get("nodes") or ()}
+    places = []
+    for n in nodes.values():
+        role = LAYER_ROLES.get(n.get("role"))
+        if role is None:
+            continue
+        places.append(
+            {
+                "role": role,
+                "file": n.get("file"),
+                "line": n.get("line"),
+                "name": n.get("name"),
+                "reason": n.get("reason") or None,
+                "kind": "step",
+            }
+        )
+    for d in diff.get("decisions") or ():
+        for key in d.get("about") or ():
+            n = nodes.get(key) or {}
+            places.append(
+                {
+                    "role": "decision",
+                    "file": n.get("file") or d.get("file"),
+                    "line": n.get("line") or d.get("line"),
+                    "name": d.get("title"),
+                    "reason": d.get("status"),
+                    "kind": "step",
+                }
+            )
+    lines = []
+    for link in diff.get("links") or ():
+        ends = [
+            nodes.get(link.get("from_key")) or {},
+            nodes.get(link.get("to_key")) or {},
+        ]
+        lines.append(
+            {
+                "op": "link" if link.get("role") == "added" else "unlink",
+                "type": link.get("type"),
+                "reason": link.get("reason") or None,
+                "from": {"file": ends[0].get("file")},
+                "to": {"file": ends[1].get("file")},
+            }
+        )
+    return places, lines
+
+
 def new_part_id(name):
     return f"planned:{name}"
 

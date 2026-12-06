@@ -455,6 +455,62 @@ class OverlayPlacesTests(unittest.TestCase):
         # New code has no line yet.
         self.assertIsNone(added["line"])
 
+    def test_a_plan_layer_reads_as_places(self):
+        from deepthought.plan_view import layer_places
+
+        diff = {
+            "nodes": [
+                {
+                    "key": "k1",
+                    "role": "changed",
+                    "name": "f",
+                    "file": "a/x.py",
+                    "line": 3,
+                    "reason": "take a flag",
+                },
+                {
+                    "key": "k2",
+                    "role": "deleted",
+                    "name": "g",
+                    "file": "a/x.py",
+                    "line": 9,
+                },
+                {
+                    "key": "k3",
+                    "role": "added",
+                    "name": "h",
+                    "file": "b/y.go",
+                    "line": None,
+                },
+            ],
+            "links": [
+                {"from_key": "k1", "to_key": "k3", "type": "CALLS", "role": "added"}
+            ],
+            "decisions": [
+                {
+                    "id": "d1",
+                    "title": "Keep the old route",
+                    "status": "accepted",
+                    "about": ["k1"],
+                }
+            ],
+            "clears": ["k9"],
+        }
+        places, lines = layer_places(diff)
+        self.assertEqual(
+            [(p["role"], p["file"], p["line"]) for p in places],
+            [
+                ("changed", "a/x.py", 3),
+                ("removed", "a/x.py", 9),
+                ("added", "b/y.go", None),
+                ("decision", "a/x.py", 3),
+            ],
+        )
+        self.assertEqual(lines[0]["op"], "link")
+        self.assertEqual(
+            (lines[0]["from"]["file"], lines[0]["to"]["file"]), ("a/x.py", "b/y.go")
+        )
+
     def test_one_kind_does_not_fill_a_box_s_notes(self):
         placed = [("b", {"role": "removed", "name": f"r{i}"}) for i in range(9)]
         placed += [
