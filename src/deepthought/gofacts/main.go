@@ -423,7 +423,7 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 				if fn == nil || fn.Pkg() == nil {
 					return true
 				}
-				if loader, ok := envLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
+				if loader, ok := moduleModel(envLoaders, fn.Pkg().Path(), "."+fn.Name()); ok {
 					// The library sets fields from environment variables
 					// their tags name (cleanenv also reads a file: below).
 					prefix, known := "", true
@@ -443,7 +443,7 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 						}
 					}
 				}
-				if loader, ok := configLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
+				if loader, ok := moduleModel(configLoaders, fn.Pkg().Path(), "."+fn.Name()); ok {
 					// The library reads the configuration files itself.
 					prefix, known := "", true
 					if loader.prefix >= 0 {
@@ -466,7 +466,7 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 					}
 					return true
 				}
-				tag, ok := decoderPackages[fn.Pkg().Path()]
+				tag, ok := moduleModel(decoderPackages, fn.Pkg().Path(), "")
 				if !ok {
 					return true
 				}
@@ -514,6 +514,55 @@ var configLoaders = map[string]configLoader{
 	"github.com/ilyakaznacheev/cleanenv.ReadConfig":   {"", -1},
 	"github.com/zeromicro/go-zero/core/conf.MustLoad": {"json", -1},
 	"github.com/zeromicro/go-zero/core/conf.Load":     {"json", -1},
+}
+
+// majorSuffix matches the major version Go's semantic import versioning
+// puts at the end of a module path: /v2 and above, or gopkg.in's .v1 and
+// above.
+var majorSuffix = regexp.MustCompile(`^(.+?)(/v|\.v)([0-9]+)$`)
+
+// moduleFamily is a package path without its major version, and that
+// version (1 when the path names none).
+func moduleFamily(path string) (string, string, int) {
+	if m := majorSuffix.FindStringSubmatch(path); m != nil {
+		if n, err := strconv.Atoi(m[3]); err == nil && (m[2] == ".v" || n >= 2) {
+			return m[1], m[2], n
+		}
+	}
+	return path, "", 1
+}
+
+// moduleModel looks a library model up by package path and the rest of
+// its key: the path's own entry, else the entry of the same module's
+// nearest major version the table names (the highest not above it, else
+// the lowest). A later major of a module is the same library; tables are
+// written for the majors their authors knew.
+func moduleModel[T any](table map[string]T, path, rest string) (T, bool) {
+	if found, ok := table[path+rest]; ok {
+		return found, true
+	}
+	base, _, major := moduleFamily(path)
+	var best, lowest T
+	bestMajor, lowestMajor := 0, 0
+	for key, model := range table {
+		if !strings.HasSuffix(key, rest) {
+			continue
+		}
+		b, _, m := moduleFamily(strings.TrimSuffix(key, rest))
+		if b != base {
+			continue
+		}
+		if m <= major && m > bestMajor {
+			best, bestMajor = model, m
+		}
+		if lowestMajor == 0 || m < lowestMajor {
+			lowest, lowestMajor = model, m
+		}
+	}
+	if bestMajor > 0 {
+		return best, true
+	}
+	return lowest, lowestMajor > 0
 }
 
 // envLoader is a library call that sets the fields of the value whose

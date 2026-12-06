@@ -323,5 +323,45 @@ class GoConstructorFieldTests(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@needs_go
+class LaterMajorTests(unittest.TestCase):
+    def test_a_major_no_model_names_takes_the_nearest_ones(self):
+        # caarlos0/env v12 is modelled as the latest major the loader table
+        # names (v11): the tag's default is the topic.
+        from go_stubs import STUBS, stub_directory
+
+        later = "github.com/caarlos0/env/v12"
+        files = {
+            **go_stub_files(),
+            **{
+                f"{stub_directory(later)}/{name}": text
+                for name, text in STUBS["github.com/caarlos0/env/v11"].items()
+            },
+            f"{stub_directory(later)}/go.mod": f"module {later}\n\ngo 1.22\n",
+            "tagged/go.mod": go_mod("tagged", later, "github.com/segmentio/kafka-go"),
+            "tagged/main.go": TAGGED.replace("caarlos0/env/v11", "caarlos0/env/v12"),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        self.assertIn(
+            ("refunds", "PUBLISHES", 26),
+            {
+                (
+                    r.target_match["qualified_name"].split("::")[-1],
+                    r.type,
+                    r.properties["line"],
+                )
+                for r in output.relationships
+                if r.type == "PUBLISHES"
+            },
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
