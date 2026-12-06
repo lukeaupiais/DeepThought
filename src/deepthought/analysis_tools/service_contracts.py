@@ -2099,6 +2099,17 @@ REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            contract_rules.HTTP_REQUEST_BASE,
+            "pattern_matched",
+            "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_LOCAL_PORT: register_rule(
         EvidenceRule(
             contract_rules.HTTP_LOCAL_PORT,
@@ -2315,6 +2326,18 @@ OPENAPI_REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_CLIENT
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_GATEWAY: register_rule(
         EvidenceRule(
             "service-contracts.openapi-client-gateway",
@@ -2356,6 +2379,18 @@ OPENAPI_FEIGN_REQUEST_RULES = {
             "settings or a variable, so its path is stored without it). The "
             "request's path, after one or more leading literal segments that "
             "stand for that base, fits this route, and no other such route fits.",
+        )
+    ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-feign-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_FEIGN
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
         )
     ),
     contract_rules.HTTP_GATEWAY: register_rule(
