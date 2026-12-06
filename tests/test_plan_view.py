@@ -429,6 +429,32 @@ class OverlayPlacesTests(unittest.TestCase):
             planned_boxes(places, lines), [{"id": "planned:pricing", "name": "pricing"}]
         )
 
+    def test_a_change_to_existing_code_opens_that_code(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "modify",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "note": "take the open transaction",
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "add",
+                "name": "h",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "links": [],
+            },
+        ]
+        places, _ = overlay_places(overlay)
+        changed, added = places
+        self.assertEqual((changed["file"], changed["line"]), ("a/x.py", 3))
+        self.assertEqual(changed["reason"], "take the open transaction")
+        # New code has no line yet.
+        self.assertIsNone(added["line"])
+
     def test_notes_on_a_box_put_open_decisions_first(self):
         notes = plan_notes(
             [

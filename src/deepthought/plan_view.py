@@ -358,7 +358,12 @@ def overlay_places(overlay):
                         "role": role,
                         "step": entry.get("step"),
                         "file": file,
+                        # The existing code it is about, so a tap opens it.
+                        "line": (node or {}).get("line")
+                        if op != "add" and node and node.get("file") == file
+                        else None,
                         "name": name,
+                        "reason": entry.get("note") or None,
                         "endpoint": _overlay_end(node if op != "add" else None, file),
                     }
                 )
