@@ -186,6 +186,13 @@ func (s *Server) Start() {
 func Publish(conn *nats.Conn, subject string) {
 \tconn.Publish(subject, nil)
 }
+
+// The closure reads the parameter of the function around it.
+func Watch(conn *nats.Conn, subject string) {
+\tgo func() {
+\t\tconn.Subscribe(subject, func(m *nats.Msg) {})
+\t}()
+}
 """
 
 BUS_MAIN = """package bus
@@ -210,6 +217,7 @@ func Run() {
 \tPublish(conn, "bus.events")
 \ttopics := strings.Split(cfg.Topics, ",")
 \tNewConsumer(topics).Start()
+\tWatch(conn, "bus.watch")
 }
 """
 
@@ -320,6 +328,8 @@ class GoConstructorFieldTests(unittest.TestCase):
                 # The field New sets from its parameter: the variable the
                 # caller passes, as the service's container sets it.
                 ("bus.rpc", "CONSUMES", 15, ("bus/main.go:19",)),
+                # A closure's site: the parameter of the function around it.
+                ("bus.watch", "CONSUMES", 25, ("bus/main.go:23",)),
             ],
         )
 

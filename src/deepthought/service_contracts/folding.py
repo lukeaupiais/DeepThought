@@ -329,6 +329,17 @@ class Folder:
             current = current.parent
         return self.root
 
+    def _binding_scope(self, node, name):
+        """The function whose own names include ``name``, from the one
+        around ``node`` outwards: a function that neither declares nor
+        assigns the name (a closure, a callback, ``go func() {...}()``)
+        reads the variable of the code around it. The file's root when no
+        function binds it."""
+        scope = self._scope_of(node)
+        while scope is not self.root and name not in self._collect(scope):
+            scope = self._scope_of(scope)
+        return scope
+
     def _collect(self, scope):
         """name -> list of (binding node, value node or None) in one scope."""
         if scope.id in self._bindings:
@@ -488,7 +499,7 @@ class Folder:
         if self.language not in ("javascript", "typescript"):
             return None
         name = text(node, self.content)
-        scope = self._scope_of(node)
+        scope = self._binding_scope(node, name)
         if scope is self.root:
             return None
         bindings = self._collect(scope).get(name)
@@ -521,10 +532,10 @@ class Folder:
         a positional parameter of the ``def`` around it that nothing in the
         function assigns again (index counted from the first parameter,
         ``self`` included), else None."""
-        scope = self._scope_of(node)
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
         if scope is self.root or scope.type != "function_definition":
             return None
-        name = text(node, self.content)
         bindings = self._collect(scope).get(name)
         if not bindings or len(bindings) != 1 or bindings[0][0].type != "parameters":
             return None
@@ -538,14 +549,15 @@ class Folder:
     def _go_parameter(self, node):
         """(function, index, None) when the Go identifier ``node`` names a
         parameter (not the receiver or a result) of the function or method
-        declaration around it that nothing in the function assigns again."""
-        scope = self._scope_of(node)
+        declaration around it that nothing in the function assigns again
+        (a closure reads it too: ``_binding_scope``)."""
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
         if scope is self.root or scope.type not in (
             "function_declaration",
             "method_declaration",
         ):
             return None
-        name = text(node, self.content)
         bindings = self._collect(scope).get(name)
         parameters = scope.child_by_field_name("parameters")
         if (
