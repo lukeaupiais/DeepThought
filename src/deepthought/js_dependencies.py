@@ -517,6 +517,9 @@ def prepare(root, scratch, *, environ=None, timeout=600):
     # Sibling packages imported through their unbuilt output resolve to
     # their source in the copy.
     outcome["linked_outputs"] = link_unbuilt_outputs(root, copy, env, timeout)
+    # Entry points a bundler writes (no outDir mirrors the source) get a
+    # declaration that re-exports the source file of the same subpath.
+    outcome["entry_stubs"] = stub_unbuilt_entries(root, copy)
     outcome["packages"] = sum(
         _count(copy / i["directory"] / "node_modules") for i in succeeded
     )
@@ -1086,6 +1089,170 @@ def link_unbuilt_outputs(root, copy, environ=None, timeout=600):
             }
         )
     return links
+
+
+# The declaration file the compiler reads for a JavaScript entry point.
+_DECLARATIONS = {".js": ".d.ts", ".mjs": ".d.mts", ".cjs": ".d.cts"}
+_DECLARATION_SUFFIXES = (".d.ts", ".d.mts", ".d.cts")
+# Source extensions, and the extension an import of each is written with.
+_SOURCES = {".ts": ".js", ".tsx": ".js", ".mts": ".mjs", ".cts": ".cjs"}
+# The directories a package keeps the sources of its entry points in.
+_SOURCE_DIRECTORIES = ("src", ".")
+_DEFAULT_EXPORT = re.compile(rb"\bexport\s+default\b|\bas\s+default\b")
+
+
+def _subpath_targets(package):
+    """{subpath: [package-relative target files]} of what a package.json
+    lets importers load: each ``exports`` key with every target under its
+    conditions, and ``.`` from ``main``/``module``/``types``/``typings``
+    when there are no ``exports``."""
+    exports = package.get("exports")
+    if isinstance(exports, (str, list)) or (
+        isinstance(exports, dict) and not any(k.startswith(".") for k in exports)
+    ):
+        exports = {".": exports}
+    found = {}
+    if isinstance(exports, dict):
+        for subpath, value in exports.items():
+            pending, targets = [value], []
+            while pending:
+                value = pending.pop()
+                if isinstance(value, str):
+                    targets.append(value)
+                elif isinstance(value, dict):
+                    pending.extend(value.values())
+                elif isinstance(value, list):
+                    pending.extend(value)
+            found[subpath] = targets
+    elif exports is None:
+        found["."] = [
+            package[k]
+            for k in ("main", "module", "types", "typings")
+            if isinstance(package.get(k), str)
+        ]
+    return {
+        k: [
+            "./" + t.removeprefix("./")
+            for t in v
+            if "*" not in t and not t.startswith(("/", "../")) and t not in ("", ".")
+        ]
+        for k, v in found.items()
+        if k.startswith(".") and "*" not in k
+    }
+
+
+def _subpath_source(here, subpath):
+    """The one source file of a package entry subpath (``./a/b``): ``a/b``
+    with a TypeScript extension, or ``a/b/index``, under ``src/``, else
+    under the package directory; ``.`` is ``index``. None when no such
+    file or more than one exists in the first directory holding one."""
+    name = subpath[2:] if subpath.startswith("./") else ""
+    stems = [name, f"{name}/index"] if name else ["index"]
+    for directory in _SOURCE_DIRECTORIES:
+        found = [
+            here / directory / f"{stem}{suffix}"
+            for stem in stems
+            for suffix in _SOURCES
+            if (here / directory / f"{stem}{suffix}").is_file()
+        ]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def stub_unbuilt_entries(root, copy):
+    """Write, in ``copy`` (a scratch copy of ``root``; never in ``root``), a
+    declaration file for each unbuilt entry point of a workspace package
+    that re-exports the entry's source.
+
+    A package built by a bundler (rollup, esbuild, tsup, vite's library
+    mode, preconstruct) names bundle files in its package.json
+    (``"./resources/site": "./dist/pkg-resources-site.js"``) that no
+    compiler ``outDir`` mirrors, so ``link_unbuilt_outputs`` cannot point
+    them at the source and every import of the package resolves to
+    nothing. Bundlers take one source module per entry, and the entry's
+    subpath names it: ``./resources/site`` is ``src/resources/site.ts``
+    (or ``.../site/index.ts``), ``.`` is ``src/index.ts``. For a subpath
+    none of whose targets exists, in the copy or the workspace, and whose
+    source is one file, each JavaScript or declaration target gets a
+    declaration (``x.js`` -> ``x.d.ts``) holding ``export * from`` the
+    source (and its default export): the compiler then binds the imports
+    to the declarations in the source, as it does for a built package.
+    Nothing is built or run.
+
+    Returns the workspace-relative paths written, so the index can leave
+    them out."""
+    root, copy = Path(root), Path(copy)
+    written = []
+    for directory, names, filenames in os.walk(copy):
+        names[:] = sorted(
+            n for n in names if n not in _COPY_SKIP and not n.startswith(".")
+        )
+        here = Path(directory)
+        if "package.json" not in filenames:
+            continue
+        package = _package(here) or {}
+        if not package.get("name"):
+            continue
+        for subpath, targets in sorted(_subpath_targets(package).items()):
+            paths = [here / t for t in targets]
+            built = [
+                p
+                for p in paths
+                if p.suffix in _DECLARATIONS or p.name.endswith(_DECLARATION_SUFFIXES)
+            ]
+            if not built or any(
+                os.path.lexists(p) or os.path.lexists(root / p.relative_to(copy))
+                for p in built
+            ):
+                continue
+            # A condition naming the source (``"source": "./src/index.ts"``)
+            # says which file it is; else the subpath does.
+            named = sorted(
+                {
+                    p
+                    for p in paths
+                    if p.suffix in _SOURCES
+                    and not p.name.endswith(_DECLARATION_SUFFIXES)
+                    and p.is_file()
+                }
+            )
+            source = (
+                named[0]
+                if len(named) == 1
+                else _subpath_source(here, subpath)
+                if not named
+                else None
+            )
+            if source is None:
+                continue
+            default = bool(_DEFAULT_EXPORT.search(source.read_bytes()))
+            for path in built:
+                if path.name.endswith(_DECLARATION_SUFFIXES):
+                    declaration = path
+                elif path.suffix in _DECLARATIONS:
+                    declaration = path.with_suffix(_DECLARATIONS[path.suffix])
+                else:
+                    continue
+                # The compiler itself reads ``x.ts`` for ``x.js``.
+                if os.path.lexists(declaration) or (
+                    declaration != path
+                    and any(os.path.lexists(path.with_suffix(s)) for s in _SOURCES)
+                ):
+                    continue
+                module = os.path.relpath(
+                    source.with_suffix(_SOURCES[source.suffix]), declaration.parent
+                )
+                module = Path(module).as_posix()
+                if not module.startswith("."):
+                    module = "./" + module
+                text = f'export * from "{module}";\n'
+                if default:
+                    text += f'export {{ default }} from "{module}";\n'
+                declaration.parent.mkdir(parents=True, exist_ok=True)
+                declaration.write_text(text)
+                written.append(declaration.relative_to(copy).as_posix())
+    return sorted(set(written))
 
 
 # A URL in a manager's output, and git's scp-like ``git@host:owner/repo``.
