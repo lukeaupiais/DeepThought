@@ -495,8 +495,23 @@ def plan_notes(placed):
         keyed = sorted(((order(n), n) for n in items), key=lambda x: x[0])
         out[box] = {
             "total": len(items),
-            "notes": [n for _, n in keyed[:NOTES_PER_BOX]],
+            "notes": _mixed([n for _, n in keyed], NOTES_PER_BOX),
         }
+    return out
+
+
+def _mixed(notes, limit):
+    """Up to ``limit`` notes taking turns across kinds (removed, added,
+    changed, ...), each kind in its own order, so one kind cannot fill
+    the list."""
+    by_role = {}
+    for n in notes:
+        by_role.setdefault(n["role"], []).append(n)
+    out = []
+    while len(out) < limit and any(by_role.values()):
+        for role in list(by_role):
+            if by_role[role] and len(out) < limit:
+                out.append(by_role[role].pop(0))
     return out
 
 

@@ -455,6 +455,18 @@ class OverlayPlacesTests(unittest.TestCase):
         # New code has no line yet.
         self.assertIsNone(added["line"])
 
+    def test_one_kind_does_not_fill_a_box_s_notes(self):
+        placed = [("b", {"role": "removed", "name": f"r{i}"}) for i in range(9)]
+        placed += [
+            ("b", {"role": "changed", "name": "c"}),
+            ("b", {"role": "added", "name": "a"}),
+        ]
+        notes = plan_notes(placed)["b"]
+        self.assertEqual(notes["total"], 11)
+        self.assertEqual(
+            [n["role"] for n in notes["notes"][:3]], ["removed", "added", "changed"]
+        )
+
     def test_a_decision_and_an_edit_of_the_same_code_count_once(self):
         from deepthought.plan_view import one_change_each
 
