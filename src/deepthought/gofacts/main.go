@@ -1541,6 +1541,7 @@ func main() {
 		}
 	}
 	builderTables(units, emit, where, named, key)
+	heldTables(units, emit, where, named)
 	seenArguments := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
@@ -1682,6 +1683,425 @@ func builderTables(units []*checkedPackage, emit func(fact), where func(token.Po
 						Method: use.method, Declared: use.declared, Receiver: use.receiver,
 						Value: constant.StringVal(tv.Value), Callee: key(fn.Origin()),
 					})
+				}
+				return true
+			})
+		}
+	}
+}
+
+// valueAt is an expression and the type information of its package.
+type valueAt struct {
+	expr ast.Expr
+	info *types.Info
+}
+
+// tableEval follows a query builder call's table, or the builder a call
+// continues, back to where the code names it: constants, local and package
+// variables (every value assigned), struct fields (the field of the literal
+// the value is, else the one value every write gives it), the one result of
+// a module function, and goqu's T(name) (with As). Packages are checked on
+// their own, so objects are keyed by declaration position.
+type tableEval struct {
+	where  func(token.Pos) (string, int, int)
+	vars   map[string][]valueAt // variables and fields, by declaration
+	funcs  map[string]valueAt   // a module function's one returned expression
+	params map[string]bool      // parameters, by declaration
+}
+
+func (t *tableEval) pos(p token.Pos) string {
+	f, line, column := t.where(p)
+	if f == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d:%d", f, line, column)
+}
+
+func (t *tableEval) index(units []*checkedPackage) {
+	for _, c := range units {
+		info := c.info
+		record := func(obj types.Object, value ast.Expr) {
+			if obj == nil {
+				return
+			}
+			if k := t.pos(obj.Pos()); k != "" {
+				t.vars[k] = append(t.vars[k], valueAt{value, info})
+			}
+		}
+		for _, file := range c.files {
+			ast.Inspect(file, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.FuncDecl:
+					fn, _ := info.Defs[n.Name].(*types.Func)
+					if fn == nil {
+						return true
+					}
+					sig := fn.Type().(*types.Signature)
+					for i := 0; i < sig.Params().Len(); i++ {
+						t.params[t.pos(sig.Params().At(i).Pos())] = true
+					}
+					if n.Body == nil || len(n.Body.List) == 0 {
+						return true
+					}
+					var results []ast.Expr
+					returns := 0
+					ast.Inspect(n.Body, func(m ast.Node) bool {
+						if _, ok := m.(*ast.FuncLit); ok {
+							return false
+						}
+						if r, ok := m.(*ast.ReturnStmt); ok {
+							returns++
+							if len(r.Results) > 0 {
+								results = append(results, r.Results[0])
+							}
+						}
+						return true
+					})
+					if returns == 1 && len(results) == 1 {
+						t.funcs[t.pos(fn.Pos())] = valueAt{results[0], info}
+					}
+				case *ast.AssignStmt:
+					if len(n.Lhs) != len(n.Rhs) || (n.Tok != token.ASSIGN && n.Tok != token.DEFINE) {
+						return true
+					}
+					for i, lhs := range n.Lhs {
+						switch l := ast.Unparen(lhs).(type) {
+						case *ast.Ident:
+							obj := info.Defs[l]
+							if obj == nil {
+								obj = info.Uses[l]
+							}
+							record(obj, n.Rhs[i])
+						case *ast.SelectorExpr:
+							if sel := info.Selections[l]; sel != nil && sel.Kind() == types.FieldVal {
+								record(sel.Obj(), n.Rhs[i])
+							}
+						}
+					}
+				case *ast.ValueSpec:
+					if len(n.Names) == len(n.Values) {
+						for i, id := range n.Names {
+							record(info.Defs[id], n.Values[i])
+						}
+					}
+				case *ast.CompositeLit:
+					st, ok := info.TypeOf(n).Underlying().(*types.Struct)
+					if !ok {
+						return true
+					}
+					for i, el := range n.Elts {
+						if kv, ok := el.(*ast.KeyValueExpr); ok {
+							if id, ok := kv.Key.(*ast.Ident); ok {
+								for j := 0; j < st.NumFields(); j++ {
+									if st.Field(j).Name() == id.Name {
+										record(st.Field(j), kv.Value)
+									}
+								}
+							}
+						} else if i < st.NumFields() {
+							record(st.Field(i), el)
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+// values are what a variable or field (by its object) holds: nil when a
+// parameter or not known.
+func (t *tableEval) values(obj types.Object) []valueAt {
+	k := t.pos(obj.Pos())
+	if k == "" || t.params[k] {
+		return nil
+	}
+	return t.vars[k]
+}
+
+// literal is the composite literal an expression is (through &, variables
+// and fields holding one value, and a module function's one result).
+func (t *tableEval) literal(e ast.Expr, info *types.Info, depth int) (*ast.CompositeLit, *types.Info) {
+	if depth > 8 {
+		return nil, nil
+	}
+	switch x := ast.Unparen(e).(type) {
+	case *ast.CompositeLit:
+		return x, info
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return t.literal(x.X, info, depth+1)
+		}
+	case *ast.Ident, *ast.SelectorExpr:
+		if obj := t.object(x, info); obj != nil {
+			if vs := t.values(obj); len(vs) == 1 {
+				return t.literal(vs[0].expr, vs[0].info, depth+1)
+			}
+		}
+	case *ast.CallExpr:
+		if fn, ok := info.Uses[identOf(x.Fun)].(*types.Func); ok {
+			if r, ok := t.funcs[t.pos(fn.Origin().Pos())]; ok {
+				return t.literal(r.expr, r.info, depth+1)
+			}
+		}
+	}
+	return nil, nil
+}
+
+// object is the variable or field an identifier or selector names.
+func (t *tableEval) object(e ast.Expr, info *types.Info) types.Object {
+	switch x := e.(type) {
+	case *ast.Ident:
+		if v, ok := info.Uses[x].(*types.Var); ok {
+			return v
+		}
+	case *ast.SelectorExpr:
+		if sel := info.Selections[x]; sel != nil {
+			if sel.Kind() == types.FieldVal {
+				return sel.Obj()
+			}
+			return nil
+		}
+		if v, ok := info.Uses[x.Sel].(*types.Var); ok {
+			return v
+		}
+	}
+	return nil
+}
+
+// held is what an expression holds, as values to follow: a field read off a
+// known literal gives that literal's value; otherwise every value the
+// variable or field is given (all of them, or none when one is unknown).
+// crossed: the value was given outside the expression's own function.
+func (t *tableEval) held(e ast.Expr, info *types.Info, depth int) ([]valueAt, bool) {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.SelectorExpr:
+		if sel := info.Selections[x]; sel != nil && sel.Kind() == types.FieldVal {
+			if lit, litInfo := t.literal(x.X, info, depth+1); lit != nil {
+				st, ok := litInfo.TypeOf(lit).Underlying().(*types.Struct)
+				if ok {
+					for i, el := range lit.Elts {
+						if kv, ok := el.(*ast.KeyValueExpr); ok {
+							if id, ok := kv.Key.(*ast.Ident); ok && id.Name == x.Sel.Name {
+								return []valueAt{{kv.Value, litInfo}}, true
+							}
+						} else if i < st.NumFields() && st.Field(i).Name() == x.Sel.Name {
+							return []valueAt{{el, litInfo}}, true
+						}
+					}
+				}
+				return nil, false
+			}
+			vs := t.values(sel.Obj())
+			// A field of a value not known: only the one value every
+			// write gives it.
+			if len(vs) != 1 {
+				return nil, false
+			}
+			return vs, true
+		}
+		if obj := t.object(x, info); obj != nil {
+			return t.values(obj), true
+		}
+	case *ast.Ident:
+		if obj := t.object(x, info); obj != nil {
+			v := obj.(*types.Var)
+			return t.values(obj), v.Parent() == v.Pkg().Scope()
+		}
+	case *ast.CallExpr:
+		if fn, ok := info.Uses[identOf(x.Fun)].(*types.Func); ok {
+			if r, ok := t.funcs[t.pos(fn.Origin().Pos())]; ok {
+				return []valueAt{r}, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// table is the table names an expression gives a builder's table argument
+// (nil when any is not known), and whether one came from outside the
+// expression's own function.
+func (t *tableEval) table(e ast.Expr, info *types.Info, depth int) ([]string, bool) {
+	if depth > 10 {
+		return nil, false
+	}
+	if tv, ok := info.Types[e]; ok && tv.Value != nil {
+		if tv.Value.Kind() == constant.String {
+			return []string{constant.StringVal(tv.Value)}, false
+		}
+		return nil, false
+	}
+	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		if fn, ok := info.Uses[identOf(call.Fun)].(*types.Func); ok && isQueryBuilder(fn.Pkg()) {
+			sig := fn.Type().(*types.Signature)
+			// goqu.T(name): a table; T(name).As(alias) is still it.
+			if sig.Recv() == nil && fn.Name() == "T" && len(call.Args) == 1 {
+				return t.table(call.Args[0], info, depth+1)
+			}
+			if sig.Recv() != nil && fn.Name() == "As" {
+				if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+					return t.table(sel.X, info, depth+1)
+				}
+			}
+			return nil, false
+		}
+	}
+	vs, crossed := t.held(e, info, depth)
+	if len(vs) == 0 {
+		return nil, false
+	}
+	var found []string
+	for _, v := range vs {
+		names, c := t.table(v.expr, v.info, depth+1)
+		if names == nil {
+			return nil, false
+		}
+		crossed = crossed || c
+		found = append(found, names...)
+	}
+	return found, crossed
+}
+
+// tableCall is a builder method or function a chain calls with a table.
+type tableCall struct {
+	method   string
+	declared string
+	receiver *types.Named
+	table    string
+}
+
+// chain is the table calls of the builder chain an expression continues
+// (nil when one is not known), and whether part of it was built outside
+// the expression's own function.
+func (t *tableEval) chain(e ast.Expr, info *types.Info, depth int) ([]tableCall, bool) {
+	if depth > 10 {
+		return nil, false
+	}
+	if call, ok := ast.Unparen(e).(*ast.CallExpr); ok {
+		if fn, ok := info.Uses[identOf(call.Fun)].(*types.Func); ok && isQueryBuilder(fn.Pkg()) {
+			sig := fn.Type().(*types.Signature)
+			var found []tableCall
+			crossed := false
+			if builderTableMethods[fn.Name()] && len(call.Args) > 0 {
+				names, c := t.table(call.Args[0], info, depth+1)
+				if names == nil {
+					return nil, false
+				}
+				crossed = c
+				var recv *types.Named
+				if sig.Recv() != nil {
+					recv, _ = types.Unalias(derefType(sig.Recv().Type())).(*types.Named)
+				}
+				for _, name := range names {
+					found = append(found, tableCall{fn.Name(), fn.Pkg().Path(), recv, name})
+				}
+			}
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok && sig.Recv() != nil {
+				rest, c := t.chain(sel.X, info, depth+1)
+				if rest == nil && len(found) == 0 {
+					return nil, false
+				}
+				found = append(found, rest...)
+				crossed = crossed || c
+			}
+			return found, crossed
+		}
+	}
+	vs, crossed := t.held(e, info, depth)
+	if len(vs) == 0 {
+		return nil, false
+	}
+	var found []tableCall
+	for _, v := range vs {
+		calls, c := t.chain(v.expr, v.info, depth+1)
+		if calls == nil {
+			return nil, false
+		}
+		crossed = crossed || c
+		found = append(found, calls...)
+	}
+	return found, crossed
+}
+
+func derefType(t types.Type) types.Type {
+	if p, ok := t.(*types.Pointer); ok {
+		return p.Elem()
+	}
+	return t
+}
+
+// heldTables emits a "builder_table" fact where a builder call's table, or
+// the builder a call continues, is held outside the call's own function: a
+// table argument that is a variable, field or function result naming a
+// table (dialect.From(t) with t := s.table(), a field holding goqu.T(name)),
+// and a builder kept in a variable or field and built elsewhere
+// (s.postsQuery.Where(...) with s.postsQuery = sq.Select(...).From("Posts")
+// in a constructor): the call is where the table is read or written.
+func heldTables(units []*checkedPackage, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType) {
+	t := &tableEval{where: where, vars: map[string][]valueAt{}, funcs: map[string]valueAt{}, params: map[string]bool{}}
+	t.index(units)
+	seen := map[string]bool{}
+	for _, c := range units {
+		for _, file := range c.files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				fn, ok := c.info.Uses[sel.Sel].(*types.Func)
+				if !ok || !isQueryBuilder(fn.Pkg()) {
+					return true
+				}
+				sig := fn.Type().(*types.Signature)
+				var calls []tableCall
+				crossed := false
+				if builderTableMethods[fn.Name()] && len(call.Args) > 0 {
+					if tv, ok := c.info.Types[call.Args[0]]; ok && tv.Value != nil {
+						return true
+					}
+					names, cr := t.table(call.Args[0], c.info, 0)
+					if names == nil {
+						return true
+					}
+					var recv *types.Named
+					if sig.Recv() != nil {
+						recv, _ = types.Unalias(derefType(sig.Recv().Type())).(*types.Named)
+					}
+					for _, name := range names {
+						calls = append(calls, tableCall{fn.Name(), fn.Pkg().Path(), recv, name})
+					}
+					crossed = cr
+				} else if sig.Recv() != nil {
+					// The chain's start: a builder kept elsewhere.
+					if inner, ok := ast.Unparen(sel.X).(*ast.CallExpr); ok {
+						if f, ok := c.info.Uses[identOf(inner.Fun)].(*types.Func); ok && isQueryBuilder(f.Pkg()) {
+							return true
+						}
+					}
+					calls, crossed = t.chain(sel.X, c.info, 0)
+				}
+				if !crossed {
+					return true
+				}
+				f, line, column := where(call.Pos())
+				for _, tc := range calls {
+					k := fmt.Sprintf("%s:%d:%d:%s:%s", f, line, column, tc.method, tc.table)
+					if seen[k] {
+						continue
+					}
+					seen[k] = true
+					out := fact{
+						Kind: "builder_table", File: f, Line: line, Column: column,
+						Method: tc.method, Declared: tc.declared, Value: tc.table,
+					}
+					if tc.receiver != nil {
+						out.Receiver = named(tc.receiver)
+					}
+					emit(out)
 				}
 				return true
 			})

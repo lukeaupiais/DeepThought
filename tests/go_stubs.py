@@ -1232,6 +1232,14 @@ func (d *Database) From(from ...interface{}) *SelectDataset { return &SelectData
 func (d *Database) Insert(table interface{}) *InsertDataset { return &InsertDataset{} }
 
 func (s *SelectDataset) Where(expressions ...interface{}) *SelectDataset { return s }
+func (s *SelectDataset) LeftJoin(table interface{}, on interface{}) *SelectDataset {
+\treturn s
+}
+
+type IdentifierExpression struct{}
+
+func T(table string) IdentifierExpression                     { return IdentifierExpression{} }
+func (i IdentifierExpression) As(alias interface{}) IdentifierExpression { return i }
 """,
 }
 
