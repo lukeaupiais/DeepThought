@@ -803,6 +803,8 @@ class IndexRun:
     dependencies: dict | None = None
     fixture_probes: dict | None = None
     protocols: dict | None = None
+    # Files left out of the index because the indexer crashed on them.
+    crashed: tuple = ()
 
     def to_dict(self):
         return {
@@ -831,6 +833,7 @@ class IndexRun:
                 else {}
             ),
             **({"protocols": self.protocols} if self.protocols is not None else {}),
+            **({"crashed": list(self.crashed)} if self.crashed else {}),
         }
 
 
@@ -1095,6 +1098,7 @@ def run_indexer(
                 env.update(_corepack_environment(env))
                 env["PATH"] = str(shim) + os.pathsep + env.get("PATH", "")
         rerun_after_call_graph = True
+        crashed = []
         while True:
             try:
                 result = subprocess.run(
@@ -1123,6 +1127,34 @@ def run_indexer(
                 rerun_after_call_graph = False
                 wait_early(root)
                 run.dependencies["rerun_after_call_graph"] = True
+                continue
+            crash = (
+                _crashed_file(result.stdout + result.stderr, cwd, root, before)
+                if spec.name == "scip-python" and result.returncode
+                else None
+            )
+            if (
+                crash is not None
+                and crash not in crashed
+                and len(crashed) < CRASH_RETRIES
+            ):
+                # scip-python stops at the first file it crashes on and
+                # writes no index: index a copy of the workspace without
+                # that file, which is left to the parser.
+                crashed.append(crash)
+                copy = _copy_without(root, before, crashed, Path(scratch) / "crashed")
+                relative = Path(cwd).relative_to(root)
+                argv[argv.index("--cwd") + 1] = str(copy / relative)
+                cwd = copy / relative
+                env = _environment(
+                    spec,
+                    copy,
+                    environ,
+                    platform,
+                    dependencies,
+                    copy / base.relative_to(root),
+                    tags,
+                )
                 continue
             if spec.name != "scip-typescript" or indexed_root == root:
                 break
@@ -1164,8 +1196,11 @@ def run_indexer(
                 or any(d.relative_path.startswith(x + "/") for x in exclude_dirs)
             )
         ]
+        # A file the indexer crashed on is empty in the copy it indexed.
+        other += [d for d in parsed.documents if d.relative_path in crashed]
         for document in outside + other:
             parsed.documents.remove(document)
+        run.crashed = tuple(crashed)
         if spec.name == "scip-python":
             run.fixture_probes = _probe_fixtures(
                 spec,
@@ -1238,6 +1273,7 @@ def run_indexer(
                     else {}
                 ),
                 **({"protocols": run.protocols} if run.protocols is not None else {}),
+                **({"crashed": list(crashed)} if crashed else {}),
                 **(
                     {
                         "platform": platform or GO_PLATFORM,
@@ -1261,6 +1297,46 @@ def run_indexer(
     run.documents = documents
     run.wall_seconds = time.monotonic() - started
     return run
+
+
+# Files scip-python may crash on in one run before the run is given up.
+CRASH_RETRIES = 5
+_CRASHED_FILE = re.compile(r"currentFilepath: '([^']+)'")
+
+
+def _crashed_file(log, cwd, root, inputs):
+    """The workspace-relative path of the input file scip-python reports a
+    fatal error on (``Experienced Fatal Error While Indexing``), or None."""
+    if "Experienced Fatal Error While Indexing" not in log:
+        return None
+    match = _CRASHED_FILE.search(log)
+    if match is None:
+        return None
+    path = Path(match.group(1))
+    for directory in (Path(cwd), root):
+        try:
+            relative = path.relative_to(directory).as_posix()
+        except ValueError:
+            continue
+        if relative in inputs:
+            return relative
+    return None
+
+
+def _copy_without(root, inputs, emptied, copy):
+    """A copy of the workspace's ``inputs`` at ``copy``, with the files
+    ``emptied`` empty."""
+    for path in inputs:
+        destination = copy / path
+        if destination.exists() and path not in emptied:
+            continue
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if path in emptied:
+            destination.unlink(missing_ok=True)
+            destination.write_text("", "utf-8")
+            continue
+        shutil.copyfile(root / path, destination)
+    return copy
 
 
 def _probe_fixtures(
@@ -2165,6 +2241,10 @@ def _index_workspace(
             }
         else:
             reason = run.reason if run.status != "indexed" else "not_in_index"
+            if run.status == "indexed" and path in run.crashed:
+                # The indexer crashed on this file: the rest was indexed
+                # without it, and the parser reads it.
+                reason = "indexer_crashed"
             if path in constrained:
                 # Excluded by build constraints on every platform tried, e.g.
                 # //go:build ignore or a custom tag.

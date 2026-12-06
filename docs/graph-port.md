@@ -1368,6 +1368,28 @@ the chat model. The port answers from stored edges only:
   ~ modify, → link, ↛ unlink), after the code exists (done, missing,
   unplanned), and the warnings contradicted, stale and moved.
 
+- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
+  with `document` records why a plan changes what it changes: `title`,
+  `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
+  is done), `about` (code, named as for a step target) and `steps` (the
+  steps it motivates), with a `status` (proposed, accepted, superseded,
+  rejected). Each version is a plan commit of kind `document`, so documents
+  share the plan's history, revert and branches; a revision names the
+  document's `id` and changes only the fields given. The documents in force
+  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
+  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
+  merge they are written on main too and stay as decision history. An
+  anchor is the code's qualified name (a file's path) plus a fingerprint:
+  the digest of its own text where the index recorded one
+  (`source_sha256`, `file_sha256`), otherwise its properties other than
+  positions, its outgoing links and what it holds. A document is stale when
+  code it is about is gone or its fingerprint changed on the plan's
+  snapshot, or a step it motivates left the plan; code that only moved is
+  not. `checkPlan` lists newly stale documents (`stale_documents`);
+  `plan-export --format markdown` prints the plan as a design document
+  (decisions with stale flags, steps, places by verdict, history). Names the
+  snapshot does not hold are kept as code the plan adds and never go stale.
+
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
   answer each edit at once. `open_plan` pins a session to one complete
@@ -3465,6 +3487,21 @@ are all unchanged is not run again; one that failed, or that the go
 command cannot list, always is. Each program's edges are kept as soon as
 it finishes, so an interrupted run keeps what it already analyzed.
 Re-indexing unchanged Gitpod reads all of its programs from there.
+Programs that share a run (`GOCALLGRAPH_EACH`) share one VTA: it runs once
+over the union of the run's programs' functions, and each program keeps the
+edges whose caller and callee are both its own functions (and, for a program
+with a `main`, that RTA also reports). VTA only grows with the functions it
+is given, so every edge a program's own VTA found is still found; the union
+adds edges whose value reaches the call through another program's function
+(a config type decoded by a YAML or reflection path in a shared package).
+RTA still runs per program, as its roots differ. RTA's wrapper resolution
+followed wrappers depth first and kept a partial answer for a wrapper met
+again on a cycle, so which callees a call through a cycle of embedding
+wrappers reached depended on map order: two runs of cmd/prometheus
+differed by 127 lines. It now keeps only complete answers and gives the
+same edges on every run. On prometheus (Go 1.26, 4 GB GOMEMLIMIT, 4 cores)
+the step went from 1,464 s to 447 s, peak program memory from 13.0 to
+12.1 GB, and edges from 42,532 to 43,317 with none of the earlier ones lost.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the
