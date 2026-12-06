@@ -6,7 +6,7 @@ import { Drawn } from './Drawn';
 import { headline, splitNotes, Focused, Skeleton } from './Focused';
 import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
-import { shortName } from './names';
+import { shortName, plainName } from './names';
 import { CodeLevel } from './CodeLevel';
 import type { OverlayEntry } from './view';
 import { contractKindWords, kindWords, type ArchitectureView, type Box, type DrawnBox, type InsideView, type LensView, type Line, type OpenAt, type PlanFile, type PlanView, type FieldView } from './view';
@@ -536,7 +536,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           }}
         />
       )}
-      {keyOpen && spot.level !== 'code' && <Key />}
+      {keyOpen && !plan && spot.level !== 'code' && <Key />}
     </>
   );
   return (
@@ -594,7 +594,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
             {plans.map((p) => (
               <option key={p.name} value={p.name} disabled={p.error !== null}>
                 {p.title ? headline(p.title) : p.name}
-                {p.source === 'graph' ? ` · ${p.branch}${p.commits ? `, ${p.commits} commits` : ''}` : p.edits ? ` (${p.edits} edits)` : ''}
+                {p.source === 'graph' ? '' : p.edits ? ` (${p.edits} edits)` : ''}
               </option>
             ))}
           </select>
@@ -607,8 +607,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
             {level}
           </div>
           <aside className="dt-wide-side">
-            <Overview {...{ client, repo, snapshot, spot, go, groupBy }} />
-            {ours && middle!.details && <DetailsList details={middle!.details} />}
+            {!plan && <Overview {...{ client, repo, snapshot, spot, go, groupBy }} />}
+            {!plan && ours && middle!.details && <DetailsList details={middle!.details} />}
             {openTo && (
               <button type="button" className="dt-cta" onClick={openTo}>
                 ↓ Open {openName}
@@ -745,13 +745,17 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
   return (
     <>
       <h2 className="dt-panel-title">{repoName(repo)}</h2>
-      <p className="dt-muted dt-small">
-        {one ? '' : `${view.summary.areas} area${view.summary.areas === 1 ? '' : 's'} · `}
-        {view.summary.drawn_boxes} running part{view.summary.drawn_boxes === 1 ? '' : 's'}
-      </p>
-      <GroupChooser view={view} onPick={onGroupBy} />
+      {!plan && (
+        <>
+          <p className="dt-muted dt-small">
+            {one ? '' : `${view.summary.areas} area${view.summary.areas === 1 ? '' : 's'} · `}
+            {view.summary.drawn_boxes} running part{view.summary.drawn_boxes === 1 ? '' : 's'}
+          </p>
+          <GroupChooser view={view} onPick={onGroupBy} />
+        </>
+      )}
       <Focused
-        boxes={view.boxes}
+        boxes={view.boxes.map((b) => ({ ...b, name: plainName(b.name, repoName(repo)) }))}
         lines={view.lines}
         here={one ? spot.drawn : spot.area}
         width={width}
@@ -796,12 +800,12 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
   return (
     <>
       <h2 className="dt-panel-title">{view.area ? `${view.area.name} area` : 'Area'}</h2>
-      <p className="dt-muted dt-small">
+      {!view.marks && <p className="dt-muted dt-small">
         {inner} running part{inner === 1 ? '' : 's'} here
         {inner > 1 && inner <= 4 ? `: ${view.boxes.filter((b) => !b.outside).map((b) => b.name).join(', ')}` : ''} · {view.boxes.length - inner} outside it
-      </p>
+      </p>}
       <Focused
-        boxes={view.boxes}
+        boxes={view.boxes.map((b) => ({ ...b, name: plainName(b.name, repoName(repo)) }))}
         lines={view.lines}
         here={spot.drawn}
         toward={spot.toward}

@@ -513,6 +513,7 @@ class OverlayPlacesTests(unittest.TestCase):
                     "id": "d1",
                     "title": "Keep the old route",
                     "status": "open",
+                    "text": None,
                     "about": ["box:a", "box:c"],
                 }
             ],

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { impactRows } from './CodeLevel';
 import { diffKind, diffStat, headline, noteWords } from './Focused';
+import { plainName } from './names';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
@@ -218,5 +219,16 @@ describe('a plan reads like a diff', () => {
     const both = noteWords([{ role: 'change', name: 'a' }], 400, { change: 151, changed: 40 })!;
     expect(both.stat.map((x) => x.n)).toEqual(['191 to change (40 written)']);
     expect(one.lines).toEqual(['Use the open transaction']);
+  });
+});
+
+describe('plain part names', () => {
+  it('drops the repository name and folder paths, nothing else', () => {
+    expect(plainName('shop-api', 'shop')).toBe('api');
+    expect(plainName('Shop_worker', 'shop')).toBe('worker');
+    expect(plainName('packages/shop-apps/public/', 'shop')).toBe('public');
+    expect(plainName('@shop/sdk', 'shop')).toBe('@shop/sdk');
+    expect(plainName('shopper', 'shop')).toBe('shopper');
+    expect(plainName('shop', 'shop')).toBe('shop');
   });
 });

@@ -598,6 +598,7 @@ def layer_places(diff):
                     "decision": d.get("id"),
                     "title": d.get("title"),
                     "status": d.get("status"),
+                    "text": d.get("markdown"),
                     "file": n["file"],
                     "line": n.get("line"),
                     "name": n.get("name") or key,
@@ -620,6 +621,7 @@ def plan_decisions(placed):
                 "id": place["decision"],
                 "title": place.get("title"),
                 "status": place.get("status"),
+                "text": place.get("text"),
                 "about": [],
             },
         )
