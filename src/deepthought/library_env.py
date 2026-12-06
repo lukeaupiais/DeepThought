@@ -111,7 +111,10 @@ def _split(descriptors):
     for match in _DESCRIPTOR.finditer(descriptors, i):
         names.append(
             (
-                (match.group(1) or match.group(2)).replace("``", "`"),
+                # An empty backticked name (``) is a name too.
+                (
+                    match.group(1) if match.group(1) is not None else match.group(2)
+                ).replace("``", "`"),
                 "()." if match.group(3).startswith("(") else match.group(3)[0],
             )
         )
