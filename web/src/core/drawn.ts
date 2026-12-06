@@ -112,6 +112,8 @@ export function drawnMeta(box: Box & { role?: string; role_known?: boolean; runs
     // An area says which parts it holds, busiest first.
     const names = box.part_names ?? [];
     if (names.length > 1) return names.length > 3 ? `${names.slice(0, 3).join(', ')} +${names.length - 3}` : names.join(', ');
+    // A declared area (an owner, a namespace) of one part names that part.
+    if (names.length === 1 && names[0] !== box.name) return names[0];
     return `${box.members.length} part${box.members.length === 1 ? '' : 's'}`;
   }
   if (box.outside && box.area_name) return `in ${box.area_name}`;
