@@ -499,13 +499,16 @@ def bind_shared_settings(nodes, relationships):
     it.
 
     A unit's code is the files under it (as bind_components finds them)
-    and under the components it DEPLOYS; it reads the setting where a
-    READS_ENV or READS_CONFIG edge from outside tests, written in one of
-    those files, reaches the setting's node. The setting still NAMES_SERVICE
-    the service, so the code reading it reaches the service. Run when tool
+    and under the components it DEPLOYS, and the files those import, in
+    turn (IMPORTS, outside tests); it reads the setting where a READS_ENV
+    or READS_CONFIG edge from outside tests, written in one of those files,
+    reaches the setting's node. The setting still NAMES_SERVICE the
+    service, so the code reading it reaches the service. Run when tool
     outputs are combined, as the reads come from another tool.
     """
-    by_component = {}
+    from ..source_roles import source_roles
+
+    by_component, paths = {}, {}
     for node in nodes:
         p = node.properties
         if "Component" in node.labels and p.get("kind") in COMPONENT_KINDS:
@@ -517,30 +520,58 @@ def bind_shared_settings(nodes, relationships):
                 context=p.get("root") if compose else None,
             )
             by_component[component] = p["qualified_name"]
-    readers, deploys = set(), {}
+        elif "File" in node.labels and p.get("path"):
+            paths[p["qualified_name"]] = p["path"]
+
+    def test(path):
+        return "test" in source_roles(path)
+
+    files, deploys, imports, reads = {}, {}, {}, {}
+    for path in paths.values():
+        if test(path):
+            continue
+        for component in enclosing_components(path, by_component):
+            files.setdefault(by_component[component], set()).add(path)
     for rel in relationships:
         if rel.type == "DEPLOYS":
             deploys.setdefault(rel.source_match["qualified_name"], set()).add(
                 rel.target_match["qualified_name"]
             )
-        if rel.type not in ("READS_ENV", "READS_CONFIG"):
-            continue
-        path = rel.properties.get("file_path")
-        if not path or rel.properties.get("test_source"):
-            continue
-        for component in enclosing_components(path, by_component):
-            readers.add((by_component[component], rel.target_match["qualified_name"]))
-    left_out = []
-    for rel in relationships:
-        if rel.type != "CONNECTS_TO" or "shared_by" not in rel.properties:
-            continue
-        unit = rel.source_match["qualified_name"]
-        setting = rel.properties["setting"]
-        if not any(
-            (code, setting) in readers for code in (unit, *deploys.get(unit, ()))
-        ):
-            left_out.append(rel)
-    return left_out
+        elif rel.type == "IMPORTS":
+            source = paths.get(rel.source_match["qualified_name"])
+            target = paths.get(rel.target_match["qualified_name"])
+            if source and target and not test(target):
+                imports.setdefault(source, set()).add(target)
+        elif rel.type in ("READS_ENV", "READS_CONFIG"):
+            path = rel.properties.get("file_path")
+            if path and not rel.properties.get("test_source") and not test(path):
+                reads.setdefault(path, set()).add(rel.target_match["qualified_name"])
+    code = {}
+
+    def read_by(unit):
+        if unit not in code:
+            seen = set()
+            pending = [
+                path
+                for component in (unit, *deploys.get(unit, ()))
+                for path in files.get(component, ())
+            ]
+            while pending:
+                path = pending.pop()
+                if path in seen:
+                    continue
+                seen.add(path)
+                pending.extend(imports.get(path, ()))
+            code[unit] = set().union(*(reads.get(path, ()) for path in seen))
+        return code[unit]
+
+    return [
+        rel
+        for rel in relationships
+        if rel.type == "CONNECTS_TO"
+        and "shared_by" in rel.properties
+        and rel.properties["setting"] not in read_by(rel.source_match["qualified_name"])
+    ]
 
 
 CONTRACT_RULE = register_rule(
