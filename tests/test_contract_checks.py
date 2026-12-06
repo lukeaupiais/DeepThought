@@ -229,10 +229,31 @@ class PlanContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             "2 breaking contract change(s) have no step", checked["contract_next"]
         )
+        # Removing one rpc does not cover a field another rpc still carries;
+        # changing an rpc that carries the message does.
+        self.assertIn(
+            "a step on shop.v1.Shop/GetItem or shop.v1.Shop/ListItems would", count
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": "shop.v1.Shop/GetItem"}],
+        )
+        checked = await plan_loop.check_plan(self.service, plan, diff=diff)
+        count = next(line for line in checked["contract_breaks"] if "count" in line)
+        self.assertIn("covered by step e2", count)
 
         # Each break is placed on its graph node.
         placed = await contract_checks.check_proposal(
             self.service, repo, snapshot, root, diff, {}
+        )
+        self.assertEqual(
+            {b["rule"]: b["step_targets"] for b in placed["breaks"]},
+            {
+                "RPC_NO_DELETE": ["shop.v1.Shop/ListItems"],
+                "FIELD_NO_DELETE": ["shop.v1.Shop/GetItem", "shop.v1.Shop/ListItems"],
+                "api-path-removed-without-deprecation": ["POST /api/pets"],
+            },
         )
         names = {
             b["elements"][0].get("name") or b["elements"][0]["path"]: [

@@ -547,12 +547,19 @@ CALL (name) {
     AND (m.snapshot_id = $snapshot_id OR m.snapshot_id IS NULL)
   RETURN m AS n
   UNION
+  // The rpcs that carry a changed message: a step on one of them covers it.
+  MATCH (g:GrpcMethod {repo_url: $repo_url, snapshot_id: $snapshot_id})
+        -[:CARRIES]->(m:ProtoMessage {repo_url: $repo_url})
+  WHERE name.kind IN ['message', 'field'] AND m.full_name IN [name.name, name.parent]
+  RETURN g AS n
+  UNION
   MATCH (m:File {repo_url: $repo_url, snapshot_id: $snapshot_id, path: name.file})
   RETURN m AS n
 }
 RETURN name.key AS key,
        collect(DISTINCT {id: elementId(n),
          name: coalesce(n.display_name, n.name, n.path), file: n:File,
+         rpc: n:GrpcMethod,
          names: [coalesce(n.full_name, ''), coalesce(n.display_name, ''),
                  coalesce(n.name, '')]}) AS nodes
 """
@@ -585,9 +592,10 @@ def _route_key(path):
 
 
 async def in_graph(service, repo_url, snapshot_id, breaks):
-    """Each break's ``nodes``: the graph nodes of its elements (the element
-    itself first), and ``covering``: those plus the declarations and the
-    file that hold it, any of which a plan step may target to cover it."""
+    """Each break's ``nodes``: the graph nodes of its elements, ``covering``:
+    those plus the declarations and file that hold it and the rpcs that
+    carry a changed message, any of which a plan step may target to cover
+    it, and ``step_targets``: the names a step can give for it."""
     names = []
     for i, b in enumerate(breaks):
         for j, e in enumerate(b["elements"]):
@@ -626,7 +634,7 @@ async def in_graph(service, repo_url, snapshot_id, breaks):
         )
     }
     for i, b in enumerate(breaks):
-        nodes, covering = [], set()
+        nodes, covering, carrying, steps = [], set(), set(), []
         for j, e in enumerate(b["elements"]):
             if e["kind"] == "operation":
                 if routes is None:
@@ -648,18 +656,28 @@ async def in_graph(service, repo_url, snapshot_id, breaks):
                     ):
                         nodes.append({"id": r["id"], "name": r["name"]})
                         covering.add(r["id"])
+                        steps.append(r["name"])
                 continue
             for n in found.get(f"{i}:{j}", []):
-                covering.add(n["id"])
+                own = e["name"] in n["names"] or e["kind"] in ("service", "value")
+                if n["rpc"] and not own:
+                    carrying.add(n["id"])
+                else:
+                    covering.add(n["id"])
                 # The element itself (a whole service's rpcs, an enum value's
                 # enum), not a declaration holding it.
-                own = e["name"] in n["names"] or e["kind"] in ("service", "value")
                 if not n["file"] and own:
                     nodes.append({"id": n["id"], "name": n["name"]})
+                if n["rpc"] and n["name"] not in steps:
+                    steps.append(n["name"])
         if b["file"] in files:
             covering.add(files[b["file"]])
         b["nodes"] = nodes
         b["covering"] = sorted(covering)
+        b["carrying"] = sorted(carrying)
+        # What a plan step can name to cover the break: the rpc or route
+        # itself, the rpcs carrying a changed message, else the file.
+        b["step_targets"] = sorted(steps) or [b["file"]]
     return breaks
 
 
@@ -684,6 +702,11 @@ def lines(breaks, uncovered_only=False):
                 f"; covered by step {', '.join(b['planned_by'])}"
                 if b["planned"]
                 else "; no step covers it"
+                + (
+                    f" (a step on {' or '.join(b['step_targets'][:3])} would)"
+                    if b.get("step_targets")
+                    else ""
+                )
             )
         out.append(text)
     return out
@@ -692,10 +715,16 @@ def lines(breaks, uncovered_only=False):
 def mark_planned(breaks, step_nodes):
     """Set ``planned`` and ``planned_by`` on each break: the steps whose
     resolved nodes include the element, a declaration holding it or its
-    file. ``step_nodes`` is ``{step id: element ids}``."""
+    file, or, for a step that changes rather than removes, an rpc carrying
+    the changed message. ``step_nodes`` is ``{step id: (element ids, op)}``."""
     for b in breaks:
         covering = set(b.get("covering") or ())
-        by = sorted(s for s, ids in step_nodes.items() if covering & set(ids))
+        carrying = set(b.get("carrying") or ())
+        by = sorted(
+            s
+            for s, (ids, op) in step_nodes.items()
+            if covering & set(ids) or (op != "remove" and carrying & set(ids))
+        )
         b["planned"] = bool(by)
         b["planned_by"] = by
     return breaks
