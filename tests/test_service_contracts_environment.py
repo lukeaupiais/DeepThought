@@ -301,6 +301,10 @@ LIBRARY = {
     'const hostVariable = "LIB_HOST"\n\n'
     'func Dial() string {\n\tif os.Getenv("LIB_DEBUG") != "" {\n'
     '\t\treturn ""\n\t}\n\treturn os.Getenv(hostVariable)\n}\n',
+    # The type checker reads this file for its own lookup; main.go is
+    # matched by its imports.
+    "app/config.go": 'package main\n\nimport "os"\n\n'
+    'var mode = os.Getenv("APP_MODE")\n',
     "app/main.go": "package main\n\n"
     'import "example.test/lib"\n\n'
     "func connect() string {\n\treturn lib.Dial()\n}\n\n"
@@ -328,7 +332,7 @@ class LibraryReadTests(unittest.TestCase):
                 r.properties["rule_id"],
             )
             for r in output.relationships
-            if r.type == "READS_ENV"
+            if r.type == "READS_ENV" and r.properties["function"].startswith("library")
         )
         # Each function calling the library reads the variable a deployment
         # sets, once; the library's own debug switch nothing sets is left
