@@ -32,6 +32,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from datetime import datetime, timezone
 import json
+import os
 import re
 from uuid import uuid4
 
@@ -442,6 +443,16 @@ def _stale_line(anchor, d):
 
 
 _MUST = ("forced", "member")
+_RETEST_KEPT = "\0retest"
+
+
+def _retest_kept():
+    """``DEEPTHOUGHT_PLAN_RETEST=keep``: a re-test place stays re-test until
+    it is decided by its own ``file:line``; a file or component decided not
+    affected as a whole leaves it re-test, and the report lists it."""
+    return os.environ.get("DEEPTHOUGHT_PLAN_RETEST") == "keep"
+
+
 _MUST_KEPT = "\0must"
 _STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
 
@@ -1084,9 +1095,12 @@ async def edit_plan(
                 # A place a step makes a must change is not settled by a
                 # verdict: the step says it changes. Narrowing the step
                 # (parts=[...], or a weaker op) or removing it does.
+                one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
                 for a in hit:
                     if before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
+                    elif not one and before[a]["kind"] == "retest" and _retest_kept():
+                        kept.setdefault(_RETEST_KEPT, set()).add(a)
             if kept:
                 hit = [a for a in hit if not any(a in v for v in kept.values())]
             if hit:
@@ -1151,6 +1165,20 @@ async def edit_plan(
                 "narrow it (parts=[...] naming only the members that change, "
                 "or a weaker op such as behaviour instead of signature) or "
                 "remove it, and what no longer depends on it drops to re-test.",
+            ]
+        retest = kept.pop(_RETEST_KEPT, set())
+        if retest:
+            out.setdefault("kept_open", [])
+            out["kept_open"] += [
+                f"{len(retest)} re-test place(s) stay re-test: "
+                + ", ".join(
+                    f"{a} {before[a]['place'].name}" for a in sorted(retest)[:6]
+                )
+                + (" ..." if len(retest) > 6 else ""),
+                "A file or component decided not affected as a whole does not "
+                "settle re-test places. Decide one by its own file:line, with "
+                "what it reads that the change leaves alone, or leave it: the "
+                "report lists it as re-test.",
             ]
         if unknown:
             out["not_found"] = [
@@ -1408,6 +1436,7 @@ async def check_plan(
                 for a, r in reached.items()
                 if r["auto"]
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
+                or (_retest_kept() and r["kind"] == "retest" and a not in decided)
             )
         )
     out["next"] = _next(open_rows, contradicted, uncovered)
