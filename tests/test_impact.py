@@ -3802,9 +3802,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_shared_fetch_helper_leads_only_to_the_calls_giving_the_route(
         self,
     ):
-        # doFetch sends every request; the address of the one to /x comes
-        # from getX's call of it (argument_from), so getX's callers depend
-        # on the route and getY's do not.
+        # send sends every request, through doFetch; the address of the one
+        # to /x comes from getX's call of doFetch (argument_from), so getX's
+        # callers depend on the route and getY's and direct's do not.
         repo = "impact-" + uuid4().hex
         self.repos.append(repo)
         snapshot = "s-" + uuid4().hex
@@ -3847,7 +3847,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
 
         route = node(["HttpRoute", "Contract"], "GET /x")
         handler = function("serveX", "server.py", 1)
+        send = function("send", "client.ts", 40)
         fetch = function("doFetch", "client.ts", 1)
+        direct = function("direct", "client.ts", 50)
+        d_view = function("DView", "views.ts", 30)
         get_x = function("getX", "client.ts", 10)
         get_y = function("getY", "client.ts", 20)
         x_view = function("XView", "views.ts", 1)
@@ -3858,7 +3861,10 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         z_caller = function("ZView", "views.ts", 20)
         edges = [
             edge("HANDLES", handler, route),
-            edge("REQUESTS", fetch, route, line=2, argument_from=["client.ts:11"]),
+            edge("REQUESTS", send, route, line=41, argument_from=["client.ts:11"]),
+            edge("CALLS", fetch, send, line=2),
+            edge("CALLS", direct, send, line=51),
+            edge("CALLS", d_view, direct, line=31),
             edge("CALLS", get_x, fetch, line=11),
             edge("CALLS", get_y, fetch, line=21),
             edge("CALLS", x_view, get_x, line=2),
@@ -3873,7 +3879,8 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             0,
             custom_metrics={"snapshot_id": snapshot, "analysis_status": "succeeded"},
         )
-        nodes = [route, handler, fetch, get_x, get_y, x_view, y_view]
+        nodes = [route, handler, send, fetch, get_x, get_y, x_view, y_view]
+        nodes += [direct, d_view]
         output = StandardizedOutput(nodes + [other, own, z_caller], edges, meta)
         written = await WriteCoordinator(
             self.manager.driver, database=self.manager.database
@@ -3887,9 +3894,9 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
             failure=False,
         )
         text = json.dumps(radius)
-        for reached in ("doFetch", "getX", "XView", "zFetch", "ZView"):
+        for reached in ("send", "doFetch", "getX", "XView", "zFetch", "ZView"):
             self.assertIn(reached, text)
-        for left in ("getY", "YView"):
+        for left in ("getY", "YView", "direct", "DView"):
             self.assertNotIn(left, text)
 
     async def test_contract_impact_follows_foreign_keys(self):
