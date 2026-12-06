@@ -315,6 +315,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             "RETURN n.plan_verdict AS verdict, n.name AS name",
         )
         self.assertIn({"verdict": "change", "name": "use"}, rows)
+        exported = await plan_loop.export_plan(self.service, plan)
+        roles = {n["name"]: n["role"] for n in exported["layer"]["nodes"]}
+        self.assertEqual(roles.get("use"), "changed", roles)
         rows = await self.plan_nodes(
             plan,
             "MATCH (n:GraphNode {layer_id: $plan}) WHERE n.plan_change IS NOT NULL "

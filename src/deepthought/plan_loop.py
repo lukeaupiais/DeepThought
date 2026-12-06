@@ -1475,7 +1475,19 @@ async def export_plan(service, plan, branch="draft"):
             {k: v for k, v in d.items() if k != "history"}
             for d in docs_.documents(record).values()
         ],
+        # What the plan's layer proposes: every changed, added and deleted
+        # code node with its file and line, the answer the plan gives.
+        "layer": await _layer_diff(service, plan, branch),
     }
+
+
+async def _layer_diff(service, plan, branch):
+    from . import layers
+
+    try:
+        return await layers.layer_diff(service, pl.layer_id(plan, branch))
+    except ValueError:
+        return None
 
 
 async def export_markdown(service, plan, branch="draft"):
