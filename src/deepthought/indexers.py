@@ -803,9 +803,10 @@ class IndexRun:
     dependencies: dict | None = None
     fixture_probes: dict | None = None
     protocols: dict | None = None
-    # The environment variables the installed packages the index names read
-    # in their own code (``deepthought.library_env``): {package: [[name,
-    # where]]}. Kept in the receipt, not the report.
+    # The environment variables the symbols of installed packages the index
+    # names reach in their own package (``deepthought.library_env``):
+    # {package: {descriptors: [[name, where]]}}. Kept in the receipt, not
+    # the report.
     library_env: dict | None = None
     # Files left out of the index because the indexer crashed on them.
     crashed: tuple = ()
@@ -1445,33 +1446,34 @@ def _probe_fixtures(
 # variables they read (Go's are read by gofacts, from the module cache).
 LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
 # Raised when what is read changes: a kept index is then made again.
-LIBRARY_ENV_VERSION = 2
+LIBRARY_ENV_VERSION = 4
 
 
 def _library_env(spec, parsed, dependencies, directories):
-    """{package: [[variable, where]]} for the installed packages the index
-    names that read a variable in their own code, while they are on disk."""
+    """{package: {descriptors: [[variable, where]]}} for the symbols of
+    installed packages the index names whose code reaches a read of a
+    variable inside its package, while the packages are on disk."""
     from .library_env import (
-        javascript_package_env,
-        python_package_env,
-        referenced_packages,
+        javascript_symbol_env,
+        python_symbol_env,
+        referenced_symbols,
     )
 
-    packages = referenced_packages(parsed).get(LIBRARY_ENV_INDEXERS[spec.name], ())
+    packages = referenced_symbols(parsed).get(LIBRARY_ENV_INDEXERS[spec.name], {})
     try:
         if spec.name == "scip-python":
             site = (dependencies or {}).get("site")
-            return python_package_env(site, packages) if site else {}
+            return python_symbol_env(site, packages) if site else {}
         from .js_dependencies import install_directories
 
         # The project's own folder first, then each folder packages were
         # installed in (a nested service's package.json installs beside it).
         installed = Path(directories[-1])
-        return javascript_package_env(
+        return javascript_symbol_env(
             [*directories, *(installed / d for d in install_directories(installed))],
             packages,
         )
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
 
 
@@ -2541,7 +2543,7 @@ DEPENDENCIES_UNAVAILABLE = "dependencies_unavailable"
 
 def _receipt_library_env(index):
     """The installed packages' environment reads an index's receipt keeps:
-    {(manager, package): ((variable, where), ...)}."""
+    {(manager, package, descriptors): ((variable, where, how), ...)}."""
     try:
         receipt = json.loads(Path(str(index) + ".sources.json").read_text())
         found = receipt["producer"].get("library_env") or {}
@@ -2551,8 +2553,9 @@ def _receipt_library_env(index):
     if manager is None:
         return None
     return {
-        (manager, package): tuple((name, at) for name, at in reads)
-        for package, reads in found.items()
+        (manager, package, descriptors): tuple(tuple(read) for read in reads)
+        for package, symbols in found.items()
+        for descriptors, reads in symbols.items()
     }
 
 

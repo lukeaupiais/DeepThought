@@ -2800,24 +2800,30 @@ ENV_READ_RULES = {
                 f"service-contracts.env-{language}-library",
                 "pattern_matched",
                 f"The code refers (as the {indexer} index resolves the name) "
-                f"to a function, class or value of an installed {kind} "
-                "whose own non-test source, as installed for the index, reads "
-                f"the variable with {how} and this constant name (a literal"
-                f"{constant}). Placed at the first such reference in each "
-                "function, outside import lines; via names the package and "
-                "where it reads the variable. Code the package runs from "
-                "other packages is not read, and a call need not reach the "
-                "read.",
+                f"to a function or class of an installed {kind} whose "
+                "non-test source, as installed for the index, reads the "
+                f"variable with {how} and this constant name (a literal"
+                f"{constant}) in the file that declares it when that file "
+                "loads, or in code the function (a class's constructor) "
+                f"reaches through calls inside the {kind}: {follows}. Calls "
+                "on values of unknown type, and code in other packages, are "
+                "not followed. What the declaring file reads when it loads is "
+                "placed at the import of the symbol; what the function reaches "
+                "at the first other reference in each function. via names the "
+                "package and where it reads the variable.",
             )
         )
-        for function, language, indexer, kind, how, constant in (
+        for function, language, indexer, kind, how, constant, follows in (
             (
                 "library os.environ",
                 "python",
                 "scip-python",
                 "distribution",
                 "os.environ[...], os.environ.get or os.getenv",
-                " or a module-level string constant of the distribution",
+                " or a module- or class-level string constant of the distribution",
+                "names its module defines or imports, self/cls/super() "
+                "methods of the class and its bases, functions of imported "
+                "modules, and functions a module-level name is bound to",
             ),
             (
                 "library process.env",
@@ -2826,6 +2832,10 @@ ENV_READ_RULES = {
                 "npm package",
                 "process.env.NAME or process.env['NAME']",
                 "",
+                "functions the file defines or imports by name from another "
+                "of its files (require or import of a relative path), "
+                "functions of a module so imported, and this.method() in the "
+                "same file",
             ),
         )
     },
@@ -2837,10 +2847,14 @@ ENV_READ_RULES = {
             "checker) of a package outside the module and the standard "
             "library whose own non-test source, as the go command finds it, "
             "calls os.Getenv or os.LookupEnv with this constant name (a "
-            "literal or a constant the package declares). Placed at the first "
-            "such call in each function; via names the package and where it "
-            "reads the variable. Code the package runs in other packages is "
-            "not read, and a call need not reach the read.",
+            "literal or a constant the package declares) in the called "
+            "function, in a function of the package it reaches through calls "
+            "(f() to the package's function, recv.M() on a method's own "
+            "receiver to the type's method), or when the package loads (init "
+            "functions, package-level variables). Placed at the first such "
+            "call in each function; via names the package and where it reads "
+            "the variable. Code in other packages and methods of other values "
+            "are not followed.",
         )
     ),
     **{

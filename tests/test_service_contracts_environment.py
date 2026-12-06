@@ -293,14 +293,17 @@ class EnvironmentSetTests(unittest.TestCase):
 
 LIBRARY = {
     "compose.yaml": "services:\n  app:\n    build: ./app\n"
-    "    environment:\n      LIB_HOST: lib:9000\n",
+    "    environment:\n      LIB_HOST: lib:9000\n      LIB_PORT: '9000'\n",
     "app/go.mod": "module example.test/app\n\ngo 1.22\n\n"
     "require example.test/lib v1.0.0\n",
     "app/vendor/modules.txt": "# example.test/lib v1.0.0\n## explicit\nexample.test/lib\n",
     "app/vendor/example.test/lib/lib.go": 'package lib\n\nimport "os"\n\n'
     'const hostVariable = "LIB_HOST"\n\n'
     'func Dial() string {\n\tif os.Getenv("LIB_DEBUG") != "" {\n'
-    '\t\treturn ""\n\t}\n\treturn os.Getenv(hostVariable)\n}\n',
+    '\t\treturn ""\n\t}\n\treturn address()\n}\n\n'
+    "func address() string { return os.Getenv(hostVariable) }\n\n"
+    # Set by the deployment, but read only where main.go never calls.
+    'func Unused() string { return os.Getenv("LIB_PORT") }\n',
     # The type checker reads this file for its own lookup; main.go is
     # matched by its imports.
     "app/config.go": 'package main\n\nimport "os"\n\n'
@@ -335,8 +338,9 @@ class LibraryReadTests(unittest.TestCase):
             if r.type == "READS_ENV" and r.properties["function"].startswith("library")
         )
         # Each function calling the library reads the variable a deployment
-        # sets, once; the library's own debug switch nothing sets is left
-        # out.
+        # sets that the called function reaches, once; the library's own
+        # debug switch nothing sets, and LIB_PORT, read in a function the
+        # call never reaches, are left out.
         self.assertEqual(
             reads,
             [
@@ -345,7 +349,7 @@ class LibraryReadTests(unittest.TestCase):
                     "app/main.go",
                     line,
                     function,
-                    "example.test/lib lib.go:11",
+                    "example.test/lib lib.go:14",
                     "service-contracts.env-go-library",
                 )
                 for line, function in ((6, "connect"), (9, "main"))

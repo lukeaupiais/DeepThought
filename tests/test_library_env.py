@@ -1,19 +1,23 @@
-"""Environment variables installed Python and JavaScript packages read in
-their own code (deepthought.library_env), and the references that read them
-through the package (environment_reads.indexed_library_reads)."""
+"""Environment variables the code an installed Python or JavaScript
+package's symbol runs reads (deepthought.library_env), and the references
+that read them through the package (environment_reads.indexed_library_reads)."""
 
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
 from deepthought.library_env import (
-    javascript_package_env,
-    python_package_env,
+    javascript_symbol_env,
+    python_symbol_env,
+    symbol_key,
     symbol_package,
 )
 from deepthought.models import Reference
 from deepthought.service_contracts.environment_reads import indexed_library_reads
+
+JAVASCRIPT = importlib.util.find_spec("tree_sitter_javascript") is not None
 
 
 def _write(root, files):
@@ -23,11 +27,12 @@ def _write(root, files):
         path.write_text(content)
 
 
-class SymbolPackageTests(unittest.TestCase):
-    def test_manager_and_package_of_a_global_symbol(self):
+class SymbolTests(unittest.TestCase):
+    def test_package_and_key_of_a_global_symbol(self):
+        symbol = "scip-python python example-client 1.0 `client`/Client#"
+        self.assertEqual(symbol_package(symbol), ("python", "example-client"))
         self.assertEqual(
-            symbol_package("scip-python python example-client 1.0 `client`/Client#"),
-            ("python", "example-client"),
+            symbol_key(symbol), ("python", "example-client", "`client`/Client#")
         )
         self.assertEqual(
             symbol_package("scip-typescript npm @scope/lib 2.1.0 `index.d.ts`/f()."),
@@ -36,90 +41,152 @@ class SymbolPackageTests(unittest.TestCase):
         self.assertIsNone(symbol_package("local 3"))
 
 
+PYTHON_DISTRIBUTION = {
+    "example_client-1.0.dist-info/METADATA": (
+        "Metadata-Version: 2.1\nName: Example_Client\nVersion: 1.0\n"
+    ),
+    "example_client-1.0.dist-info/RECORD": (
+        "example_client/__init__.py,,\n"
+        "example_client/names.py,,\n"
+        "example_client/base.py,,\n"
+        "example_client/client.py,,\n"
+        "example_client/tests/test_client.py,,\n"
+    ),
+    "example_client/__init__.py": "from example_client.client import *\n",
+    "example_client/names.py": 'EMULATOR: str = "CLIENT_EMULATOR_HOST"\n',
+    "example_client/base.py": (
+        "import os\n"
+        "from .names import EMULATOR\n\n"
+        "class Base:\n"
+        "    def __init__(self):\n"
+        "        self.host = os.getenv(EMULATOR)\n"
+    ),
+    "example_client/client.py": (
+        "import os\n"
+        "from os import environ\n"
+        "from typing import TYPE_CHECKING\n"
+        "from .base import Base\n\n"
+        "class Client(Base):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.key = _key()\n\n"
+        "    def debug(self):\n"
+        '        return os.environ.get("CLIENT_DEBUG")\n\n'
+        "def _key():\n"
+        '    return environ["CLIENT_KEY"]\n\n'
+        "def _connect():\n"
+        "    return Client()\n\n"
+        "if TYPE_CHECKING:\n"
+        "    connect = None\n"
+        "else:\n"
+        "    connect = (lambda: _connect)()\n"
+    ),
+    "example_client/tests/test_client.py": (
+        'import os\nos.environ["CLIENT_TEST_ONLY"]\n'
+    ),
+}
+
+
 class PythonPackageTests(unittest.TestCase):
-    def test_reads_by_literal_and_by_the_distributions_constant(self):
+    def test_reads_the_symbols_function_reaches_inside_the_distribution(self):
         with tempfile.TemporaryDirectory() as site:
-            _write(
+            _write(site, PYTHON_DISTRIBUTION)
+            found = python_symbol_env(
                 site,
                 {
-                    "example_client-1.0.dist-info/METADATA": (
-                        "Metadata-Version: 2.1\nName: Example_Client\nVersion: 1.0\n"
-                    ),
-                    "example_client-1.0.dist-info/RECORD": (
-                        "example_client/__init__.py,,\n"
-                        "example_client/names.py,,\n"
-                        "example_client/client.py,,\n"
-                        "example_client/tests/test_client.py,,\n"
-                    ),
-                    "example_client/__init__.py": "",
-                    "example_client/names.py": 'EMULATOR = "CLIENT_EMULATOR_HOST"\n',
-                    "example_client/client.py": (
-                        "import os\nfrom os import environ\n"
-                        "from .names import EMULATOR\n\n"
-                        "class Client:\n"
-                        "    def __init__(self):\n"
-                        "        self.host = os.getenv(EMULATOR)\n"
-                        '        self.key = environ["CLIENT_KEY"]\n'
-                        '        self.debug = os.environ.get("CLIENT_DEBUG")\n'
-                    ),
-                    "example_client/tests/test_client.py": (
-                        'import os\nos.environ["CLIENT_TEST_ONLY"]\n'
-                    ),
+                    "example-client": {
+                        "`example_client.client`/Client#",
+                        "`example_client.client`/Client#debug().",
+                        "`example_client`/connect().",
+                        "`example_client.names`/EMULATOR.",
+                    }
                 },
             )
-            found = python_package_env(site, {"example-client", "other"})
+        constructed = [
+            ["CLIENT_EMULATOR_HOST", "example_client/base.py:6", "call"],
+            ["CLIENT_KEY", "example_client/client.py:15", "call"],
+        ]
+        # Constructing the client runs its and its base's __init__, not
+        # debug(); connect() is bound at run time to a function calling the
+        # constructor; a constant read nowhere reaches nothing.
         self.assertEqual(
             found,
             {
-                "example-client": [
-                    ["CLIENT_DEBUG", "example_client/client.py:9"],
-                    ["CLIENT_EMULATOR_HOST", "example_client/client.py:7"],
-                    ["CLIENT_KEY", "example_client/client.py:8"],
-                ]
+                "example-client": {
+                    "`example_client.client`/Client#": constructed,
+                    "`example_client.client`/Client#debug().": [
+                        ["CLIENT_DEBUG", "example_client/client.py:12", "call"]
+                    ],
+                    "`example_client`/connect().": constructed,
+                }
             },
         )
 
 
+@unittest.skipUnless(JAVASCRIPT, "tree-sitter-javascript is not installed")
 class JavascriptPackageTests(unittest.TestCase):
-    def test_process_env_reads_of_a_named_package(self):
+    def test_reads_the_symbols_function_reaches_inside_the_package(self):
         with tempfile.TemporaryDirectory() as root:
             _write(
                 root,
                 {
+                    "node_modules/@scope/lib/lib/client.d.ts": (
+                        "export declare function connect(): void;\n"
+                    ),
                     "node_modules/@scope/lib/lib/client.js": (
-                        "const host = process.env.LIB_HOST;\n"
-                        "const key = process.env['LIB_KEY'];\n"
+                        'const { address } = require("./address");\n'
+                        'const tools = require("./tools");\n'
+                        "if (process.env.LIB_TRACE) {}\n"
+                        "function connect() {\n"
+                        "  return address() + tools.port();\n"
+                        "}\n"
+                        "function unused() {\n"
+                        "  return process.env.LIB_UNUSED;\n"
+                        "}\n"
+                        "exports.connect = connect;\n"
+                    ),
+                    "node_modules/@scope/lib/lib/address.js": (
+                        "exports.address = function () {\n"
+                        "  return process.env['LIB_HOST'];\n"
+                        "};\n"
+                    ),
+                    "node_modules/@scope/lib/lib/tools.js": (
+                        "exports.port = () => process.env.LIB_PORT;\n"
+                        "exports.other = () => process.env.LIB_OTHER;\n"
                     ),
                     "node_modules/@scope/lib/test/client.test.js": (
                         "process.env.LIB_TEST_ONLY;\n"
                     ),
-                    "node_modules/@scope/lib/node_modules/dep/index.js": (
-                        "process.env.DEP_ONLY;\n"
-                    ),
-                    "node_modules/unnamed/index.js": "process.env.UNNAMED;\n",
                 },
             )
-            found = javascript_package_env([root], {"@scope/lib", "absent"})
+            found = javascript_symbol_env(
+                [root], {"@scope/lib": {"`lib/client.d.ts`/connect()."}}
+            )
         self.assertEqual(
             found,
             {
-                "@scope/lib": [
-                    ["LIB_HOST", "@scope/lib/lib/client.js:1"],
-                    ["LIB_KEY", "@scope/lib/lib/client.js:2"],
-                ]
+                "@scope/lib": {
+                    "`lib/client.d.ts`/connect().": [
+                        ["LIB_HOST", "@scope/lib/lib/address.js:2", "call"],
+                        ["LIB_PORT", "@scope/lib/lib/tools.js:1", "call"],
+                        # Read when the file loads, at the import.
+                        ["LIB_TRACE", "@scope/lib/lib/client.js:3", "load"],
+                    ]
+                }
             },
         )
 
 
 class IndexedLibraryReadTests(unittest.TestCase):
-    def test_references_outside_import_lines_read_through_the_package(self):
+    def test_imports_read_what_loading_reads_and_uses_what_calls_reach(self):
         symbol = "scip-python python example-client 1.0 `example_client`/Client#"
         module = "scip-python python example-client 1.0 `example_client`/"
+        other = "scip-python python example-client 1.0 `example_client`/VERSION."
         content = (
             b"from example_client import Client\n"
             b"import example_client\n\n"
             b"def connect():\n"
-            b"    return Client()\n"
+            b"    return Client(), example_client.VERSION\n"
         )
 
         def reference(ordinal, native, line, column):
@@ -129,71 +196,36 @@ class IndexedLibraryReadTests(unittest.TestCase):
 
         index = SimpleNamespace(
             library_env={
-                ("python", "example-client"): (
-                    ("CLIENT_HOST", "example_client/client.py:7"),
+                ("python", "example-client", "`example_client`/Client#"): (
+                    ("CLIENT_HOST", "example_client/client.py:7", "call"),
+                    ("CLIENT_TRACE", "example_client/__init__.py:2", "load"),
                 )
             },
             references=(
                 reference(1, symbol, 1, 27),
                 reference(2, module, 2, 7),
                 reference(3, symbol, 5, 11),
+                reference(4, other, 5, 36),
             ),
         )
         reads = indexed_library_reads([(index, "digest")], {"app/db.py": content})
+        # The import loads the package's file; the call runs its code.
         self.assertEqual(
             [(r.file, r.line, r.name, r.function, r.via) for r in reads],
             [
+                (
+                    "app/db.py",
+                    1,
+                    "CLIENT_TRACE",
+                    "library os.environ",
+                    "example-client example_client/__init__.py:2",
+                ),
                 (
                     "app/db.py",
                     5,
                     "CLIENT_HOST",
                     "library os.environ",
                     "example-client example_client/client.py:7",
-                )
-            ],
-        )
-
-    def test_reads_count_in_the_folder_of_the_symbols_file_and_below(self):
-        def symbol(path):
-            return f"scip-typescript npm web 1.0 `{path}`/Link#"
-
-        index = SimpleNamespace(
-            library_env={
-                ("npm", "web"): (
-                    ("WEB_BUILD_MODE", "web/dist/build/static-info.js:3"),
-                    ("WEB_ORIGIN", "web/dist/client/link.js:9"),
-                    ("WEB_ORIGIN", "web/dist/client/router/index.js:2"),
-                )
-            },
-            references=(
-                Reference(
-                    "r1", "app/page.ts", symbol("dist/client/link.d.ts"), 3, 4, 3, 8
-                ),
-                Reference("r2", "app/page.ts", symbol("index.d.ts"), 4, 4, 4, 8),
-            ),
-        )
-        content = b"// page\n\nconst a = Link;\nconst b = Link;\n"
-        reads = indexed_library_reads([(index, "digest")], {"app/page.ts": content})
-        self.assertEqual(
-            [(r.line, r.name, r.function, r.via) for r in reads],
-            [
-                (
-                    3,
-                    "WEB_ORIGIN",
-                    "library process.env",
-                    "web web/dist/client/link.js:9",
-                ),
-                (
-                    4,
-                    "WEB_BUILD_MODE",
-                    "library process.env",
-                    "web web/dist/build/static-info.js:3",
-                ),
-                (
-                    4,
-                    "WEB_ORIGIN",
-                    "library process.env",
-                    "web web/dist/client/link.js:9",
                 ),
             ],
         )
