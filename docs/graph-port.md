@@ -1340,6 +1340,9 @@ the chat model. The port answers from stored edges only:
   longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `moved`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
+  The viewer reads the same history (`GET /api/plan/history`), and with
+  `view --allow-merge` a person merges from it (`POST /api/plan/merge`, JSON
+  from the viewer's own loopback page only). Agents have no merge tool.
   `DEEPTHOUGHT_PLAN_TOOLS=legacy` exposes the six plan-session tools instead,
   for baseline reruns.
 
@@ -5942,7 +5945,10 @@ template, and the method must be accepted. A literal segment equal to a route
 literal beats a route variable, unknown text fits a route variable better than
 a route literal, `**` matches any rest, and an exact method beats a route that
 accepts any method; ranks are compared from the left, as Spring orders its own
-routes. A single best route is linked by `REQUESTS` from the calling
+routes. Unknown text closing the path right after literal text
+(`` `/api/events${buildQuery(params)}` ``, a query string built at run time)
+may be empty, so `/api/events` + unknown text fits the route literal
+`events` as well as equal text does. A single best route is linked by `REQUESTS` from the calling
 declaration (the Feign method, or the declaration around a call) or the file;
 a tie is ambiguous and a request with no route is unresolved. Neither gets an
 edge: File nodes list them in `ambiguous_http_requests` and
@@ -8067,7 +8073,12 @@ a slice's case reducer, and a `builder.addCase(creator, ...)` or
 `{[creator]: f}` in a slice's `extraReducers` or in `createReducer`,
 consume them. Calls are resolved through SCIP to Redux Toolkit, in every file of the package (one importing `createSlice` through a module of its own is read too), and through names an app binds to a Toolkit function (`const createAppSlice = buildCreateSlice(...)`, or a plain alias); a slice's
 `reducer` (`slice.reducer`, or `export const {reducer} = slice`) placed in
-the store gives the slice its store key. scip-typescript gives a
+the store gives the slice its store key, also when the module exports it as
+its default (`export default slice.reducer`) and the store imports that
+default: a default import names the module's default export, since
+scip-typescript resolves it to the library's `Slice#reducer` property
+instead (untuned: the TypeScript Redux essentials app's `auth` and
+`notifications` slices, unread before). scip-typescript gives a
 destructured export, and an import renamed with `as`, only a local symbol,
 so both readers follow such names through the module's export of that name;
 local symbols are never compared across files (they repeat in every
@@ -8472,7 +8483,16 @@ instead, each value a call of that function passes:
   same way. An awaited call with type arguments (`await this.doFetch<T>(url,
   options)`) is read as the call it is. A `fetch` whose options are a
   helper's parameter takes the `method` each caller's options literal
-  gives, and `GET` when that literal has no `method`. A
+  gives, and `GET` when that literal has no `method`. The same holds when
+  the options reach `fetch` copied: spread into a literal (`fetch(url,
+  {...options, signal})`, the last part setting `method` wins), through a
+  name bound once to such an object that no code writes a property of by
+  that name, or through a `this.method(...)` returning one (`fetch(url,
+  this.getOptions(options))` with `const copy = {...options}; return
+  {...copy, headers}`). A part that is not known leaves the method unknown
+  rather than `GET`. An options object bound to a name before the call
+  (`const request = {method: 'post', body}; this.doFetch(url, request)`)
+  passes its literal like an inline one. A
   function reached any other way (a subclass or another object calling the
   method, a default-exported object's member, a value passed around) is not
   followed.
@@ -8504,8 +8524,9 @@ instead, each value a call of that function passes:
 | simbolmina/nodejs-microservices-demo `7734f36` | 8 `publishEvent('...')` in the same module | 6 topics read from the 8 calls, all correct. A 9th call through a default-imported object passes a parameter, so it would be unknown anyway |
 | Rabin18Glan/gantabya `f90b2bc` | 2 `produceEvent('trip-events', ...)` in a controller | The send takes `trip-events` and meets the consumer |
 | Yash-op7/Distributed-Payments-Processing-System `8e4a6f5` | the only call is commented out | Unread, as before |
-| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time and stay unresolved |
+| Dario213987/TPE-TicketYa `cdf3173` (front end) | 36 `api<T>(path, { method, body })` calls of one fetch helper | 32 requests linked to the right Spring route and method, all checked by hand (none before). The other 4 append a query string built at run time; since a built query string may close the path they link too (`/api/devoluciones`, `/api/eventos`, `/api/lugares`, `/api/tickets/mis-entradas`, each the GET list route) |
 | outline, documenso, umami, immich, gin-vue-admin (untuned) | no request sent through an instance field helper | Unchanged (62, 67, 15, 9 and 208 request facts, the same as before) |
+| mattermost webapp `c4eb22c` (Client4) | 517 requests through `doFetch` → `doFetchWithResponse` → `fetch(url, this.getOptions(options))` | Method known for 515 (445 were unknown: 387 parked as ambiguous among the routes of their path) |
 | darbyluv2code/fullstack `e8832ee` (45 copies of an Angular `ProductService`) | `this.getProducts(searchUrl)` twice per copy | Each copy's `GET {?}` becomes the two Spring Data REST search URLs (`/api/products/search/findByCategoryId?id={?}`, `.../findByNameContaining?name={?}`), 90 in all, every one the URL the caller builds. They stay unresolved because Spring Data REST repository endpoints are not read yet |
 
 Python and Go HTTP request sites (requests, httpx, aiohttp and the other

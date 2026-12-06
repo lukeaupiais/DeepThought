@@ -90,6 +90,36 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertIn("intent_not_covered", report)
 
+    async def test_a_person_merges_a_plan_from_the_viewer(self):
+        from deepthought.system_view import SystemViews
+
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        name = f"graph:{plan}"
+        reader = SystemViews(self.manager.driver, database=self.manager.database)
+        history = await reader.plan_history(repo, name)
+        self.assertEqual(len(history["unmerged"]["steps_added"]), 1, history)
+        self.assertFalse(history["can_merge"])
+        with self.assertRaises(PermissionError):
+            await reader.merge_plan(repo, name, "Ana")
+
+        views = SystemViews(
+            self.manager.driver, database=self.manager.database, merging=True
+        )
+        with self.assertRaises(ValueError):
+            await views.merge_plan(repo, "graph:plan-none", "Ana")
+        merged = await views.merge_plan(repo, name, "Ana")
+        self.assertEqual(merged["merged_by"], "Ana")
+        history = await views.plan_history(repo, name)
+        self.assertEqual(history["unmerged"]["steps_added"], [])
+        listed = await views.graph_plans(repo)
+        self.assertEqual(listed[0]["branch"], "main")
+
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
