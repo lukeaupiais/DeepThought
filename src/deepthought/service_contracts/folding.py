@@ -975,9 +975,255 @@ class Folder:
             invoked = self._invoked_argument(node)
             if invoked is not None:
                 return self.evaluate(invoked, depth + 1)
+            value = self._reassigned(node, depth)
+            if value is not None:
+                return value
             value = self._passed(node, depth)
             return PLACEHOLDER if value is None or isinstance(value, Fields) else value
         return self._fold(found[0].id, found[1], depth)
+
+    def _reassigned(self, node, depth):
+        """The value of a function's local variable written more than once
+        (``let url = base; if (q) url = `${url}?${q}```, ``path += "/x"``)
+        where ``node`` reads it, from the writes before the read in source
+        order: a write in the statement list the read is in, or one around
+        it, replaces what came before; a write in a branch the read is not
+        in adds what it writes to the values. The values are the
+        alternatives of what the variable may hold (``alternatives_fold``),
+        else their one text, else PLACEHOLDER. None when this does not
+        apply: a name bound once, at module level, as a parameter, in a
+        loop or by any write the folder cannot read."""
+        name = text(node, self.content)
+        scope = self._binding_scope(node, name)
+        if scope is self.root:
+            return None
+        bindings = self._collect(scope).get(name, [])
+        if len(bindings) < 2:
+            return None
+        return self._value_before(name, scope, bindings, node, depth)
+
+    def _value_before(self, name, scope, bindings, node, depth, position=None):
+        """What ``name`` holds at ``position`` (``node``'s start by default):
+        writes are taken statement by statement in the statement lists
+        around the position. A write that is itself such a statement
+        replaces the values; a compound statement holding writes adds what
+        they write, or replaces the values with what its branches end with
+        when it is an ``if`` with an ``else`` and every branch writes."""
+        if position is None:
+            position = node.start_byte
+        key = ("reassigned", name, scope.id, position)
+        if key in self._active or depth >= _MAX_DEPTH:
+            return PLACEHOLDER
+        for binding, _ in bindings:
+            if self._in_loop(binding, scope):
+                return None
+        groups = []
+        for binding, value in sorted(bindings, key=lambda b: b[0].start_byte):
+            if binding.start_byte >= position:
+                continue
+            if binding.start_byte <= position < binding.end_byte:
+                continue  # the read is part of this write's value
+            statement = self._statement_at(binding, scope, position)
+            if statement is None:
+                continue  # another branch than the one the read is in
+            if groups and groups[-1][0].id == statement.id:
+                groups[-1][1].append((binding, value))
+            else:
+                groups.append((statement, [(binding, value)]))
+        values = None
+        self._active.add(key)
+        try:
+            for statement, writes in groups:
+                direct = len(writes) == 1 and self._wraps(statement, writes[0][0])
+                if direct:
+                    binding, value = writes[0]
+                    if binding.type in ("variable_declarator", "var_spec") and (
+                        value is None
+                    ):
+                        continue  # ``let url;``: written later
+                    written = self._written(
+                        name, scope, bindings, binding, value, depth
+                    )
+                    if written is None:
+                        return None
+                    values = list(alternatives(written))
+                    continue
+                ends = self._branch_ends(statement)
+                if ends is not None:
+                    found = []
+                    for end in ends:
+                        held = self._value_before(
+                            name, scope, bindings, None, depth + 1, end
+                        )
+                        if held is None:
+                            return None
+                        found.extend(alternatives(held))
+                    values = found
+                    continue
+                for binding, value in writes:
+                    written = self._written(
+                        name, scope, bindings, binding, value, depth
+                    )
+                    if written is None:
+                        return None
+                    values = (values or []) + alternatives(written)
+        finally:
+            self._active.discard(key)
+        if values is None:
+            return None
+        values = list(dict.fromkeys(values))
+        if len(values) == 1:
+            return values[0]
+        if _CHOICES.get() and all(
+            isinstance(v, str) and v and ITEMS not in v for v in values
+        ):
+            return ALTERNATIVES.join(values)
+        return PLACEHOLDER
+
+    def _written(self, name, scope, bindings, binding, value, depth):
+        """The text one write of ``name`` gives it, None when unreadable."""
+        kind = binding.type
+        if kind in ("formal_parameters", "parameters", "parameter_list"):
+            return None
+        if value is not None:
+            return self.evaluate(value, depth + 1)
+        if kind == "assignment_expression":
+            return self.evaluate(binding.child_by_field_name("right"), depth + 1)
+        operator = binding.child_by_field_name("operator")
+        if (
+            kind
+            in (
+                "augmented_assignment_expression",
+                "augmented_assignment",
+                "assignment_statement",
+            )
+            and operator is not None
+            and text(operator, self.content) == "+="
+        ):
+            left = binding.child_by_field_name("left")
+            right = binding.child_by_field_name("right")
+            if kind == "assignment_statement":
+                if len(left.named_children) != 1 or len(right.named_children) != 1:
+                    return None
+                left, right = left.named_children[0], right.named_children[0]
+            before = self._value_before(name, scope, bindings, left, depth + 1)
+            if before is None:
+                return None
+            added = self.part(self.evaluate(right, depth + 1))
+            return ALTERNATIVES.join(
+                dict.fromkeys(v + added for v in alternatives(before))
+            )
+        return None
+
+    _STATEMENT_WRAPPERS = (
+        "expression_statement",
+        "lexical_declaration",
+        "variable_declaration",
+        "variable_declarator",
+        "assignment_expression",
+        "augmented_assignment_expression",
+        "assignment",
+        "augmented_assignment",
+        "short_var_declaration",
+        "assignment_statement",
+        "var_declaration",
+        "var_spec",
+        "expression_list",
+        "await_expression",
+    )
+
+    _STATEMENT_LISTS = (
+        "statement_block",
+        "block",
+        "program",
+        "module",
+        "source_file",
+        "statement_list",
+    )
+
+    def _statement_at(self, binding, scope, position):
+        """The statement holding ``binding`` that is in a statement list
+        around ``position`` (or is a branch reaching to it), None when the
+        write is in a branch the position is not in."""
+        current = binding
+        while current.parent is not None and current.id != scope.id:
+            parent = current.parent
+            if parent.id == scope.id or (
+                parent.type in self._STATEMENT_LISTS
+                and parent.start_byte <= position <= parent.end_byte
+            ):
+                if current.start_byte <= position < current.end_byte:
+                    return None  # a compound statement the read is in
+                return current
+            current = parent
+        return None
+
+    def _wraps(self, statement, binding):
+        """Whether ``statement`` is the write ``binding`` itself."""
+        current = binding
+        while current.id != statement.id:
+            if current.type not in self._STATEMENT_WRAPPERS:
+                return False
+            current = current.parent
+        return statement.type in self._STATEMENT_WRAPPERS
+
+    def _branch_ends(self, statement):
+        """The end positions of the branches of an ``if`` with a final
+        ``else``, when each branch is a block; None otherwise."""
+        if statement.type != "if_statement":
+            return None
+        ends = []
+        current = statement
+        while current is not None:
+            consequence = current.child_by_field_name("consequence")
+            if consequence is None:
+                return None
+            ends.append(consequence)
+            alternative = None
+            if self.language == "python":
+                for child in current.named_children:
+                    if child.type == "elif_clause":
+                        branch = child.child_by_field_name("consequence")
+                        if branch is None:
+                            return None
+                        ends.append(branch)
+                    elif child.type == "else_clause":
+                        alternative = child.child_by_field_name("body")
+                if alternative is None:
+                    return None
+                ends.append(alternative)
+                break
+            alternative = current.child_by_field_name("alternative")
+            if alternative is None:
+                return None
+            if alternative.type == "else_clause":
+                inner = [c for c in alternative.named_children if c.type != "comment"]
+                if len(inner) != 1:
+                    return None
+                alternative = inner[0]
+            if alternative.type == "if_statement":
+                current = alternative
+                continue
+            ends.append(alternative)
+            break
+        if any(b.type not in self._STATEMENT_LISTS for b in ends):
+            return None
+        return [b.end_byte for b in ends]
+
+    def _in_loop(self, binding, scope):
+        current = binding.parent
+        while current is not None and current.id != scope.id:
+            if current.type in (
+                "for_statement",
+                "for_in_statement",
+                "while_statement",
+                "do_statement",
+                "for_clause",
+                "range_clause",
+            ):
+                return True
+            current = current.parent
+        return False
 
     def _loop_element(self, node, depth):
         """The items of the list a loop variable ``node`` names takes, one

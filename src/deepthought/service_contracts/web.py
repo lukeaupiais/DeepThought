@@ -17,7 +17,7 @@ from collections import defaultdict
 import re
 
 from ..syntax import decorated_members, identifier
-from .folding import MISSING, Folder, text
+from .folding import MISSING, Folder, alternatives, alternatives_fold, text
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER, join_paths
 from . import openapi_specs
 from .model import HttpRequest, HttpRoute, Unread
@@ -307,14 +307,27 @@ class _Context:
         request whose method or URL is built from parameters of the
         module-level function around the site takes, instead, each one that
         calls of the function give (``self.calls_of``)."""
-        found = fold_through_calls(
-            self.folder,
-            compute,
-            self.calls_of,
-            lambda value: value[0] is None or PLACEHOLDER in value[1],
-        )
+        with alternatives_fold():
+            found = fold_through_calls(
+                self.folder,
+                compute,
+                self.calls_of,
+                lambda value: value[0] is None or PLACEHOLDER in value[1],
+            )
+        seen = set()
         for (method, url), calls in found:
-            self.request(node, method, url, client, calls)
+            # A URL that is one of several texts (a conditional, a variable
+            # written in a branch) is a request for each.
+            methods = alternatives(method) if method is not None else [None]
+            for verb in methods:
+                for each in alternatives(url):
+                    # Texts differing only after ``?`` or ``#`` reach one
+                    # resource.
+                    resource = re.split(r"[?#]", each, maxsplit=1)[0]
+                    if (verb, resource, tuple(calls)) in seen:
+                        continue
+                    seen.add((verb, resource, tuple(calls)))
+                    self.request(node, verb, each, client, calls)
 
 
 def _walk(node):
