@@ -3158,7 +3158,7 @@ def _places(
         )
         if (entry and entry[0] == "test") or _is_test(file):
             tests.append(place)
-        elif not direct(hop[0]) and _is_noise(info, hop):
+        elif not direct(hop[0]) and _is_noise(info):
             noise.append(place)
         else:
             places.append(place)
@@ -3168,10 +3168,10 @@ def _places(
             "says": f"{fmt.counted(tests, unit='test')} reach {subject_words}.",
             "tests": _cap_lines([p.line_text() for p in sorted(tests, key=_order)]),
         }
-    if group == "logging":
+    if group == "mocks":
         return {
-            "says": f"{fmt.counted(noise)} only log, measure or mock {subject_words}.",
-            "logging": _cap_lines([p.line_text() for p in sorted(noise, key=_order)]),
+            "says": f"{fmt.counted(noise)} in mocks and fakes reach {subject_words}.",
+            "mocks": _cap_lines([p.line_text() for p in sorted(noise, key=_order)]),
         }
     shown = _fit(places, ask, group)
     if group is not None and not shown["by_component"]:
@@ -3212,9 +3212,7 @@ def _places(
     if tests:
         parts.append(f"{fmt.counted(tests, unit='test')}: {ask('tests')}")
     if noise:
-        parts.append(
-            f"{fmt.counted(noise)} only log, measure or mock it: {ask('logging')}"
-        )
+        parts.append(f"{fmt.counted(noise)} in mocks and fakes: {ask('mocks')}")
     answer = {"says": says + (": " + "; ".join(parts) if parts else "") + "."}
     answer.update(shown)
     if group is not None:
@@ -3352,26 +3350,12 @@ _GROUPS_MIN = 6000
 _STRONG_ENTRIES = ("api", "consumer", "receives_value", "run", "main", "ui")
 
 
-# Code that only records a value: logging, metrics and tracing, and mocks.
-_NOISE_NAME = re.compile(
-    r"(?i)^(log|logs|logger|logf|logln|debug|debugf|info|infof|warn|warnf|"
-    r"warning|error|errorf|trace|tracef|print|printf|println|inc|dec|observe|"
-    r"set_?attributes?|add_?event|record_?metric|capture_?(exception|message))$"
-)
-_NOISE_PATH = re.compile(
-    r"(?i)(^|/)(log|logs|logging|logger|metrics|telemetry|tracing|tracer|"
-    r"instrumentation|__mocks__|mocks?|fakes?|stubs?)(/|\.|_|$)"
-)
-_MOCK_NAME = re.compile(r"(?:^|\.)(Mock|Fake|Stub)[A-Z_]|(?i:^mock_)")
-
-
-def _is_noise(info, hop):
-    """Whether a place only records what reaches it (a logger, a metric, a
-    span) or stands in for real code (a mock): counted, not listed."""
-    name = info.get("name") or ""
-    if _NOISE_PATH.search(info.get("file") or "") or _MOCK_NAME.search(name):
-        return True
-    return hop[1] in VALUE_HOPS and bool(_NOISE_NAME.match(name.split(".")[-1]))
+def _is_noise(info):
+    """Whether a place stands in for real code: a test double (the ``mock``
+    source role). Code that only logs, counts or traces a value is left out
+    earlier by the library it passes the value to (``_observers``), never by
+    its own name or folder."""
+    return "mock" in source_roles(info.get("file") or "")
 
 
 def _fit(places, ask, group):
@@ -3490,24 +3474,57 @@ _CODE_LINES = (
 # reaching each.
 _SAME_DATA = (
     "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
-    "MATCH (c)-[:CALLS]->(s) "
+    "MATCH (c)-[:CALLS]->()-[:DISPATCHES_TO*0..1]->(s) "
     "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
     "AND NOT elementId(c) IN $ids "
     "WITH DISTINCT c "
-    "MATCH (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
-    "WHERE t:DbTable OR t:DbColumn "
+    # What a caller reads on its own, not through the subject.
+    "MATCH path = (c)-[:CALLS|DISPATCHES_TO*0..2]->()-[:READS|READS_COLUMN]->(t) "
+    "WHERE (t:DbTable OR t:DbColumn) "
+    "AND NONE(n IN nodes(path) WHERE elementId(n) IN $ids) "
     "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
     "WITH coalesce(table, t) AS table, c "
     "RETURN table.qualified_name AS table, table.name AS name, "
     "collect(DISTINCT [elementId(c), coalesce(c.file_path, c.path)]) AS callers"
 )
 _SAME_DATA_SHOWN = 3
+_SUBJECT_CALLERS = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH (c)-[:CALLS]->()-[:DISPATCHES_TO*0..1]->(s) "
+    "WHERE c.repo_url = $repo_url AND c.snapshot_id = $snapshot_id "
+    "AND NOT elementId(c) IN $ids "
+    "RETURN DISTINCT elementId(c) AS id, coalesce(c.file_path, c.path) AS path"
+)
+# The data a check is about: the table of the model it is a method of (a
+# class holding it, or the Go type its receiver is), and the tables it
+# reads itself, through at most three calls.
+_CHECKED_DATA = (
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "CALL { WITH s "
+    "MATCH (owner)-[:CONTAINS]->(s) WHERE NOT owner:File "
+    "RETURN owner "
+    "UNION WITH s "
+    "MATCH (s)-[:SIGNATURE_USES]->(owner) "
+    "WHERE s.name = owner.name + '.' + split(s.name, '.')[-1] "
+    "RETURN owner } "
+    "MATCH (owner)-[:MAPS_TO]->(t:DbTable) "
+    "RETURN t.qualified_name AS table, t.name AS name, 0 AS hops "
+    "UNION "
+    "UNWIND $ids AS id MATCH (s) WHERE elementId(s) = id "
+    "MATCH path = (s)-[:CALLS|DISPATCHES_TO*0..3]->(x)-[:READS|READS_COLUMN]->(t) "
+    "WHERE (t:DbTable OR t:DbColumn) AND x.repo_url = $repo_url "
+    "AND x.snapshot_id = $snapshot_id "
+    "OPTIONAL MATCH (table:DbTable)-[:HAS_COLUMN]->(t) "
+    "WITH coalesce(table, t) AS t, min(length(path)) AS hops "
+    "RETURN t.qualified_name AS table, t.name AS name, hops"
+)
 
 
 async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
-    """The data most of the subject's callers go on to read (``_SAME_DATA``),
-    most callers first, and how to list the code reaching the same data
-    without the subject: a guarded walk from each table. When the subject
+    """The data the subject checks (``_CHECKED_DATA``: its model's table,
+    what it reads itself) that its callers read too, and the data most of
+    its callers go on to read (``_SAME_DATA``), most callers first, and how
+    to list the code reaching the same data without the subject: a guarded walk from each table. When the subject
     is a check (a permission, a lookup scoped to a user), that is the code
     reading the data without it; tests are left out."""
     rows = await _rows(
@@ -3518,7 +3535,15 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
         snapshot_id=snapshot_id,
     )
     callers = {
-        ident for row in rows for ident, path in row["callers"] if not _is_test(path)
+        row["id"]
+        for row in await _rows(
+            tx,
+            _SUBJECT_CALLERS,
+            ids=sorted(seeds),
+            repo_url=repo_url,
+            snapshot_id=snapshot_id,
+        )
+        if not _is_test(row["path"])
     }
     found = []
     for row in rows:
@@ -3528,11 +3553,46 @@ async def _same_data(tx, subject, seeds, repo_url, snapshot_id):
         if len(reach) > 1 and 2 * len(reach) >= len(callers):
             found.append((-len(reach), row["name"] or "", row["table"], len(reach)))
     found.sort()
+    short = _short_subject(subject)
+    said = {}
+    # What the subject checks comes first: its model's table, then what it
+    # reads itself, nearest first; then what most of its callers read.
+    checked = await _rows(
+        tx,
+        _CHECKED_DATA,
+        ids=sorted(seeds),
+        repo_url=repo_url,
+        snapshot_id=snapshot_id,
+    )
+    # Only data two or more of its callers read on their own too: a check
+    # guards what is read after it.
+    read_after = {
+        row["table"]: {i for i, path in row["callers"] if not _is_test(path)}
+        for row in rows
+    }
+    best = {}
+    for row in checked:
+        if len(read_after.get(row["table"], ())) > 1 and (
+            row["table"] not in best or row["hops"] < best[row["table"]]["hops"]
+        ):
+            best[row["table"]] = row
+    for row in sorted(best.values(), key=lambda r: (r["hops"], r["name"] or "")):
+        count = len(read_after[row["table"]])
+        said[row["table"]] = (
+            row["name"],
+            (
+                f"the table of {short}'s model"
+                if row["hops"] == 0
+                else f"read by {short} itself"
+            )
+            + f", read by {count} of the {len(callers)} callers",
+        )
+    for _, name, table, count in found:
+        said.setdefault(table, (name, f"read by {count} of the {len(callers)} callers"))
     return [
-        f"{name}: read by {count} of the {len(callers)} callers; code reading it "
-        f"without {_short_subject(subject)}: getBlastRadius(subject={table!r}, "
-        f"guard={subject!r})"
-        for _, name, table, count in found[:_SAME_DATA_SHOWN]
+        f"{name}: {why}; code reading it without {short}: "
+        f"getBlastRadius(subject={table!r}, guard={subject!r})"
+        for table, (name, why) in list(said.items())[:_SAME_DATA_SHOWN]
     ]
 
 

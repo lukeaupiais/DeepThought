@@ -198,7 +198,13 @@ if __name__ == "__main__":
 
 
 class NoiseTests(unittest.TestCase):
-    def test_loggers_metrics_and_mocks_are_counted_not_listed(self):
+    def test_mocks_are_counted_and_names_decide_nothing(self):
+        # Test doubles (the ``mock`` source role) are counted, not listed.
+        # Repository code is listed whatever it is called: a function named
+        # ``info`` or ``inc``, or one in a ``metrics`` folder, can be the
+        # code a change matters to. Code that only hands the value to a
+        # logging, metrics or tracing library is left out earlier, by that
+        # library (``_observers``).
         extra = [
             (
                 "log",
@@ -207,13 +213,18 @@ class NoiseTests(unittest.TestCase):
             ),
             (
                 "metric",
-                code("inc", "web/stats.ts", 1),
+                code("inc", "web/metrics/stats.ts", 1),
                 ("load", "PASSES_VALUE", 11, None, None, None),
             ),
             (
                 "mock",
                 code("MockReader.load", "web/__mocks__/reader.ts", 1),
                 ("load", "CALLS", 2, None, None, None),
+            ),
+            (
+                "named",
+                code("MockReader.load", "web/reader_double.ts", 1),
+                ("load", "PASSES_VALUE", 13, None, None, None),
             ),
             (
                 "use",
@@ -223,13 +234,10 @@ class NoiseTests(unittest.TestCase):
         ]
         answer = walk(False, extra)
         lines = [line for g in answer["by_component"] for line in g["places"]]
-        self.assertFalse(
-            any("Logger" in x or "Mock" in x or " inc:" in x for x in lines), lines
-        )
-        self.assertTrue(any("Render.view" in x for x in lines), lines)
-        self.assertIn(
-            "3 places in 3 files only log, measure or mock it", answer["says"]
-        )
+        for listed in ("Logger.info", " inc", "Render.view", "reader_double.ts"):
+            self.assertTrue(any(listed in x for x in lines), (listed, lines))
+        self.assertFalse(any("__mocks__" in x for x in lines), lines)
+        self.assertIn("1 place in 1 file in mocks and fakes", answer["says"])
 
 
 class PassOnTests(unittest.TestCase):

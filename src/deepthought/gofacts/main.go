@@ -1489,6 +1489,7 @@ func main() {
 	for _, c := range units {
 		fieldValues(c.files, c.info, c.pkg, packageValues(c.files, c.info, c.pkg))
 		returningMethods(c.files, c.info)
+		stringFunctions(c.files, c.info)
 	}
 	for _, c := range units {
 		fixed := packageValues(c.files, c.info, c.pkg)
@@ -2396,6 +2397,21 @@ func netHTTP(t types.Type) bool {
 // through pointers, slices, arrays, maps, channels, variadic parameters and
 // the type arguments of generic types (grpc.ServerStreamingClient[Feature]),
 // not into struct fields or function types.
+// mapValue is the named type of a map's values (through pointers to the
+// map and to its values), or nil.
+func mapValue(t types.Type, named func(types.Type) *namedType) *namedType {
+	if t == nil {
+		return nil
+	}
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	if m, ok := t.Underlying().(*types.Map); ok {
+		return named(m.Elem())
+	}
+	return nil
+}
+
 func namedIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 	switch u := types.Unalias(t).(type) {
 	case *types.Pointer:
@@ -3341,6 +3357,11 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			if i < described {
 				a = describe(arg)
 				a.Type = named(info.TypeOf(arg))
+				if a.Type == nil {
+					// A map's values, as a slice's elements: what a
+					// finder filling map[int64]*T (xorm's Find) holds.
+					a.Type = mapValue(info.TypeOf(arg), named)
+				}
 				if t := info.TypeOf(arg); t != nil && types.IsInterface(t) {
 					a.Interface = true
 				}
@@ -3769,6 +3790,152 @@ func returningMethods(files []*ast.File, info *types.Info) {
 			}
 		}
 	}
+}
+
+// stringFunction is a module function or method with one string result:
+// the expressions its return statements give, and its parameters. Calling
+// it gives what those expressions give with each parameter bound to the
+// call's argument (base + res for BaseUri("/s") gives "<unknown>/s").
+type stringFunction struct {
+	results []ast.Expr
+	params  []*types.Var
+	info    *types.Info
+}
+
+// Keyed by the function's full name: a package another package imports is
+// type-checked again for it, so its *types.Func differs from the unit's.
+var stringFunctions_ = map[string]stringFunction{}
+
+// stringFunctions records the module's functions and methods whose one
+// result is a string, that are not variadic, and whose body writes no
+// parameter and takes no parameter's address: a parameter holds the
+// argument the call passes wherever a return reads it.
+func stringFunctions(files []*ast.File, info *types.Info) {
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Type.Results == nil || fn.Type.Results.NumFields() != 1 {
+				continue
+			}
+			obj, ok := info.Defs[fn.Name].(*types.Func)
+			if !ok {
+				continue
+			}
+			sig, ok := obj.Type().(*types.Signature)
+			if !ok || sig.Variadic() || sig.Results().Len() != 1 {
+				continue
+			}
+			if b, ok := sig.Results().At(0).Type().(*types.Basic); !ok || b.Kind() != types.String {
+				continue
+			}
+			params := []*types.Var{}
+			bound := map[*types.Var]bool{}
+			for i := 0; i < sig.Params().Len(); i++ {
+				params = append(params, sig.Params().At(i))
+				bound[sig.Params().At(i)] = true
+			}
+			written := false
+			results := []ast.Expr{}
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.ReturnStmt:
+					if len(n.Results) == 1 {
+						results = append(results, n.Results[0])
+					} else {
+						written = true // a bare return of a named result
+					}
+				case *ast.AssignStmt:
+					for _, left := range n.Lhs {
+						if id, ok := left.(*ast.Ident); ok {
+							if v, ok := info.Uses[id].(*types.Var); ok && bound[v] {
+								written = true
+							}
+						}
+					}
+				case *ast.IncDecStmt:
+					if id, ok := n.X.(*ast.Ident); ok {
+						if v, ok := info.Uses[id].(*types.Var); ok && bound[v] {
+							written = true
+						}
+					}
+				case *ast.UnaryExpr:
+					if id, ok := ast.Unparen(n.X).(*ast.Ident); ok && n.Op == token.AND {
+						if v, ok := info.Uses[id].(*types.Var); ok && bound[v] {
+							written = true
+						}
+					}
+				}
+				return true
+			})
+			if written || len(results) == 0 {
+				continue
+			}
+			stringFunctions_[obj.FullName()] = stringFunction{results, params, info}
+		}
+	}
+}
+
+// funcName is fn's full name, "" for none.
+func funcName(fn *types.Func) string {
+	if fn == nil {
+		return ""
+	}
+	return fn.Origin().FullName()
+}
+
+// callValue is what a call of a stringFunction gives: each return's value
+// with the parameters bound to the arguments' values, text the code does
+// not fix written as Placeholder. Unknown when no return fixes any text.
+func callValue(fn stringFunction, args []ast.Expr, info *types.Info, variable func(*ast.Ident) (value, bool), depth int) value {
+	if len(args) != len(fn.params) {
+		return unknown
+	}
+	bound := map[*types.Var]value{}
+	for i, arg := range args {
+		bound[fn.params[i]] = valueOf(arg, info, variable, depth+1)
+	}
+	inner := func(id *ast.Ident) (value, bool) {
+		if v, ok := fn.info.Uses[id].(*types.Var); ok {
+			if val, ok := bound[v]; ok {
+				return val, val.known
+			}
+		}
+		return unknown, false
+	}
+	texts := []string{}
+	fixed := false
+	for _, r := range fn.results {
+		val := valueOf(r, fn.info, inner, depth+1)
+		if !val.known {
+			texts = append(texts, Placeholder)
+			continue
+		}
+		for _, t := range val.texts {
+			if t != Placeholder {
+				fixed = true
+			}
+		}
+		texts = append(texts, val.texts...)
+	}
+	if !fixed {
+		return unknown
+	}
+	// The conditions choosing a return are not followed, so several returns
+	// are one text: what they all start and end with around a Placeholder
+	// (res or base + res is Placeholder + res).
+	if out := known(texts...); len(out.texts) == 1 {
+		return out
+	}
+	folded := fold(texts)
+	for strings.Contains(folded, Placeholder+Placeholder) {
+		folded = strings.ReplaceAll(folded, Placeholder+Placeholder, Placeholder)
+	}
+	if folded == Placeholder {
+		return unknown
+	}
+	return known(folded)
 }
 
 // onceAssigned maps each local variable of a file that is written exactly
@@ -4363,8 +4530,27 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 		}
 		return concat(left, right)
 	case *ast.CallExpr:
+		// A module function or a method of a concrete type with one string
+		// result (stringFunctions): its returns, with the parameters bound
+		// to this call's arguments.
+		var callee *types.Func
+		switch fun := ast.Unparen(e.Fun).(type) {
+		case *ast.Ident:
+			callee, _ = info.Uses[fun].(*types.Func)
+		case *ast.SelectorExpr:
+			if selection := info.Selections[fun]; selection != nil {
+				if selection.Kind() == types.MethodVal && !types.IsInterface(selection.Recv()) {
+					callee, _ = selection.Obj().(*types.Func)
+				}
+			} else {
+				callee, _ = info.Uses[fun.Sel].(*types.Func)
+			}
+		}
 		selector, ok := e.Fun.(*ast.SelectorExpr)
 		if !ok {
+			if fn, ok := stringFunctions_[funcName(callee)]; ok && callee != nil {
+				return callValue(fn, e.Args, info, variable, depth)
+			}
 			return unknown
 		}
 		// An accessor of a concrete type (returningMethods): what its one
@@ -4376,6 +4562,9 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 				}
 			}
 			return unknown
+		}
+		if fn, ok := stringFunctions_[funcName(callee)]; ok && callee != nil && len(e.Args) > 0 {
+			return callValue(fn, e.Args, info, variable, depth)
 		}
 		if selector.Sel.Name != "Rebind" || len(e.Args) != 1 {
 			return unknown

@@ -58,7 +58,8 @@ COMPOSE = {
     "compose.override.yaml": (
         "services:\n  checkout:\n    environment:\n      - CART_URL=http://cart:7070/v2\n"
     ),
-    "checkout.env": "# defaults\nRETRIES=3\n",
+    # A bare word equal to a service's name is a user name here, not a host.
+    "checkout.env": "# defaults\nRETRIES=3\nDB_USER=cart\n",
 }
 
 MANIFESTS = {
@@ -372,10 +373,13 @@ class EnvironmentTests(unittest.TestCase):
             settings[("cart", "PORT")],
             ("7070", ["compose.yaml:12"], ["compose.yaml:12"], "compose-environment"),
         )
+        # DB_USER=cart is a bare word, no address by its shape: it names the
+        # service only as a variable (see test_graph_output).
         self.assertEqual(
             _references(scan),
             [
                 ("checkout", "CART_URL", "cart", "cart", "compose-service-name"),
+                ("checkout", "DB_USER", "cart", "cart", "compose-bare-service-name"),
                 ("checkout", "KAFKA_ADDR", "kafka", "kafka", "compose-service-name"),
             ],
         )
@@ -630,7 +634,15 @@ class EnvironmentTests(unittest.TestCase):
         )
         self.assertEqual(
             variables,
-            ["CART_URL", "KAFKA_ADDR", "LOG_LEVEL", "PORT", "RETRIES", "SELF"],
+            [
+                "CART_URL",
+                "DB_USER",
+                "KAFKA_ADDR",
+                "LOG_LEVEL",
+                "PORT",
+                "RETRIES",
+                "SELF",
+            ],
         )
         (kafka,) = [
             r
@@ -649,6 +661,16 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(
             kafka.properties["rule_id"], "components.env-compose-environment"
         )
+        (bare,) = [
+            r
+            for r in output.relationships
+            if r.type == "NAMES_SERVICE"
+            and r.properties["environment_variable"] == "DB_USER"
+        ]
+        self.assertEqual(
+            (bare.properties["rule_id"], bare.properties["evidence_type"]),
+            ("components.compose-bare-service-name", "name_matched"),
+        )
         connects = [r for r in output.relationships if r.type == "CONNECTS_TO"]
         self.assertEqual(
             sorted(
@@ -660,7 +682,8 @@ class EnvironmentTests(unittest.TestCase):
                 ("KAFKA_ADDR", "repo::compose.yaml::compose_service::kafka::component"),
             ],
         )
-        # The variable names the service, for clients built from it.
+        # The variable names the service, for clients built from it; a bare
+        # word only that way, with no CONNECTS_TO above.
         self.assertEqual(
             sorted(
                 (r.source_match["qualified_name"], r.target_match["qualified_name"])
@@ -670,6 +693,10 @@ class EnvironmentTests(unittest.TestCase):
             [
                 (
                     "repo::environment-variable::CART_URL",
+                    "repo::compose.yaml::compose_service::cart::component",
+                ),
+                (
+                    "repo::environment-variable::DB_USER",
                     "repo::compose.yaml::compose_service::cart::component",
                 ),
                 (

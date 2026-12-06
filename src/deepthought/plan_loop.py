@@ -560,8 +560,9 @@ def _next(open_rows, contradicted):
     if not open_rows:
         return (
             "Nothing reached is undecided. If the wider impact is covered, "
-            "the plan is ready; otherwise add the next step (a preparation, "
-            "a consumer, a contract) with editPlan."
+            "the plan is ready: checkPlan(report=true) lists it for the "
+            "report; otherwise add the next step (a preparation, a consumer, "
+            "a contract) with editPlan."
         )
     hand, _ = _tests_apart(open_rows)
     first = (hand or open_rows)[0]["place"]
@@ -809,47 +810,79 @@ async def edit_plan(
     return json.loads(json.dumps(out, default=str))
 
 
-async def check_plan(service, plan, *, snapshot_id=None, branch="draft"):
-    """The plan's open places (coarse first: by component, then one line per
-    file), the decisions the graph contradicts, the stale ones and the next
-    step. With a newer ``snapshot_id`` the plan is re-read on that snapshot
-    first (decisions keep their anchors; those it no longer reaches are
-    stale)."""
+async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=False):
+    """Where the plan stands since the last check: places newly open (coarse
+    first: by component, then one line per file), decisions newly
+    contradicted or stale, and one line of counts. Nothing is repeated that
+    an earlier check already listed. ``report=True`` lists the whole plan
+    instead: every step, every open place and ``plan_places`` (every place
+    the plan changes), for the final report. With a newer ``snapshot_id`` the
+    plan is re-read on that snapshot first (decisions keep their anchors;
+    those it no longer reaches are stale)."""
     record = await _load(service, plan, branch)
     if snapshot_id and snapshot_id != record["snapshot_id"]:
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
+        record.pop("last_check", None)
     reached = _reached(record)
     decided = _decisions(record)
-    open_rows = list(_open(reached, decided).values())
-    hand, tests = _tests_apart(open_rows)
+    open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
     stale = _stale(reached, decided)
-    out = {
-        "plan": record["plan_id"],
-        **({"intent": record["title"]} if record["title"] else {}),
-        "steps": [
-            ps._edit_line(i, s)
-            for i, s in ps._session(service, record["session_id"])["edits"].items()
-        ],
-        "summary": _summary(record, reached, decided)["text"],
+    seen = record.get("last_check") or {"open": set(), "flags": set()}
+    record["last_check"] = {
+        "open": set(open_all),
+        "flags": set(contradicted) | {f"stale:{a}" for a in stale},
     }
-    if open_rows:
-        out["open_by_component"] = _components(open_rows)
+    open_rows = list(open_all.values())
+    summary = _summary(record, reached, decided)["text"]
+    out = {"plan": record["plan_id"], "summary": summary}
+    if report:
+        out.update(
+            {
+                **({"intent": record["title"]} if record["title"] else {}),
+                "steps": [
+                    ps._edit_line(i, s)
+                    for i, s in ps._session(service, record["session_id"])[
+                        "edits"
+                    ].items()
+                ],
+            }
+        )
+        shown_open, shown_flags, shown_stale = open_rows, contradicted, stale
+    else:
+        shown_open = [r for a, r in open_all.items() if a not in seen["open"]]
+        shown_flags = [c for c in contradicted if c not in seen["flags"]]
+        shown_stale = [a for a in stale if f"stale:{a}" not in seen["flags"]]
+        out["since_last_check"] = (
+            f"{len(shown_open)} newly open, {len(shown_flags)} newly contradicted, "
+            f"{len(shown_stale)} newly stale; {len(open_rows)} open in all"
+            + (
+                " (listed by earlier checks and answers; checkPlan(report=true) "
+                "lists everything)"
+                if len(open_rows) > len(shown_open)
+                else ""
+            )
+        )
+    hand, tests = _tests_apart(shown_open)
+    if shown_open:
+        out["open_by_component"] = _components(shown_open)
         out["open"] = _by_file(hand)
         if tests:
             out["open_tests_and_generated"] = _by_file(tests)
-    if contradicted:
-        out["contradicted"] = contradicted
-    if stale:
-        out["stale"] = [f"{a}: no longer reached by the plan" for a in stale]
-    out["plan_places"] = _by_file(
-        [
-            r
-            for a, r in reached.items()
-            if r["auto"] or decided.get(a, {}).get("verdict") in ("change", "covered")
-        ]
-    )
+    if shown_flags:
+        out["contradicted"] = shown_flags
+    if shown_stale:
+        out["stale"] = [f"{a}: no longer reached by the plan" for a in shown_stale]
+    if report:
+        out["plan_places"] = _by_file(
+            [
+                r
+                for a, r in reached.items()
+                if r["auto"]
+                or decided.get(a, {}).get("verdict") in ("change", "covered")
+            ]
+        )
     out["next"] = _next(open_rows, contradicted)
     return json.loads(json.dumps(out, default=str))
 

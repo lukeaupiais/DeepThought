@@ -5,7 +5,7 @@ import { contractMark } from './marks';
 import { RequestPath } from './RequestPath';
 import type { FocusBox } from './focus';
 import { shortName } from './names';
-import { contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type RequestPathView } from './view';
+import { DECISIONS, contractKindWords, kindWords, type LensImpact, type LensPlace, type LensView, type Marks, type PlanPlace, type RequestPathView } from './view';
 
 const SHOWN = 3;
 
@@ -98,6 +98,37 @@ export interface CodeLevelProps {
   /** The name of what is being opened, drawn in the middle while it loads. */
   opening?: string;
   width?: number;
+  /** The places a plan kept in the graph reaches, each with its decision. */
+  places?: PlanPlace[];
+}
+
+/** The plan's decision on a declaration: matched by file and line, else by file and name. */
+export function decisionAt(places: PlanPlace[], at: { file: string | null; line: number | null; name?: string | null }): PlanPlace | null {
+  if (!at.file) return null;
+  const inFile = places.filter((p) => p.file === at.file);
+  return inFile.find((p) => p.line != null && p.line === at.line) ?? (at.name ? inFile.find((p) => p.name === at.name) : undefined) ?? null;
+}
+
+function DecisionRow({ place }: { place: PlanPlace }) {
+  const d = DECISIONS.find((x) => x.role === place.role);
+  const words: Record<string, string> = {
+    open: 'Open: the plan reaches it and nothing is decided yet',
+    change: 'Change: it needs its own work',
+    covered: 'Covered: a step already handles it',
+    not_affected: 'Not affected',
+  };
+  return (
+    <div className={`dt-decision is-${d?.tone ?? 'quiet'}`}>
+      <div className="dt-decision-v">{words[place.role] ?? place.role}</div>
+      {place.reason && <div>{place.reason}</div>}
+      {place.edits.length > 0 && (
+        <div className="dt-muted dt-small">
+          reached by step{place.edits.length === 1 ? '' : 's'} {place.edits.join(', ')}
+          {place.kind ? ` · ${place.kind}` : ''}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -106,7 +137,7 @@ export interface CodeLevelProps {
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
-export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width }: CodeLevelProps) {
+export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
@@ -197,6 +228,19 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
     ...callers,
     ...callees,
   ];
+  // The plan's decisions on this code and on the code drawn around it.
+  const decided = places ? decisionAt(places, here) : null;
+  const marks: Marks | undefined = places
+    ? Object.fromEntries(
+        [
+          [hereId, decided],
+          ...[...callers, ...callees].map((b) => [b.id, decisionAt(places, b as { file: string | null; line: number | null; name: string })] as const),
+        ]
+          .filter(([, p]) => p)
+          .map(([id, p]) => [id, { [(p as PlanPlace).role]: 1 }]),
+      )
+    : undefined;
+  const inFile = places ? places.filter((p) => p.file === here.file).length : 0;
   const plain = { kind: 'CALLS', reads_as: '', links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] };
   // What is not drawn is said on the last line of its row.
   const lines = [
@@ -218,12 +262,28 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
         width={width}
         label={`${here.name}, who calls it and what it calls`}
         tapOpens
+        marks={marks}
         note={tests > 0 ? `${tests} test${tests === 1 ? '' : 's'} call it` : undefined}
         onOpen={(b) => {
           const p = b as unknown as { file?: string | null; line?: number | null; name: string };
           if (p.file && p.line) goTo(p.file, p.line, p.name);
         }}
       />
+      {places && (
+        <section className="dt-code-section">
+          <h3>In the plan</h3>
+          {decided ? (
+            <DecisionRow place={decided} />
+          ) : (
+            <p className="dt-muted dt-small">The plan does not reach this declaration.</p>
+          )}
+          {inFile > (decided ? 1 : 0) && (
+            <p className="dt-muted dt-small">
+              {inFile} place{inFile === 1 ? '' : 's'} in this file {inFile === 1 ? 'is' : 'are'} in the plan.
+            </p>
+          )}
+        </section>
+      )}
       {!flow.callers.count && !flow.callees.count && (
         <p className="dt-muted dt-small">Nothing in the graph calls it, and it calls nothing stored.</p>
       )}

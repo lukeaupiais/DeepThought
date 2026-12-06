@@ -167,10 +167,10 @@ map and the contract roles of the code inside each component:
    sibling folders of one or two boxes), folders with no line to the rest
    form one area, and the most strongly linked folders are merged, greatest
    gain in modularity first, until eight remain. Merged areas are marked
-   suggested, since they come from the links rather than declared structure,
-   and named by their parts, busiest first ("api, worker, mailer", or
-   "api, worker, mailer and 3 more"); an area of one box is named by that
-   box.
+   suggested, since they come from the links rather than declared structure.
+   Every area is named after its busiest part (most lines, then most
+   files), never after a folder, and its box lists its parts busiest first
+   (`api, worker, mailer +3`); an area of one box is named by that box.
 4. **Lines**: one per pair of boxes and direction, with what flows along it
    in words (`calls · 3 HTTP routes`, `sends · order.created`; one method
    called reads as the method and how it is called, `PlaceOrder · gRPC`,
@@ -179,13 +179,38 @@ map and the contract roles of the code inside each component:
    way the data goes. A configured connection between boxes that already
    call or share through a contract is not repeated in the words. Any
    other configured connection says only what its own address says: its
-   URL scheme and port (`HTTP :8080`), or its port (`port 4317`), and
-   nothing at all when the address names neither; user names, passwords,
-   hosts and paths are never shown. Boxes show
+   URL scheme and port (`HTTP :8080`), or its port (`port 4317`). When the
+   address names neither, the line reads as the setting that holds the
+   address (`IMAGE_PROVIDER_HOST`), which is where a reader looks to see
+   how the two connect; user names, passwords, hosts and paths are never
+   shown. Boxes show
    the last part of path-like names (a module path, `Deployment/ns/name`).
 
 The layout holds each box to its layer (ELK's partitioning), so the picture
 always reads from the clients at the top to the data at the bottom.
+
+## Plans drawn on the levels
+
+Plans the planner keeps in the graph (`plan_loop`: refined in rounds, every
+change a commit on a `draft` branch, `main` once a person accepts it) are
+listed beside plan files when the panel opens (`/api/plans?repo=`), named
+`graph:PLAN_ID`. Picking one draws it on every level; nothing is written.
+The viewer reads the plan's commits, replays its steps in memory once per
+head commit and draws each place the plan reaches with the decision in
+force for it: **open** (reached, nothing decided yet), **change**,
+**covered** or **not affected**.
+
+- System and area levels count the places on the drawn box each falls in
+  (by the file's component), shown as counts on the box's top edge, open
+  first. The bar above the picture names the plan, its branch, its steps
+  and the totals, and doubles as the key to the colours.
+- Service and folder levels count them on the folder or file box.
+- The code level shows the decision on the declaration in the middle (with
+  its reason and the steps that reach it) and marks the callers and callees
+  the plan decides on.
+
+A plan made on an older snapshot is still drawn; the bar says so, since
+places that moved may land in other boxes.
 
 ## Why the rules are general
 
