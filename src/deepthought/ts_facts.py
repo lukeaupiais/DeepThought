@@ -65,6 +65,23 @@ class TsFacts:
     # that another file declares by assignment (CommonJS ``exports.name =
     # ...``), with the line of that assignment.
     assigned: dict = field(default_factory=dict)
+    # {file: {(start byte, end byte): Setting}}: reads of a configuration
+    # package's setting by key path (node-config, convict).
+    settings: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A read of a configuration package's setting: ``package`` "config"
+    (node-config, whose documents give the value) or "convict", whose
+    schema gives ``variable`` (its env) and ``fallback`` (its default),
+    in the file ``declared``."""
+
+    package: str
+    key: str
+    variable: str = None
+    fallback: str = None
+    declared: str = None
 
 
 def _cache_directory():
@@ -188,6 +205,16 @@ def collect(root, files, defines=(), *, timeout=1800):
             ] = (
                 item["assigned"]["file"],
                 item["assigned"]["line"],
+            )
+        elif "setting" in item:
+            facts.settings.setdefault(item["file"], {})[
+                (item["start"], item["end"])
+            ] = Setting(
+                item["package"],
+                item["setting"],
+                item.get("variable"),
+                item.get("fallback"),
+                item.get("declared"),
             )
         elif "program" in item:
             facts.programs[item["file"]] = item["program"]
