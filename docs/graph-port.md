@@ -1326,12 +1326,20 @@ the chat model. The port answers from stored edges only:
   intent of any size, add a step (op and target, as for plan sessions), remove
   a step, decide places (`change`, `covered` by a step, or `not_affected` with
   a required reason, by `file:line`, file or component), or revert a commit.
-  Each change is a `PlanCommit` (append-only, `PARENT` chain; a revert is a
-  new commit and replay skips the reverted one). The current state is written
-  as `PlanStep` nodes (`TARGETS` the code node) and `PlanDecision` nodes
-  (`ABOUT` the place), on a `PlanBranch` (draft, main) with `HEAD`. Plan nodes
-  carry `plan_id`, `plan_repo` and `plan_snapshot`, never `repo_url`, so the
-  snapshot's facts are untouched. Each answer lists what the plan newly
+  Each change is a commit (append-only; a revert is a new commit and replay
+  skips the reverted one) in the history of the plan's layer
+  (`src/deepthought/plan_layer.py`, on `src/deepthought/layers.py`): the
+  draft is a `Layer` whose `layer_id` is the plan id, what a person merged is
+  `<plan id>@main`, and `Layer.log` holds the commits. The layer's code is
+  what the plan proposes: changed copies of the code steps change and of
+  places decided change or covered (`plan_change`, `plan_verdict`,
+  `plan_steps`, `reason`), tombstones (`deleted`) for what steps remove, new
+  nodes for what they add, the copies' links (stored as `LAYER_<type>`),
+  `(:Layer)-[:CLEARS {key, reason}]->` places decided not affected, and
+  `(:Decision)-[:ABOUT]->` code for decision documents. The shared snapshot
+  is never written. A checkout (`src/deepthought/checkout_cypher.py`) reads
+  the snapshot with a layer chain applied; raw queryGraph on a repository
+  that has layers reads the snapshot alone through the same rewrite. Each answer lists what the plan newly
   reaches with no decision, coarse first; `checkPlan` lists what changed since
   the last check (newly open places, newly contradicted or stale decisions,
   one line of counts) and `checkPlan(report=true)` the whole plan with
@@ -1351,10 +1359,8 @@ the chat model. The port answers from stored edges only:
   link between two: add, remove, modify (name, location, signature or
   behaviour), link and unlink. rename, move, change_signature,
   change_behaviour, deprecate and replace are shorthands. The overlay never
-  edits the code graph: each proposed change is a `PlanChange` node (from its
-  `PlanStep` by `PROPOSES`), linked `CHANGES` to the code node it changes and
-  `PROPOSES_LINK {type, removes}` to a link's target (a code node, or an added
-  `PlanChange`). Impact comes from the plan-session walk of each change; the
+  edits the code graph: the proposed changes are the plan's layer (a changed
+  copy, a new node or a tombstone, with the links a step adds or removes). Impact comes from the plan-session walk of each change; the
   overlay's own checks flag a new link to code the plan removes or renames, a
   link to remove that the code does not have, and an added name already
   taken. The merge gate (`plan-conform --plan ID --snapshot AFTER`) compares a
@@ -1383,9 +1389,9 @@ the chat model. The port answers from stored edges only:
   rejected). Each version is a plan commit of kind `document`, so documents
   share the plan's history, revert and branches; a revision names the
   document's `id` and changes only the fields given. The documents in force
-  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
-  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
-  merge they are written on main too and stay as decision history. An
+  are written as `Decision` nodes of the branch's layer (markdown, status,
+  `steps`, `stale`), `ABOUT` the code on the plan's snapshot; on merge they
+  are written on main too and stay as decision history. An
   anchor is the code's qualified name (a file's path) plus a fingerprint:
   the digest of its own text where the index recorded one
   (`source_sha256`, `file_sha256`), otherwise its properties other than
@@ -1429,9 +1435,9 @@ the chat model. The port answers from stored edges only:
   rejected). Each version is a plan commit of kind `document`, so documents
   share the plan's history, revert and branches; a revision names the
   document's `id` and changes only the fields given. The documents in force
-  are written as `DesignDecision` nodes on the plan's branch, `IN_PLAN`,
-  `MOTIVATES` the steps and `CONCERNS` the code on the plan's snapshot; on
-  merge they are written on main too and stay as decision history. An
+  are written as `Decision` nodes of the branch's layer (markdown, status,
+  `steps`, `stale`), `ABOUT` the code on the plan's snapshot; on merge they
+  are written on main too and stay as decision history. An
   anchor is the code's qualified name (a file's path) plus a fingerprint:
   the digest of its own text where the index recorded one
   (`source_sha256`, `file_sha256`), otherwise its properties other than

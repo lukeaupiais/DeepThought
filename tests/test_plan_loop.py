@@ -38,7 +38,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(
             self.plan_nodes,
             plan,
-            "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n",
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         return plan, names
 
@@ -64,11 +64,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         other = "plan-other-" + plan
         await self.plan_nodes(
             other,
-            "CREATE (:Plan {plan_id: $plan, plan_repo: 'elsewhere'})"
-            "<-[:IN_PLAN]-(:PlanCommit {plan_id: $plan})",
+            "CREATE (:Layer {layer_id: $plan, repo_url: 'elsewhere'})",
         )
         self.addAsyncCleanup(
-            self.plan_nodes, other, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes, other, "MATCH (n) WHERE n.layer_id = $plan DETACH DELETE n"
         )
         with self.assertRaises(ValueError):
             await self.service.query_cypher(
@@ -89,7 +88,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         exported = await plan_loop.export_plan(self.service, plan)
         repo, snapshot = exported["repo"], exported["snapshot"]
-        count = "MATCH (n) WHERE n.plan_id = $plan RETURN count(n) AS n"
+        count = "MATCH (n) WHERE n.layer_id STARTS WITH $plan RETURN count(n) AS n"
         before = await self.plan_nodes(plan, count)
 
         views = SystemViews(self.manager.driver, database=self.manager.database)
@@ -210,7 +209,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
-            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         # Calling into a type the class already takes changes nothing it holds.
         answer = await plan_loop.edit_plan(
@@ -304,21 +305,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         log = await plan_loop.log_plan(self.service, plan)
         self.assertEqual([c["seq"] for c in log], [1, 2, 3, 4, 5])
         rows = await self.plan_nodes(
-            plan,
-            "MATCH (c:PlanCommit {plan_id: $plan})-[:PARENT]->(p:PlanCommit) "
-            "RETURN count(*) AS n",
+            plan, "MATCH (l:Layer {layer_id: $plan}) RETURN size(l.log) AS n"
         )
-        self.assertEqual(rows[0]["n"], 4)
-        # The current decisions are graph nodes linked to the code.
+        self.assertEqual(rows[0]["n"], 5)
+        # The plan is a layer: changed copies of the code it changes.
         rows = await self.plan_nodes(
             plan,
-            "MATCH (d:PlanDecision {plan_id: $plan})-[:ABOUT]->(n) "
-            "RETURN d.verdict AS verdict, n.name AS name",
+            "MATCH (n:GraphNode {layer_id: $plan}) WHERE n.plan_verdict IS NOT NULL "
+            "RETURN n.plan_verdict AS verdict, n.name AS name",
         )
         self.assertIn({"verdict": "change", "name": "use"}, rows)
         rows = await self.plan_nodes(
             plan,
-            "MATCH (s:PlanStep {plan_id: $plan})-[:TARGETS]->(n) RETURN n.name AS name",
+            "MATCH (n:GraphNode {layer_id: $plan}) WHERE n.plan_change IS NOT NULL "
+            "RETURN n.name AS name",
         )
         self.assertEqual(rows, [{"name": "helper"}])
 
@@ -448,16 +448,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # graph itself is untouched.
         rows = await self.plan_nodes(
             plan,
-            "MATCH (c:PlanChange {plan_id: $plan})-[:CHANGES]->(n) "
-            "RETURN c.op AS op, n.name AS name ORDER BY op, name",
+            "MATCH (n:GraphNode {layer_id: $plan}) "
+            "RETURN n.name AS name, coalesce(n.deleted, false) AS deleted "
+            "ORDER BY name",
         )
-        self.assertIn({"op": "remove", "name": "helper"}, rows)
-        rows = await self.plan_nodes(
-            plan,
-            "MATCH (c:PlanChange {plan_id: $plan, op: 'add'})"
-            "-[l:PROPOSES_LINK]->(n) RETURN l.type AS type, n.name AS name",
-        )
-        self.assertEqual(rows, [{"type": "CALLS", "name": "helper"}])
+        self.assertIn({"name": "helper", "deleted": True}, rows)
+        self.assertIn({"name": "helper_v2", "deleted": False}, rows)
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertTrue(any("add helper_v2" in line for line in report["overlay"]))
 
@@ -471,7 +467,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
-            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         await plan_loop.edit_plan(
             self.service,
@@ -509,7 +507,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
-            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         await plan_loop.edit_plan(
             self.service,
@@ -625,7 +625,9 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         plan = opened["plan"]
         self.addAsyncCleanup(
-            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+            self.plan_nodes,
+            plan,
+            "MATCH (n) WHERE n.layer_id STARTS WITH $plan DETACH DELETE n",
         )
         await plan_loop.edit_plan(
             self.service,
@@ -769,8 +771,8 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("is gone from the code", stale[0])
         rows = await self.plan_nodes(
             plan,
-            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'draft', "
-            "doc_id: 'd1'})-[:CONCERNS]->(n) RETURN n.name AS name",
+            "MATCH (d:Decision {layer_id: $plan, decision_id: 'd1'})"
+            "-[:ABOUT]->(n) RETURN DISTINCT n.name AS name",
         )
         self.assertEqual([r["name"] for r in rows], ["use_helper"], rows)
 
@@ -799,11 +801,10 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("document_stale", answer)
         rows = await self.plan_nodes(
             plan,
-            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'draft'}) "
-            "OPTIONAL MATCH (d)-[:CONCERNS]->(n) "
-            "OPTIONAL MATCH (d)-[:MOTIVATES]->(s:PlanStep) "
+            "MATCH (d:Decision {layer_id: $plan}) "
+            "OPTIONAL MATCH (d)-[:ABOUT]->(n) "
             "RETURN d.title AS title, collect(DISTINCT coalesce(n.name, n.path)) "
-            "AS about, collect(DISTINCT s.step_id) AS steps, d.stale AS stale",
+            "AS about, d.steps AS steps, d.stale AS stale",
         )
         self.assertEqual(len(rows), 1, rows)
         self.assertEqual(rows[0]["title"], "helper takes a flag")
@@ -872,7 +873,6 @@ class PlanDocumentTests(unittest.IsolatedAsyncioTestCase):
         await plan_loop.merge_plan(self.service, plan, "reviewer")
         rows = await self.plan_nodes(
             plan,
-            "MATCH (d:DesignDecision {plan_id: $plan, branch: 'main'}) "
-            "RETURN d.title AS title",
+            "MATCH (d:Decision {layer_id: $plan + '@main'}) RETURN d.title AS title",
         )
         self.assertEqual(rows, [{"title": "helper takes a flag"}])

@@ -818,11 +818,11 @@ def create_server(instructions=None):
             source) is checked with buf breaking and oasdiff breaking:
             ``contract_breaks`` lists each break with the RPC, field or
             operation it is about and the step that covers it, if any. The
-            plan's history is
-            in the graph for queryGraph: ``PlanCommit`` (``PARENT``),
-            ``PlanStep`` (``TARGETS``), ``PlanDecision`` (``ABOUT``) and
-            ``DesignDecision`` (``MOTIVATES`` steps, ``CONCERNS`` code)
-            nodes, by ``plan_id``."""
+            plan is
+            kept in the graph as a layer of proposed code beside the
+            snapshot: a ``Layer`` (``layer_id`` = the plan id) with changed
+            copies of the code it changes, ``CLEARS`` for places decided not
+            affected and ``Decision`` nodes ``ABOUT`` code."""
             from . import plan_loop
 
             try:

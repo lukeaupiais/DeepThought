@@ -11,14 +11,15 @@ choice, not a silent drop.
 Two calls do it all: ``edit_plan`` makes one recorded change (open a plan,
 add or remove a step, decide places, revert a commit) and ``check_plan``
 answers with the open places, the decisions the graph contradicts and the
-stale ones. Every change is a commit in the graph: ``PlanCommit`` nodes
-chained by ``PARENT``, append-only, on the plan's ``draft`` branch, each
-pinned to the code snapshot it was made against. The current steps and
-decisions are also written as ``PlanStep`` and ``PlanDecision`` nodes linked
-to the code nodes they are about (``TARGETS``, ``ABOUT``), so they are read
-with queryGraph like any other fact. A person merges the draft into ``main``
-(``merge_plan``); ``log_plan``, ``diff_plan`` and ``export_plan`` serve
-review and pull requests.
+stale ones. Every change is a commit, append-only, pinned to the code
+snapshot it was made against, kept in the history of the plan's layer
+(``plan_layer``): the ``draft`` branch is one layer and what a person merged
+(``merge_plan``) is another. The layer's code is what the plan proposes:
+changed copies of the code it changes, new code, tombstones for what it
+removes, ``CLEARS`` for places decided not affected and ``Decision`` nodes
+for its documents, so the plan reads with queryGraph like any other code.
+``log_plan``, ``diff_plan`` and ``export_plan`` serve review and pull
+requests.
 
 What a step reaches comes from the plan session engine
 (``plan_session``): the places a step forces, the members a remove, move or
@@ -37,6 +38,7 @@ from uuid import uuid4
 from . import answer_format as fmt
 from . import code_identity as ci
 from . import plan_docs as docs_
+from . import plan_layer as pl
 from . import plan_overlay as ov
 from . import plan_session as ps
 from .result_use import result_use
@@ -44,18 +46,6 @@ from .result_use import result_use
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")
 MAX_PLANS = 64
-
-# Plan nodes keep their own property names (not repo_url / snapshot_id), so
-# snapshot facts and graph maps never count them as code.
-_LABELS = (
-    "Plan",
-    "PlanBranch",
-    "PlanCommit",
-    "PlanStep",
-    "PlanDecision",
-    "PlanChange",
-    "DesignDecision",
-)
 
 
 def _now():
@@ -70,93 +60,6 @@ def _plans(service):
 
 
 # --------------------------------------------------------------- the graph
-
-
-_WRITE_COMMIT = """
-MERGE (p:Plan {plan_id: $plan_id})
-  ON CREATE SET p.title = $title, p.plan_repo = $repo, p.plan_snapshot = $snapshot,
-                p.created_at = $at
-MERGE (b:PlanBranch {plan_id: $plan_id, name: $branch})
-MERGE (b)-[:OF_PLAN]->(p)
-CREATE (c:PlanCommit {commit_id: $commit_id, plan_id: $plan_id, seq: $seq,
-                      branch: $branch, author: $author, change: $change,
-                      message: $message, plan_snapshot: $snapshot, at: $at})
-CREATE (c)-[:IN_PLAN]->(p)
-WITH b, c
-OPTIONAL MATCH (b)-[h:HEAD]->(prev:PlanCommit)
-FOREACH (_ IN CASE WHEN prev IS NULL THEN [] ELSE [1] END |
-  CREATE (c)-[:PARENT]->(prev))
-DELETE h
-CREATE (b)-[:HEAD]->(c)
-"""
-
-_CLEAR_STATE = """
-MATCH (n) WHERE (n:PlanStep OR n:PlanDecision)
-  AND n.plan_id = $plan_id AND n.branch = $branch
-DETACH DELETE n
-"""
-
-_WRITE_STEPS = """
-UNWIND $rows AS r
-CREATE (s:PlanStep {plan_id: $plan_id, branch: $branch, step_id: r.step_id,
-                    op: r.op, target: r.target, replacement: r.replacement,
-                    note: r.note, file: r.file, line: r.line, name: r.name,
-                    commit_id: r.commit_id, plan_snapshot: $snapshot})
-WITH s, r
-OPTIONAL MATCH (n) WHERE elementId(n) IN r.seeds
-  AND coalesce(n.qualified_name, n.name, n.path) = r.key
-FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END |
-  MERGE (s)-[:TARGETS]->(n))
-"""
-
-_WRITE_DECISIONS = """
-UNWIND $rows AS r
-CREATE (d:PlanDecision {plan_id: $plan_id, branch: $branch, place: r.place,
-                        file: r.file, line: r.line, name: r.name,
-                        verdict: r.verdict, reason: r.reason, step: r.step,
-                        commit_id: r.commit_id, plan_snapshot: $snapshot})
-WITH d, r
-OPTIONAL MATCH (n) WHERE r.node IS NOT NULL AND elementId(n) = r.node
-FOREACH (_ IN CASE WHEN n IS NULL THEN [] ELSE [1] END |
-  CREATE (d)-[:ABOUT]->(n))
-"""
-
-_READ_PLAN = """
-MATCH (p:Plan {plan_id: $plan_id})
-OPTIONAL MATCH (b:PlanBranch {plan_id: $plan_id, name: $branch})-[:HEAD]->(h:PlanCommit)
-RETURN p.title AS title, p.plan_repo AS repo, p.plan_snapshot AS snapshot,
-       h.commit_id AS head
-"""
-
-_READ_COMMITS = """
-MATCH (b:PlanBranch {plan_id: $plan_id, name: $branch})-[:HEAD]->(h:PlanCommit)
-MATCH path = (h)-[:PARENT*0..]->(c:PlanCommit)
-WITH c ORDER BY c.seq
-RETURN c.commit_id AS commit_id, c.seq AS seq, c.change AS change,
-       c.author AS author, c.message AS message, c.at AS at,
-       c.plan_snapshot AS snapshot
-"""
-
-_MERGE = """
-MATCH (d:PlanBranch {plan_id: $plan_id, name: 'draft'})-[:HEAD]->(h:PlanCommit)
-MATCH (p:Plan {plan_id: $plan_id})
-MERGE (m:PlanBranch {plan_id: $plan_id, name: 'main'})
-MERGE (m)-[:OF_PLAN]->(p)
-WITH m, h
-OPTIONAL MATCH (m)-[old:HEAD]->(:PlanCommit)
-DELETE old
-CREATE (m)-[:HEAD]->(h)
-SET m.merged_by = $person, m.merged_at = $at
-RETURN h.commit_id AS head
-"""
-
-
-async def _write(service, query, **params):
-    async with service.driver.session(
-        database=service.database, default_access_mode="WRITE"
-    ) as session:
-        result = await session.run(query, params)
-        return await result.data()
 
 
 async def _read(service, query, **params):
@@ -824,11 +727,9 @@ async def _load(service, plan_id, branch="draft"):
         if plan["session_id"] not in ps._sessions(service):
             await _rebuild(plan)
         return plan
-    rows = await _read(service, _READ_PLAN, plan_id=plan_id, branch=branch)
-    if not rows:
+    head, commits = await pl.read(service, plan_id, branch)
+    if head is None:
         raise ValueError(f"no plan {plan_id!r}; open one with editPlan(intent=...)")
-    head = rows[0]
-    commits = await _read(service, _READ_COMMITS, plan_id=plan_id, branch=branch)
     plan = {
         "service": service,
         "plan_id": plan_id,
@@ -836,7 +737,7 @@ async def _load(service, plan_id, branch="draft"):
         "repo_url": head["repo"],
         "snapshot_id": head["snapshot"],
         "branch": branch,
-        "commits": [{**c, "change": json.loads(c["change"])} for c in commits],
+        "commits": commits,
         "reverted": set(),
     }
     for c in plan["commits"]:
@@ -859,97 +760,23 @@ async def _commit(plan, change, message, author="agent"):
         "at": _now(),
         "snapshot": plan["snapshot_id"],
     }
-    await _write(
+    lid = await pl.ensure(
         plan["service"],
-        _WRITE_COMMIT,
-        plan_id=plan["plan_id"],
-        title=plan["title"],
-        repo=plan["repo_url"],
-        snapshot=plan["snapshot_id"],
-        branch=plan["branch"],
-        commit_id=commit["commit_id"],
-        seq=commit["seq"],
-        author=author,
-        change=json.dumps(change),
-        message=message,
-        at=commit["at"],
+        plan["plan_id"],
+        plan["branch"],
+        plan["title"],
+        plan["repo_url"],
+        plan["snapshot_id"],
+        author,
     )
+    await pl.append(plan["service"], lid, commit)
     plan["commits"].append(commit)
     return commit
 
 
 async def _materialize(plan, reached, decided):
-    """Write the current steps and decisions as nodes linked to the code."""
-    service = plan["service"]
-    session = ps._session(service, plan["session_id"])
-    step_commit = {}
-    for c in plan["commits"]:
-        if c["change"].get("kind") == "add_step":
-            for s in c["change"]["steps"]:
-                step_commit[s["id"]] = c["commit_id"]
-    steps = []
-    for ident, state in session["edits"].items():
-        root, edit = state["root"], state["edit"]
-        steps.append(
-            {
-                "step_id": ident,
-                "op": edit["op"],
-                "target": edit["target"],
-                "replacement": edit.get("replacement"),
-                "note": edit.get("note"),
-                "file": root.get("file"),
-                "line": root.get("start_line"),
-                "name": root.get("name"),
-                # The step's root among the code nodes it was resolved to.
-                "seeds": sorted(state["seeds"]),
-                "key": root.get("qualified_name")
-                or root.get("name")
-                or root.get("file"),
-                "commit_id": step_commit.get(ident),
-            }
-        )
-    rows = []
-    for anchor, row in reached.items():
-        d = decided.get(anchor)
-        verdict = (
-            d["verdict"]
-            if d
-            else {"step": "change", "covered": "covered"}.get(row["auto"] or "")
-        )
-        if not verdict:
-            continue
-        p = row["place"]
-        rows.append(
-            {
-                "place": anchor,
-                "file": p.file,
-                "line": p.line,
-                "name": p.name,
-                "verdict": verdict,
-                "reason": (d or {}).get("reason")
-                or (
-                    "planned"
-                    if row["auto"] == "step"
-                    else "a step covers it"
-                    if row["auto"]
-                    else ""
-                ),
-                "step": (d or {}).get("step") or ",".join(sorted(row["steps"])),
-                "commit_id": (d or {}).get("commit_id"),
-                "node": row["node"],
-            }
-        )
-    params = {
-        "plan_id": plan["plan_id"],
-        "branch": plan["branch"],
-        "snapshot": plan["snapshot_id"],
-    }
-    await _write(service, _CLEAR_STATE, **params)
-    if steps:
-        await _write(service, _WRITE_STEPS, rows=steps, **params)
-    if rows:
-        await _write(service, _WRITE_DECISIONS, rows=rows, **params)
-    await ov.write(service, plan, _overlay(plan))
+    """Write the plan's proposed code as its branch's layer."""
+    await pl.sync(plan, reached, decided, _overlay(plan))
 
 
 async def _documents(plan):
@@ -964,7 +791,7 @@ async def _documents(plan):
         plan.setdefault("doc_follow", {}),
     )
     flagged = docs_.stale(docs, located, set(_steps(plan)))
-    await docs_.write(plan["service"], plan, docs, located, flagged)
+    await pl.write_documents(plan, docs, located, flagged)
     return flagged
 
 
@@ -1383,7 +1210,8 @@ async def check_plan(
     (the workspace's edits since HEAD), buf breaking and oasdiff breaking
     check the proposal and each break says which step covers it."""
     record = await _load(service, plan, branch)
-    if snapshot_id and snapshot_id != record["snapshot_id"]:
+    moved = bool(snapshot_id and snapshot_id != record["snapshot_id"])
+    if moved:
         record["snapshot_id"] = snapshot_id
         await _rebuild(record)
         record.pop("last_check", None)
@@ -1398,6 +1226,9 @@ async def check_plan(
     items = _overlay(record)
     clash = ov.conflicts(items)
     broken_rules = [v["line"] for v in await _architecture(record)]
+    if moved:
+        # The plan's layer moves onto the newer snapshot with it.
+        await _materialize(record, reached, decided)
     flagged = await _documents(record)
     stale_docs = [
         f"{ident}: " + "; ".join(reasons) for ident, reasons in flagged.items()
@@ -1667,10 +1498,13 @@ async def conform_plan(service, plan, after_snapshot, branch="draft"):
 
 
 async def log_plan(service, plan, branch="draft"):
-    rows = await _read(service, _READ_COMMITS, plan_id=plan, branch=branch)
+    _, commits = await pl.read(service, plan, branch)
     return [
-        {k: r[k] for k in ("commit_id", "seq", "author", "message", "at", "snapshot")}
-        for r in rows
+        {
+            k: c.get(k)
+            for k in ("commit_id", "seq", "author", "message", "at", "snapshot")
+        }
+        for c in commits
     ]
 
 
@@ -1680,13 +1514,13 @@ async def diff_plan(service, plan, base="main", head="draft"):
 
     async def state(ref):
         branch = ref if ref in BRANCHES else "draft"
-        rows = await _read(service, _READ_COMMITS, plan_id=plan, branch=branch)
+        _, rows = await pl.read(service, plan, branch)
         if ref not in BRANCHES:
             cut = next((r["seq"] for r in rows if r["commit_id"] == ref), None)
             if cut is None:
                 raise ValueError(f"the plan has no commit {ref!r}")
             rows = [r for r in rows if r["seq"] <= cut]
-        rec = {"commits": [{**r, "change": json.loads(r["change"])} for r in rows]}
+        rec = {"commits": rows}
         rec["reverted"] = {
             c["change"]["commit"]
             for c in rec["commits"]
@@ -1714,8 +1548,8 @@ async def diff_plan(service, plan, base="main", head="draft"):
 
 async def merge_plan(service, plan, person):
     """A person accepts the draft: ``main`` moves to the draft's head."""
-    rows = await _write(service, _MERGE, plan_id=plan, person=person, at=_now())
-    if not rows:
+    head = await pl.merge(service, plan, person, _now())
+    if head is None:
         raise ValueError(f"plan {plan!r} has no draft to merge")
     # The merged plan's decision documents stay as main's decision history.
     store = _plans(service)
@@ -1724,4 +1558,4 @@ async def merge_plan(service, plan, person):
     merged = await _load(service, plan, "main")
     await _materialize(merged, _reached(merged), _decisions(merged))
     await _documents(merged)
-    return {"plan": plan, "main": rows[0]["head"], "merged_by": person}
+    return {"plan": plan, "main": head, "merged_by": person}
