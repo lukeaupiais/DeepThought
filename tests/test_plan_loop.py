@@ -164,46 +164,6 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         report = await plan_loop.check_plan(self.service, plan, report=True)
         self.assertIn("intent_not_covered", report)
 
-    async def test_what_uses_a_library_the_intent_names_is_reached(self):
-        plan, names = await self.open()
-        record = plan_loop._plans(self.service)[plan]
-        repo, snapshot = record["repo_url"], record["snapshot_id"]
-        async with self.manager.driver.session(database=self.manager.database) as s:
-            await (
-                await s.run(
-                    "CREATE (p:ExternalPackage:GraphNode {repo_url: $repo, "
-                    "snapshot_id: $snap, name: 'rpclib', qualified_name: 'ext::rpclib'}) "
-                    "WITH p MATCH (u:Symbol {repo_url: $repo, snapshot_id: $snap}) "
-                    "WHERE u.name IN ['use', 'top'] CREATE (u)-[:USES_PACKAGE]->(p)",
-                    repo=repo,
-                    snap=snapshot,
-                )
-            ).consume()
-        session = plan_session._sessions(self.service)[record["session_id"]]
-        session["start"] = [{"package": "rpclib", "says": "library rpclib (used by 2)"}]
-        report = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertIn("named by the intent: uses rpclib", json.dumps(report), report)
-        # A whole file decided not affected leaves them open.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["app.py"],
-            verdict="not_affected",
-            reason="reads only",
-        )
-        self.assertIn("kept_open", answer, answer)
-        self.assertTrue(answer["kept_open"][0].startswith("2 place(s) use rpclib"))
-        # The library decided as a whole settles them.
-        answer = await plan_loop.edit_plan(
-            self.service,
-            plan=plan,
-            decide=["library rpclib"],
-            verdict="not_affected",
-            reason="the plan keeps rpclib",
-        )
-        self.assertIn("2 place(s) decided not affected", answer["says"], answer)
-        self.assertNotIn("kept_open", answer)
-
     async def test_a_file_decided_as_a_whole_keeps_must_changes_open(self):
         plan, names = await self.open()
         await plan_loop.edit_plan(

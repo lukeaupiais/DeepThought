@@ -173,20 +173,6 @@ def _reached(plan):
         )
         if row is not None:
             row["why"] = h["why"]
-    # What uses a library the intent names and no step covers yet: the
-    # intent reaches it before any step does.
-    for n in plan.get("named", {}).get("rows") or ():
-        place = fmt.Place(
-            file=n["file"],
-            line=n.get("line"),
-            name=n["name"] or n["file"],
-            mechanism=f"uses {n['package']}",
-            test=ps._is_test(n["file"]),
-        )
-        put(n["id"], place, "named", [])
-        row = out.get(_anchor(place))
-        if row is not None:
-            row.setdefault("named", set()).add(n["package"])
     return out
 
 
@@ -201,7 +187,6 @@ async def _refresh_holds(plan):
         sort_keys=True,
         default=str,
     )
-    await _refresh_named(plan)
     cached = plan.get("holds") or {}
     if cached.get("key") == key:
         return
@@ -214,94 +199,6 @@ async def _refresh_holds(plan):
         except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
             rows = []
     plan["holds"] = {"key": key, "rows": rows}
-
-
-_NAMED = """
-UNWIND $packages AS name
-MATCH (p:ExternalPackage {repo_url: $repo, snapshot_id: $snapshot, name: name})
-MATCH (u)-[:USES_PACKAGE]->(p)
-WHERE u.repo_url = $repo AND u.snapshot_id = $snapshot AND NOT u:File
-  AND coalesce(u.file_path, u.path) IS NOT NULL
-RETURN name AS package, elementId(u) AS id, u.name AS name,
-       coalesce(u.file_path, u.path) AS file, u.start_line AS line
-"""
-
-
-_OWN_MODULES = """
-MATCH (c:Component {repo_url: $repo, snapshot_id: $snapshot})
-RETURN DISTINCT c.name AS name
-"""
-
-
-def namespace(name):
-    """The publisher part of a package name: ``host/owner`` of a path-like
-    module name (Go modules, git URLs), ``@scope`` of a scoped package
-    (npm); None for a bare name, whose publisher the name does not say."""
-    name = (name or "").strip()
-    if name.startswith("@") and "/" in name:
-        return name.split("/", 1)[0].lower()
-    parts = name.split("/")
-    if len(parts) >= 2 and "." in parts[0]:
-        return "/".join(parts[:2]).lower()
-    return None
-
-
-def own_namespaces(modules):
-    """The publishers of the repository's own modules."""
-    return {ns for ns in map(namespace, modules) if ns}
-
-
-def _named_packages(plan):
-    """The libraries the intent names that no step covers yet, leaving out
-    the project's own libraries (published under the same namespace as one
-    of the repository's own modules): the intent's words name the
-    project's own domain there, not a library the change replaces."""
-    session = ps._sessions(plan["service"]).get(plan.get("session_id")) or {}
-    if not session:
-        return []
-    own = plan.get("own_namespaces") or set()
-    return sorted(
-        {
-            i["package"]
-            for i in ps._start_uncovered(session)
-            if "package" in i and namespace(i["package"]) not in own
-        }
-    )
-
-
-async def _refresh_named(plan):
-    """The declarations that use a library the intent names and no step
-    covers, read again when that set or the snapshot changes."""
-    if plan.get("own_namespaces_of") != plan["snapshot_id"]:
-        try:
-            modules = await _read(
-                plan["service"],
-                _OWN_MODULES,
-                repo=plan["repo_url"],
-                snapshot=plan["snapshot_id"],
-            )
-        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
-            modules = []
-        plan["own_namespaces"] = own_namespaces(m["name"] for m in modules)
-        plan["own_namespaces_of"] = plan["snapshot_id"]
-    packages = _named_packages(plan)
-    key = json.dumps([plan["snapshot_id"], packages])
-    cached = plan.get("named") or {}
-    if cached.get("key") == key:
-        return
-    rows = []
-    if packages:
-        try:
-            rows = await _read(
-                plan["service"],
-                _NAMED,
-                packages=packages,
-                repo=plan["repo_url"],
-                snapshot=plan["snapshot_id"],
-            )
-        except Exception:  # noqa: BLE001 - an addition to the walk, never a failure
-            rows = []
-    plan["named"] = {"key": key, "rows": rows}
 
 
 _SOURCES = """
@@ -546,7 +443,7 @@ def _stale_line(anchor, d):
 
 _MUST = ("forced", "member")
 _MUST_KEPT = "\0must"
-_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3, "named": 4}
+_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
 
 
 def _one_each(rows):
@@ -573,7 +470,6 @@ def _by_file(rows):
             "forced": "must change",
             "member": "must change",
             "retest": "re-test",
-            "named": "named by the intent",
         }.get(row["kind"], row["kind"])
         use = {
             "returns": "returns the result as is",
@@ -584,8 +480,6 @@ def _by_file(rows):
             tag += ": " + use
         if row.get("why"):
             tag += ": " + row["why"]
-        if row.get("named"):
-            tag += ": uses " + ", ".join(sorted(row["named"]))
         places.append(
             fmt.Place(
                 file=p.file,
@@ -906,16 +800,11 @@ async def _documents(plan):
 
 
 def _resolve(spec, reached, open_only):
-    """Anchors a decision names: ``file:line``, ``file#Name``, a library
-    the intent names (``library NAME``: every place that uses it), a whole
+    """Anchors a decision names: ``file:line``, ``file#Name``, a whole
     file, or a component name (every open place in it)."""
     pool = {a: r for a, r in reached.items() if not open_only or a in open_only}
     if spec in reached:
         return [spec]
-    library = spec[len("library ") :] if spec.startswith("library ") else spec
-    hits = [a for a, r in pool.items() if library in (r.get("named") or ())]
-    if hits:
-        return hits
     path, _, line = spec.rpartition(":")
     if line.isdigit():
         hits = [
@@ -1191,7 +1080,6 @@ async def edit_plan(
         anchors, unknown, kept = [], [], {}
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
-            one = str(spec) in before or str(spec).rpartition(":")[2].isdigit()
             if verdict == "not_affected":
                 # A place a step makes a must change is not settled by a
                 # verdict: the step says it changes. Narrowing the step
@@ -1199,16 +1087,6 @@ async def edit_plan(
                 for a in hit:
                     if before[a]["kind"] in _MUST:
                         kept.setdefault(_MUST_KEPT, set()).add(a)
-            if verdict == "not_affected" and not one:
-                # A file or component decided as a whole does not settle
-                # what uses a library the intent names: a step for the
-                # library, or a decision on the library itself, does.
-                library = str(spec).removeprefix("library ")
-                for a in hit:
-                    named = before[a].get("named") or set()
-                    if named and library not in named:
-                        for name in named:
-                            kept.setdefault(name, set()).add(a)
             if kept:
                 hit = [a for a in hit if not any(a in v for v in kept.values())]
             if hit:
@@ -1273,19 +1151,6 @@ async def edit_plan(
                 "narrow it (parts=[...] naming only the members that change, "
                 "or a weaker op such as behaviour instead of signature) or "
                 "remove it, and what no longer depends on it drops to re-test.",
-            ]
-        if kept:
-            first = sorted(kept)[0]
-            out["kept_open"] += [
-                f"{len(v)} place(s) use {name}, which the intent names and no "
-                "step covers"
-                for name, v in sorted(kept.items())
-            ] + [
-                "A file or component decided as a whole does not settle them. "
-                f'Add a step for the library (editPlan op="replace", '
-                f'target="{first}") and it covers every place that uses it, or '
-                f'decide the library itself (decide=["library {first}"], '
-                "verdict=..., reason=...), or decide them one by one."
             ]
         if unknown:
             out["not_found"] = [

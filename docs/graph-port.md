@@ -1346,29 +1346,18 @@ the chat model. The port answers from stored edges only:
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
   longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). Steps follow their code the same way: a step added on an earlier snapshot whose target is no longer there under that name (renamed, moved, or a `file:line` now holding other code) is pointed, in memory, at the same declaration on the newer snapshot (the same qualified name, else the one new declaration of the same kind with the same fingerprint); the stored step is unchanged, and the move is reported under `moved` as `step e1: old -> new`. On httpx commit 41597adf, steps on `obfuscate_sensitive_headers` and `parse_header_links` (moved from `_utils.py` to `_models.py` with a `_` prefix) follow to `_obfuscate_sensitive_headers` and `_parse_header_links`, and their callers' decisions follow down the file. A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
-  What uses a library the intent names (the plan start's libraries) and no
-  step covers is reached too, tagged "named by the intent: uses LIB", from
-  the graph's `USES_PACKAGE` links of declarations. A file or component
-  decided not affected as a whole leaves those places open (`kept_open`),
-  and a place a step makes a must change is never marked not affected, as
-  a whole or by its own `file:line`: the step says it changes, so the answer
+  A place a step makes a must change is never marked not affected, as a
+  whole or by its own `file:line`: the step says it changes, so the answer
   names the forcing step and its mechanism and asks to narrow it
   (`parts=[...]` or a weaker op) or remove it, after which what no longer
-  depends on it drops to re-test;
-  a step for the library covers them all, and `decide=["library LIB"]`
-  decides the library as a whole. The project's own libraries are left
-  out: a library published under the same namespace as one of the
-  repository's own modules (`host/owner` of a Go module or git path,
-  `@scope` of an npm package) holds the project's own domain words, so the
-  intent naming its words does not make it the library being changed. On
-  hatchet this leaves out its six `hatchet-dev` packages and keeps
-  `google.golang.org/grpc`; on twenty, `@twentyhq/last-contact`. Bare
-  names (PyPI, unscoped npm) do not say their publisher and are never left
-  out. On grafana it leaves out 40 of 225 packages, all `github.com/grafana/*`
-  (alerting, prometheus-alertmanager, grafana-app-sdk, dskit, the repo's own
-  submodules). Limit: the project's own forks of other libraries (grafana's
-  go-mysql-server, cue, vitess) are left out too, so an intent replacing a
-  forked library gets no named-library rows.
+  depends on it drops to re-test. (An earlier rule also reached every user
+  of a library whose name a word of the intent matched. It was removed: an
+  intent names the libraries it keeps as often as the ones it replaces
+  (hatchet runs named protobuf, 1,300 users, while saying "preserve
+  protobuf"), so on hatchet and grafana it added 900 to 2,000 places the
+  change never touches, and agents settled them by deciding the whole
+  library not affected, losing more than it found: TD1 62.75/97 with it
+  against 69.5 without. A step on the library reaches its users.)
   `checkPlan` also reads the plan's layer for contracts it changes (the
   Contract node itself, or a handler or client link to it, as in
   `layer_checks.contract_changes`) and lists under `contracts_changed` each
