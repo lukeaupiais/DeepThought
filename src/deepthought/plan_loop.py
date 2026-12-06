@@ -946,14 +946,15 @@ async def edit_plan(
 
 
 def _step_nodes(plan):
-    """``{step id: element ids}`` each step resolved to on the snapshot."""
+    """``{step id: (element ids, op)}``: what each step resolved to on the
+    snapshot, and what it does."""
     edits = ps._session(plan["service"], plan["session_id"])["edits"]
     out = {}
     for ident, state in edits.items():
         ids = set(state.get("seeds") or ())
         if state["root"].get("id"):
             ids.add(state["root"]["id"])
-        out[ident] = ids
+        out[ident] = (ids, state["edit"]["op"])
     return out
 
 
@@ -1102,14 +1103,12 @@ async def _contracts(plan, diff):
     if breaks:
         out["contract_breaks"] = cc.lines(breaks)
     if uncovered:
-        first = uncovered[0]
-        name = (first["nodes"][0]["name"] if first.get("nodes") else None) or (
-            cc.element_text(first["elements"][0]).split(" ", 1)[1]
-        )
+        name = uncovered[0]["step_targets"][0]
         out["contract_next"] = (
             f"{len(uncovered)} breaking contract change(s) have no step: add "
-            f'one for each (editPlan op="change_signature", target="{name}") '
-            "or change the proposal so it does not break them."
+            f'one for each (editPlan op="change_signature", target="{name}"; '
+            "each line names what it is about) or change the proposal so it "
+            "does not break them."
         )
     return out
 

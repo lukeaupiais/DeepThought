@@ -269,7 +269,11 @@ async def gate_plan(
             snapshot_id,
             workspace,
             None if working_copy else diff,
-            {ident: seeds for ident, (_, _, seeds) in resolved.items()},
+            {
+                edit["id"]: (resolved[edit["id"]][2], edit["op"])
+                for edit in edits
+                if edit["id"] in resolved
+            },
             git_dir=git_dir,
         )
     unplanned_breaks = [
