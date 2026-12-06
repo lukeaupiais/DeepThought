@@ -354,6 +354,20 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(report["followed_code"], report)
         self.assertNotIn("open", report)
 
+    async def test_each_re_test_place_says_what_it_does_with_the_result(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_behaviour", "target": names["helper"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        lines = report["open"].splitlines()
+        line = next(x for x in lines if x.startswith("app.py"))
+        self.assertIn("use [re-test: returns the result as is]", line, lines)
+        tests = report["open_tests_and_generated"]
+        self.assertIn("test_helper [re-test: uses the result]", tests)
+
 
 if __name__ == "__main__":
     unittest.main()

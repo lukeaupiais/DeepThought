@@ -36,6 +36,7 @@ from uuid import uuid4
 from . import answer_format as fmt
 from . import plan_overlay as ov
 from . import plan_session as ps
+from .result_use import result_use
 
 VERDICTS = ("change", "covered", "not_affected")
 BRANCHES = ("draft", "main")
@@ -181,7 +182,7 @@ def _reached(plan):
     forced = ps._state(session)
     out = {}
 
-    def put(node, place, kind, steps, auto=None):
+    def put(node, place, kind, steps, auto=None, site=None):
         if not place.file:
             return
         key = _anchor(place)
@@ -194,10 +195,16 @@ def _reached(plan):
                 "auto": auto,
                 "node": node,
             }
-        rank = {"step": 0, "forced": 1, "member": 2, "retest": 3}
-        if rank.get(kind, 9) < rank.get(row["kind"], 9):
+        if _STRENGTH.get(kind, 9) < _STRENGTH.get(row["kind"], 9):
             row["kind"] = kind
         row["steps"] |= set(steps)
+        if site is not None and kind == "retest":
+            row.setdefault("calls", set()).update(
+                (line, fmt.short_name(name) or name)
+                for line in site.get("lines") or ()
+                for name in (site.get("changed") or site.get("depends_on") or ())
+                if name
+            )
         if auto == "step" or (auto and not row["auto"]):
             row["auto"] = auto
 
@@ -225,10 +232,10 @@ def _reached(plan):
                     [ident],
                 )
         for node, site in (state.get("retest") or {}).items():
-            put(node, ps._place(site), "retest", [ident])
+            put(node, ps._place(site), "retest", [ident], site=site)
         for users in (state.get("retest_parts") or {}).values():
             for node, site in users.items():
-                put(node, ps._place(site), "retest", [ident])
+                put(node, ps._place(site), "retest", [ident], site=site)
     for node, site in forced.items():
         put(
             node,
@@ -238,6 +245,39 @@ def _reached(plan):
             auto="covered" if site["covered_by"] else None,
         )
     return out
+
+
+_SOURCES = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+RETURN id, n.source_code AS code,
+       coalesce(n.source_start_line, n.start_line) AS start
+"""
+
+
+async def _uses(plan, reached):
+    """Tag each re-test place with what it does with the changed call's
+    result: returns it (passes the change on), uses it, or ignores it."""
+    cache = plan.setdefault("uses", {})
+    rows = [
+        r
+        for r in reached.values()
+        if r["kind"] == "retest" and r.get("calls") and r["node"]
+    ]
+    missing = sorted({r["node"] for r in rows if r["node"] not in cache})
+    if missing:
+        try:
+            found = await _read(plan["service"], _SOURCES, ids=missing)
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        for f in found:
+            cache[f["id"]] = (f["code"], f["start"])
+        for node in missing:
+            cache.setdefault(node, (None, None))
+    for r in rows:
+        code, start = cache.get(r["node"], (None, None))
+        lines = sorted({line for line, _ in r["calls"]})
+        names = sorted({name for _, name in r["calls"]})
+        r["use"] = result_use(r["place"].file, code, start, lines, names)
 
 
 def _decisions(plan):
@@ -332,6 +372,22 @@ def _stale(reached, decided):
     return sorted(a for a in decided if a not in reached)
 
 
+_STRENGTH = {"step": 0, "forced": 1, "member": 2, "retest": 3}
+
+
+def _one_each(rows):
+    """One row per (file, name): the same declaration reached at two lines
+    or by two steps is listed once, with the strongest kind."""
+    best = {}
+    for row in rows:
+        key = (row["place"].file, row["place"].name)
+        if key not in best or _STRENGTH.get(row["kind"], 9) < _STRENGTH.get(
+            best[key]["kind"], 9
+        ):
+            best[key] = row
+    return list(best.values())
+
+
 def _by_file(rows):
     """``file: Name (line) [kind], ...``: one line per file, every place."""
     places = []
@@ -340,6 +396,13 @@ def _by_file(rows):
         tag = {"forced": "breaks", "member": "taken", "retest": "re-test"}.get(
             row["kind"], row["kind"]
         )
+        use = {
+            "returns": "returns the result as is",
+            "uses": "uses the result",
+            "ignores": "ignores the result",
+        }.get(row.get("use"))
+        if row["kind"] == "retest" and use:
+            tag += ": " + use
         places.append(
             fmt.Place(
                 file=p.file,
@@ -803,6 +866,7 @@ async def edit_plan(
     record = await _load(service, plan)
     session_id = record["session_id"]
     before = _reached(record)
+    await _uses(record, before)
     decided = _decisions(record)
     before_open = set(_open(before, decided))
 
@@ -844,6 +908,7 @@ async def edit_plan(
                 record, {"kind": "add_step", "steps": added}, says, author
             )
         reached = _reached(record)
+        await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
         if refused:
             out["not_added"] = refused
@@ -858,6 +923,7 @@ async def edit_plan(
             author,
         )
         reached = _reached(record)
+        await _uses(record, reached)
         out = _answer(
             record, reached, decided, before_open, f"Removed step {remove_step}."
         )
@@ -917,6 +983,7 @@ async def edit_plan(
         await _rebuild(record)
         decided = _decisions(record)
         reached = _reached(record)
+        await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
     if commit:
         out["commit"] = commit["commit_id"]
@@ -941,6 +1008,7 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         await _rebuild(record)
         record.pop("last_check", None)
     reached = _reached(record)
+    await _uses(record, reached)
     decided = _decisions(record)
     open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
@@ -1018,12 +1086,12 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         out["overlay_conflicts"] = shown_clash
     if report:
         out["plan_places"] = _by_file(
-            [
+            _one_each(
                 r
                 for a, r in reached.items()
                 if r["auto"]
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
-            ]
+            )
         )
     out["next"] = _next(open_rows, contradicted)
     return json.loads(json.dumps(out, default=str))
