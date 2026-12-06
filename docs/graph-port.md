@@ -1388,7 +1388,7 @@ the chat model. The port answers from stored edges only:
   not. `checkPlan` lists newly stale documents (`stale_documents`);
   `plan-export --format markdown` prints the plan as a design document
   (decisions with stale flags, steps, places by verdict, history). Names the
-  snapshot does not hold are kept as code the plan adds and never go stale.
+  snapshot does not hold are kept as code the plan adds and never go stale. A declaration's anchor also records its code fingerprint (`code_identity`), so code renamed or moved to another module is found again on a newer snapshot: the one declaration of the same kind, new since the document's snapshot, holding the same code; the document then concerns it and is not stale. Checked on httpx commit 41597adf (utilities moved from `_utils.py` to `_models.py` with a `_` prefix): a document about `parse_content_type_charset`, `is_known_encoding` and `primitive_value_to_str` stays current and concerns `_parse_content_type_charset`, `_is_known_encoding` and the unchanged `primitive_value_to_str`.
 
 - Plan sessions (`src/deepthought/plan_session.py`; MCP openPlan,
   addPlanEdit, dropPlanEdit, getPlan) build a plan one edit at a time and
