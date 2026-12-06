@@ -157,12 +157,15 @@ class Facts:
                         for s in _at(indexed.symbols, file, target)
                         if not s.startswith("local ")
                     }
+                text = content[named.start_byte : named.end_byte].decode()
+                specifier = imports().get(text) if named is node else None
+                target = resolve(file, specifier) if specifier else None
+                if target is not None:
+                    # A default import names the module's default export
+                    # (SCIP may resolve it to the type of the exported
+                    # value instead, such as a library's Slice#reducer).
+                    found.add((target, "default"))
                 if not found:
-                    text = content[named.start_byte : named.end_byte].decode()
-                    specifier = imports().get(text)
-                    target = resolve(file, specifier) if specifier else None
-                    if target is not None:
-                        found.add((target, "default"))
                     # SCIP gives an import renamed with `as` a local
                     # symbol: the module's export of that name.
                     if "named" not in cache:
@@ -268,6 +271,21 @@ class Facts:
                     )
                     for arg in given:
                         self.selectors |= identities(arg)
+            elif node.type == "export_statement" and any(
+                c.type == "default" for c in node.children
+            ):
+                # export default name (or slice.reducer): the module's
+                # default export is that value.
+                value = node.child_by_field_name("value")
+                while value is not None and value.type in _WRAPPERS:
+                    value = next(iter(value.named_children), None)
+                if value is not None and value.type in (
+                    "identifier",
+                    "member_expression",
+                ):
+                    held = identities(value) - {(file, "default")}
+                    if held:
+                        self.reducer_alias[(file, "default")] = held
             elif node.type == "variable_declarator" and (
                 (node.child_by_field_name("name") or node).type == "object_pattern"
             ):

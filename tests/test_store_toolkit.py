@@ -197,3 +197,64 @@ class WrappedToolkitTests(unittest.TestCase):
             sorted((e.role, e.destination, e.line) for e in found),
             [("consume", "counter/increment", 5), ("publish", "counter/increment", 8)],
         )
+
+
+POSTS = b"""import { createSlice } from '@reduxjs/toolkit';
+const postsSlice = createSlice({
+  name: 'posts',
+  initialState: { items: [] },
+  reducers: {
+    added(state, action) { state.items.push(action.payload); },
+  },
+});
+export default postsSlice.reducer;
+"""
+POSTS_STORE = b"""import { configureStore } from '@reduxjs/toolkit';
+import postsReducer from './posts';
+export const store = configureStore({ reducer: { posts: postsReducer } });
+export type RootState = ReturnType<typeof store.getState>;
+"""
+P, PS = "src/posts.ts", "src/store.ts"
+
+
+@unittest.skipUnless(SCRIPT_READY, "tree-sitter grammars are not installed")
+class DefaultExportedReducerTests(unittest.TestCase):
+    def test_store_key_of_a_default_imported_slice_reducer(self):
+        from deepthought.syntax import make_parser
+
+        sources = {P: POSTS, PS: POSTS_STORE}
+        posts = "scip-typescript npm app 1.0.0 src/`posts.ts`/"
+        store = "scip-typescript npm app 1.0.0 src/`store.ts`/"
+        references = {
+            (P, "createSlice(", 0, 0): TOOLKIT + "createSlice().",
+            (P, "postsSlice.reducer", 0, 0): posts + "postsSlice.",
+            (PS, "configureStore(", 0, 0): TOOLKIT + "configureStore().",
+            # scip-typescript resolves a default import of `slice.reducer`
+            # to the library property the value has the type of.
+            (PS, "postsReducer }", 0, 0): TOOLKIT + "Slice#reducer.",
+        }
+        definitions = {
+            (P, "postsSlice =", 0, 0): posts + "postsSlice.",
+            (PS, "RootState =", 0, 0): store + "RootState#",
+        }
+        index = _Index(sources, references, definitions)
+        trees = {
+            f: make_parser("typescript", ".ts").parse(c) for f, c in sources.items()
+        }
+        facts = store_slices.Facts()
+        resolve = {"./posts": P}.get
+        for file, content in sources.items():
+            facts.read(file, trees[file], content, index, lambda f, s: resolve(s))
+        facts.finish()
+        found = []
+        for file, content in sources.items():
+            found += store_slices.endpoints(
+                file, trees[file], content, index, "r", (), facts, "."
+            )[0]
+        self.assertEqual(
+            sorted((e.role, e.destination, e.file, e.line) for e in found),
+            [
+                ("publish", ".:posts", P, 2),
+                ("publish", ".:posts.items", P, 6),
+            ],
+        )

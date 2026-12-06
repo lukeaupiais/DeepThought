@@ -2,6 +2,7 @@
 
 from dataclasses import asdict, dataclass
 from hashlib import sha256
+import errno
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from threading import Event
 
 from .engine import DEFAULT_MAX_FILES, DEFAULT_MAX_TOTAL_BYTES
 from .models import AnalysisResult
+from .repo_files import link_target, open_without_links
 
 
 @dataclass(frozen=True)
@@ -47,32 +49,29 @@ class SourceConsistency:
         )
 
 
-def _open_source(root_fd, file):
-    """Open every path component relative to a pinned root, without symlinks."""
-    directory = os.dup(root_fd)
+def _open_source(root_fd, file, root=None):
+    """Open every path component relative to a pinned root, without symlinks;
+    a link to a regular file inside ``root`` is read as its target, as the
+    analysis read it."""
     try:
-        parts = file.split("/")
-        for part in parts[:-1]:
-            child = os.open(
-                part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory
-            )
-            os.close(directory)
-            directory = child
-        return os.open(
-            parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory
-        )
-    finally:
-        os.close(directory)
+        return open_without_links(root_fd, file)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP or root is None:
+            raise
+    target = link_target(root, file)
+    if target is None:
+        raise OSError(errno.ELOOP, "Link leaves the repository", file)
+    return open_without_links(root_fd, target)
 
 
 def _identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def _compare(root_fd, coverage, max_file_bytes, remaining, cancel_event):
+def _compare(root_fd, coverage, max_file_bytes, remaining, cancel_event, root=None):
     consumed = 0
     try:
-        fd = _open_source(root_fd, coverage.file)
+        fd = _open_source(root_fd, coverage.file, root)
         try:
             before = os.fstat(fd)
             if not stat.S_ISREG(before.st_mode):
@@ -100,7 +99,7 @@ def _compare(root_fd, coverage, max_file_bytes, remaining, cancel_event):
             after = os.fstat(fd)
             # Reopen from the root to detect replacement of a file or ancestor.
             try:
-                current = _open_source(root_fd, coverage.file)
+                current = _open_source(root_fd, coverage.file, root)
             except OSError:
                 return "unverified", "changed_during_check", consumed
             try:
@@ -176,6 +175,7 @@ def check_source_consistency(
                     max_file_bytes,
                     max(0, max_total_bytes - total),
                     cancel_event,
+                    Path(path),
                 )
                 total += consumed
             checks.append(FileConsistency(coverage.file, status, reason))

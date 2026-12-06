@@ -200,6 +200,49 @@ class EngineTests(unittest.TestCase):
             self.assertFalse(result.definitions)
             self.assertNotEqual(result.status, "succeeded")
 
+    def test_link_inside_the_repository_is_read_as_its_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace / "src").mkdir()
+            (workspace / "src" / "real.py").write_text("class Shared: pass\n")
+            (workspace / "ui").mkdir()
+            (workspace / "ui" / "alias.py").symlink_to(Path("../src/real.py"))
+            result = analyze_repository(
+                workspace, repository_id="fixture", languages=("python",)
+            )
+            self.assertEqual(result.status, "succeeded", result.diagnostics)
+            self.assertEqual(
+                sorted((d.file, d.symbol) for d in result.definitions),
+                [("src/real.py", "Shared"), ("ui/alias.py", "Shared")],
+            )
+
+    def test_link_out_of_the_repository_is_noted_and_settled(self):
+        from deepthought.grammar_gaps import settled
+        from deepthought.repo_files import LINK_OUTSIDE
+
+        with tempfile.TemporaryDirectory() as directory:
+            outer = Path(directory)
+            workspace = outer / "workspace"
+            workspace.mkdir()
+            (outer / "secret.py").write_text("class Confidential: pass\n")
+            (workspace / "own.py").write_text("class Own: pass\n")
+            (workspace / "escape.py").symlink_to(outer / "secret.py")
+            (workspace / "dangling.py").symlink_to(workspace / "missing.py")
+            result = analyze_repository(
+                workspace, repository_id="fixture", languages=("python",)
+            )
+            self.assertEqual(
+                sorted((d.code, d.file) for d in result.diagnostics),
+                [(LINK_OUTSIDE, "dangling.py"), (LINK_OUTSIDE, "escape.py")],
+            )
+            self.assertEqual([d.symbol for d in result.definitions], ["Own"])
+            settled_result, warnings = settled(result, workspace)
+            # Not the repository's source: a warning, never a partial run.
+            self.assertEqual(settled_result.status, "succeeded")
+            self.assertEqual(
+                sorted(w.file for w in warnings), ["dangling.py", "escape.py"]
+            )
+
     def test_oversized_source_is_not_analyzed(self):
         with tempfile.TemporaryDirectory() as workspace:
             (Path(workspace) / "large.py").write_text("class TooLarge: pass\n")
