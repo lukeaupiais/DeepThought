@@ -328,6 +328,35 @@ def conflicts(items):
     return out
 
 
+def proposed_links(items):
+    """The links the overlay adds, as ``{from, to, type}`` with qualified
+    names where the code has them (a name the plan adds otherwise), for
+    checks such as architecture rules."""
+    out = []
+    for e in items:
+        if e["op"] == "unlink":
+            continue
+        node = e.get("node") or {}
+        source = (
+            e["name"]
+            if e["op"] == "add"
+            else node.get("qualified_name") or e.get("target")
+        )
+        for link in e["links"]:
+            to = link.get("resolved")
+            out.append(
+                {
+                    "from": source,
+                    "to": to.get("qualified_name")
+                    if isinstance(to, dict)
+                    else link["to"],
+                    "type": link.get("type"),
+                    "step": e["step"],
+                }
+            )
+    return out
+
+
 def counts(items):
     tally = {
         "added": 0,
