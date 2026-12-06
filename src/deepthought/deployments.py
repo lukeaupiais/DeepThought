@@ -57,6 +57,7 @@ def compose_declarations(facts, root=None):
                     if service.context is not None
                     else None,
                     runs=mounted_runs(service, root),
+                    profiles=tuple(sorted(service.profiles)),
                 )
             )
             for target in service.depends_on:

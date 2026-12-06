@@ -29,6 +29,7 @@ handler calls are not followed.
 """
 
 from .folding import text
+from .go_modules import nearest
 
 _GIN = "github.com/gin-gonic/gin"
 _ECHO = ("github.com/labstack/echo/v4", "github.com/labstack/echo")
@@ -67,6 +68,7 @@ _CALLS = {
         )
     },
 }
+_PACKAGES = frozenset(package for package, _, _ in _CALLS)
 _CHI_RENDER = "github.com/go-chi/render"
 # go-chi/render's package functions: (declaring package, function) ->
 # (direction, argument index, handler parameter type the first argument
@@ -215,7 +217,13 @@ def handler_payloads(function, content, calls, bound=None):
             )
             if not _handler_parameter(first, function, content, parameter_type, field):
                 continue
-        elif (key := (call.declared, call.receiver[1], call.method)) in _CALLS:
+        elif (
+            key := (
+                nearest(_PACKAGES, call.declared) if call.declared else None,
+                call.receiver[1],
+                call.method,
+            )
+        ) in _CALLS:
             direction, index = _CALLS[key]
         elif call.declared == "encoding/json" and key[1:] in _JSON:
             direction, index = _JSON[key[1:]], 0

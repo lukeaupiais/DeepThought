@@ -1337,7 +1337,7 @@ the chat model. The port answers from stored edges only:
   one line of counts) and `checkPlan(report=true)` the whole plan with
   `plan_places` for the final report. Contradicted decisions are (not affected on a place a step
   forces, covered by a step that does not reach it) and stale ones (places no
-  longer reached). Decisions follow their code to a newer snapshot: one whose `file:line` is no longer reached moves to the reached place with the same name in the same file (else the only one with that name), reported under `moved`; ambiguous ones stay stale. A plan evicted from memory is rebuilt from its commits.
+  longer reached). Decisions follow their code to a newer snapshot. Each decision records a fingerprint of the code it was made on (`src/deepthought/code_identity.py`: the declaration's text without its shared indentation, blank lines, trailing spaces or its own name, so the rule is the same in every language). When the code at its `file:line` is gone or is other code, the decision moves to the one reached place holding the same fingerprint that is new since the decision (a declaration that already existed then, such as an identical twin, is never followed to); without one, to the reached place with the same name in the same file, else the only one with that name. Moves and renames are reported under `moved` (`old -> new (use renamed use_helper)`). A decision is stale only when its code's text changed (`code changed since the decision`), other code took its place (that code is open again), or it is no longer reached; ambiguous ones stay stale. Measured on refactoring commits of four untuned repositories (httpx, bubbletea, hono, full-stack-fastapi-template; 320 commits): of 1,339 declarations whose name vanished, 809 were followed to a unique new declaration (44 of them renames, all checked by hand as the same code), 41 were ambiguous, and for all 266,000 kept declarations the fingerprint changed exactly when the text did. A plan evicted from memory is rebuilt from its commits.
   CLI: `plan-export` (every reached place with its verdict or "open"),
   `plan-log`, `plan-diff --base main --head draft`, `plan-merge --person`.
   The viewer reads the same history (`GET /api/plan/history`), and with
@@ -2154,6 +2154,23 @@ Selection is limited to one directory because repositories often keep
 alternative manifest sets (raw, release bundle, Kustomize base) for the same
 application; mixing them would link every Service to every copy.
 
+### Declared groups above the components
+
+The groups a repository declares above its components are `Area` nodes
+(`deepthought.declared_areas`), each with `grouped_by` and `name` (and
+`declared_in`, the file, for owners), and a `GROUPS` edge to each component
+it holds. Only declarations are read, never names:
+
+| Edge | Rule | Evidence |
+|------|------|----------|
+| owner Area -> GROUPS -> package component | `areas.codeowners-owner`: one owner set owns more than half of the files whose nearest package root is the component's, by the last matching CODEOWNERS rule (gitignore patterns, as GitHub, GitLab and Bitbucket read them); edge has `owned_files` and `files` | pattern_matched |
+| namespace Area -> GROUPS -> workload or Service | `areas.kubernetes-namespace`: the object's `metadata.namespace`, as written or rendered; `default` (where objects naming none go, and the namespace charts are rendered into) groups nothing | resolved |
+| Compose profile Area -> GROUPS -> Compose service | `areas.compose-profile`: the service lists the profile | resolved |
+
+Deploy units are grouped, not the packages they deploy: follow `GROUPS`
+then `DEPLOYS`. Choosing which grouping to draw is the viewer's
+([viewer levels](viewer-levels.md)).
+
 ### Environment variables deployments set
 
 Each environment variable a Compose service or a Kubernetes container sets
@@ -2266,19 +2283,29 @@ code uses it: a project's shared `.env` holds every service's address, and
 a database image loading it does not connect to them. Such an edge carries
 `shared_by` (the number of units the place sets) and `setting` (the
 variable or key node). When the tool outputs are combined, it stays only if
-a `READS_ENV` (or `READS_CONFIG`) edge of that variable, outside tests, is
-written in a file under the unit or under a component the unit `DEPLOYS`;
-otherwise it is left out, and the variable's `NAMES_SERVICE` edge still
+the unit's code reads that variable (a `READS_ENV` or `READS_CONFIG` edge,
+outside tests). The unit's own code is the files under it and under the
+components it `DEPLOYS`; a read counts from a function or method that code
+declares or reaches through `CALLS`, `DISPATCHES_TO` and
+`REFERENCES_FUNCTION`, or, for a read outside any function (a package
+variable, a config struct's `env:` tag), from a file that code reaches
+through `IMPORTS`. So a shared client package reading every service's
+address counts, for each unit, only the clients it calls. Otherwise it is
+left out, and the variable's `NAMES_SERVICE` edge still
 leads the code that reads it to the service. A value only one unit's entry
 writes (its own `environment` item, its container's `env`) links as before.
 Without the service contracts tool (which finds the reads) nothing is left
 out. A unit is one workload whatever renders it (a kustomize base and the
 overlays building on it declare one), and a place known only by its file
 (an overlay patch not placed on a line) is no shared line. On untuned
-repositories: a Go example with one `.env` for 8 services lost all 21
-links (no service's code is under its unit: one image runs any service's
-mounted directory, so code reaches the services only through the
-variables); a Go object store kept the 6 links its services and migrators
+repositories: a Go example with one `.env` for 8 services, where one image
+runs each service's mounted module (`compose-mounted-run`) and a shared
+client package reads every address, keeps the 4 links whose clients its
+services call (trainings to trainer and users, each HTTP service to its own
+gRPC server) and loses 17 (a database and an emulator image loading the
+file, and clients no code of the service calls; the Firestore emulator
+address the client library reads by itself is lost too, as no code reads
+it); a Go object store kept the 6 links its services and migrators
 get from per-service env files, whose config structs read each variable by
 `env:` tag; a kustomize repository with three overlays, Google's
 microservices demo (155 links), Instana's robot shop and 8 other Compose

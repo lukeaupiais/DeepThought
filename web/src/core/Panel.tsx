@@ -4,6 +4,7 @@ import type { HostBridge } from './bridge';
 import type { GraphClient } from './client';
 import { Drawn } from './Drawn';
 import { Focused, Skeleton } from './Focused';
+import { choiceLabel, groupingLine, insideWords, loadGroupBy, offered, saveGroupBy } from './grouping';
 import { MARKS } from './marks';
 import { shortName } from './names';
 import { CodeLevel } from './CodeLevel';
@@ -173,10 +174,10 @@ export function centreDetails(b: Box, boxes: (Box & { layer?: string })[], lines
 }
 
 /** Ask now for the picture Open would show, so it is there when tapped. */
-function prefetch(client: GraphClient, repo: string, snapshot: string, s: Spot) {
+function prefetch(client: GraphClient, repo: string, snapshot: string, s: Spot, groupBy?: string) {
   const quiet = (p: Promise<unknown>) => void p.catch(() => undefined);
-  if (s.level === 'system') quiet(client.architecture(repo, snapshot));
-  else if (s.level === 'area') quiet(client.architecture(repo, snapshot, s.area ?? undefined));
+  if (s.level === 'system') quiet(client.architecture(repo, snapshot, undefined, undefined, groupBy));
+  else if (s.level === 'area') quiet(client.architecture(repo, snapshot, s.area ?? undefined, undefined, groupBy));
   else if (s.level === 'service') quiet(client.inside(repo, snapshot, { component: s.component ?? '' }));
   else if (s.level === 'folder') quiet(client.inside(repo, snapshot, { component: s.component ?? '', path: s.folder ?? '' }));
   else if (s.level === 'code' && s.lens) {
@@ -208,8 +209,8 @@ function tileName(name: string): string {
 }
 
 /** The areas of the whole system, the one in view filled: where this picture sits. */
-function Overview({ client, repo, snapshot, spot, go }: { client: GraphClient; repo: string; snapshot: string; spot: Spot; go(next: Spot, name?: string): void }) {
-  const { value: view } = useLoad(() => client.architecture(repo, snapshot), [client, repo, snapshot]);
+function Overview({ client, repo, snapshot, spot, go, groupBy }: { client: GraphClient; repo: string; snapshot: string; spot: Spot; go(next: Spot, name?: string): void; groupBy?: string }) {
+  const { value: view } = useLoad(() => client.architecture(repo, snapshot, undefined, undefined, groupBy), [client, repo, snapshot, groupBy]);
   if (!view) return null;
   const areas = view.level === 'system';
   const current = areas ? spot.area : spot.drawn;
@@ -300,6 +301,14 @@ type OnMiddle = (to: Spot | null, name: string, extra?: { detail?: string; detai
 
 export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide }: PanelProps) {
   const [spot, setSpot] = useState<Spot | null>(start ?? null);
+  // The grouping the areas come from, as the person picked it for this repository.
+  const [groupBy, setGroupBy] = useState<string | undefined>(() => loadGroupBy(repo));
+  const onGroupBy = (by: string | undefined) => {
+    saveGroupBy(repo, by);
+    setGroupBy(by);
+    // Areas of another grouping have other names: show the system again.
+    setSpot((now) => (now ? { ...now, level: 'system', area: null, toward: null, reason: undefined } : now));
+  };
   const [back, setBack] = useState<{ spot: Spot; name: string }[]>([]);
   const [held, setHeld] = useState(false);
   const [names, setNames] = useState<Map<string, string>>(new Map());
@@ -384,7 +393,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     if (!cursor || held) return;
     let live = true;
     client
-      .openAt(repo, snapshot, cursor.path, cursor.line)
+      .openAt(repo, snapshot, cursor.path, cursor.line, groupBy)
       .then((open) => {
         if (!live) return;
         setError(null);
@@ -395,7 +404,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
     return () => {
       live = false;
     };
-  }, [client, repo, snapshot, cursor?.path, cursor?.line, held]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [client, repo, snapshot, cursor?.path, cursor?.line, held, groupBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const can: Record<Level, boolean> = {
     system: true,
@@ -429,7 +438,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   // Only a box the picture centres on is fetched ahead: the level-down
   // fallback shown before the picture loads may name no declaration.
   useEffect(() => {
-    if (downSpot && ours && middle!.to === downSpot) prefetch(client, repo, snapshot, downSpot);
+    if (downSpot && ours && middle!.to === downSpot) prefetch(client, repo, snapshot, downSpot, groupBy);
   }, [downKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The trail: every level above the one shown that this place has, then the one shown.
@@ -475,8 +484,8 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
   const level = (
     <>
       {spot.reason && spot.level !== 'code' && <p className="dt-panel-why dt-muted">Opened here because {spot.reason}.</p>}
-      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onNames={learn} onMiddle={onMiddle} />}
-      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth, plan }} onNames={learn} onMiddle={onMiddle} />}
+      {spot.level === 'system' && <SystemLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan, groupBy, onGroupBy }} onNames={learn} onMiddle={onMiddle} />}
+      {spot.level === 'area' && <AreaLevel {...{ client, elk, repo, snapshot, spot, go, opening: loadingName, width: pictureWidth, plan, groupBy }} onNames={learn} onMiddle={onMiddle} />}
       {(spot.level === 'service' || spot.level === 'folder') && (
         <InsideLevel {...{ client, elk, repo, snapshot, spot, go, bridge, opening: loadingName, width: pictureWidth, plan }} onMiddle={onMiddle} />
       )}
@@ -575,7 +584,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
             {level}
           </div>
           <aside className="dt-wide-side">
-            <Overview {...{ client, repo, snapshot, spot, go }} />
+            <Overview {...{ client, repo, snapshot, spot, go, groupBy }} />
             {ours && middle!.details && <DetailsList details={middle!.details} />}
             {openTo && (
               <button type="button" className="dt-cta" onClick={openTo}>
@@ -641,6 +650,8 @@ interface LevelProps {
   width?: number;
   /** A plan drawn on the picture: its places counted on each box. */
   plan?: string;
+  /** The grouping the areas come from; the server's default when unset. */
+  groupBy?: string;
 }
 
 /** The next picture's outline while its answer comes: no blank page between pictures. */
@@ -672,8 +683,42 @@ function useLoad<T>(load: () => Promise<T>, deps: unknown[]): { value: T | null;
 }
 
 
-function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width, plan }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
-  const { value: view, error } = useLoad(() => client.architecture(repo, snapshot, undefined, plan), [client, repo, snapshot, plan]);
+/**
+ * Where the areas come from, and the other groupings to pick from: owners,
+ * namespaces or profiles the repository declares, its folders, or the
+ * runtime links (a suggestion). Each says how many lines stay inside an
+ * area, so a grouping the code does not follow shows as such.
+ */
+function GroupChooser({ view, onPick }: { view: ArchitectureView; onPick(by: string | undefined): void }) {
+  const choices = offered(view);
+  const line = groupingLine(view);
+  if (choices.length < 2 && !line) return null;
+  return (
+    <div className="dt-grouping dt-small">
+      {line && <span className="dt-muted">{line} </span>}
+      {choices.length > 1 && (
+        <label>
+          Group by{' '}
+          <select
+            value={view.grouping?.by ?? ''}
+            onChange={(e) => onPick(e.target.value || undefined)}
+            aria-label="Group the areas by"
+          >
+            {!view.grouping?.by && <option value="">One picture</option>}
+            {choices.map((c) => (
+              <option key={c.by} value={c.by} title={[c.words, insideWords(c)].filter(Boolean).join('; ')}>
+                {choiceLabel(c)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </div>
+  );
+}
+
+function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, onMiddle, opening, width, plan, groupBy, onGroupBy }: LevelProps & { bridge: HostBridge; onNames(pairs: [string, string][]): void; onMiddle: OnMiddle; onGroupBy(by: string | undefined): void }) {
+  const { value: view, error } = useLoad(() => client.architecture(repo, snapshot, undefined, plan, groupBy), [client, repo, snapshot, plan, groupBy]);
   useEffect(() => {
     if (view) onNames(viewNames(view));
   }, [view]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -709,6 +754,7 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
         {one ? '' : `${view.summary.areas} area${view.summary.areas === 1 ? '' : 's'} · `}
         {view.summary.drawn_boxes} running part{view.summary.drawn_boxes === 1 ? '' : 's'}
       </p>
+      <GroupChooser view={view} onPick={onGroupBy} />
       <Focused
         boxes={view.boxes}
         lines={view.lines}
@@ -729,10 +775,10 @@ function SystemLevel({ client, elk, repo, snapshot, spot, go, bridge, onNames, o
   );
 }
 
-function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, opening, width, plan }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
+function AreaLevel({ client, repo, snapshot, spot, go, onNames, onMiddle, opening, width, plan, groupBy }: LevelProps & { onNames(pairs: [string, string][]): void; onMiddle: OnMiddle }) {
   const { value: view, error } = useLoad<ArchitectureView>(
-    () => client.architecture(repo, snapshot, spot.area ?? undefined, plan),
-    [client, repo, snapshot, spot.area, plan],
+    () => client.architecture(repo, snapshot, spot.area ?? undefined, plan, groupBy),
+    [client, repo, snapshot, spot.area, plan, groupBy],
   );
   useEffect(() => {
     if (view) onNames(viewNames(view));
