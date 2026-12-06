@@ -224,6 +224,17 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         use = [p for p in exported["places"] if p["name"].endswith("use")]
         self.assertTrue(use, exported["places"])
         self.assertEqual(use[0]["verdict"], "open", use)
+        # Decided by its own file:line, it is listed apart in the answer.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=[f"app.py:{use[0]['line']}"],
+            verdict="not_affected",
+            reason="reads only",
+        )
+        text = plan_loop.places_text(await plan_loop.export_plan(self.service, plan))
+        overruled = text.partition("marks not affected")[2]
+        self.assertIn("use", overruled, text)
 
     async def test_a_reloaded_plan_reads_its_intent_again(self):
         plan, names = await self.open()

@@ -1706,9 +1706,11 @@ def places_text(exported):
     """The plan read as its answer: every place the plan's layer adds,
     changes or deletes, then the places the plan decided change or covered
     that the layer does not hold, then the places still open (reached, not
-    yet decided), one line each and grouped by file. The list comes from the
-    plan itself, so nothing is lost retyping it."""
-    seen, changed, opened = set(), [], []
+    yet decided), then the places a step forces that the plan marks not
+    affected (the graph and the plan disagree; a reviewer settles it), one
+    line each and grouped by file. The list comes from the plan itself, so
+    nothing is lost retyping it."""
+    seen, changed, opened, overruled = set(), [], [], []
 
     def line(file, at, name, how):
         return f"- {file}:{at or ''} {name or ''}: {how}".rstrip()
@@ -1732,6 +1734,17 @@ def places_text(exported):
         if verdict in ("change", "covered"):
             how = verdict + (f" ({p['reason']})" if p.get("reason") else "")
             changed.append(
+                (
+                    p["file"],
+                    p.get("line") or 0,
+                    line(p["file"], p.get("line"), p.get("name"), how),
+                )
+            )
+        elif verdict == "not_affected" and p.get("kind") in _MUST:
+            how = "a step forces it; the plan says not affected" + (
+                f" ({p['reason']})" if p.get("reason") else ""
+            )
+            overruled.append(
                 (
                     p["file"],
                     p.get("line") or 0,
@@ -1766,6 +1779,10 @@ def places_text(exported):
             + section("Places the plan changes", changed)
             + [""]
             + section("Places still open", opened)
+            + [""]
+            + section(
+                "Places a step forces that the plan marks not affected", overruled
+            )
         )
         + "\n"
     )
