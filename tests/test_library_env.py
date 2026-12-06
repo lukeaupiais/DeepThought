@@ -99,7 +99,11 @@ class PythonPackageTests(unittest.TestCase):
                         "`example_client.client`/Client#debug().",
                         "`example_client`/connect().",
                         "`example_client.names`/EMULATOR.",
-                    }
+                    },
+                    # scip-python files a name it read from a type-checking
+                    # stub under the workspace: the installed module that
+                    # defines it is read.
+                    "workspace": {"`example_client.client`/connect#"},
                 },
             )
         constructed = [
@@ -118,7 +122,8 @@ class PythonPackageTests(unittest.TestCase):
                         ["CLIENT_DEBUG", "example_client/client.py:12", "call"]
                     ],
                     "`example_client`/connect().": constructed,
-                }
+                },
+                "workspace": {"`example_client.client`/connect#": constructed},
             },
         )
 
