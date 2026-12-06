@@ -1122,6 +1122,15 @@ class TypeScriptCallTests(unittest.TestCase):
         }
         self.assertEqual(callers[(3, "leaf")], "thunk")
         self.assertEqual(callers[(4, "leaf")], "nested")
+        # The wrapping calls run where the variable is declared.
+        self.assertEqual(
+            [
+                s.caller_id
+                for s in result.call_sites
+                if s.callee == "wrap" and s.line in (3, 4)
+            ],
+            [None, None, None],
+        )
         # A function inside an object argument is not the call's function.
         self.assertNotEqual(callers[(5, "leaf")], "data")
         found = links(result)

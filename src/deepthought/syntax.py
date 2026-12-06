@@ -202,6 +202,33 @@ def _js_wrapped_function(value, depth=0):
     )
 
 
+_JS_FUNCTION_LITERALS = frozenset(
+    {"arrow_function", "function_expression", "function", "generator_function"}
+)
+
+
+def _js_wrapper_call_declarator(node):
+    """The span of the variable declarator a call is part of when the
+    variable is bound to a call given a function literal and the call is
+    not inside that literal (``memo(...)`` in ``const App =
+    memo(() => ...)``): such a call runs where the variable is declared,
+    not when what it holds runs. None otherwise."""
+    outer = node.parent
+    while outer is not None:
+        if outer.type in _JS_FUNCTION_LITERALS:
+            return None
+        if outer.type == "variable_declarator":
+            value = outer.child_by_field_name("value")
+            if _js_function_value(value) or not _js_wrapped_function(value):
+                return None
+            return (
+                (outer.start_point.row + 1, outer.start_point.column),
+                (outer.end_point.row + 1, outer.end_point.column),
+            )
+        outer = outer.parent
+    return None
+
+
 def _function_typed(node):
     """Whether a TypeScript property signature's type is a function type."""
     annotation = node.child_by_field_name("type")
@@ -6765,11 +6792,15 @@ def extract_call_sites(
                 # Latest-starting enclosing span is the innermost declaration.
                 # A test case's own call (`it("x", fn)`, and `it.each(rows)`
                 # in `it.each(rows)("x", fn)`) is not inside it.
+                skip = _js_wrapper_call_declarator(node) if script else None
                 caller = next(
                     (
                         i
                         for s, e, i in spans
-                        if s <= start and end <= e and not (i in tests and s == start)
+                        if s <= start
+                        and end <= e
+                        and not (i in tests and s == start)
+                        and (s, e) != skip
                     ),
                     None,
                 )
