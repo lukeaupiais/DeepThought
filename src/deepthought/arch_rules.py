@@ -567,6 +567,10 @@ async def check_links(service, repo_url, snapshot_id, links, rules=None):
                     {
                         "rule": rule["id"],
                         "step": link.get("step"),
+                        "file": source["file"],
+                        "name": source["name"],
+                        "type": kind,
+                        "to": target["display_name"] or target["name"],
                         "line": f"{where} {source['name']} {kind} "
                         f"{target['display_name'] or target['name']}: breaks "
                         f"{rule['id']} ({describe(rule)})"

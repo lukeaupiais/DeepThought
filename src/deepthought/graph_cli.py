@@ -443,8 +443,9 @@ def parser():
                 choices=("json", "markdown"),
                 help="markdown: a design document with the plan's decisions",
             )
-        if name == "plan-check":
-            sub.add_argument("--report", action="store_true")
+        if name in ("plan-check", "plan-export"):
+            if name == "plan-check":
+                sub.add_argument("--report", action="store_true")
             sub.add_argument(
                 "--diff",
                 type=Path,
@@ -888,7 +889,13 @@ async def _execute(args, scip_report, scip_indexes):
                     )
                 }
             if args.command == "plan-export":
-                return await plan_loop.export_plan(service, args.plan, args.branch)
+                return await plan_loop.export_plan(
+                    service,
+                    args.plan,
+                    args.branch,
+                    diff=args.diff.read_text() if args.diff else None,
+                    own_edits=args.own_edits,
+                )
             if args.command == "plan-check":
                 return await plan_loop.check_plan(
                     service,

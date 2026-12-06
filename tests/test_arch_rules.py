@@ -205,6 +205,16 @@ class RuleGraphTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(answer["breaks_architecture_rules"]), 1, answer)
         self.assertIn("find READS task", answer["breaks_architecture_rules"][0])
+        exported = await plan_loop.export_plan(self.service, plan)
+        rows = exported["breaks_architecture_rules"]
+        self.assertEqual(
+            sorted((r["file"], r["name"], r["rule"], r["covered"]) for r in rows),
+            [
+                ("web/views.py", "export_tasks", "web-no-tables", False),
+                ("web/views.py", "find", "web-no-tables", False),
+            ],
+            rows,
+        )
         # Reported once: the next check lists only what is new.
         checked = await plan_loop.check_plan(self.service, plan)
         self.assertEqual(len(checked.get("breaks_architecture_rules", [])), 1)
