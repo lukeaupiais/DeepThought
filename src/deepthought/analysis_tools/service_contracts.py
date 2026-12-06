@@ -45,6 +45,7 @@ from ..service_contracts.config_documents import (
     FileConfig,
     GoValueReads,
     NodeConfig,
+    PythonConfigReads,
     ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
@@ -709,15 +710,27 @@ ROUTE_RULES = {
         EvidenceRule(
             "service-contracts.ts-rest-route",
             "pattern_matched",
-            "A router(contract, implementation) call of a ts-rest server, "
-            "which the scip-typescript index resolves to a package of ts-rest "
-            "(initServer of @ts-rest/express or @ts-rest/fastify, tsr of "
-            "@ts-rest/serverless), implements the contract: each member of "
-            "the implementation holding a function handles the route of the "
-            "same key, whose method and path the contract declares (routes "
-            "made with router of @ts-rest/core's initContract, followed "
-            "through names, member reads and imports by the index; pathPrefix "
-            "options are joined).",
+            "A call of a ts-rest server, which the scip-typescript index "
+            "resolves to a server package of ts-rest (router of initServer or "
+            "tsr, createNextHandler, createLambdaHandler, tsRestHandler, ...), "
+            "given a contract and an implementation object implements the "
+            "contract: each member of the implementation holding a function "
+            "handles the route of the same key, whose method and path the "
+            "contract declares (routes made with router of @ts-rest/core's "
+            "initContract, followed through names, member reads and imports "
+            "by the index; pathPrefix options are joined).",
+        )
+    ),
+    "express-indexed-access-path": register_rule(
+        EvidenceRule(
+            "service-contracts.express-route-access-path",
+            "pattern_matched",
+            "A call Jelly's access-path patterns match as a route method (get, "
+            "post, ..., all) of an Express app (express()) or Router, or of a "
+            "route(path) chain on one, with a handler argument declares this "
+            "path: the app or router flows from express to the call across "
+            "modules and parameters (a routes module given the app). Prefixes "
+            "given to use are joined.",
         )
     ),
     "koa-router-indexed": register_rule(
@@ -2665,7 +2678,14 @@ CONFIG_VALUE_RULE = register_rule(
         "the one the repository's configuration documents (YAML, JSON and "
         "TOML files that are not package, build, deployment or API "
         "manifests) nearest the reading file (the deepest directory holding "
-        "both) set at that key path, matched without case. TypeScript "
+        "both) set at that key path, matched without case. scip-python: "
+        "the destination is read by subscripts or .get from the mapping a "
+        "YAML, JSON or TOML loader the index resolves (yaml.safe_load, "
+        "json.load, tomllib.load) returns for a file whose path is fixed "
+        "in the code (text, __file__, pathlib and os.path joins of them); "
+        "the text is the one that file sets at that key path, matched with "
+        "case. "
+        "TypeScript "
         "compiler (JavaScript/TypeScript): the destination is a setting "
         "read by key path from node-config (the npm package config) or "
         "convict, as the compiler resolves the name to the package; the "
@@ -3918,6 +3938,41 @@ def _script_route_resolver(references):
         return found.pop() if len(found) == 1 else None
 
     return route_of
+
+
+def _with_access_paths(route_of, library_calls):
+    """``route_of`` that, where the index resolves nothing, takes a call
+    Jelly's access paths match as a route method (messaging.
+    JS_CLIENT_PATTERNS ``http-route``): (framework, HTTP method,
+    "access-path")."""
+
+    def resolved(file, name):
+        found = route_of(file, name)
+        if found is not None or name is None:
+            return found
+        member = name.parent
+        call = member.parent if member is not None else None
+        if call is None or call.type != "call_expression":
+            return None
+        client, kind = library_calls.get(file, {}).get(
+            (
+                call.start_point.row,
+                call.start_point.column,
+                call.end_point.row,
+                call.end_point.column,
+            ),
+            (None, None),
+        )
+        if client != "http-route":
+            return None
+        framework, verb = kind.split(":")
+        return (
+            framework,
+            ANY_METHOD if verb == "all" else verb.upper(),
+            "access-path",
+        )
+
+    return resolved
 
 
 # Request methods of HTTP client libraries, by the SCIP symbol the index
@@ -6195,6 +6250,19 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in [*sources, *test_sources]
             if c.language == "python"
         }
+        # Values Python code reads from a configuration document it loads
+        # (yaml.safe_load, json.load, tomllib.load of a fixed file).
+        python_config = PythonConfigReads(
+            config_documents,
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language == "python"
+            },
+            config_used,
+        )
+        python_config_readers = dict.fromkeys(python_constants, python_config)
 
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
@@ -6212,6 +6280,7 @@ class ServiceContractTool(AnalysisTool):
                 # Every Python file's: a value folded through the calls of
                 # a function (indexed_calls) is read in the calling file.
                 scope.enter_context(module_constants(python_constants))
+                scope.enter_context(config_values(python_config_readers))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
@@ -6490,7 +6559,7 @@ class ServiceContractTool(AnalysisTool):
                     parameter_routers=python_parameters.get(coverage.file),
                     python_router_of=python_router_of,
                     typed_routers=typed_routers.get(coverage.file),
-                    script_route_of=script_route_of,
+                    script_route_of=_with_access_paths(script_route_of, library_calls),
                     fastify_route_of=fastify.route_of,
                     ts_rest_routes=ts_rest.routes,
                     client_of=client_of,
@@ -7765,6 +7834,7 @@ class ServiceContractTool(AnalysisTool):
                             ROUTE_RULES[
                                 route.framework
                                 + ("-indexed" if route.receiver_indexed else "")
+                                + (f"-{route.found_by}" if route.found_by else "")
                             ]
                         ),
                     },

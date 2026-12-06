@@ -4,7 +4,7 @@ import { NO_PINS, PINS_LOADED, applyPins, exportLayouts, importLayouts, keep, lo
 import { drawnMeta } from './drawn';
 import { markOf, type Mark } from './marks';
 import { textWidth, wrap } from './text';
-import { DECISIONS, type Line, type Marks } from './view';
+import { DECISIONS, PLANNED, type Line, type Marks, type PlannedLine } from './view';
 
 type Shown = FocusBox & { role?: string; role_known?: boolean; area_name?: string; files?: number };
 
@@ -36,6 +36,62 @@ export interface FocusedProps {
   label: string;
   /** A plan's places counted on each box by decision: drawn as counts on its edge. */
   marks?: Marks;
+  /** Links a plan proposes to add or take away between the boxes drawn. */
+  planned?: PlannedLine[];
+  /** The plan's intent, drawn as a note above the picture. */
+  planTitle?: string | null;
+  /** What the plan decided or proposes on each box, drawn as notes beside it. */
+  notes?: Record<string, PlanNote[]>;
+  /** How many things the plan says on each box in all, when more than the notes listed. */
+  noteTotals?: Record<string, number>;
+  /** Parts the plan adds that are not in the code yet: dashed boxes. */
+  newBoxes?: { id: string; name: string }[];
+  /** Tap a note: open the code it is about. */
+  onNote?(note: PlanNote): void;
+}
+
+/** A view's plan notes split into what the picture draws: the notes and their totals. */
+export function splitNotes(raw: Record<string, { total: number; notes: PlanNote[] }> | undefined): { notes?: Record<string, PlanNote[]>; noteTotals?: Record<string, number> } {
+  if (!raw) return {};
+  const notes: Record<string, PlanNote[]> = {};
+  const noteTotals: Record<string, number> = {};
+  for (const [id, v] of Object.entries(raw)) {
+    notes[id] = v.notes;
+    noteTotals[id] = v.total;
+  }
+  return { notes, noteTotals };
+}
+
+/** One thing a plan says about a box: a decision or a proposed change. */
+export interface PlanNote {
+  role: string;
+  name?: string | null;
+  reason?: string | null;
+  file?: string | null;
+  line?: number | null;
+}
+
+const NOTE_SIZE = 13.5;
+const NOTE_LINE = 17;
+const NOTE_ROLE: Record<string, { word: string; tone: 'bad' | 'edit' | 'quiet' }> = {
+  open: { word: 'open', tone: 'bad' },
+  change: { word: 'change', tone: 'edit' },
+  covered: { word: 'covered', tone: 'quiet' },
+  not_affected: { word: 'not affected', tone: 'quiet' },
+  added: { word: '+ add', tone: 'edit' },
+  removed: { word: '− remove', tone: 'edit' },
+  changed: { word: '~ modify', tone: 'edit' },
+};
+const NOTE_ORDER = ['open', 'removed', 'added', 'changed', 'change', 'covered', 'not_affected'];
+
+/** The note beside a box: the most pressing thing the plan says there, in a verdict and a line. */
+export function noteWords(notes: PlanNote[], room: number, total = notes.length): { word: string; tone: string; lines: string[]; more: number; note: PlanNote } | null {
+  if (!notes.length) return null;
+  const sorted = [...notes].sort((a, b) => NOTE_ORDER.indexOf(a.role) - NOTE_ORDER.indexOf(b.role));
+  const top = sorted[0];
+  const role = NOTE_ROLE[top.role] ?? { word: top.role, tone: 'quiet' };
+  const text = top.reason || top.name || '';
+  return { word: role.word, tone: role.tone, lines: text ? wrap(text, room, NOTE_SIZE, 400, 2) : [], more: Math.max(total, sorted.length) - 1, note: top };
 }
 
 // Sizes in picture units: a phone shows the picture at about 0.85 of them.
@@ -181,7 +237,7 @@ function BoxText({ words, width, height, store }: { words: BoxWords; width: numb
  * middle; tap the middle box to open it. Names are shown in full, on more
  * lines when they need them.
  */
-const CHIP = 11;
+const CHIP = 11.5;
 
 /** A plan's decisions on one box as counts, most urgent first. */
 export function planChips(counts: Partial<Record<string, number>> | undefined): { text: string; tone: string; role: string }[] {
@@ -189,32 +245,84 @@ export function planChips(counts: Partial<Record<string, number>> | undefined): 
   return DECISIONS.filter((d) => counts[d.role]).map((d) => ({ text: String(counts[d.role]), tone: d.tone, role: d.role }));
 }
 
-/** Counts sitting on a box's top edge, right-aligned: they never move the picture. */
-function PlanChips({ counts, width }: { counts: Partial<Record<string, number>> | undefined; width: number }) {
-  const chips = planChips(counts);
-  if (!chips.length) return null;
-  const sized = chips.map((c) => ({ ...c, w: Math.max(18, textWidth(c.text, CHIP, 700) + 10) }));
-  const total = sized.reduce((a, c) => a + c.w + 3, -3);
-  let x = Math.max(4, width - total - 8);
+/**
+ * A plan on one box in two words (docs/plan-vocabulary.md): "3 open" in red
+ * while places there need a decision, else "in the plan" in the accent.
+ */
+export function planWords(counts: Partial<Record<string, number>> | undefined, _room?: number): { text: string; tone: string } | null {
+  if (!counts) return null;
+  if (counts.open) return { text: `${counts.open} open`, tone: 'bad' };
+  return Object.values(counts).some((n) => n) ? { text: 'in the plan', tone: 'edit' } : null;
+}
+
+/** The plan's decisions on a box, in words, on its bottom edge: they never move the picture. */
+function PlanChips({ counts, width, height }: { counts: Partial<Record<string, number>> | undefined; width: number; height: number }) {
+  const words = planWords(counts, width - 12);
+  if (!words) return null;
+  const w = Math.min(width - 8, textWidth(words.text, CHIP, 600) + 16);
   return (
-    <g className="dt-f-plan" aria-label={chips.map((c) => `${c.text} ${c.role.replace('_', ' ')}`).join(', ')}>
-      {sized.map((c) => {
-        const at = x;
-        x += c.w + 3;
-        return (
-          <g key={c.role} className={`dt-chip is-${c.tone}`} transform={`translate(${at} -9)`}>
-            <rect width={c.w} height={18} rx={9} />
-            <text x={c.w / 2} y={13} textAnchor="middle" style={{ fontSize: CHIP }}>
-              {c.text}
-            </text>
-          </g>
-        );
-      })}
+    <g className={`dt-f-plan dt-chip is-${words.tone}`} transform={`translate(${(width - w) / 2} ${height - 10})`}>
+      <rect width={w} height={20} rx={10} />
+      <text x={w / 2} y={14} textAnchor="middle" style={{ fontSize: CHIP }}>
+        {words.text}
+      </text>
     </g>
   );
 }
 
-export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks }: FocusedProps) {
+/** A plan's proposed code on one box in words: "plan: +1 add · −1 remove · ~2 modify". */
+export function plannedWords(counts: Partial<Record<string, number>> | undefined, room = Infinity): string | null {
+  if (!counts) return null;
+  const shown = PLANNED.filter((p) => counts[p.role]);
+  if (!shown.length) return null;
+  const full = `plan: ${shown.map((p) => `${p.sign}${counts[p.role]} ${p.words}`).join(' · ')}`;
+  if (textWidth(full, CHIP, 600) + 16 <= room) return full;
+  // Narrow boxes keep every count, by its sign alone.
+  return `plan: ${shown.map((p) => `${p.sign}${counts[p.role]}`).join(' ')}`;
+}
+
+/** How a proposed link reads beside its line. */
+export function plannedLineWords(l: Pick<PlannedLine, 'type' | 'removes'>): string {
+  const what = (l.type ?? 'link').toLowerCase().replace(/_/g, ' ');
+  return l.removes ? `unlink: ${what}` : `link: ${what}`;
+}
+
+/**
+ * The picture's lines with a plan's proposed links: a link the code already
+ * draws between the same two boxes carries the plan's words, any other is a
+ * line of its own. Only links between boxes in the picture are drawn.
+ */
+export function withPlanned(
+  boxes: { id: string }[],
+  lines: (Line & { label?: string })[],
+  planned: PlannedLine[] | undefined,
+): { lines: (Line & { label?: string })[]; kinds: Map<string, 'adds' | 'removes' | 'extends' | 'trims'> } {
+  const kinds = new Map<string, 'adds' | 'removes' | 'extends' | 'trims'>();
+  if (!planned?.length) return { lines, kinds };
+  const ids = new Set(boxes.map((b) => b.id));
+  const out = lines.map((l) => ({ ...l }));
+  for (const p of planned) {
+    if (!ids.has(p.from) || !ids.has(p.to)) continue;
+    const words = plannedLineWords(p);
+    const same = out.find((l) => l.from === p.from && l.to === p.to);
+    if (same) {
+      // The link is drawn already: it carries the plan's words, and stays
+      // as it is unless the plan takes it away.
+      // A drawn line can hold other links, so a link the plan takes away
+      // is said on it rather than striking the whole line.
+      // The plan's words come first, so they stay when the line's are cut.
+      same.label = `${words} · ${same.label ?? same.reads_as ?? ''}`.replace(/ · $/, '');
+      kinds.set(same.id, p.removes ? 'trims' : 'extends');
+      continue;
+    }
+    const id = `plan:${p.from}>${p.to}:${p.type ?? ''}:${p.removes ? 'x' : '+'}`;
+    out.push({ id, from: p.from, to: p.to, kind: 'PLANNED', reads_as: words, label: words, links: 1, evidence_type: 'resolved', evidence_counts: {}, rules: [], contracts: [] } as Line & { label: string });
+    kinds.set(id, p.removes ? 'removes' : 'adds');
+  }
+  return { lines: out, kinds };
+}
+
+export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, noteTotals, newBoxes, onNote }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -231,22 +339,45 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
     setPins(next);
     if (saveKey) savePins(saveKey, next);
   };
-  const boxes = useMemo(() => applyPins(given, pins), [given, pins]);
+  const withNew = useMemo(
+    () => (newBoxes?.length ? [...given, ...newBoxes.map((b) => ({ ...b, kind: 'planned', group: 'inside' }) as unknown as Shown)] : given),
+    [given, newBoxes],
+  );
+  const pinnedBoxes = useMemo(() => applyPins(withNew, pins), [withNew, pins]);
+  const { lines, kinds } = useMemo(() => withPlanned(pinnedBoxes, drawnLines, planned), [pinnedBoxes, drawnLines, planned]);
+  // Both ends of a link the plan adds or takes away are part of the plan.
+  const planEnds = new Set(lines.filter((l) => kinds.has(l.id)).flatMap((l) => [l.from, l.to]));
+  const touched = (b: Shown) => b.kind === 'planned' || planEnds.has(b.id) || !!notes?.[b.id]?.length;
+  const W = width ?? FOCUS_WIDTH;
+  // On a narrow screen a plan keeps only what it touches; a wide one keeps the rest faded around it.
+  const boxes = notes && W < 700 ? pinnedBoxes.filter(touched) : pinnedBoxes;
   useEffect(() => setPicked(null), [given, here]);
   const pinned = pins.centre && boxes.some((b) => b.id === pins.centre) ? pins.centre : null;
-  const centre = picked ?? (here && boxes.some((b) => b.id === here) ? here : pinned ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
-  const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : drawnMeta(b));
+  // With a plan, the picture starts on what it changes.
+  const planStart = notes ? busiest(boxes.filter(touched), lines) : null;
+  const hereOk = here && boxes.some((b) => b.id === here) && (!planStart || touched(boxes.find((b) => b.id === here)!));
+  const centre = picked ?? (hereOk ? here : pinned ?? planStart ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
+  // Notes take a column on the right; the boxes keep the rest.
+  const side = notes ? (W >= 700 ? 280 : 170) : 0;
+  const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : b.kind === 'planned' ? '+ add' : drawnMeta(b));
   const placed = useMemo(
     () =>
       centre
         ? layoutFocus(boxes, lines, centre, {
-            width: width ?? FOCUS_WIDTH,
+            width: W - side,
             heightOf: (b, w, isFocus) => boxWords(b as Shown, w, isFocus, metaOf(b as Shown)).height,
             widthOf: (b) => wantWidth(b as Shown),
+            first: notes
+              ? (id) => {
+                  const b = boxes.find((x) => x.id === id)!;
+                  return b.kind === 'planned' ? 3 : planEnds.has(id) ? 2 : touched(b) ? 1 : 0;
+                }
+              : undefined,
+            perRow: notes && W < 700 ? 2 : undefined,
             kept: pins.kept,
           })
         : null,
-    [boxes, lines, centre, width, here, hereWords, pins.kept], // eslint-disable-line react-hooks/exhaustive-deps
+    [boxes, lines, centre, width, here, hereWords, side, pins.kept], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const centreBox = boxes.find((b) => b.id === centre);
   useEffect(() => {
@@ -275,9 +406,33 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
   // Only a box with a line to the middle can be kept in its rows.
   const touchesCentre = (id: string) => lines.some((l) => (l.from === centre && l.to === id) || (l.to === centre && l.from === id));
   const hasRow = left.length > 0 || !!note || !!saveKey;
+  // The plan's note on top, the picture under it, a box's note beside it.
+  const titleLines = planTitle ? wrap(planTitle, W - 40, 15.5, 600, 3) : [];
+  const top = titleLines.length ? titleLines.length * 20 + 28 : 0;
+  const noteAt: { id: string; x: number; y: number; h: number; words: NonNullable<ReturnType<typeof noteWords>>; path: string }[] = [];
+  if (notes) {
+    let floor = top;
+    const order = boxes
+      .map((b) => ({ b, at: placed.boxes.get(b.id) }))
+      .filter((x) => x.at && notes[x.b.id]?.length)
+      .sort((a, b) => a.at!.y - b.at!.y || a.at!.x - b.at!.x);
+    for (const { b, at } of order) {
+      const words = noteWords(notes[b.id], side - 24, noteTotals?.[b.id]);
+      if (!words) continue;
+      const h = 30 + words.lines.length * NOTE_LINE + (words.more ? NOTE_LINE : 0);
+      const y = Math.max(floor, top + at!.y);
+      const rightmost = ![...placed.boxes.values()].some((o) => o !== at && o.x > at!.x && o.y < at!.y + at!.height && o.y + o.height > at!.y);
+      const path = rightmost
+        ? `M${at!.x + at!.width} ${top + at!.y + 14} H${W - side + 2} V${y + 14} H${W - side + 8}`
+        : `M${at!.x + at!.width - 12} ${top + at!.y + at!.height} V${top + at!.y + at!.height + 10} H${W - side + 2} V${y + 14} H${W - side + 8}`;
+      noteAt.push({ id: b.id, x: W - side + 8, y, h, words, path });
+      floor = y + h + 8;
+    }
+  }
+  const svgHeight = Math.max(top + placed.height, ...noteAt.map((n) => n.y + n.h + 8));
   return (
     <div className="dt-focused">
-      <svg viewBox={`0 0 ${placed.width} ${placed.height}`} role="img" aria-label={label} style={width ? { maxWidth: placed.width } : undefined}>
+      <svg viewBox={`0 0 ${placed.width + side} ${svgHeight}`} role="img" aria-label={label} style={width ? { maxWidth: placed.width + side } : undefined}>
         <defs>
           <marker id="dt-f-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
             <path d="M0 0L10 5L0 10z" className="dt-f-head" />
@@ -286,6 +441,36 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
             <path d="M0 0L10 5L0 10z" className="dt-f-head-hot" />
           </marker>
         </defs>
+        {titleLines.length > 0 && (
+          <g className="dt-f-plannote">
+            <rect x={6} y={6} width={W - 12} height={top - 14} rx={8} />
+            {titleLines.map((t, i) => (
+              <text key={i} x={20} y={30 + i * 20}>
+                {t}
+              </text>
+            ))}
+          </g>
+        )}
+        {noteAt.map((n) => (
+          <g key={`note:${n.id}`} className={`dt-f-note is-${n.words.tone}`} role="button" onClick={() => (onNote && n.words.note.file && n.words.note.line ? onNote(n.words.note) : tap(boxes.find((b) => b.id === n.id)!))}>
+            <path className="dt-f-notelink" d={n.path} />
+            <rect x={n.x} y={n.y} width={side - 14} height={n.h} rx={6} />
+            <text x={n.x + 10} y={n.y + 20} className="dt-f-noteword">
+              {n.words.word}
+            </text>
+            {n.words.lines.map((t, i) => (
+              <text key={i} x={n.x + 10} y={n.y + 20 + (i + 1) * NOTE_LINE} className="dt-f-notetext">
+                {t}
+              </text>
+            ))}
+            {n.words.more > 0 && (
+              <text x={n.x + 10} y={n.y + 20 + (n.words.lines.length + 1) * NOTE_LINE} className="dt-f-notemore">
+                +{n.words.more} more
+              </text>
+            )}
+          </g>
+        ))}
+        <g transform={`translate(0 ${top})`}>
         {box && (
           <g className="dt-f-frame">
             <path d={box.d} />
@@ -295,7 +480,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
         {placed.lines.map((l) => {
           const hot = !!toward && (l.from === toward || l.to === toward);
           return (
-            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}`}>
+            <g key={l.id} className={`dt-f-line${hot ? ' is-hot' : ''}${kinds.has(l.id) ? ` is-plan-${kinds.get(l.id)}` : marks && !(marks[l.from] && marks[l.to]) ? ' is-faded' : ''}`}>
               <polyline points={l.points.map((p) => `${p.x},${p.y}`).join(' ')} markerEnd={`url(#${hot ? 'dt-f-arrow-hot' : 'dt-f-arrow'})`} />
               {l.words && (
                 <text x={l.at.x} y={l.at.y} className="dt-f-words">
@@ -315,7 +500,7 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${b.kind === 'planned' ? ' is-planned' : ''}${notes?.[b.id]?.some((n) => n.role === 'removed') ? ' is-removed' : ''}${marks && !marks[b.id] && b.kind !== 'planned' && !planEnds.has(b.id) ? ' is-faded' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}
@@ -325,10 +510,11 @@ export function Focused({ boxes: given, lines, here, toward, hereWords, onOpen, 
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
-              {marks && <PlanChips counts={marks[b.id]} width={at.width} />}
+              {marks && !notes && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>
           );
         })}
+        </g>
       </svg>
       {hasRow && editing === null && (
         <div className="dt-f-row">

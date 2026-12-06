@@ -15,14 +15,14 @@ change made from the snapshot in view) is drawn as a **review**: the plan is
 what the author said the change would touch, and ``plan_gate.gate_plan``
 compares it with what the diff did and what the graph says must change:
 
-- ``done``: a planned edit the diff carries out;
-- ``not_done``: a planned edit the diff leaves out;
-- ``updated``: a place that must change with an edit, which the diff
-  changes too;
+- ``done``: a planned edit the diff carries out, or a place that must
+  change with an edit, which the diff changes too;
+- ``missing``: a planned edit the diff leaves out, or a place that must
+  change with an edit the diff carried out, which the diff leaves as it was;
 - ``unplanned``: a declaration or file the diff changes that no edit names
-  and no edit makes change;
-- ``left``: a place that must change with an edit the diff carried out,
-  which the diff leaves as it was.
+  and no edit makes change.
+
+The words are the plan vocabulary's (docs/plan-vocabulary.md).
 
 Every view counts these on the box each place is drawn in, by the same rule
 it uses for links, so a plan reads the same at every level.
@@ -47,7 +47,7 @@ PLAN_PLACES = 500
 ROLES = ("edit", "gap", "covered")
 GRAPH_ROLES = ("change", "covered", "not_affected", "open")
 GRAPH_PREFIX = "graph:"
-REVIEW_ROLES = ("done", "not_done", "updated", "unplanned", "left")
+REVIEW_ROLES = ("done", "missing", "unplanned")
 DIFF_SUFFIXES = (".diff", ".patch")
 
 
@@ -153,10 +153,10 @@ def plan_places(report):
 
 
 def review_places(checked, review):
-    """The places a review names: planned edits done and not done (placed
-    where the plan check resolved them), other changes (updated when an edit
+    """The places a review names: planned edits done or missing (placed
+    where the plan check resolved them), other changes (done when an edit
     made them necessary, unplanned otherwise), and places that must change
-    with a done edit and were left as they were."""
+    with a done edit and were left as they were (missing)."""
     resolved = {e["id"]: e.get("resolved") for e in checked.get("edits", [])}
     places = []
 
@@ -176,14 +176,15 @@ def review_places(checked, review):
 
     for edit in review.get("edits", []):
         item = resolved.get(edit["id"])
-        if item and edit.get("status") in ("done", "not_done"):
-            add(edit["status"], item, [edit["id"]], item.get("line"))
+        if item and edit.get("status") in ("done", "not_done", "missing"):
+            role = "done" if edit["status"] == "done" else "missing"
+            add(role, item, [edit["id"]], item.get("line"))
     for item in review.get("done_not_planned", {}).get("items", []):
-        role = "updated" if item.get("in_plan_scope") else "unplanned"
+        role = "done" if item.get("in_plan_scope") else "unplanned"
         add(role, item, [], (item.get("changed_lines") or [None])[0])
     for item in review.get("users_left_unchanged", {}).get("items", []):
         line = (item.get("lines") or [None])[0] or item.get("declared_at")
-        add("left", item, item.get("needed_by", []), line)
+        add("missing", item, item.get("needed_by", []), line)
     return places
 
 
@@ -212,11 +213,11 @@ def review_summary(review):
         "verdict": review.get("verdict"),
         "summary": review.get("summary"),
         "places": {
-            "done": sum(1 for e in edits if e.get("status") == "done"),
-            "not_done": review.get("planned_not_done", {}).get("count", 0),
-            "updated": sum(1 for i in unplanned if i.get("in_plan_scope")),
+            "done": sum(1 for e in edits if e.get("status") == "done")
+            + sum(1 for i in unplanned if i.get("in_plan_scope")),
+            "missing": review.get("planned_not_done", {}).get("count", 0)
+            + review.get("users_left_unchanged", {}).get("count", 0),
             "unplanned": sum(1 for i in unplanned if not i.get("in_plan_scope")),
-            "left": review.get("users_left_unchanged", {}).get("count", 0),
         },
         "complete": not any(
             review.get(key, {}).get("truncated")
@@ -302,3 +303,177 @@ def graph_plan_summary(name, export, places, snapshot_id):
         # one, places that moved may land in other boxes.
         "other_snapshot": export.get("snapshot") != snapshot_id,
     }
+
+
+# What a plan's proposed code does to the code that is there, drawn on the
+# box holding it: a new node, a node taken away, a node changed in place.
+PLANNED_ROLES = ("added", "removed", "changed")
+
+
+def _overlay_end(node, file):
+    node = node or {}
+    return {
+        "id": node.get("qualified_name"),
+        "file": file,
+        "name": node.get("name"),
+        "line": node.get("line"),
+        "is_file": not node.get("qualified_name"),
+    }
+
+
+def overlay_places(overlay):
+    """The proposed code of a graph plan (``plan_overlay.entries``, each with
+    an ``anchor`` file: where the code it is about lives, or for new code the
+    file or folder it goes in) as places drawn on the boxes holding them, and
+    the proposed links as lines between those boxes.
+
+    Every move reads the same way at any level: ``add`` puts new code where
+    it goes, ``remove`` takes code away, ``modify`` changes it in place,
+    ``replace`` takes one node away and puts another in its place (new, or
+    code that is there already), ``link``/``unlink`` add or take away a link.
+    """
+    places, lines = [], []
+    by_name = {e.get("name"): e for e in overlay if e.get("op") == "add"}
+
+    def new_part(entry):
+        # New code with nowhere in the snapshot to go yet (a folder or
+        # package that does not exist): a part of its own, named by where
+        # it goes, else by its name.
+        where = (entry.get("target") or "").rstrip("/").split("/")[-1]
+        return where or entry.get("name") or "new"
+
+    for entry in overlay:
+        op, file, node = entry.get("op"), entry.get("anchor"), entry.get("node")
+        name = (node or {}).get("name") or entry.get("name") or entry.get("target")
+        roles = {
+            "add": ["added"],
+            "remove": ["removed"],
+            "modify": ["changed"],
+            "replace": ["removed"] + (["added"] if entry.get("to_is_new") else []),
+        }.get(op, [])
+        if file:
+            for role in roles:
+                places.append(
+                    {
+                        "role": role,
+                        "step": entry.get("step"),
+                        "file": file,
+                        "name": name,
+                        "endpoint": _overlay_end(node if op != "add" else None, file),
+                    }
+                )
+        elif op == "add":
+            places.append(
+                {
+                    "role": "added",
+                    "step": entry.get("step"),
+                    "file": None,
+                    "name": name,
+                    "new_part": new_part(entry),
+                    "endpoint": {"file": None, "new_part": new_part(entry)},
+                }
+            )
+        for link in entry.get("links") or ():
+            resolved = link.get("resolved")
+            to_part = None
+            if resolved == "proposed":
+                new = by_name.get(link.get("to")) or {}
+                to_file, to_node = new.get("anchor"), None
+                if not to_file and new:
+                    to_part = new_part(new)
+            elif isinstance(resolved, dict):
+                to_file, to_node = resolved.get("file"), resolved
+            else:
+                to_file, to_node = None, None
+            from_part = new_part(entry) if op == "add" and not file else None
+            if not (file or from_part) or not (to_file or to_part):
+                continue
+            lines.append(
+                {
+                    "step": entry.get("step"),
+                    "type": link.get("type"),
+                    "removes": op == "unlink",
+                    "new_from": op == "add",
+                    "new_to": resolved == "proposed",
+                    "from": _overlay_end(node if op != "add" else None, file)
+                    | ({"new_part": from_part} if from_part else {}),
+                    "to": _overlay_end(to_node, to_file)
+                    | ({"new_part": to_part} if to_part else {}),
+                }
+            )
+    return places, lines
+
+
+NOTE_ORDER = (
+    "open",
+    "removed",
+    "added",
+    "changed",
+    "change",
+    "covered",
+    "not_affected",
+)
+NOTES_PER_BOX = 6
+# Within one decision, a place a step names comes before one it reaches.
+REACH_ORDER = ("step", "forced", "member", "retest")
+
+
+def plan_notes(placed):
+    """What a plan says on each drawn box, most pressing first: ``placed``
+    pairs a box id with a place (a decision, or proposed code). Each note
+    keeps the place's decision, its short name, its reason and where its
+    code is, so a tap opens it."""
+    notes = {}
+    for box, place in placed:
+        if not box:
+            continue
+        name = place.get("name") or ""
+        notes.setdefault(box, []).append(
+            {
+                "role": place["role"],
+                "name": name.replace("/", ".").split(".")[-1] or name or None,
+                "reason": place.get("reason") or None,
+                "file": place.get("file"),
+                "line": place.get("line"),
+                "reach": place.get("kind"),
+            }
+        )
+    rank = {role: i for i, role in enumerate(NOTE_ORDER)}
+    reach = {kind: i for i, kind in enumerate(REACH_ORDER)}
+
+    from .source_roles import source_roles
+
+    def order(n):
+        # Code that runs comes before tests, examples and generated code
+        # (the same source roles every answer uses).
+        side = bool(source_roles(n["file"] or "")) if n["file"] else False
+        return (
+            rank.get(n["role"], len(rank)),
+            side,
+            reach.get(n.pop("reach", None), len(reach)),
+            n["name"] or "",
+        )
+
+    out = {}
+    for box, items in sorted(notes.items()):
+        keyed = sorted(((order(n), n) for n in items), key=lambda x: x[0])
+        out[box] = {
+            "total": len(items),
+            "notes": [n for _, n in keyed[:NOTES_PER_BOX]],
+        }
+    return out
+
+
+def new_part_id(name):
+    return f"planned:{name}"
+
+
+def planned_boxes(places, lines):
+    """The parts a plan adds that the snapshot has nowhere to draw yet."""
+    names = {p["new_part"] for p in places if p.get("new_part")} | {
+        end["new_part"]
+        for line in lines
+        for end in (line["from"], line["to"])
+        if end.get("new_part")
+    }
+    return [{"id": new_part_id(n), "name": n} for n in sorted(names)]

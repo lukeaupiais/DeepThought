@@ -93,6 +93,12 @@ def config_values(readers):
             _CONFIG.pop(key, None)
 
 
+def config_reader(content):
+    """The reader of configuration values in force for the file whose
+    contents are ``content`` (``config_values``), else None."""
+    return _CONFIG.get(id(content))
+
+
 # {id(file content): {(start byte, end byte): (variable, fallback)}}: the
 # TypeScript compiler's environment reads of names, member accesses and
 # calls (``ts_facts``), set by ``compiler_values``.

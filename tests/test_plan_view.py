@@ -10,9 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from deepthought.plan_view import (  # noqa: E402
+    plan_notes,
+    planned_boxes,
     graph_plan_entry,
     graph_plan_id,
     graph_plan_places,
+    overlay_places,
     graph_plan_summary,
     plan_files,
     plan_places,
@@ -251,16 +254,16 @@ class ReviewTests(unittest.TestCase):
             [(p["role"], p["name"], p["line"]) for p in places],
             [
                 ("done", "f", 2),
-                ("not_done", "m", 1),
+                ("missing", "m", 1),
                 ("unplanned", "g", 4),
-                ("updated", "h", None),
-                ("left", "k", 9),
+                ("done", "h", None),
+                ("missing", "k", 9),
             ],
         )
         summary = plan_summary("p", REPORT, review)["review"]
         self.assertEqual(
             summary["places"],
-            {"done": 1, "not_done": 1, "updated": 1, "unplanned": 1, "left": 1},
+            {"done": 2, "missing": 2, "unplanned": 1},
         )
 
 
@@ -362,11 +365,12 @@ class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
             roles,
         )
         self.assertIn(
-            ("updated", "web/src/main/java/w/StatsReader.java", "StatsReader.read"),
+            ("done", "web/src/main/java/w/StatsReader.java", "StatsReader.read"),
             roles,
         )
         self.assertIn(
-            ("left", "web/src/main/java/w/StatsReader.java", "StatsReader.again"), roles
+            ("missing", "web/src/main/java/w/StatsReader.java", "StatsReader.again"),
+            roles,
         )
         self.assertNotIn("unplanned", {p["role"] for p in plan["places"]})
 
@@ -374,11 +378,10 @@ class StoredPlanTests(unittest.IsolatedAsyncioTestCase):
         names = {b["id"]: b["name"] for b in view["boxes"]}
         marks = {names[k]: v for k, v in view["marks"].items()}
         self.assertEqual(marks["stats"]["done"], 1)
-        self.assertEqual(marks["web"]["updated"], 1)
-        self.assertGreaterEqual(marks["web"]["left"], 1)
+        self.assertEqual(marks["web"]["done"], 1)
+        self.assertGreaterEqual(marks["web"]["missing"], 1)
         review = view["plan"]["review"]
-        self.assertEqual(review["places"]["done"], 1)
-        self.assertEqual(review["places"]["updated"], 1)
+        self.assertEqual(review["places"]["done"], 2)
 
 
 REVIEWED_DIFF = """\
@@ -393,3 +396,237 @@ REVIEWED_DIFF = """\
 -  public String read() { return rest.getForObject("http://stats/stats/latest", String.class); }
 +  public String read() { return rest.getForObject("http://stats/stats/latest?count=1", String.class); }
 """
+
+
+class OverlayPlacesTests(unittest.TestCase):
+    """A plan's proposed code reads the same for every move and language."""
+
+    NODE = {"name": "f", "qualified_name": "r::a/x.py::f", "file": "a/x.py", "line": 3}
+    OTHER = {"name": "g", "qualified_name": "r::b/y.go::g", "file": "b/y.go", "line": 9}
+
+    def test_new_code_with_nowhere_to_go_is_a_part_of_its_own(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "add",
+                "name": "Quote",
+                "target": "svc/pricing/",
+                "anchor": None,
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "link",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "links": [{"type": "REQUESTS", "to": "Quote", "resolved": "proposed"}],
+            },
+        ]
+        places, lines = overlay_places(overlay)
+        self.assertEqual(places[0]["new_part"], "pricing")
+        self.assertEqual(lines[0]["to"]["new_part"], "pricing")
+        self.assertEqual(
+            planned_boxes(places, lines), [{"id": "planned:pricing", "name": "pricing"}]
+        )
+
+    def test_notes_on_a_box_put_open_decisions_first(self):
+        notes = plan_notes(
+            [
+                (
+                    "b",
+                    {
+                        "role": "covered",
+                        "name": "pkg.h",
+                        "reason": "handled",
+                        "file": "x",
+                        "line": 1,
+                    },
+                ),
+                ("b", {"role": "open", "name": "pkg.Svc/Get", "file": "y", "line": 2}),
+                (None, {"role": "open", "name": "z"}),
+            ]
+        )
+        self.assertEqual(notes["b"]["total"], 2)
+        listed = notes["b"]["notes"]
+        self.assertEqual([n["role"] for n in listed], ["open", "covered"])
+        self.assertEqual(listed[0]["name"], "Get")
+        self.assertEqual(listed[1]["reason"], "handled")
+
+    def test_a_place_a_step_names_comes_before_one_it_reaches(self):
+        notes = plan_notes(
+            [
+                ("b", {"role": "open", "name": "a", "kind": "retest"}),
+                ("b", {"role": "open", "name": "z", "kind": "step"}),
+            ]
+        )
+        self.assertEqual([n["name"] for n in notes["b"]["notes"]], ["z", "a"])
+
+    def test_a_test_comes_after_code_that_runs(self):
+        notes = plan_notes(
+            [
+                (
+                    "b",
+                    {
+                        "role": "open",
+                        "name": "Bench",
+                        "file": "p/x_test.go",
+                        "kind": "step",
+                    },
+                ),
+                (
+                    "b",
+                    {
+                        "role": "open",
+                        "name": "Serve",
+                        "file": "p/x.go",
+                        "kind": "retest",
+                    },
+                ),
+            ]
+        )
+        self.assertEqual([n["name"] for n in notes["b"]["notes"]], ["Serve", "Bench"])
+        self.assertNotIn(None, notes)
+
+    def test_each_move_is_drawn_where_its_code_lives(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "remove",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "modify",
+                "aspect": "signature",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [],
+            },
+            {
+                "step": "e3",
+                "op": "replace",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "to": "h",
+                "to_is_new": True,
+                "links": [],
+            },
+            {
+                "step": "e4",
+                "op": "add",
+                "name": "n",
+                "node": None,
+                "anchor": "a/z.py",
+                "links": [],
+            },
+            {
+                "step": "e5",
+                "op": "add",
+                "name": "lost",
+                "node": None,
+                "anchor": None,
+                "links": [],
+            },
+        ]
+        places, lines = overlay_places(overlay)
+        self.assertEqual(
+            [(p["role"], p["file"]) for p in places],
+            [
+                ("removed", "a/x.py"),
+                ("changed", "b/y.go"),
+                ("removed", "a/x.py"),
+                ("added", "a/x.py"),
+                ("added", "a/z.py"),
+                ("added", None),
+            ],
+        )
+        # New code with nowhere to go yet is a part of its own, named by it.
+        self.assertEqual(places[-1]["new_part"], "lost")
+        self.assertTrue(places[-2]["endpoint"]["is_file"])
+        self.assertEqual(lines, [])
+
+    def test_links_join_code_and_proposed_code(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "add",
+                "name": "n",
+                "node": None,
+                "anchor": "a/z.py",
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "link",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [{"type": "CALLS", "to": "n", "resolved": "proposed"}],
+            },
+            {
+                "step": "e3",
+                "op": "unlink",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [{"type": "READS", "to": "f", "resolved": self.NODE}],
+            },
+            {
+                "step": "e4",
+                "op": "link",
+                "node": self.OTHER,
+                "anchor": "b/y.go",
+                "links": [{"type": "CALLS", "to": "gone", "resolved": None}],
+            },
+        ]
+        _, lines = overlay_places(overlay)
+        self.assertEqual(
+            [
+                (
+                    x["from"]["file"],
+                    x["to"]["file"],
+                    x["type"],
+                    x["removes"],
+                    x["new_to"],
+                )
+                for x in lines
+            ],
+            [
+                ("b/y.go", "a/z.py", "CALLS", False, True),
+                ("b/y.go", "a/x.py", "READS", True, False),
+            ],
+        )
+
+
+class FieldPlanTests(unittest.TestCase):
+    def test_a_plan_sits_on_the_field_or_the_part_its_code_is_in(self):
+        import asyncio
+
+        from deepthought.system_view import SystemViews
+
+        views = SystemViews(None)
+
+        async def path(repo, snapshot, start, line=None):
+            return {"boxes": [{"id": "f:total"}, {"id": "c:orders"}], "lines": []}
+
+        async def marks(repo, snapshot, plan):
+            places = [
+                {"id": "f:total", "role": "change", "name": "Order.total"},
+                {"id": "m:sum", "role": "open", "name": "sum", "file": "o/a.go"},
+                {"id": "m:far", "role": "open", "name": "far", "file": "x/b.go"},
+            ]
+            return {"title": "Make totals exact"}, places, []
+
+        async def homes(repo, snapshot, files):
+            return {"o/a.go": [{"qualified_name": "c:orders"}]}
+
+        views._field_path, views._plan_marks, views._homes = path, marks, homes
+        view = asyncio.run(views.field_path("r", "s", "f:total", plan="graph:p"))
+        self.assertEqual(
+            view["marks"], {"c:orders": {"open": 1}, "f:total": {"change": 1}}
+        )
+        self.assertEqual(view["plan_notes"]["c:orders"]["notes"][0]["name"], "sum")
+        self.assertEqual(view["plan"]["title"], "Make totals exact")
+        # An evidence read stays as it is.
+        plain = asyncio.run(views.field_path("r", "s", "f:total", line="l1"))
+        self.assertNotIn("marks", plain)

@@ -34,6 +34,10 @@ export interface FocusOptions {
   heightOf?: HeightOf;
   /** How wide a box would like to be to show its words on one line. */
   widthOf?: (box: FocusBox) => number;
+  /** How much a box should go first in its row (say, what a plan touches most): higher first. */
+  first?: (id: string) => number;
+  /** Boxes in a row at most (3 by default). */
+  perRow?: number;
   /** Boxes a person kept in the picture, in their order: first in their row. */
   kept?: string[];
 }
@@ -89,7 +93,11 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   const keptAt = (id: string) => (kept.includes(id) ? kept.indexOf(id) : kept.length);
   const rank = (ids: string[], other: string) =>
     [...new Set(ids)].sort(
-      (a, b) => keptAt(a) - keptAt(b) || strength(lines, b, other) - strength(lines, a, other) || byId.get(a)!.name.localeCompare(byId.get(b)!.name),
+      (a, b) =>
+        keptAt(a) - keptAt(b) ||
+        (options.first?.(b) ?? 0) - (options.first?.(a) ?? 0) ||
+        strength(lines, b, other) - strength(lines, a, other) ||
+        byId.get(a)!.name.localeCompare(byId.get(b)!.name),
     );
   const below = rank(lines.filter((l) => l.from === focus && byId.has(l.to) && l.to !== focus).map((l) => l.to), focus);
   const aboveAll = rank(
@@ -101,8 +109,9 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   // Boxes a person kept keep their order.
   const own = (ids: string[]) =>
     kept.some((k) => ids.includes(k)) ? ids : [...ids.filter((id) => !byId.get(id)!.outside), ...ids.filter((id) => byId.get(id)!.outside)];
-  const above = own(aboveAll.slice(0, PER_ROW));
-  const first = own(below.slice(0, PER_ROW));
+  const perRow = options.perRow ?? PER_ROW;
+  const above = own(aboveAll.slice(0, perRow));
+  const first = own(below.slice(0, perRow));
   const placed = new Set([focus, ...above, ...first]);
   // One more step down from each box below, so a call is followed to the
   // store or service it ends at.
@@ -110,8 +119,8 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   for (const parent of first) {
     let taken = 0;
     for (const l of lines) {
-      if (taken >= SECOND_PER_PARENT || second.length >= PER_ROW) break;
-      if (l.from === parent && byId.has(l.to) && !placed.has(l.to)) {
+      if (taken >= SECOND_PER_PARENT || second.length >= perRow) break;
+      if (l.from === parent && byId.has(l.to) && !placed.has(l.to) && (!options.first || options.first(l.to) > 0)) {
         second.push({ parent, id: l.to, line: l });
         placed.add(l.to);
         taken++;

@@ -33,7 +33,7 @@ export interface GraphClient {
   lensImpact(repo: string, snapshot: string, path: string, line: number): Promise<LensImpactView>;
   requestPath(repo: string, snapshot: string, path: string, line: number): Promise<RequestPathView>;
   dataEvidence(repo: string, snapshot: string, line: string): Promise<InsideEvidence>;
-  fieldPath(repo: string, snapshot: string, field: string): Promise<FieldView>;
+  fieldPath(repo: string, snapshot: string, field: string, plan?: string): Promise<FieldView>;
   fieldEvidence(repo: string, snapshot: string, field: string, line: string): Promise<InsideEvidence>;
   /** With ``repo``, also the plans kept in the graph for it. */
   plans(repo?: string): Promise<PlanFile[]>;
@@ -127,8 +127,8 @@ export class HttpGraphClient implements GraphClient {
     return this.get<InsideEvidence>('/api/view/data', { repo, snapshot, line });
   }
 
-  fieldPath(repo: string, snapshot: string, field: string) {
-    return this.get<FieldView>('/api/view/field', { repo, snapshot, field });
+  fieldPath(repo: string, snapshot: string, field: string, plan?: string) {
+    return this.get<FieldView>('/api/view/field', { repo, snapshot, field, ...(plan ? { plan } : {}) });
   }
 
   fieldEvidence(repo: string, snapshot: string, field: string, line: string) {
