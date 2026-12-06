@@ -156,16 +156,27 @@ class TestCaseTests(unittest.TestCase):
         }
         self.assertEqual(targets, {"Function"})
 
-    def test_other_calls_with_callbacks_declare_nothing(self):
+    def test_other_calls_with_callbacks_declare_no_test_case(self):
         result = analyze(
             {
                 "add.ts": "export function add(a: number, b: number) { return a + b }\n",
                 "other.test.ts": NOT_TESTS,
             }
         )
+        # A function passed after a string written out whole is a function
+        # literal named by its call (syntax.function_literal), not a test.
         self.assertEqual(
-            [d.symbol for d in result.definitions if d.file == "other.test.ts"],
-            [],
+            [
+                (d.kind, d.symbol, d.function_value)
+                for d in result.definitions
+                if d.file == "other.test.ts"
+            ],
+            [
+                ("Function", 'test("assigned")', True),
+                ("Function", 'runner.it("member")', True),
+                ("Function", 'it.sometimes("unknown modifier")', True),
+                ("Function", 'check("other function")', True),
+            ],
         )
         sites = [
             s
@@ -173,7 +184,7 @@ class TestCaseTests(unittest.TestCase):
             if s.file == "other.test.ts" and s.callee == "add"
         ]
         self.assertEqual(len(sites), 8)
-        self.assertTrue(all(s.caller_id is None for s in sites))
+        self.assertEqual(sum(s.caller_id is None for s in sites), 4)
 
     def test_javascript_test_cases_too(self):
         result = analyze(
