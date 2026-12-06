@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { impactRows } from './CodeLevel';
+import { headline } from './Focused';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
@@ -176,5 +177,15 @@ describe('crumb names before a picture names a box', () => {
   it('reads a component id as the folder its manifest sits in', () => {
     expect(componentWords('r::internal/trainings/go.mod::component')).toBe('trainings');
     expect(componentWords(null)).toBe('Service');
+  });
+});
+
+
+describe('plan headline', () => {
+  it('keeps the intent up to its first colon or sentence end', () => {
+    expect(headline('Move pricing into its own service: split the tables, then the calls.')).toBe('Move pricing into its own service');
+    expect(headline('Retire the old queue. Then drop its table.')).toBe('Retire the old queue');
+    expect(headline('Short: x')).toBe('Short: x');
+    expect(headline('Rename the user id field')).toBe('Rename the user id field');
   });
 });

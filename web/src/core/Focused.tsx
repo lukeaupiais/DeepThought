@@ -322,6 +322,16 @@ export function withPlanned(
   return { lines: out, kinds };
 }
 
+/**
+ * A plan's headline: its intent up to the first colon or sentence end, when
+ * that leaves a few words; the whole intent stays in the note's tooltip.
+ */
+export function headline(intent: string): string {
+  const text = intent.trim().replace(/\s+/g, ' ');
+  const m = /^(.{12,}?)(?::\s|[.;!?](?:\s|$)|\s[-–—]\s)/.exec(text);
+  return m ? m[1].trim() : text;
+}
+
 export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, noteTotals, newBoxes, onNote }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
@@ -407,7 +417,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const touchesCentre = (id: string) => lines.some((l) => (l.from === centre && l.to === id) || (l.to === centre && l.from === id));
   const hasRow = left.length > 0 || !!note || !!saveKey;
   // The plan's note on top, the picture under it, a box's note beside it.
-  const titleLines = planTitle ? wrap(planTitle, W - 40, 15.5, 600, 3) : [];
+  const titleLines = planTitle ? wrap(headline(planTitle), W - 40, 15.5, 600, 2) : [];
   const top = titleLines.length ? titleLines.length * 20 + 28 : 0;
   const noteAt: { id: string; x: number; y: number; h: number; words: NonNullable<ReturnType<typeof noteWords>>; path: string }[] = [];
   if (notes) {
@@ -443,6 +453,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
         </defs>
         {titleLines.length > 0 && (
           <g className="dt-f-plannote">
+            <title>{planTitle}</title>
             <rect x={6} y={6} width={W - 12} height={top - 14} rx={8} />
             {titleLines.map((t, i) => (
               <text key={i} x={20} y={30 + i * 20}>
