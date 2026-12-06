@@ -223,7 +223,7 @@ type Consumer struct {
 }
 
 func NewConsumer(topics []string) *Consumer {
-\treturn &Consumer{topics: topics}
+\treturn &Consumer{nil, topics}
 }
 
 func (c *Consumer) Start() {
@@ -312,7 +312,7 @@ class GoConstructorFieldTests(unittest.TestCase):
             edges,
             [
                 # A list split from a variable's default, through the field
-                # NewConsumer sets: a site for each topic.
+                # NewConsumer's unkeyed literal sets: a site for each topic.
                 ("bus.audit", "CONSUMES", 15, ("bus/main.go:22",)),
                 ("bus.billing", "CONSUMES", 15, ("bus/main.go:22",)),
                 # A wrapper's parameter: the literal its caller passes.

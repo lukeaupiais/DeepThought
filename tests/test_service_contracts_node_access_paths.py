@@ -180,6 +180,64 @@ class AccessPathClientTests(unittest.TestCase):
             self.assertEqual(get_rule(rule_id).evidence_type, "pattern_matched")
 
 
+SERVER = """const express = require('express');
+const routes = require('./routes');
+
+const app = express();
+routes(app);
+app.listen(3000);
+"""
+
+ROUTES = """const users = require('./users');
+
+module.exports = function (app) {
+  app.get('/users/:id', users.show);
+  app.post('/users', users.create);
+  app.route('/articles/:id').put(users.show).delete(users.show);
+  // A setting read, not a route: no handler.
+  app.get('env');
+};
+"""
+
+USERS = """exports.show = function show(req, res) {};
+exports.create = function create(req, res) {};
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+@unittest.skipUnless(_jelly(), "the pinned Jelly is not installed")
+@needs_typescript
+class AccessPathRouteTests(unittest.TestCase):
+    def test_routes_on_an_app_passed_to_a_module(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in {
+                "web/package.json": '{"name": "web"}',
+                "web/server.js": SERVER,
+                "web/routes.js": ROUTES,
+                "web/users.js": USERS,
+            }.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            asyncio.run(tool.analyze("r"))
+        _, routes, _, _, _ = tool.last_facts
+        self.assertEqual(
+            sorted((r.line, r.methods, r.path, r.found_by) for r in routes),
+            [
+                (4, ("GET",), "/users/{var}", "access-path"),
+                (5, ("POST",), "/users", "access-path"),
+                (6, ("DELETE",), "/articles/{var}", "access-path"),
+                (6, ("PUT",), "/articles/{var}", "access-path"),
+            ],
+        )
+        self.assertEqual(
+            get_rule("service-contracts.express-route-access-path").evidence_type,
+            "pattern_matched",
+        )
+
+
 class NestClientSymbolTests(unittest.TestCase):
     def test_client_methods(self):
         # scip-typescript's symbols for a client's send and emit, and for

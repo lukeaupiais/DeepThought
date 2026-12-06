@@ -1,5 +1,6 @@
 """Plans refined in rounds and kept in the graph like commits."""
 
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -67,7 +68,48 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         roles = {(p["file"], p["role"]) for p in drawn["places"]}
         self.assertIn(("app.py", "change"), roles)
         self.assertEqual(len(drawn["places"]), len(exported["places"]), drawn["places"])
-        summary, _ = await views._plan_marks(repo, snapshot, f"graph:{plan}")
+        summary, marked, lines = await views._plan_marks(
+            repo, snapshot, f"graph:{plan}"
+        )
+        # A change_signature step proposes one modified piece of code.
+        self.assertEqual(summary["planned"], {"added": 0, "removed": 0, "changed": 1})
+        self.assertEqual(lines, [])
+        self.assertGreaterEqual(len(marked), len(drawn["places"]))
+        # Proposed code is drawn where it goes: by the file it is about, by
+        # the first file under a folder, or by the file declaring a name.
+        anchored = await views._anchor_overlay(
+            repo,
+            snapshot,
+            [
+                {
+                    "step": "e1",
+                    "op": "add",
+                    "name": "n",
+                    "target": "app.py",
+                    "node": None,
+                    "links": [],
+                },
+                {
+                    "step": "e2",
+                    "op": "add",
+                    "name": "m",
+                    "target": names["helper"],
+                    "node": None,
+                    "links": [],
+                },
+                {
+                    "step": "e3",
+                    "op": "add",
+                    "name": "z",
+                    "target": "nowhere/",
+                    "node": None,
+                    "links": [],
+                },
+            ],
+        )
+        self.assertEqual(anchored[0]["anchor"], "app.py")
+        self.assertIsNotNone(anchored[1]["anchor"])
+        self.assertIsNone(anchored[2]["anchor"])
         self.assertEqual(summary["source"], "graph")
         self.assertEqual(sum(summary["places"].values()), len(drawn["places"]))
         self.assertFalse(summary["other_snapshot"])
@@ -119,6 +161,67 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history["unmerged"]["steps_added"], [])
         listed = await views.graph_plans(repo)
         self.assertEqual(listed[0]["branch"], "main")
+
+    async def test_what_a_class_holds_changes_with_the_proposed_code(self):
+        repo, snapshot, names = await self.write(
+            {
+                "store.py": "class Store:\n    def get(self, key):\n        return key\n",
+                "clock.py": "class Clock:\n    def now(self):\n        return 1\n",
+                "service.py": "from store import Store\n\nclass Service:\n"
+                "    def __init__(self, store: Store):\n        self.store = store\n\n"
+                "    def read(self, key):\n        return self.store.get(key)\n",
+            }
+        )
+        opened = await plan_loop.edit_plan(
+            self.service, intent="Stamp reads", repo_url=repo, snapshot_id=snapshot
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        # Calling into a type the class already takes changes nothing it holds.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "link",
+                    "target": names["Service.read"],
+                    "to": names["Store.get"],
+                    "kind": "calls",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertNotIn("holds no", json.dumps(report))
+        # A type it holds no way to reach: the class must take one.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[
+                {
+                    "op": "link",
+                    "target": names["Service.read"],
+                    "to": names["Clock.now"],
+                    "kind": "calls",
+                }
+            ],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("Service holds no Clock", json.dumps(report), report)
+        # Removing a field's only reader leaves it read by nothing.
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "remove", "target": names["Service.read"]}],
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn(
+            "Service.store [must change: Service.store is read by nothing",
+            report["open"],
+            report,
+        )
+        self.assertTrue(answer)
 
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
