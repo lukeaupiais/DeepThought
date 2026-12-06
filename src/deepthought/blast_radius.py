@@ -697,7 +697,8 @@ async def blast_radius(
                     exclude_tests,
                     failure,
                 )
-            return await _walk(
+            trace = {}
+            answer = await _walk(
                 tx,
                 subject,
                 repo_url,
@@ -712,9 +713,71 @@ async def blast_radius(
                 view,
                 failure,
                 stops,
+                trace=trace,
             )
+            if group is None:
+                await _text_search(
+                    service, tx, answer, trace, exclude_tests, repo_url, snapshot_id
+                )
+            return answer
         finally:
             await tx.rollback()
+
+
+# Contracts code names by a string it writes out whole: a text search for
+# that string finds their uses.
+_TEXT_CONTRACTS = ("EnvironmentVariable", "MessageDestination")
+
+
+async def _text_search(service, tx, answer, trace, exclude, repo_url, snapshot_id):
+    """Whether a text search for the subject's name would find more than
+    the answer: every line of the analyzed files naming a declaration
+    subject is accounted for (a link from a place the walk reached, the
+    declaration, an import, a comment, a string, another declaration of the
+    name, a call no resolver linked and why, a test the answer leaves out)
+    and what is left is named. Said in ``text_search``; when nothing is
+    left, ``completeness`` says a text search adds nothing. Needs the
+    service's workspace (the files as analyzed); it only adds to an answer
+    and never fails it."""
+    root = trace.get("root") or {}
+    named = root.get("contract_kind") in _TEXT_CONTRACTS
+    if (
+        getattr(service, "workspace", None) is None
+        or not isinstance(answer, dict)
+        or (root.get("contract") and not named)
+        or root.get("file_node")
+        or not root.get("name")
+    ):
+        return
+    # A declaration by the last part of its name; a variable or a message
+    # destination by its whole name, as code writes it in a string.
+    name = root["name"] if named else root["name"].rsplit(".", 1)[-1]
+    ids = {
+        id
+        for id, node in trace["seeds"].items()
+        if node is root or node.get("qualified_name") == root.get("qualified_name")
+    }
+    try:
+        check = await service.account_mentions(
+            tx, name, ids, set(trace["nodes"]), repo_url, snapshot_id
+        )
+    except Exception:  # noqa: BLE001 - an answer never fails for its check
+        return
+    if not check:
+        return
+    from .result_text import text_search_sentence
+
+    if exclude:
+        tests = [e for e in check.get("left_out") or () if _is_test(e["file"])]
+        check["left_out"] = [e for e in check["left_out"] if e not in tests]
+        check["excluded_tests"] = len(tests)
+    said, settled = text_search_sentence(check)
+    answer["text_search"] = said
+    if settled and isinstance(answer.get("completeness"), str):
+        answer["completeness"] = (
+            answer["completeness"].rstrip(".")
+            + f"; a text search for {name} finds nothing more."
+        )
 
 
 async def _rows(tx, query, **parameters):
@@ -1931,6 +1994,7 @@ async def _walk(
     failure=None,
     stops=None,
     reached_only=False,
+    trace=None,
 ):
     root, seeds = await _seeds(tx, subject, repo_url, snapshot_id)
     if failure is None:
@@ -1939,6 +2003,10 @@ async def _walk(
     # reached from, not walked past.
     stopped = {}
     nodes = dict(seeds)
+    if trace is not None:
+        # What the answer reached, for its text search (``_text_search``):
+        # ``nodes`` loses what the answer drops as it goes.
+        trace.update(root=root, seeds=seeds, nodes=nodes)
     # A declaration (or a file) that changes changes what it produces: what
     # it and the declarations it calls write, publish and set, whose
     # readers and consumers depend on it though they never call it. They

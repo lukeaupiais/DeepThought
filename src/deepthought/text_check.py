@@ -93,20 +93,25 @@ def mentions(path, content, name):
             kind = CODE
         else:
             node = tree.root_node.descendant_for_byte_range(start, start + len(word))
+            if not node.is_named and node.type == name:
+                # The language's own keyword (`delete user.id`, `new X`),
+                # not a name.
+                continue
             kind = _kind(node)
         if rank[kind] > rank.get(lines.get(line), -1):
             lines[line] = kind
     return lines
 
 
-def declaration_lines(source_code, start_line, name):
-    """The lines a declaration's header spans up to its name: a mention
-    of the name there is the declaration itself (decorators and modifiers
-    may come first)."""
-    if not source_code or start_line is None:
-        return {start_line} if start_line is not None else set()
-    pattern = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
-    for offset, text in enumerate(source_code.split("\n")[:40]):
-        if pattern.search(text):
-            return set(range(start_line, start_line + offset + 1))
-    return {start_line}
+def declaration_lines(mentioned, start_line):
+    """The lines a declaration's header spans, from its first line (as the
+    graph records it) down to the first line at or after it that names it
+    (``mentioned``: the file's lines naming it, ``mentions``' keys): a
+    mention there is the declaration itself. The file's own lines decide,
+    not the declaration's recorded source, which may start earlier (a
+    Python declaration's source holds its decorators, its first line is
+    the ``def``)."""
+    if start_line is None:
+        return set()
+    after = [line for line in mentioned if start_line <= line < start_line + 40]
+    return set(range(start_line, min(after) + 1)) if after else {start_line}
