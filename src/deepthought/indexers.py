@@ -803,6 +803,10 @@ class IndexRun:
     dependencies: dict | None = None
     fixture_probes: dict | None = None
     protocols: dict | None = None
+    # The environment variables the installed packages the index names read
+    # in their own code (``deepthought.library_env``): {package: [[name,
+    # where]]}. Kept in the receipt, not the report.
+    library_env: dict | None = None
     # Files left out of the index because the indexer crashed on them.
     crashed: tuple = ()
 
@@ -1218,6 +1222,10 @@ def run_indexer(
             run.protocols = _link_protocols(
                 parsed, cwd, env, environ, Path(scratch), timeout
             )
+        if spec.name in LIBRARY_ENV_INDEXERS:
+            run.library_env = _library_env(
+                spec, parsed, dependencies, [base, indexed_root]
+            )
         # The indexers record the workspace's absolute URI; documents are
         # relative to it, and nothing reads it, so it is fixed to keep the
         # index the same wherever the workspace lives.
@@ -1273,6 +1281,14 @@ def run_indexer(
                     else {}
                 ),
                 **({"protocols": run.protocols} if run.protocols is not None else {}),
+                **(
+                    {
+                        "library_env": run.library_env,
+                        "library_env_version": LIBRARY_ENV_VERSION,
+                    }
+                    if run.library_env is not None
+                    else {}
+                ),
                 **({"crashed": list(crashed)} if crashed else {}),
                 **(
                     {
@@ -1425,6 +1441,40 @@ def _probe_fixtures(
     }
 
 
+# The indexers whose installed packages are read for the environment
+# variables they read (Go's are read by gofacts, from the module cache).
+LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
+# Raised when what is read changes: a kept index is then made again.
+LIBRARY_ENV_VERSION = 1
+
+
+def _library_env(spec, parsed, dependencies, directories):
+    """{package: [[variable, where]]} for the installed packages the index
+    names that read a variable in their own code, while they are on disk."""
+    from .library_env import (
+        javascript_package_env,
+        python_package_env,
+        referenced_packages,
+    )
+
+    packages = referenced_packages(parsed).get(LIBRARY_ENV_INDEXERS[spec.name], ())
+    try:
+        if spec.name == "scip-python":
+            site = (dependencies or {}).get("site")
+            return python_package_env(site, packages) if site else {}
+        from .js_dependencies import install_directories
+
+        # The project's own folder first, then each folder packages were
+        # installed in (a nested service's package.json installs beside it).
+        installed = Path(directories[-1])
+        return javascript_package_env(
+            [*directories, *(installed / d for d in install_directories(installed))],
+            packages,
+        )
+    except (OSError, ValueError):
+        return {}
+
+
 def _link_protocols(parsed, cwd, env, environ, scratch, timeout):
     """Record in ``parsed`` the classes that satisfy a Protocol of it
     structurally, as the pinned pyright checks them in the environment the
@@ -1519,6 +1569,11 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
             or producer.get("executable_sha256") != _hash(executable.resolve())
             or (spec.name == "scip-go" and producer.get("go_version") != toolchain)
             or not _dependencies_complete(producer.get("dependencies"))
+            # Kept before the packages' reads were: made again to read them.
+            or (
+                spec.name in LIBRARY_ENV_INDEXERS
+                and producer.get("library_env_version") != LIBRARY_ENV_VERSION
+            )
         ):
             return False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -1530,6 +1585,7 @@ def _reuse(slot, spec, executable, toolchain, before, output, receipt_path, run)
     run.documents = tuple(receipt.get("documents", ()))
     if "dependencies" in producer:
         run.dependencies = producer["dependencies"]
+    run.library_env = producer.get("library_env")
     return True
 
 
@@ -2394,6 +2450,9 @@ def ingest_indexed(report, repository_id, workspace=None):
             ingested = with_diagnostic(ingested, missing)
         for name in left_out_packages(run):
             ingested = with_diagnostic(ingested, Diagnostic(DEPENDENCY_LEFT_OUT, name))
+        library_env = _receipt_library_env(run["index"])
+        if library_env:
+            ingested = dataclasses.replace(ingested, library_env=library_env)
         sources.append((ingested, run["receipt_sha256"]))
     return unify_workspace_versions(sources)
 
@@ -2478,6 +2537,23 @@ def unify_workspace_versions(sources):
 # without some of the project's dependencies: a reference into one of them
 # has no symbol, so the call binds nowhere (``scip_calls``).
 DEPENDENCIES_UNAVAILABLE = "dependencies_unavailable"
+
+
+def _receipt_library_env(index):
+    """The installed packages' environment reads an index's receipt keeps:
+    {(manager, package): ((variable, where), ...)}."""
+    try:
+        receipt = json.loads(Path(str(index) + ".sources.json").read_text())
+        found = receipt["producer"].get("library_env") or {}
+        manager = LIBRARY_ENV_INDEXERS.get(receipt["producer"]["name"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if manager is None:
+        return None
+    return {
+        (manager, package): tuple((name, at) for name, at in reads)
+        for package, reads in found.items()
+    }
 
 
 def with_diagnostic(ingested, diagnostic):

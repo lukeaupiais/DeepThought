@@ -212,6 +212,68 @@ def go_library_reads(library_env):
     ]
 
 
+# What a library's own lookup is called, by the manager its packages come
+# from.
+LIBRARY_LOOKUPS = {"python": "library os.environ", "npm": "library process.env"}
+_IMPORT_LINE = re.compile(
+    rb"^\s*(?:import\b|from\s+\S+\s+import\b|export\s+\*?\s*\{?[^;]*\bfrom\b)"
+    rb"|\brequire\s*\("
+)
+# SCIP's Import role.
+_IMPORT_ROLE = 0x2
+
+
+def indexed_library_reads(indexes, sources):
+    """EnvReads of the references a Python or JavaScript file makes to an
+    installed package that reads a variable in its own code (an ingested
+    index's ``library_env``, see ``deepthought.library_env``): the call
+    reads it through the package, ``via`` the package and where it reads it.
+
+    ``sources`` maps the files to read to their content; references on an
+    import line, or to a module itself, do not use the package. The caller
+    keeps the first in each function."""
+    from ..library_env import symbol_package
+
+    found = []
+    for index, _ in indexes:
+        packages = getattr(index, "library_env", None)
+        if not packages:
+            continue
+        lines = {}
+        for reference in index.references:
+            content = sources.get(reference.file)
+            if (
+                content is None
+                or reference.symbol_roles & _IMPORT_ROLE
+                or reference.native_id.endswith("/")
+            ):
+                continue
+            named = symbol_package(reference.native_id)
+            reads = packages.get(named) if named is not None else None
+            if not reads:
+                continue
+            if reference.file not in lines:
+                lines[reference.file] = content.split(b"\n")
+            text = lines[reference.file]
+            if 0 < reference.line <= len(text) and _IMPORT_LINE.search(
+                text[reference.line - 1]
+            ):
+                continue
+            for name, at in reads:
+                if _known(name):
+                    found.append(
+                        EnvRead(
+                            reference.file,
+                            reference.line,
+                            reference.column,
+                            name,
+                            LIBRARY_LOOKUPS[named[0]],
+                            f"{named[1]} {at}",
+                        )
+                    )
+    return found
+
+
 _GO_IMPORT_BLOCK = re.compile(rb"(?m)^import\s*(?:\(([^)]*)\)|([^\n]*))")
 _GO_IMPORT_SPEC = re.compile(rb'(?:([A-Za-z_]\w*|\.)\s+)?"([^"]+)"')
 

@@ -870,6 +870,10 @@ class AnalysisResult:
     # whole workspace rather than parsed from one file, so it is not part of
     # the artifact.
     compiler_modules: object = field(default=None, compare=False, repr=False)
+    # The environment variables installed packages the index names read in
+    # their own code, from the index's receipt (``deepthought.library_env``):
+    # {(manager, package): ((variable, where), ...)}.
+    library_env: object = field(default=None, compare=False, repr=False)
 
     def __post_init__(self):
         if self.status not in {"succeeded", "partial", "failed", "cancelled"}:

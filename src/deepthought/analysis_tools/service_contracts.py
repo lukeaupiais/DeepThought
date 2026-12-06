@@ -2794,6 +2794,41 @@ ERROR_CODE_RULES = {
     ),
 }
 ENV_READ_RULES = {
+    **{
+        function: register_rule(
+            EvidenceRule(
+                f"service-contracts.env-{language}-library",
+                "pattern_matched",
+                f"The code refers (as the {indexer} index resolves the name) "
+                f"to a function, class or value of an installed {kind} "
+                "whose own non-test source, as installed for the index, reads "
+                f"the variable with {how} and this constant name (a literal"
+                f"{constant}). Placed at the first such reference in each "
+                "function, outside import lines; via names the package and "
+                "where it reads the variable. Code the package runs from "
+                "other packages is not read, and a call need not reach the "
+                "read.",
+            )
+        )
+        for function, language, indexer, kind, how, constant in (
+            (
+                "library os.environ",
+                "python",
+                "scip-python",
+                "distribution",
+                "os.environ[...], os.environ.get or os.getenv",
+                " or a module-level string constant of the distribution",
+            ),
+            (
+                "library process.env",
+                "javascript",
+                "scip-typescript",
+                "npm package",
+                "process.env.NAME or process.env['NAME']",
+                "",
+            ),
+        )
+    },
     "library os.Getenv": register_rule(
         EvidenceRule(
             "service-contracts.env-go-library",
@@ -6028,6 +6063,14 @@ class ServiceContractTool(AnalysisTool):
             environment_found += environment_reads.python_helper_reads(
                 environment_helpers, indexed, python_trees
             )
+        environment_found += environment_reads.indexed_library_reads(
+            scip_indexes,
+            {
+                c.file: content
+                for c, content, _ in sources
+                if c.language in ("python", "javascript", "typescript")
+            },
+        )
         # Go handler declarations by (file, line) of their name.
         go_declarations = defaultdict(list)
         for definition in result.definitions:
