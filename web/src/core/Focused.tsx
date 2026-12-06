@@ -48,6 +48,10 @@ export interface FocusedProps {
   newBoxes?: { id: string; name: string }[];
   /** Tap a note: open the code it is about. */
   onNote?(note: PlanNote): void;
+  /** A plan's decisions: a short title, joined to the boxes they are about. */
+  decisions?: { id: string; title: string; status?: string | null; about: string[] }[];
+  /** Boxes two layers change at once. */
+  conflicts?: string[];
 }
 
 /** A view's plan notes split into what the picture draws: the notes and their totals. */
@@ -389,7 +393,7 @@ export function headline(intent: string): string {
   return m ? m[1].trim() : text;
 }
 
-export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote }: FocusedProps) {
+export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote, decisions, conflicts }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -427,7 +431,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const centre = picked ?? (hereOk ? here : pinned ?? planStart ?? ((prefer && busiest(boxes.filter(prefer), lines)) || busiest(boxes, lines)));
   // Notes take a column on the right; the boxes keep the rest.
   // The plan is drawn on the boxes themselves: no column of notes beside them.
-  const side = 0;
+  const side = decisions?.length ? (W >= 700 ? 250 : 150) : 0;
   const metaOf = (b: Shown) => (b.id === centre && b.id === here ? hereWords ?? 'you are here' : b.kind === 'planned' ? 'new' : drawnMeta(b));
   const placed = useMemo(
     () =>
@@ -480,7 +484,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const titleLines = planTitle ? wrap(headline(planTitle), W - 40, 15.5, 600, 2) : [];
   const top = titleLines.length ? titleLines.length * 20 + 28 : 0;
   const noteAt: { id: string; x: number; y: number; h: number; words: NonNullable<ReturnType<typeof noteWords>>; path: string }[] = [];
-  if (notes && side > 0) {
+  if (notes && side < 0) {
     let floor = top;
     const order = boxes
       .map((b) => ({ b, at: placed.boxes.get(b.id) }))
@@ -499,7 +503,24 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
       floor = y + h + 8;
     }
   }
-  const svgHeight = Math.max(top + placed.height, ...noteAt.map((n) => n.y + n.h + 8));
+  const decisionAt: { id: string; x: number; y: number; h: number; lines: string[]; status?: string | null; paths: string[] }[] = [];
+  if (decisions?.length && side > 0) {
+    let floor = top;
+    const items = decisions
+      .map((d) => ({ d, ats: d.about.map((id) => placed.boxes.get(id)).filter(Boolean) as { x: number; y: number; width: number; height: number }[] }))
+      .filter((x) => x.ats.length)
+      .sort((a, b) => Math.min(...a.ats.map((t) => t.y)) - Math.min(...b.ats.map((t) => t.y)));
+    for (const { d, ats } of items) {
+      const lines = wrap(d.title, side - 30, NOTE_SIZE, 600, 3);
+      const h = 18 + lines.length * NOTE_LINE + (d.status ? NOTE_LINE : 0);
+      const y = Math.max(floor, top + Math.min(...ats.map((t) => t.y)));
+      const x = W - side + 8;
+      const paths = ats.map((at) => `M${at.x + at.width} ${top + at.y + at.height / 2} C${at.x + at.width + 40} ${top + at.y + at.height / 2} ${x - 40} ${y + h / 2} ${x} ${y + h / 2}`);
+      decisionAt.push({ id: d.id, x, y, h, lines, status: d.status, paths });
+      floor = y + h + 10;
+    }
+  }
+  const svgHeight = Math.max(top + placed.height, ...noteAt.map((n) => n.y + n.h + 8), ...decisionAt.map((n) => n.y + n.h + 8));
   return (
     <div className="dt-focused">
       <svg viewBox={`0 0 ${placed.width + side} ${svgHeight}`} role="img" aria-label={label} style={width ? { maxWidth: placed.width + side } : undefined}>
@@ -527,6 +548,24 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             )}
           </g>
         )}
+        {decisionAt.map((n) => (
+          <g key={`decision:${n.id}`} className="dt-f-decision">
+            {n.paths.map((d, i) => (
+              <path key={i} className="dt-f-decisionlink" d={d} />
+            ))}
+            <rect x={n.x} y={n.y} width={side - 14} height={n.h} rx={10} />
+            {n.lines.map((t, i) => (
+              <text key={i} x={n.x + 12} y={n.y + 22 + i * NOTE_LINE} className="dt-f-decisiontext">
+                {t}
+              </text>
+            ))}
+            {n.status && (
+              <text x={n.x + 12} y={n.y + 22 + n.lines.length * NOTE_LINE} className="dt-f-decisionstatus">
+                {n.status}
+              </text>
+            )}
+          </g>
+        ))}
         {noteAt.map((n) => (
           <g key={`note:${n.id}`} className="dt-f-note" role="button" onClick={() => (onNote && n.words.note.file && n.words.note.line ? onNote(n.words.note) : tap(boxes.find((b) => b.id === n.id)!))}>
             <path className="dt-f-notelink" d={n.path} />
@@ -576,7 +615,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           return (
             <g
               key={b.id}
-              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${kindOf(b) ? ` is-${kindOf(b)}` : ''}${marks && !touched(b) ? ' is-faded' : ''}`}
+              className={`dt-f-box${isHere ? ' is-here' : ''}${b.outside ? ' is-outside' : ''}${store ? ' is-store' : ''}${kindOf(b) ? ` is-${kindOf(b)}` : ''}${conflicts?.includes(b.id) ? ' is-conflict' : ''}${marks && !touched(b) ? ' is-faded' : ''}`}
               transform={`translate(${at.x} ${at.y})`}
               role="button"
               tabIndex={0}
@@ -586,6 +625,14 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
               <title>{[b.name, b.role].filter(Boolean).join('\n')}</title>
               {store ? <Drum w={at.width} h={at.height} /> : <rect width={at.width} height={at.height} rx={6} />}
               <BoxText words={words} width={at.width} height={at.height} store={store} />
+              {conflicts?.includes(b.id) && (
+                <g className="dt-f-conflict" transform={`translate(${at.width - 74} -10)`}>
+                  <rect width={70} height={20} rx={10} />
+                  <text x={35} y={14} textAnchor="middle">
+                    conflict
+                  </text>
+                </g>
+              )}
               {marks && !notes && <PlanChips counts={marks[b.id]} width={at.width} height={at.height} />}
             </g>
           );

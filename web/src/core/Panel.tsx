@@ -591,6 +591,20 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
           </select>
         </label>
       )}
+      {plan && (() => {
+        const stack = plans.find((p) => p.name === plan)?.stack;
+        if (!stack?.length) return null;
+        return (
+          <div className="dt-stack">
+            {stack.map((l, i) => (
+              <span key={i}>
+                {i > 0 && <span className="dt-sep">▸ </span>}
+                <span className={`dt-layer${i === stack.length - 1 ? ' is-current' : ''}`}>{l}</span>
+              </span>
+            ))}
+          </div>
+        );
+      })()}
       {plan && planError && <p className="dt-error dt-small">{planError}</p>}
       {wide ? (
         <div className="dt-wide">
@@ -752,6 +766,8 @@ function SystemLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         planTitle={view.plan?.title}
         {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
+        decisions={view.decisions}
+        conflicts={view.conflicts}
         onNote={openPlace}
         saveKey={`${repo}|system`}
         note={view.summary.built_in ? `${view.summary.built_in} ${view.summary.built_in === 1 ? 'library' : 'libraries'} not drawn` : undefined}
@@ -804,6 +820,8 @@ function AreaLevel({ openPlace, client, repo, snapshot, spot, go, onNames, onMid
         planTitle={view.plan?.title}
         {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
+        decisions={view.decisions}
+        conflicts={view.conflicts}
         onNote={openPlace}
         onCentre={(b) => {
           const [to, name] = openNear(b, view.boxes, view.lines, openOf);
@@ -905,6 +923,8 @@ function InsideLevel({ openPlace, client, repo, snapshot, spot, go, bridge, onMi
         planTitle={view.plan?.title}
         {...splitNotes(view.plan_notes)}
         newBoxes={view.planned_boxes}
+        decisions={view.decisions}
+        conflicts={view.conflicts}
         onNote={openPlace}
         saveKey={`${repo}|inside|${view.scope.component}|${view.scope.path ?? ''}`}
         onCentre={(b) => setCentre(b.id)}
