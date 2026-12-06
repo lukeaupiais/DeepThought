@@ -3,6 +3,7 @@
 import asyncio
 import importlib.util
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import unittest
@@ -620,6 +621,58 @@ class SharedSettingTests(unittest.TestCase):
         # Without the code's reads, nothing is left out.
         alone, _ = _combine(outputs[:1], "repo", "rev", WriteCoordinatorConfig())
         self.assertEqual(len(links(alone, "CONNECTS_TO")), 5)
+
+
+SHARED_CLIENTS = {
+    "compose.yaml": "services:\n"
+    "  orders:\n    build: ./services/orders\n    env_file: .env\n"
+    "  billing:\n    image: nginx\n    env_file: .env\n"
+    "  stock:\n    image: nginx\n    env_file: .env\n",
+    ".env": "BILLING_ADDR=billing:80\nSTOCK_ADDR=stock:80\n",
+    "go.work": "go 1.22\n\nuse (\n\t./common\n\t./services/orders\n)\n",
+    "common/go.mod": "module example.com/common\n\ngo 1.22\n",
+    "common/clients/clients.go": 'package clients\n\nimport "os"\n\n'
+    'func Billing() string { return os.Getenv("BILLING_ADDR") }\n\n'
+    'func Stock() string { return os.Getenv("STOCK_ADDR") }\n',
+    "services/orders/go.mod": "module example.com/orders\n\ngo 1.22\n\n"
+    "require example.com/common v0.0.0\n\n"
+    "replace example.com/common => ../../common\n",
+    "services/orders/main.go": "package main\n\n"
+    'import "example.com/common/clients"\n\n'
+    "func main() { println(clients.Billing()) }\n",
+}
+
+
+class SharedClientTests(unittest.TestCase):
+    @unittest.skipUnless(
+        importlib.util.find_spec("tree_sitter_go") and shutil.which("go"),
+        "Install the go grammar and Go",
+    )
+    @needs_deploy_tools
+    def test_a_shared_client_package_counts_only_the_clients_a_unit_calls(self):
+        from deepthought.analysis_tools.service_contracts import ServiceContractTool
+
+        with tempfile.TemporaryDirectory() as directory:
+            write(directory, SHARED_CLIENTS)
+            outputs = [
+                asyncio.run(TreeSitterTool(directory).analyze("repo")),
+                asyncio.run(ComponentsTool(directory).analyze("repo")),
+                asyncio.run(ServiceContractTool(Path(directory)).analyze("repo")),
+            ]
+        combined, _ = _combine(outputs, "repo", "rev", WriteCoordinatorConfig())
+        # The client package reads both addresses; orders calls only the
+        # billing client, and the images run no code of the repository.
+        self.assertEqual(
+            sorted(
+                (
+                    r.source_match["qualified_name"].split("::")[-2],
+                    r.target_match["qualified_name"].split("::")[-2],
+                )
+                for r in combined.relationships
+                if r.type == "CONNECTS_TO"
+            ),
+            [("orders", "billing")],
+        )
 
 
 class MessagingContractTests(unittest.TestCase):

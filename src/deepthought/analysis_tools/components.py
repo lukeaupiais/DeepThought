@@ -498,17 +498,20 @@ def bind_shared_settings(nodes, relationships):
     for several units (``shared_by``) where none of the unit's code reads
     it.
 
-    A unit's code is the files under it (as bind_components finds them)
-    and under the components it DEPLOYS, and the files those import, in
-    turn (IMPORTS, outside tests); it reads the setting where a READS_ENV
-    or READS_CONFIG edge from outside tests, written in one of those files,
-    reaches the setting's node. The setting still NAMES_SERVICE the
+    A unit's own code is the files under it (as bind_components finds
+    them) and under the components it DEPLOYS. It reads the setting where a
+    READS_ENV or READS_CONFIG edge from outside tests reaches the setting's
+    node from: a function or method its own code declares or calls (CALLS,
+    DISPATCHES_TO, REFERENCES_FUNCTION, in turn); else, for a read outside
+    any function (a package variable, a config struct's tag), a file its own
+    code imports (IMPORTS, in turn), so a shared client package reading
+    every service's address counts only the clients each unit calls. The setting still NAMES_SERVICE the
     service, so the code reading it reaches the service. Run when tool
     outputs are combined, as the reads come from another tool.
     """
     from ..source_roles import source_roles
 
-    by_component, paths = {}, {}
+    by_component, paths, functions = {}, {}, {}
     for node in nodes:
         p = node.properties
         if "Component" in node.labels and p.get("kind") in COMPONENT_KINDS:
@@ -522,11 +525,17 @@ def bind_shared_settings(nodes, relationships):
             by_component[component] = p["qualified_name"]
         elif "File" in node.labels and p.get("path"):
             paths[p["qualified_name"]] = p["path"]
+        elif node.labels and ({"Function", "Method"} & set(node.labels)):
+            if p.get("file_path"):
+                functions[p["qualified_name"]] = p["file_path"]
 
     def test(path):
         return "test" in source_roles(path)
 
-    files, deploys, imports, reads = {}, {}, {}, {}
+    files, deploys, imports, reads, calls = {}, {}, {}, {}, {}
+    declared = {}
+    for name, path in functions.items():
+        declared.setdefault(path, []).append(name)
     for path in paths.values():
         if test(path):
             continue
@@ -542,27 +551,49 @@ def bind_shared_settings(nodes, relationships):
             target = paths.get(rel.target_match["qualified_name"])
             if source and target and not test(target):
                 imports.setdefault(source, set()).add(target)
+        elif rel.type in ("CALLS", "DISPATCHES_TO", "REFERENCES_FUNCTION"):
+            calls.setdefault(rel.source_match["qualified_name"], set()).add(
+                rel.target_match["qualified_name"]
+            )
         elif rel.type in ("READS_ENV", "READS_CONFIG"):
             path = rel.properties.get("file_path")
             if path and not rel.properties.get("test_source") and not test(path):
-                reads.setdefault(path, set()).add(rel.target_match["qualified_name"])
+                source = rel.source_match["qualified_name"]
+                reads.setdefault(path, []).append(
+                    (
+                        source if source in functions else None,
+                        rel.target_match["qualified_name"],
+                    )
+                )
     code = {}
+
+    def closure(start, step):
+        seen, pending = set(), list(start)
+        while pending:
+            item = pending.pop()
+            if item in seen:
+                continue
+            seen.add(item)
+            pending.extend(step.get(item, ()))
+        return seen
 
     def read_by(unit):
         if unit not in code:
-            seen = set()
-            pending = [
+            own = {
                 path
                 for component in (unit, *deploys.get(unit, ()))
                 for path in files.get(component, ())
-            ]
-            while pending:
-                path = pending.pop()
-                if path in seen:
-                    continue
-                seen.add(path)
-                pending.extend(imports.get(path, ()))
-            code[unit] = set().union(*(reads.get(path, ()) for path in seen))
+            }
+            imported = closure(own, imports)
+            called = closure(
+                [name for path in own for name in declared.get(path, ())], calls
+            )
+            code[unit] = {
+                setting
+                for path in imported
+                for function, setting in reads.get(path, ())
+                if function is None or path in own or function in called
+            }
         return code[unit]
 
     return [
