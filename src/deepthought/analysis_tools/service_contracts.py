@@ -2099,6 +2099,17 @@ REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            contract_rules.HTTP_REQUEST_BASE,
+            "pattern_matched",
+            "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_LOCAL_PORT: register_rule(
         EvidenceRule(
             contract_rules.HTTP_LOCAL_PORT,
@@ -2315,6 +2326,18 @@ OPENAPI_REQUEST_RULES = {
             "stand for that base, fits this route, and no other such route fits.",
         )
     ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_CLIENT
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
+        )
+    ),
     contract_rules.HTTP_GATEWAY: register_rule(
         EvidenceRule(
             "service-contracts.openapi-client-gateway",
@@ -2356,6 +2379,18 @@ OPENAPI_FEIGN_REQUEST_RULES = {
             "settings or a variable, so its path is stored without it). The "
             "request's path, after one or more leading literal segments that "
             "stand for that base, fits this route, and no other such route fits.",
+        )
+    ),
+    contract_rules.HTTP_REQUEST_BASE: register_rule(
+        EvidenceRule(
+            "service-contracts.openapi-feign-client-path-request-base",
+            "pattern_matched",
+            _OPENAPI_FEIGN
+            + "The request's own base is not fixed by the source (a URL read "
+            "from settings or a variable) and its path fits no route whole. "
+            "After one or more leading literal segments, which stand for the "
+            "path that base adds, this route's path fits the request's, and no "
+            "other route fits with as few segments skipped.",
         )
     ),
     contract_rules.HTTP_GATEWAY: register_rule(
@@ -2839,7 +2874,9 @@ ENV_READ_RULES = {
                 " or a module- or class-level string constant of the distribution",
                 "names its module defines or imports, self/cls/super() "
                 "methods of the class and its bases, functions of imported "
-                "modules, and functions a module-level name is bound to",
+                "modules, and functions a module-level name is bound to; a "
+                "symbol the index only sees as a stub in the workspace is "
+                "read in the installed distribution owning its module",
             ),
             (
                 "library process.env",
@@ -2866,11 +2903,13 @@ ENV_READ_RULES = {
             "literal or a constant the package declares) in the called "
             "function, in a function of the package it reaches through calls "
             "(f() to the package's function, recv.M() on a method's own "
-            "receiver to the type's method), or when the package loads (init "
-            "functions, package-level variables). Placed at the first such "
-            "call in each function; via names the package and where it reads "
-            "the variable. Code in other packages and methods of other values "
-            "are not followed.",
+            "receiver to the type's method, any call the type checker "
+            "resolves to the package, and an interface call to the method of "
+            "each type of the package implementing it), or when the package "
+            "loads (init functions, package-level variables). Placed at the "
+            "first such call in each function; via names the package and "
+            "where it reads the variable. Code in other packages and methods "
+            "of unresolved values are not followed.",
         )
     ),
     **{
@@ -6463,11 +6502,15 @@ class ServiceContractTool(AnalysisTool):
                     return {}
                 if target not in axios_exported:
                     t, c, language = scripts.sources[target]
-                    axios_exported[target] = (
-                        axios_exports(t, c, language, scripts.externals(target))
-                        if b"axios" in c or b"openapi-fetch" in c
-                        else {}
-                    )
+                    if b"axios" in c or b"openapi-fetch" in c:
+                        # The client's base URL reads the environment in
+                        # its own module (``VITE_API_URL || "/api"``).
+                        with environment_scope(target, language, t, c):
+                            axios_exported[target] = axios_exports(
+                                t, c, language, scripts.externals(target)
+                            )
+                    else:
+                        axios_exported[target] = {}
                 return axios_exported[target]
 
             return axios_imports(tree, content, exports_of)

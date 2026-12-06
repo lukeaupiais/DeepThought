@@ -1433,52 +1433,6 @@ the chat model. The port answers from stored edges only:
   Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
   checker that cannot run is reported and the result marked incomplete.
 
-- Plan decision documents (`src/deepthought/plan_docs.py`): `editPlan`
-  with `document` records why a plan changes what it changes: `title`,
-  `context`, `rationale`, `constraints`, `acceptance` (criteria that say it
-  is done), `about` (code, named as for a step target) and `steps` (the
-  steps it motivates), with a `status` (proposed, accepted, superseded,
-  rejected). Each version is a plan commit of kind `document`, so documents
-  share the plan's history, revert and branches; a revision names the
-  document's `id` and changes only the fields given. The documents in force
-  are written as `Decision` nodes of the branch's layer (markdown, status,
-  `steps`, `stale`), `ABOUT` the code on the plan's snapshot; on merge they
-  are written on main too and stay as decision history. An
-  anchor is the code's qualified name (a file's path) plus a fingerprint:
-  the digest of its own text where the index recorded one
-  (`source_sha256`, `file_sha256`), otherwise its properties other than
-  positions, its outgoing links and what it holds. A document is stale when
-  code it is about is gone or its fingerprint changed on the plan's
-  snapshot, or a step it motivates left the plan; code that only moved is
-  not. `checkPlan` lists newly stale documents (`stale_documents`);
-  `plan-export --format markdown` prints the plan as a design document
-  (decisions with stale flags, steps, places by verdict, history). Names the
-  snapshot does not hold are kept as code the plan adds and never go stale.
-
-- Contract checkers (`src/deepthought/contract_checks.py`): a proposed
-  change to contract files is checked by the standard tool for its format.
-  Protocol Buffers: `buf breaking` with the FILE rule set (buf's default),
-  on images protoc compiles from each side with the include roots contract
-  extraction uses. OpenAPI 3 and Swagger 2 documents: `oasdiff breaking`,
-  keeping ERR and WARN findings; a removed document removes every operation
-  it declared. The sides are the workspace and the workspace with the diff
-  applied (with no diff, the workspace's edits since HEAD and HEAD). Each
-  break is placed on the element it is about: the innermost declaration of
-  the new file whose source span holds buf's line, or, for a deletion buf
-  reports on the enclosing declaration, the elements the old side has under
-  it and the new side lacks; for OpenAPI, the operation oasdiff names. The
-  graph nodes follow (`GrpcMethod` by full name, `ProtoMessage`,
-  `ProtoEnum`, `ProtoField`, `HttpRoute` by method and path under the
-  document's base path), and a break is covered when a plan step resolved
-  to the element, a declaration holding it or its file. `checkPlan(diff=...)`
-  and `plan-check --diff FILE | --own-edits` list `contract_breaks` with the
-  covering step or "no step covers it"; the plan gate (`gate-plan`,
-  checkPlanImplementation) adds `contracts` and reads a break no edit plans
-  as divergence. buf (v1.61.0) and oasdiff (v1.42.0) are pinned in
-  `bufcheck/go.mod` and `oasdiffcheck/go.mod` and built into the cache with
-  Go (`DEEPTHOUGHT_BUF`, `DEEPTHOUGHT_OASDIFF` name prebuilt binaries); a
-  checker that cannot run is reported and the result marked incomplete.
-
 - Architecture rules (`src/deepthought/arch_rules.py`): a rule forbids
   links from one set of graph nodes to another. A set is a selector of
   `path` (globs on the node's file), `component` (component name or root),
@@ -2487,8 +2441,8 @@ set it to the code that reads it:
 | JavaScript, TypeScript | `process.env.NAME`, `process.env[name]`, names destructured from `process.env`, and Vite's `import.meta.env.NAME`; `process` is Node's global when the file binds no other `process` (an import of `process` or `node:process` is Node's) | `service-contracts.env-script-process-env`, `-import-meta-env` | pattern_matched |
 | Python settings classes | each field of a class whose bases, as the scip-python index names them through the repository's own classes, include pydantic's `BaseSettings` (pydantic v1 or pydantic-settings): the variable named by the class's `env_prefix` and the field name, or by its `Field` alias (`validation_alias`, `alias`, v1 `env`) as written, read at the field's name, so the field's readers read the variable as with Go struct tags. A class matching names without case (the default, unless it sets `case_sensitive`) reads the spelling the deployments running the file set, else the name in upper case | `service-contracts.env-python-pydantic-settings` | resolved |
 | Go struct tags | a Field (from the SCIP index, `deepthought.scip_uses`) whose tag is `env:"NAME"` or `env:"NAME,opts"`, the tag Netflix/go-env and caarlos0/env decode NAME into; the edge starts at the Field, so its readers (READS_FIELD) read the variable; the tree-sitter tool writes it | `tree-sitter.env-go-struct-tag` | pattern_matched |
-| Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares) in code the called function reaches inside the package (`f()` to the package's function, `recv.M()` on a method's own receiver to the type's method; calls into other packages and methods of other values are not followed) or when the package loads (`init` functions, package-level variables); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` where its services call `NewClient`, so the services loading the shared `.env` keep their link to the emulator; an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK | `service-contracts.env-go-library` | pattern_matched |
-| Python and JavaScript libraries | a reference, outside an import line, to a function or class the scip-python or scip-typescript index resolves to an installed distribution or npm package, whose own non-test files read the variable (Python `os.environ[...]`, `os.environ.get`, `os.getenv`, or `environ`/`getenv` imported from `os`, with a literal or a string constant the distribution binds at module or class level; JavaScript `process.env.NAME` or `process.env['NAME']`) when the file that declares it loads, or in code the function reaches inside the package. Python follows a call to the name its module defines or imports, `self`/`cls`/`super()` methods of the class and its bases, functions of imported modules and functions a module-level name is bound to (`init = wrap(_init)`); calling a class runs its `__init__`, `__new__` and `__post_init__`; `if TYPE_CHECKING:` blocks are skipped. JavaScript follows functions the file defines or imports by name from another of its files (relative `require`/`import`), functions of a module so imported, and `this.method()`; a declaration file's symbol starts at the JavaScript file beside it. Calls on values of unknown type and code in other packages are not followed. The packages are read while the index's install is on disk and the reads of each symbol the index names are kept in its receipt (`library_env`). What the declaring file reads when it loads is read where the code imports the symbol (once per file); what the function reaches, at the first other reference in each function. One edge per variable, `function` `library os.environ` or `library process.env`, `via` the package and the line that reads it; as for Go, only variables a deployment sets count | `service-contracts.env-python-library`, `service-contracts.env-javascript-library` | pattern_matched |
+| Go libraries | a call into a package outside the module and the standard library (resolved by go/types in the files gofacts checks; elsewhere `name.F(` where the file imports the package by that name or alias), a module the go command downloaded or vendored (not another module of the repository), whose own non-test files call `os.Getenv`/`os.LookupEnv` with a constant name (a literal or a constant the package declares) in code the called function reaches inside the package (`f()` to the package's function, `recv.M()` on a method's own receiver to the type's method; when go/types checks the package against its imports, any call it resolves to a function or method of the package, and a call through an interface to the method of every type of the package implementing it; calls into other packages and methods of unresolved values are not followed) or when the package loads (`init` functions, package-level variables); one edge per variable at the first such call in each function, `function` `library os.Getenv`, `via` the package and the line that reads it. Only variables a deployment of the repository sets (a Compose service's environment or env_file, a container's env) count: a library's own switches (logrus's `CLICOLOR`, protobuf's `GOPROTODEBUG`) are left out. On an untuned Go example, Firestore's client reads `FIRESTORE_EMULATOR_HOST` where its services call `NewClient`, so the services loading the shared `.env` keep their link to the emulator; an object store's services read `OTEL_SERVICE_NAME` through the OpenTelemetry SDK (its resource detectors are called through an interface) | `service-contracts.env-go-library` | pattern_matched |
+| Python and JavaScript libraries | a reference, outside an import line, to a function or class the scip-python or scip-typescript index resolves to an installed distribution or npm package, whose own non-test files read the variable (Python `os.environ[...]`, `os.environ.get`, `os.getenv`, or `environ`/`getenv` imported from `os`, with a literal or a string constant the distribution binds at module or class level; JavaScript `process.env.NAME` or `process.env['NAME']`) when the file that declares it loads, or in code the function reaches inside the package. Python follows a call to the name its module defines or imports, `self`/`cls`/`super()` methods of the class and its bases, functions of imported modules and functions a module-level name is bound to (`init = wrap(_init)`); calling a class runs its `__init__`, `__new__` and `__post_init__`; `if TYPE_CHECKING:` blocks are skipped. JavaScript follows functions the file defines or imports by name from another of its files (relative `require`/`import`), functions of a module so imported, and `this.method()`; a declaration file's symbol starts at the JavaScript file beside it. A symbol scip-python places in the workspace because it only sees a stub (a class declared under `if TYPE_CHECKING:`) is read in the installed distribution that owns its module, and a stub class bound at run time to a function or alias follows that binding. Calls on values of unknown type and code in other packages are not followed. The packages are read while the index's install is on disk and the reads of each symbol the index names are kept in its receipt (`library_env`). What the declaring file reads when it loads is read where the code imports the symbol (once per file); what the function reaches, at the first other reference in each function. One edge per variable, `function` `library os.environ` or `library process.env`, `via` the package and the line that reads it; as for Go, only variables a deployment sets count | `service-contracts.env-python-library`, `service-contracts.env-javascript-library` | pattern_matched |
 
 Code also sets variables for the processes it starts: a Go keyed literal
 that go/types resolves to `k8s.io/api/core/v1.EnvVar` with a `Name` gofacts
@@ -3648,6 +3602,12 @@ On argo-cd (281 packages, 4 cores, 14.3 GB) one of three runs was killed
 before it printed anything, and its programs, run one by one at 3 to 15
 minutes each, left the step unfinished after 52 minutes with 154 programs
 done; run together again it finished in 28 minutes.
+A program whose live heap comes within a quarter of its Go memory limit
+(4 GB) collects at GOGC=25 without the limit until the live heap falls
+back: at the limit the collector runs back to back, and a prometheus batch
+of 4.4 to 4.9 GB live spent four fifths of its CPU collecting while its
+heap stood above the limit anyway. The batch went from 223 to 148 s (peak
+6.3 to 6.9 GB) and argo-cd's step from 28 to 17 minutes, same edges.
 Packages are named one by one, so directories `./...` skips (`_examples/`) are included;
 `testdata` is not. A package the tool cannot load (a dependency missing from
 the module cache, a type error) yields no edges and is reported in the

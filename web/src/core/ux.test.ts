@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { impactRows } from './CodeLevel';
+import { diffKind, diffStat, headline, noteWords } from './Focused';
 import { HttpGraphClient } from './client';
 import { layoutFocus, type FocusBox } from './focus';
 import { contractMark, markOf } from './marks';
@@ -176,5 +177,44 @@ describe('crumb names before a picture names a box', () => {
   it('reads a component id as the folder its manifest sits in', () => {
     expect(componentWords('r::internal/trainings/go.mod::component')).toBe('trainings');
     expect(componentWords(null)).toBe('Service');
+  });
+});
+
+
+describe('plan headline', () => {
+  it('keeps the intent up to its first colon or sentence end', () => {
+    expect(headline('Move pricing into its own service: split the tables, then the calls.')).toBe('Move pricing into its own service');
+    expect(headline('Retire the old queue. Then drop its table.')).toBe('Retire the old queue');
+    expect(headline('Short: x')).toBe('Short: x');
+    expect(headline('Rename the user id field')).toBe('Rename the user id field');
+  });
+});
+
+describe('a plan reads like a diff', () => {
+  it('counts decisions to change as changed code and leaves the rest out', () => {
+    expect(diffStat({ added: 1, removed: 2, changed: 3, change: 4, open: 9, covered: 5 })).toEqual({ added: 1, removed: 2, changed: 7 });
+  });
+  it('strikes a box out only when everything there is removed', () => {
+    expect(diffKind({ added: 0, removed: 2, changed: 0 })).toBe('removed');
+    expect(diffKind({ added: 0, removed: 40, changed: 600 })).toBe('changed');
+    expect(diffKind({ added: 3, removed: 0, changed: 0 })).toBe('added');
+    expect(diffKind({ added: 0, removed: 0, changed: 0 })).toBeNull();
+  });
+  it('notes a box with its stat and the code it is most about', () => {
+    const w = noteWords(
+      [
+        { role: 'open', name: 'undecided' },
+        { role: 'changed', name: 'upsertToCore' },
+        { role: 'removed', name: 'OldHook' },
+      ],
+      400,
+      { open: 4, changed: 600, removed: 40 },
+    )!;
+    expect(w.stat.map((x) => x.n)).toEqual(['40 deleted', '600 changed']);
+    expect(w.lines).toEqual(['OldHook']);
+    expect(noteWords([{ role: 'open', name: 'x' }], 400, { open: 1 })).toBeNull();
+    const one = noteWords([{ role: 'change', reason: '3. Use the open transaction' }], 400, { change: 1 })!;
+    expect(one.stat.map((x) => x.n)).toEqual(['1 changed']);
+    expect(one.lines).toEqual(['Use the open transaction']);
   });
 });

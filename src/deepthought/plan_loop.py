@@ -1525,9 +1525,47 @@ async def _contracts(plan, diff):
     return out
 
 
-async def export_plan(service, plan, branch="draft"):
+async def _export_contracts(record, diff, own_edits):
+    """Contract breaks of a proposal as export rows (empty without one)."""
+    from . import contract_checks as cc
+
+    workspace = getattr(record["service"], "workspace", None)
+    if workspace is None or not ((diff or "").strip() or own_edits):
+        return []
+    checked = await cc.check_proposal(
+        record["service"],
+        record["repo_url"],
+        record["snapshot_id"],
+        workspace,
+        diff,
+        _step_nodes(record),
+    )
+    return [
+        {
+            "file": b["file"],
+            "line": b.get("line"),
+            "name": ", ".join(
+                e.get("name") or cc.element_text(e) for e in b.get("elements") or ()
+            )
+            or b["file"],
+            "kind": b.get("rule"),
+            "tool": b.get("tool"),
+            "covered": bool(b.get("planned")),
+            "covered_by": b.get("planned_by") or [],
+            "step_targets": b.get("step_targets") or [],
+            "message": b.get("message"),
+        }
+        for b in checked["breaks"]
+    ]
+
+
+async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=False):
     """The plan as data for review and scoring: one entry per place with its
-    verdict and reason, plus the places still open."""
+    verdict and reason, plus the places still open. ``contract_breaks`` (for
+    a proposal given as ``diff`` or ``own_edits``) and
+    ``breaks_architecture_rules`` (the plan's proposed links against the
+    repository's rules) list what the checkers found, each with ``covered``:
+    whether a step of the plan covers it (a rule break never is)."""
     record = await _load(service, plan, branch)
     await _refresh_holds(record)
     reached = _reached(record)
@@ -1569,6 +1607,21 @@ async def export_plan(service, plan, branch="draft"):
         # What the plan's layer proposes: every changed, added and deleted
         # code node with its file and line, the answer the plan gives.
         "layer": await _layer_diff(service, plan, branch),
+        "contract_breaks": await _export_contracts(record, diff, own_edits),
+        "breaks_architecture_rules": [
+            {
+                "file": v.get("file"),
+                "line": None,
+                "name": v.get("name"),
+                "rule": v["rule"],
+                "kind": v.get("type"),
+                "to": v.get("to"),
+                "step": v.get("step"),
+                "covered": False,
+                "text": v["line"],
+            }
+            for v in await _architecture(record)
+        ],
     }
 
 

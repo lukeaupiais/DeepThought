@@ -1206,9 +1206,19 @@ def run_indexer(
                 or any(d.relative_path.startswith(x + "/") for x in exclude_dirs)
             )
         ]
+        # Declarations written into the copy for unbuilt package entry points
+        # are not the workspace's files.
+        stubs = set(
+            (run.dependencies or {}).get("entry_stubs", ())
+            if spec.name == "scip-typescript"
+            else ()
+        )
+        other += [d for d in parsed.documents if d.relative_path in stubs]
         # A file the indexer crashed on is empty in the copy it indexed.
         other += [d for d in parsed.documents if d.relative_path in crashed]
-        for document in outside + other:
+        # A document can be dropped for more than one reason (a stub or a
+        # file the indexer crashed on that a pass did not choose): once.
+        for document in {d.relative_path: d for d in outside + other}.values():
             parsed.documents.remove(document)
         run.crashed = tuple(crashed)
         if spec.name == "scip-python":
@@ -1451,7 +1461,7 @@ def _probe_fixtures(
 # variables they read (Go's are read by gofacts, from the module cache).
 LIBRARY_ENV_INDEXERS = {"scip-python": "python", "scip-typescript": "npm"}
 # Raised when what is read changes: a kept index is then made again.
-LIBRARY_ENV_VERSION = 4
+LIBRARY_ENV_VERSION = 5
 
 
 def _library_env(spec, parsed, dependencies, directories):

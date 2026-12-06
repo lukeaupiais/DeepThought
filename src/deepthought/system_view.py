@@ -508,7 +508,9 @@ class SystemViews:
         )
         if graph_plan_id(name) is not None:
             planned, lines = self._planned.get((repo_url, snapshot_id, name), ([], []))
-            return report["summary"], places + planned, lines
+            from .plan_view import one_change_each
+
+            return report["summary"], one_change_each(places, planned), lines
         return plan_summary(name, report, review), places, []
 
     async def _homes(self, repo_url, snapshot_id, files):

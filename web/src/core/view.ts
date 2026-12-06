@@ -681,6 +681,8 @@ export interface ArchitectureView {
     role_from_evidence: number;
     by_layer: Record<Layer, number>;
     built_in: number;
+    /** Parts whose own folder is test or example code, not drawn. */
+    test_parts?: number;
     folded_deploy_units: number;
     links_inside_boxes: number;
   };
