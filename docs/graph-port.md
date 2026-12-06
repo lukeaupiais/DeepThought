@@ -1369,6 +1369,10 @@ the chat model. The port answers from stored edges only:
   submodules). Limit: the project's own forks of other libraries (grafana's
   go-mysql-server, cue, vitess) are left out too, so an intent replacing a
   forked library gets no named-library rows.
+  `checkPlan` also reads the plan's layer for contracts it changes (the
+  Contract node itself, or a handler or client link to it, as in
+  `layer_checks.contract_changes`) and lists under `contracts_changed` each
+  one whose other-side users the plan neither changes nor clears.
   CLI: `plan-export` (every reached place with its verdict or "open";
   `--format places` prints the plan as its answer: what its layer adds,
   changes or deletes and the places decided change or covered, then the
