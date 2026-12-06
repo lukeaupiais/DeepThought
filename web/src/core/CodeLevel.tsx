@@ -91,6 +91,8 @@ export interface CodeLevelProps {
   line: number;
   /** Move to another declaration (a caller or a callee). */
   goTo(path: string, line: number, name?: string): void;
+  /** Follow where one of this code's fields travels. */
+  onField?(id: string, name: string): void;
   /** Show who else uses a contract this code shares. */
   onContract?(id: string, name: string): void;
   /** Told the declaration's name, for the path trail. */
@@ -137,7 +139,7 @@ function DecisionRow({ place }: { place: PlanPlace }) {
  * component dashed and marked), then the data it shares with code it never
  * imports, and what stops working if it does.
  */
-export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onName, opening, width, places }: CodeLevelProps) {
+export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract, onField, onName, opening, width, places }: CodeLevelProps) {
   const [lens, setLens] = useState<LensView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<LensImpact | null | 'loading'>('loading');
@@ -282,6 +284,21 @@ export function CodeLevel({ client, repo, snapshot, path, line, goTo, onContract
               {inFile} place{inFile === 1 ? '' : 's'} in this file {inFile === 1 ? 'is' : 'are'} in the plan.
             </p>
           )}
+        </section>
+      )}
+      {(lens.fields?.length ?? 0) > 0 && (
+        <section className="dt-code-section">
+          <h3>Fields whose value travels</h3>
+          {lens.fields!.map((f) => (
+            <button key={f.id} type="button" className="dt-rowbtn" onClick={() => onField?.(f.id, f.name)}>
+              <span className="dt-rowbtn-i" aria-hidden="true">→</span>
+              <span className="dt-rowbtn-t">
+                <b>{f.name}</b>
+                <span>copied or mapped in {f.links} place{f.links === 1 ? '' : 's'}: follow it</span>
+              </span>
+              <span className="dt-rowbtn-c" aria-hidden="true">›</span>
+            </button>
+          ))}
         </section>
       )}
       {!flow.callers.count && !flow.callees.count && (

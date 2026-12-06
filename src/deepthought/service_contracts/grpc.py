@@ -1184,12 +1184,65 @@ def script_resolver(root, files):
 GO_TYPED_CLIENT_RULE = "service-contracts.grpc-go-typed-client-call"
 
 
-def typed_clients(go_calls, definitions, repository_id, index, tests=frozenset()):
+def go_package_directories(root):
+    """A function from a Go import path to the directory of this repository
+    that holds that package (by the go.mod files under ``root``), or None
+    when no module here declares it."""
+    from ..go_facts import module_path
+
+    modules = {}
+    for go_mod in sorted(Path(root).rglob("go.mod")):
+        parts = go_mod.relative_to(root).parts[:-1]
+        if any(p.startswith(".") or p in ("vendor", "node_modules") for p in parts):
+            continue
+        try:
+            path = module_path(go_mod.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            continue
+        if path and path not in modules:
+            modules[path] = go_mod.parent
+
+    def directory(import_path):
+        best = max(
+            (m for m in modules if import_path == m or import_path.startswith(m + "/")),
+            key=len,
+            default=None,
+        )
+        if best is None:
+            return None
+        found = modules[best] / import_path[len(best) :].lstrip("/")
+        return found if found.is_dir() else None
+
+    return directory
+
+
+def _sends_service(directory, service, cache):
+    """Whether a Go file of the package in ``directory`` holds a wire name
+    of ``service`` (``"/pkg.Service/``), as the code protoc-gen-go-grpc,
+    protoc-gen-connect-go and older protoc-gen-go plugins write for every
+    client method does."""
+    key = (directory, service)
+    if key not in cache:
+        needle = f'"/{service}/'.encode()
+        cache[key] = any(
+            needle in path.read_bytes()
+            for path in sorted(directory.glob("*.go"))
+            if path.is_file()
+        )
+    return cache[key]
+
+
+def typed_clients(
+    go_calls, definitions, repository_id, index, tests=frozenset(), directory=None
+):
     """GrpcCalls of the Go method calls the type checker resolves to a
     generated client type (``XServiceClient``, as protoc-gen-go-grpc and
     protoc-gen-connect-go declare it) of a service the .proto files
     declare, however the client reached the caller (a struct field, a
-    parameter, a constructor's result)."""
+    parameter, a constructor's result). When the package declaring the
+    client type is in this repository (``directory``: import path to its
+    directory, see ``go_package_directories``), it must send the service's
+    wire names: a type that only shares the client's name is no client."""
     spans = defaultdict(list)
     for d in definitions:
         spans[d.file].append(((d.line, d.column), (d.end_line, d.end_column), d.id))
@@ -1202,7 +1255,7 @@ def typed_clients(go_calls, definitions, repository_id, index, tests=frozenset()
         ]
         return max(around)[1] if around else None
 
-    calls, ordinals = [], {}
+    calls, ordinals, sends = [], {}, {}
     for call in go_calls:
         if call.receiver is None or is_generated(call.file):
             continue
@@ -1212,6 +1265,17 @@ def typed_clients(go_calls, definitions, repository_id, index, tests=frozenset()
         service = name[: -len("Client")]
         if service not in index.by_simple:
             continue
+        held = directory(call.receiver[0]) if directory is not None else None
+        if held is not None:
+            sending = [
+                full
+                for full in sorted(index.by_simple[service])
+                if _sends_service(held, full, sends)
+            ]
+            if not sending:
+                continue
+            if len(sending) == 1 and len(index.by_simple[service]) > 1:
+                service = sending[0]
         if is_test(call.file) and call.file not in tests:
             continue
         line = call.name_line or call.line
@@ -1405,7 +1469,14 @@ def collect(
         calls.extend(replace(c, test_source=True) if test else c for c in found)
     if go_calls:
         seen = {(c.file, c.line, c.column) for c in calls}
-        for call in typed_clients(go_calls, definitions, repository_id, index, tests):
+        for call in typed_clients(
+            go_calls,
+            definitions,
+            repository_id,
+            index,
+            tests,
+            directory=go_package_directories(root),
+        ):
             if (call.file, call.line, call.column) not in seen:
                 calls.append(call)
     if wire_calls:

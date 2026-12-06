@@ -1195,6 +1195,25 @@ func (b DeleteBuilder) From(from string) DeleteBuilder                    { retu
 """,
 }
 
+# A fork of squirrel under another path and package name.
+STUBS["github.com/acme/sqlbuild"] = {
+    "sqlbuild.go": STUBS["github.com/Masterminds/squirrel"]["squirrel.go"].replace(
+        "package squirrel", "package sqlbuild"
+    ),
+}
+
+# Named squirrel, but no query builder: no Insert, Update or Delete.
+STUBS["github.com/other/squirrel"] = {
+    "squirrel.go": """package squirrel
+
+type Nest struct{}
+
+func Select(names ...string) Nest { return Nest{} }
+
+func (n Nest) From(tree string) Nest { return n }
+""",
+}
+
 STUBS["github.com/doug-martin/goqu/v9"] = {
     "goqu.go": """package goqu
 
