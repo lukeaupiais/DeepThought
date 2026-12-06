@@ -45,6 +45,7 @@ from ..service_contracts.config_documents import (
     FileConfig,
     GoValueReads,
     NodeConfig,
+    PythonConfigReads,
     ScriptSettings,
 )
 from ..service_contracts.cloud_stream import MavenModules, extract_stream
@@ -2661,7 +2662,14 @@ CONFIG_VALUE_RULE = register_rule(
         "the one the repository's configuration documents (YAML, JSON and "
         "TOML files that are not package, build, deployment or API "
         "manifests) nearest the reading file (the deepest directory holding "
-        "both) set at that key path, matched without case. TypeScript "
+        "both) set at that key path, matched without case. scip-python: "
+        "the destination is read by subscripts or .get from the mapping a "
+        "YAML, JSON or TOML loader the index resolves (yaml.safe_load, "
+        "json.load, tomllib.load) returns for a file whose path is fixed "
+        "in the code (text, __file__, pathlib and os.path joins of them); "
+        "the text is the one that file sets at that key path, matched with "
+        "case. "
+        "TypeScript "
         "compiler (JavaScript/TypeScript): the destination is a setting "
         "read by key path from node-config (the npm package config) or "
         "convict, as the compiler resolves the name to the package; the "
@@ -6226,6 +6234,19 @@ class ServiceContractTool(AnalysisTool):
             for c, content, tree in [*sources, *test_sources]
             if c.language == "python"
         }
+        # Values Python code reads from a configuration document it loads
+        # (yaml.safe_load, json.load, tomllib.load of a fixed file).
+        python_config = PythonConfigReads(
+            config_documents,
+            indexed,
+            {
+                c.file: (tree, content)
+                for c, content, tree in [*sources, *test_sources]
+                if c.language == "python"
+            },
+            config_used,
+        )
+        python_config_readers = dict.fromkeys(python_constants, python_config)
 
         def environment_scope(file, language, tree, content):
             """Folders of the file fold its environment variable reads to
@@ -6243,6 +6264,7 @@ class ServiceContractTool(AnalysisTool):
                 # Every Python file's: a value folded through the calls of
                 # a function (indexed_calls) is read in the calling file.
                 scope.enter_context(module_constants(python_constants))
+                scope.enter_context(config_values(python_config_readers))
             compiled = scripts is not None and file in scripts.compiler.environment
             if language == "python" or (
                 b"environ" in content
