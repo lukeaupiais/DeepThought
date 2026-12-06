@@ -189,6 +189,24 @@ class GoParams:
     params: tuple
     variadic: bool
     ranges: dict
+    # What each parameter can be in a route: "s" a string, "h" a handler.
+    kinds: tuple = ()
+    # The reference of a method's receiver.
+    receiver: tuple | None = None
+
+
+@dataclass(frozen=True)
+class GoRecord:
+    """A struct literal of a module type shaped like a route record (a
+    string field and a handler field), made in the module function
+    ``function``: {field reference: parts}, each part ("s", text), ("p",
+    parameter index, spread), ("f", field reference), ("fn", function
+    reference) or ("?",)."""
+
+    file: str
+    line: int
+    function: tuple
+    fields: dict
 
 
 # A reference gofacts gives: ("o", file, line, column) of a variable or field
@@ -493,6 +511,10 @@ class GoFacts:
     # receiver field reference)}} of the library-typed fields a module
     # function's returned struct literal sets (gofacts builtFields).
     built: dict = field(default_factory=dict)
+    # Route-record literals (GoRecord), and the route-shaped methods of the
+    # module's types serving HTTP.
+    records: list = field(default_factory=list)
+    serves_http: set = field(default_factory=set)
     structs: list[GoStruct] = field(default_factory=list)
     proto_files: list[GoProtoFile] = field(default_factory=list)
     signatures: list[GoSignature] = field(default_factory=list)
@@ -831,6 +853,17 @@ def build(go, timeout=300, program="gofacts", package=None):
         shutil.copy2(output, staged)
         os.replace(staged, binary)
     return binary, version[3]
+
+
+def _part(item, ref):
+    kind = item.get("kind", "?")
+    if kind == "s":
+        return ("s", item.get("value", ""))
+    if kind == "p":
+        return ("p", item.get("index", 0), bool(item.get("spread")))
+    if kind in ("f", "fn"):
+        return (kind, ref(item.get("value")))
+    return ("?",)
 
 
 def _type(value):
@@ -1313,7 +1346,32 @@ def _read(text, directory, members, facts):
                         for r in item.get("ranges") or ()
                         if r.get("ref")
                     },
+                    tuple(item.get("kinds") or ()),
+                    ref(item.get("recv")),
                 )
+        elif kind == "serves_http":
+            facts.serves_http.update(ref(m) for m in item.get("methods") or ())
+        elif kind == "record":
+            function = ref(item.get("callee"))
+            if function is None:
+                continue
+            key = (relative(item["file"]), item["line"], item["column"], "record")
+            if key in seen:
+                continue
+            seen.add(key)
+            facts.records.append(
+                GoRecord(
+                    relative(item["file"]),
+                    item["line"],
+                    function,
+                    {
+                        ref(f["field"]): tuple(
+                            _part(p, ref) for p in f.get("parts") or ()
+                        )
+                        for f in item.get("record") or ()
+                    },
+                )
+            )
         elif kind == "built":
             callee = ref(item.get("callee"))
             if callee is not None:
