@@ -542,21 +542,31 @@ def assemble_inside(
         line["contracts"].sort(key=lambda c: (c["kind"], c["name"], c["id"]))
         ordered.append(line)
 
-    marked = {}
+    from .plan_view import new_part_id, plan_notes, planned_boxes
+
+    marked, placed = {}, []
     for mark in marks:
         endpoint = mark["endpoint"]
-        if not endpoint.get("file"):
+        if endpoint.get("new_part"):
+            box_id = new_part_id(endpoint["new_part"])
+        elif not endpoint.get("file"):
             continue
-        box_id, _ = place(endpoint)
+        else:
+            box_id, _ = place(endpoint)
         counts = marked.setdefault(box_id, {})
         counts[mark["role"]] = counts.get(mark["role"], 0) + 1
+        placed.append((box_id, mark))
+
+    def planned_end(end):
+        if end.get("new_part"):
+            return new_part_id(end["new_part"])
+        return place(end)[0] if end.get("file") else None
 
     planned = {}
     for link in planned_lines:
-        if not link["from"].get("file") or not link["to"].get("file"):
+        a, b = planned_end(link["from"]), planned_end(link["to"])
+        if not a or not b:
             continue
-        a, _ = place(link["from"])
-        b, _ = place(link["to"])
         if a == b:
             continue
         key = (a, b, link["type"], link["removes"])
@@ -636,6 +646,8 @@ def assemble_inside(
     }
     if marks:
         view["marks"] = {key: marked[key] for key in sorted(marked)}
+        view["plan_notes"] = plan_notes(placed)
+        view["planned_boxes"] = planned_boxes(marks, planned_lines)
     if planned:
         view["planned_lines"] = [
             planned[k]

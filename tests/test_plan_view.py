@@ -10,6 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from deepthought.plan_view import (  # noqa: E402
+    plan_notes,
+    planned_boxes,
     graph_plan_entry,
     graph_plan_id,
     graph_plan_places,
@@ -402,6 +404,53 @@ class OverlayPlacesTests(unittest.TestCase):
     NODE = {"name": "f", "qualified_name": "r::a/x.py::f", "file": "a/x.py", "line": 3}
     OTHER = {"name": "g", "qualified_name": "r::b/y.go::g", "file": "b/y.go", "line": 9}
 
+    def test_new_code_with_nowhere_to_go_is_a_part_of_its_own(self):
+        overlay = [
+            {
+                "step": "e1",
+                "op": "add",
+                "name": "Quote",
+                "target": "svc/pricing/",
+                "anchor": None,
+                "links": [],
+            },
+            {
+                "step": "e2",
+                "op": "link",
+                "node": self.NODE,
+                "anchor": "a/x.py",
+                "links": [{"type": "REQUESTS", "to": "Quote", "resolved": "proposed"}],
+            },
+        ]
+        places, lines = overlay_places(overlay)
+        self.assertEqual(places[0]["new_part"], "pricing")
+        self.assertEqual(lines[0]["to"]["new_part"], "pricing")
+        self.assertEqual(
+            planned_boxes(places, lines), [{"id": "planned:pricing", "name": "pricing"}]
+        )
+
+    def test_notes_on_a_box_put_open_decisions_first(self):
+        notes = plan_notes(
+            [
+                (
+                    "b",
+                    {
+                        "role": "covered",
+                        "name": "pkg.h",
+                        "reason": "handled",
+                        "file": "x",
+                        "line": 1,
+                    },
+                ),
+                ("b", {"role": "open", "name": "pkg.Svc/Get", "file": "y", "line": 2}),
+                (None, {"role": "open", "name": "z"}),
+            ]
+        )
+        self.assertEqual([n["role"] for n in notes["b"]], ["open", "covered"])
+        self.assertEqual(notes["b"][0]["name"], "Get")
+        self.assertEqual(notes["b"][1]["reason"], "handled")
+        self.assertNotIn(None, notes)
+
     def test_each_move_is_drawn_where_its_code_lives(self):
         overlay = [
             {
@@ -454,9 +503,12 @@ class OverlayPlacesTests(unittest.TestCase):
                 ("removed", "a/x.py"),
                 ("added", "a/x.py"),
                 ("added", "a/z.py"),
+                ("added", None),
             ],
         )
-        self.assertTrue(places[-1]["endpoint"]["is_file"])
+        # New code with nowhere to go yet is a part of its own, named by it.
+        self.assertEqual(places[-1]["new_part"], "lost")
+        self.assertTrue(places[-2]["endpoint"]["is_file"])
         self.assertEqual(lines, [])
 
     def test_links_join_code_and_proposed_code(self):

@@ -540,15 +540,26 @@ class SystemViews:
 
         summary, places, lines = await self._plan_marks(repo_url, snapshot_id, plan)
         homes = await self._homes(repo_url, snapshot_id, _plan_files(places, lines))
-        marks = {}
+        from .plan_view import new_part_id, plan_notes, planned_boxes
+
+        marks, placed = {}, []
         for place in places:
-            home = home_component(homes.get(place["file"], []))
-            key = home["qualified_name"] if home else "outside:none"
+            home = home_component(homes.get(place.get("file"), []))
+            key = (
+                new_part_id(place["new_part"])
+                if place.get("new_part")
+                else home["qualified_name"]
+                if home
+                else "outside:none"
+            )
             counts = marks.setdefault(key, {})
             counts[place["role"]] = counts.get(place["role"], 0) + 1
+            placed.append((key, place))
         view["plan"] = summary
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         view["planned_lines"] = _drawn_planned(lines, homes, {})
+        view["plan_notes"] = plan_notes(placed)
+        view["planned_boxes"] = planned_boxes(places, lines)
         return view
 
     async def _service_map(self, repo_url, snapshot_id):
@@ -987,15 +998,26 @@ class SystemViews:
         for box in view["boxes"]:
             for member in box.get("members") or [box["id"]]:
                 drawn_of.setdefault(member, box["id"])
-        marks = {}
+        from .plan_view import new_part_id, plan_notes, planned_boxes
+
+        marks, placed = {}, []
         for place in places:
-            home = home_component(homes.get(place["file"], []))
-            key = drawn_of.get(home["qualified_name"]) if home else None
+            home = home_component(homes.get(place.get("file"), []))
+            key = (
+                new_part_id(place["new_part"])
+                if place.get("new_part")
+                else drawn_of.get(home["qualified_name"])
+                if home
+                else None
+            )
             counts = marks.setdefault(key or "outside:none", {})
             counts[place["role"]] = counts.get(place["role"], 0) + 1
+            placed.append((key, place))
         view["plan"] = summary
         view["marks"] = {key: marks[key] for key in sorted(marks)}
         view["planned_lines"] = _drawn_planned(lines, homes, drawn_of)
+        view["plan_notes"] = plan_notes(placed)
+        view["planned_boxes"] = planned_boxes(places, lines)
         return view
 
     async def open_at(self, repo_url, snapshot_id, path, line):
@@ -1642,7 +1664,10 @@ def _shown_files(files, scope_path, detailed):
 def _plan_files(places, lines):
     """The files a plan's places and proposed links are drawn at."""
     return {p["file"] for p in places if p.get("file")} | {
-        end["file"] for line in lines for end in (line["from"], line["to"])
+        end["file"]
+        for line in lines
+        for end in (line["from"], line["to"])
+        if end.get("file")
     }
 
 
@@ -1652,7 +1677,11 @@ def _drawn_planned(lines, homes, drawn_of):
     one box are not drawn."""
     from .scope_view import home_component
 
+    from .plan_view import new_part_id
+
     def box(end):
+        if end.get("new_part"):
+            return new_part_id(end["new_part"])
         home = home_component(homes.get(end["file"], []))
         if not home:
             return None

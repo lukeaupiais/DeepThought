@@ -334,8 +334,17 @@ def overlay_places(overlay):
     """
     places, lines = [], []
     by_name = {e.get("name"): e for e in overlay if e.get("op") == "add"}
+
+    def new_part(entry):
+        # New code with nowhere in the snapshot to go yet (a folder or
+        # package that does not exist): a part of its own, named by where
+        # it goes, else by its name.
+        where = (entry.get("target") or "").rstrip("/").split("/")[-1]
+        return where or entry.get("name") or "new"
+
     for entry in overlay:
         op, file, node = entry.get("op"), entry.get("anchor"), entry.get("node")
+        name = (node or {}).get("name") or entry.get("name") or entry.get("target")
         roles = {
             "add": ["added"],
             "remove": ["removed"],
@@ -349,19 +358,35 @@ def overlay_places(overlay):
                         "role": role,
                         "step": entry.get("step"),
                         "file": file,
+                        "name": name,
                         "endpoint": _overlay_end(node if op != "add" else None, file),
                     }
                 )
+        elif op == "add":
+            places.append(
+                {
+                    "role": "added",
+                    "step": entry.get("step"),
+                    "file": None,
+                    "name": name,
+                    "new_part": new_part(entry),
+                    "endpoint": {"file": None, "new_part": new_part(entry)},
+                }
+            )
         for link in entry.get("links") or ():
             resolved = link.get("resolved")
+            to_part = None
             if resolved == "proposed":
                 new = by_name.get(link.get("to")) or {}
                 to_file, to_node = new.get("anchor"), None
+                if not to_file and new:
+                    to_part = new_part(new)
             elif isinstance(resolved, dict):
                 to_file, to_node = resolved.get("file"), resolved
             else:
                 to_file, to_node = None, None
-            if not file or not to_file:
+            from_part = new_part(entry) if op == "add" and not file else None
+            if not (file or from_part) or not (to_file or to_part):
                 continue
             lines.append(
                 {
@@ -370,8 +395,65 @@ def overlay_places(overlay):
                     "removes": op == "unlink",
                     "new_from": op == "add",
                     "new_to": resolved == "proposed",
-                    "from": _overlay_end(node if op != "add" else None, file),
-                    "to": _overlay_end(to_node, to_file),
+                    "from": _overlay_end(node if op != "add" else None, file)
+                    | ({"new_part": from_part} if from_part else {}),
+                    "to": _overlay_end(to_node, to_file)
+                    | ({"new_part": to_part} if to_part else {}),
                 }
             )
     return places, lines
+
+
+NOTE_ORDER = (
+    "open",
+    "removed",
+    "added",
+    "changed",
+    "change",
+    "covered",
+    "not_affected",
+)
+NOTES_PER_BOX = 6
+
+
+def plan_notes(placed):
+    """What a plan says on each drawn box, most pressing first: ``placed``
+    pairs a box id with a place (a decision, or proposed code). Each note
+    keeps the place's decision, its short name, its reason and where its
+    code is, so a tap opens it."""
+    notes = {}
+    for box, place in placed:
+        if not box:
+            continue
+        name = place.get("name") or ""
+        notes.setdefault(box, []).append(
+            {
+                "role": place["role"],
+                "name": name.replace("/", ".").split(".")[-1] or name or None,
+                "reason": place.get("reason") or None,
+                "file": place.get("file"),
+                "line": place.get("line"),
+            }
+        )
+    rank = {role: i for i, role in enumerate(NOTE_ORDER)}
+    return {
+        box: sorted(
+            items, key=lambda n: (rank.get(n["role"], len(rank)), n["name"] or "")
+        )[:NOTES_PER_BOX]
+        for box, items in sorted(notes.items())
+    }
+
+
+def new_part_id(name):
+    return f"planned:{name}"
+
+
+def planned_boxes(places, lines):
+    """The parts a plan adds that the snapshot has nowhere to draw yet."""
+    names = {p["new_part"] for p in places if p.get("new_part")} | {
+        end["new_part"]
+        for line in lines
+        for end in (line["from"], line["to"])
+        if end.get("new_part")
+    }
+    return [{"id": new_part_id(n), "name": n} for n in sorted(names)]
