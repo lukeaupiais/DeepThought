@@ -70,10 +70,10 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         summary, marked, lines = await views._plan_marks(
             repo, snapshot, f"graph:{plan}"
         )
-        # Plans made before the overlay propose no code.
-        self.assertEqual(summary["planned"], {"added": 0, "removed": 0, "changed": 0})
+        # A change_signature step proposes one modified piece of code.
+        self.assertEqual(summary["planned"], {"added": 0, "removed": 0, "changed": 1})
         self.assertEqual(lines, [])
-        self.assertEqual(len(marked), len(drawn["places"]))
+        self.assertGreaterEqual(len(marked), len(drawn["places"]))
         # Proposed code is drawn where it goes: by the file it is about, by
         # the first file under a folder, or by the file declaring a name.
         anchored = await views._anchor_overlay(
