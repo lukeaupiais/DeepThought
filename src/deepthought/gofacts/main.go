@@ -36,6 +36,10 @@
 //     what that return gives in the method's file.
 //   - "constant_items": every read of a struct field the module writes
 //     once, with a []string literal of constants, with its elements.
+//   - "library_env": per function (or file) of the module and package
+//     outside the module and the standard library that it calls, each
+//     environment variable the package's own source reads with a constant
+//     name, at the first call (see libraryEnv).
 //   - "argument_types": every call (any package the module checked) passing
 //     a value of a module type that has a constant_method, with the named
 //     type of each argument that is one.
@@ -1605,6 +1609,7 @@ func resolveImports() {
 		return string(output)
 	}
 	dirs := map[string]string{}
+	listedDirs = dirs
 	// Import uses the directory go list gives and ignores its error; with no
 	// directory the package is not found.
 	for _, line := range strings.Split(list("-deps", "-test", "-f={{.ImportPath}}\t{{.Dir}}", "./..."), "\n") {
@@ -1947,6 +1952,7 @@ func main() {
 	}
 	builderTables(units, emit, where, named, key)
 	heldTables(units, emit, where, named)
+	libraryEnv(units, root, module, emit, where)
 	seenArguments := map[string]bool{}
 	for _, k := range keys {
 		if c := checked[k]; c != nil && c.pkg != nil {
@@ -8264,4 +8270,239 @@ func typeParameter(t types.Type) string {
 		}
 	}
 	return ""
+}
+
+// libraryEnv emits a "library_env" fact for each environment variable a
+// package outside the module and the standard library reads, at the first
+// call of the package's functions or methods in each function of the
+// module (or each file, outside any function): the variable is read by the
+// library code the call runs, as the module's own reads are. A package
+// reads a variable where one of its own non-test files calls os.Getenv or
+// os.LookupEnv with a constant string (a literal, or a constant the package
+// declares); the files of the packages it imports in turn are not read.
+// Value is the variable, Package the import path, Path where the package
+// reads it (its file, relative to the package's directory, and line).
+func libraryEnv(units []*checkedPackage, root, module string, emit func(fact), where func(token.Pos) (string, int, int)) {
+	defer packageEnv(module, emit)
+	readsOf := func(pkg *types.Package) []libraryRead {
+		path := pkg.Path()
+		if strings.Contains(strings.SplitN(path, "/", 2)[0], ".") && !(module != "" && (path == module || strings.HasPrefix(path, module+"/"))) {
+			if bp, err := build.Default.Import(path, root, build.FindOnly); err == nil {
+				return libraryReads(path, bp.Dir, pkg.Name())
+			}
+		}
+		return nil
+	}
+	for _, c := range units {
+		for _, file := range c.files {
+			// One fact per function (or the file) and package.
+			done := map[string]bool{}
+			var scope string
+			visit := func(n ast.Node) bool {
+				var obj types.Object
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					obj = c.info.Uses[x.Sel]
+				default:
+					return true
+				}
+				fn, ok := obj.(*types.Func)
+				if !ok || fn.Pkg() == nil {
+					return true
+				}
+				found := readsOf(fn.Pkg())
+				if len(found) == 0 || done[scope+"\x00"+fn.Pkg().Path()] {
+					return true
+				}
+				done[scope+"\x00"+fn.Pkg().Path()] = true
+				f, line, column := where(n.Pos())
+				for _, r := range found {
+					emit(fact{Kind: "library_env", File: f, Line: line, Column: column, Package: fn.Pkg().Path(), Value: r.name, Path: r.at})
+				}
+				return true
+			}
+			for _, decl := range file.Decls {
+				scope = ""
+				if fd, ok := decl.(*ast.FuncDecl); ok {
+					scope = fmt.Sprint(fd.Pos())
+				}
+				ast.Inspect(decl, visit)
+			}
+		}
+	}
+}
+
+var modCacheDir *string
+
+// modCache is the go command's module cache directory.
+func modCache() string {
+	if modCacheDir == nil {
+		dir := os.Getenv("GOMODCACHE")
+		if dir == "" {
+			if out, err := exec.Command(filepath.Join(build.Default.GOROOT, "bin", "go"), "env", "GOMODCACHE").Output(); err == nil {
+				dir = strings.TrimSpace(string(out))
+			}
+		}
+		modCacheDir = &dir
+	}
+	return *modCacheDir
+}
+
+// listedDirs is the directory of each package `go list -deps` named (see
+// resolveImports).
+var listedDirs map[string]string
+
+type libraryRead struct{ name, at string }
+
+var libraryReadsCache = map[string][]libraryRead{}
+
+// libraryNames is the package name libraryReads read each package as.
+var libraryNames = map[string]string{}
+
+// libraryReads are the environment variables the package at dir (named
+// name; "" for the name most of its files declare) reads in its own
+// non-test files with os.Getenv or os.LookupEnv and a constant name: a
+// literal, or a constant the package declares. Only a library counts: a
+// downloaded module (in the module cache) or a vendored copy, not a module
+// of the repository.
+func libraryReads(path, dir, name string) []libraryRead {
+	if found, ok := libraryReadsCache[path]; ok {
+		return found
+	}
+	libraryReadsCache[path] = nil
+	if dir == "" {
+		return nil
+	}
+	inside := func(base string) bool {
+		rel, err := filepath.Rel(base, dir)
+		return base != "" && err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+	}
+	if !inside(modCache()) && !strings.Contains(filepath.ToSlash(dir), "/vendor/") {
+		return nil
+	}
+	entries, _ := os.ReadDir(dir)
+	fset := token.NewFileSet()
+	byName := map[string][]*ast.File{}
+	for _, entry := range entries {
+		file := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		if match, err := build.Default.MatchFile(dir, file); err != nil || !match {
+			continue
+		}
+		parsed, err := parser.ParseFile(fset, filepath.Join(dir, file), nil, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		byName[parsed.Name.Name] = append(byName[parsed.Name.Name], parsed)
+	}
+	if name == "" {
+		for n, files := range byName {
+			if len(files) > len(byName[name]) || (len(files) == len(byName[name]) && n < name) {
+				name = n
+			}
+		}
+	}
+	libraryNames[path] = name
+	files := byName[name]
+	constants := map[string]string{}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, ident := range vs.Names {
+					if i < len(vs.Values) {
+						if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if text, err := strconv.Unquote(lit.Value); err == nil {
+								constants[ident.Name] = text
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var found []libraryRead
+	for _, file := range files {
+		osName := ""
+		for _, spec := range file.Imports {
+			if spec.Path.Value == `"os"` {
+				osName = "os"
+				if spec.Name != nil {
+					osName = spec.Name.Name
+				}
+			}
+		}
+		if osName == "" || osName == "_" || osName == "." {
+			continue
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv") {
+				return true
+			}
+			if x, ok := sel.X.(*ast.Ident); !ok || x.Name != osName {
+				return true
+			}
+			variable := ""
+			switch arg := call.Args[0].(type) {
+			case *ast.BasicLit:
+				if arg.Kind == token.STRING {
+					variable, _ = strconv.Unquote(arg.Value)
+				}
+			case *ast.Ident:
+				variable = constants[arg.Name]
+			}
+			if variable == "" || seen[variable] {
+				return true
+			}
+			seen[variable] = true
+			position := fset.Position(call.Pos())
+			found = append(found, libraryRead{variable, fmt.Sprintf("%s:%d", filepath.Base(position.Filename), position.Line)})
+			return true
+		})
+	}
+	libraryReadsCache[path] = found
+	return found
+}
+
+// packageEnv emits a "package_env" fact for each variable each library
+// package the module (and its tests) imports reads (libraryReads), with the
+// package's name in Declared, so a call written in a file the type checker
+// did not check names it too.
+func packageEnv(module string, emit func(fact)) {
+	paths := make([]string, 0, len(listedDirs))
+	for path := range listedDirs {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		if !strings.Contains(strings.SplitN(path, "/", 2)[0], ".") {
+			continue
+		}
+		if module != "" && (path == module || strings.HasPrefix(path, module+"/")) {
+			continue
+		}
+		reads := libraryReads(path, listedDirs[path], "")
+		if len(reads) == 0 {
+			continue
+		}
+		name := ""
+		if cached, ok := libraryNames[path]; ok {
+			name = cached
+		}
+		for _, r := range reads {
+			emit(fact{Kind: "package_env", Package: path, Declared: name, Value: r.name, Path: r.at})
+		}
+	}
 }

@@ -2794,6 +2794,20 @@ ERROR_CODE_RULES = {
     ),
 }
 ENV_READ_RULES = {
+    "library os.Getenv": register_rule(
+        EvidenceRule(
+            "service-contracts.env-go-library",
+            "pattern_matched",
+            "The code calls a function or method (resolved by the Go type "
+            "checker) of a package outside the module and the standard "
+            "library whose own non-test source, as the go command finds it, "
+            "calls os.Getenv or os.LookupEnv with this constant name (a "
+            "literal or a constant the package declares). Placed at the first "
+            "such call in each function; via names the package and where it "
+            "reads the variable. Code the package runs in other packages is "
+            "not read, and a call need not reach the read.",
+        )
+    ),
     **{
         function: register_rule(
             EvidenceRule(
@@ -4657,6 +4671,17 @@ def _go_messaging_facts(root, sources):
         environment_reads.go_reads(c for c in facts.calls if c.file in set(environment))
         + environment_reads.go_sets(
             item for item in facts.literals if item.file in set(environment)
+        )
+        + environment_reads.go_library_reads(facts.library_env)
+        + environment_reads.go_imported_library_reads(
+            [
+                (c.file, content)
+                for c, content, _ in sources
+                if c.language == "go"
+                and c.file.endswith(".go")
+                and not c.file.endswith("_test.go")
+            ],
+            facts.package_env,
         ),
         (
             datastores.go_uses(
@@ -8487,10 +8512,19 @@ class ServiceContractTool(AnalysisTool):
         for d in result.definitions:
             enclosing[d.file].append(d)
         environment_nodes = {}
+        # A library's own reads count for the variables a deployment of
+        # the repository sets: a library reads many (its debug and color
+        # switches) that nothing here configures.
+        library_seen = set()
+        deployed_names = {
+            name for unit in deployments.units for name, _ in unit.environment
+        }
         for read in sorted(
             set(environment_found), key=lambda r: (r.file, r.line, r.column, r.name)
         ):
             if read.file not in languages_by_file:
+                continue
+            if read.function.startswith("library ") and read.name not in deployed_names:
                 continue
             point = (read.line, read.column)
             around = [
@@ -8503,6 +8537,13 @@ class ServiceContractTool(AnalysisTool):
                 source = symbol_node(inner.id)
             else:
                 source = file_node(read.file)
+            if read.function.startswith("library "):
+                # A library's read once in each function (sorted: its first
+                # call there).
+                key = (source[1], read.name, read.via.split(" ")[0])
+                if key in library_seen:
+                    continue
+                library_seen.add(key)
             name = environment_name(repo_url, read.name)
             environment_nodes.setdefault(
                 name,
