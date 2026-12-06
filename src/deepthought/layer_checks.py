@@ -51,7 +51,7 @@ def stale_reasons(decision, now):
     once it is gone."""
     recorded = decision.get("fingerprints") or {}
     out = []
-    for key in dict.fromkeys(decision.get("about") or ()):
+    for key in sorted(set(decision.get("about") or ())):
         node = now.get(key)
         if node is None:
             out.append(f"{key}: no longer in the code")
