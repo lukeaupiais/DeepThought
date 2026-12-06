@@ -242,7 +242,14 @@ def _reached(plan):
 
 def _decisions(plan):
     """The decision in force for each anchor: the latest one, skipping
-    reverted commits."""
+    reverted commits, moved with its code when a newer snapshot shifted it
+    (see ``_follow``)."""
+    if "session_id" not in plan:
+        return _recorded(plan)
+    return _follow(_reached(plan), _recorded(plan))
+
+
+def _recorded(plan):
     out = {}
     for commit in plan["commits"]:
         if commit["commit_id"] in plan["reverted"]:
@@ -256,7 +263,36 @@ def _decisions(plan):
                 "reason": change.get("reason") or "",
                 "step": change.get("step"),
                 "commit_id": commit["commit_id"],
+                "name": (change.get("names") or {}).get(anchor),
             }
+    return out
+
+
+def _follow(reached, decided):
+    """Decisions follow their code: a decision whose ``file:line`` the plan
+    no longer reaches moves to the place in the same file with the same
+    name (else the only reached place with that name anywhere, for code
+    moved to another file). Anything ambiguous stays put and shows as
+    stale."""
+    by_file, by_name = {}, {}
+    for anchor, row in reached.items():
+        p = row["place"]
+        by_file.setdefault((p.file, p.name), []).append(anchor)
+        by_name.setdefault(p.name, []).append(anchor)
+    out = dict(decided)
+    for anchor, d in decided.items():
+        if anchor in reached or not d.get("name"):
+            continue
+        path = (
+            anchor.rpartition(":")[0]
+            if anchor.rpartition(":")[2].isdigit()
+            else (anchor.partition("#")[0])
+        )
+        hits = by_file.get((path, d["name"])) or by_name.get(d["name"]) or []
+        hits = [h for h in hits if h not in out]
+        if len(hits) == 1:
+            del out[anchor]
+            out[hits[0]] = {**d, "moved_from": anchor}
     return out
 
 
@@ -847,6 +883,7 @@ async def edit_plan(
                 {
                     "kind": "decide",
                     "places": anchors,
+                    "names": {a: before[a]["place"].name for a in anchors},
                     "verdict": verdict,
                     "reason": reason or "",
                     "step": covered_by,
@@ -908,6 +945,11 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
     open_all = _open(reached, decided)
     contradicted = _contradicted(reached, decided)
     stale = _stale(reached, decided)
+    followed = [
+        f"{d['moved_from']} -> {a} ({d['name']})"
+        for a, d in decided.items()
+        if d.get("moved_from")
+    ]
     items = _overlay(record)
     clash = ov.conflicts(items)
     seen = record.get("last_check") or {"open": set(), "flags": set()}
@@ -915,7 +957,8 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         "open": set(open_all),
         "flags": set(contradicted)
         | {f"stale:{a}" for a in stale}
-        | {f"overlay:{c}" for c in clash},
+        | {f"overlay:{c}" for c in clash}
+        | {f"follow:{f}" for f in followed},
     }
     open_rows = list(open_all.values())
     summary = _summary(record, reached, decided)["text"]
@@ -957,6 +1000,13 @@ async def check_plan(service, plan, *, snapshot_id=None, branch="draft", report=
         out["contradicted"] = shown_flags
     if shown_stale:
         out["stale"] = [f"{a}: no longer reached by the plan" for a in shown_stale]
+    shown_followed = (
+        followed
+        if report
+        else [f for f in followed if f"follow:{f}" not in seen["flags"]]
+    )
+    if shown_followed:
+        out["followed_code"] = shown_followed
     shown_clash = (
         clash if report else [c for c in clash if f"overlay:{c}" not in seen["flags"]]
     )

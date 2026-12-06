@@ -319,6 +319,41 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, {"~": "done", "+": "done", "-": "missing"}, gate)
         self.assertTrue(any("extra" in line for line in gate["unplanned_added"]), gate)
 
+    async def test_decisions_follow_their_code_to_a_newer_snapshot(self):
+        repo, snapshot, names = await self.write(SOURCES)
+        opened = await plan_loop.edit_plan(
+            self.service,
+            intent="Make helper take a flag",
+            repo_url=repo,
+            snapshot_id=snapshot,
+        )
+        plan = opened["plan"]
+        self.addAsyncCleanup(
+            self.plan_nodes, plan, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py", "base.py", "tests/test_base.py"],
+            verdict="change",
+        )
+        self.assertEqual(answer["open_count"], 0, answer)
+        # The same code, three lines lower: decisions move with it.
+        later = await self.snapshot_of(
+            repo, {p: "# moved\n# down\n# three\n" + c for p, c in SOURCES.items()}
+        )
+        report = await plan_loop.check_plan(
+            self.service, plan, snapshot_id=later, report=True
+        )
+        self.assertNotIn("stale", report)
+        self.assertTrue(report["followed_code"], report)
+        self.assertNotIn("open", report)
+
 
 if __name__ == "__main__":
     unittest.main()
