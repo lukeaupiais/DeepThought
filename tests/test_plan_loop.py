@@ -76,6 +76,50 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         # Reading wrote nothing.
         self.assertEqual(await self.plan_nodes(plan, count), before)
 
+    async def test_what_the_intent_names_and_no_step_covers_is_recalled(self):
+        plan, _ = await self.open()
+        record = plan_loop._plans(self.service)[plan]
+        session = plan_session._sessions(self.service)[record["session_id"]]
+        session["start"] = [{"package": "rpclib", "says": "library rpclib (used by 4)"}]
+        first = await plan_loop.check_plan(self.service, plan)
+        self.assertEqual(first["intent_not_covered"], ["library rpclib (used by 4)"])
+        self.assertIn("no step covers them", first["next"])
+        again = await plan_loop.check_plan(self.service, plan)
+        self.assertNotIn("intent_not_covered", again)
+        self.assertIn("library rpclib", again["next"])
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertIn("intent_not_covered", report)
+
+    async def test_a_person_merges_a_plan_from_the_viewer(self):
+        from deepthought.system_view import SystemViews
+
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        repo = (await plan_loop.export_plan(self.service, plan))["repo"]
+        name = f"graph:{plan}"
+        reader = SystemViews(self.manager.driver, database=self.manager.database)
+        history = await reader.plan_history(repo, name)
+        self.assertEqual(len(history["unmerged"]["steps_added"]), 1, history)
+        self.assertFalse(history["can_merge"])
+        with self.assertRaises(PermissionError):
+            await reader.merge_plan(repo, name, "Ana")
+
+        views = SystemViews(
+            self.manager.driver, database=self.manager.database, merging=True
+        )
+        with self.assertRaises(ValueError):
+            await views.merge_plan(repo, "graph:plan-none", "Ana")
+        merged = await views.merge_plan(repo, name, "Ana")
+        self.assertEqual(merged["merged_by"], "Ana")
+        history = await views.plan_history(repo, name)
+        self.assertEqual(history["unmerged"]["steps_added"], [])
+        listed = await views.graph_plans(repo)
+        self.assertEqual(listed[0]["branch"], "main")
+
     async def test_a_step_opens_what_it_reaches_and_decisions_close_it(self):
         plan, names = await self.open()
         answer = await plan_loop.edit_plan(
@@ -102,7 +146,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             reason="only reads the result",
         )
         self.assertTrue(
-            any("app.py" in c and "breaks" in c for c in answer["contradicted"]),
+            any("app.py" in c and "must change" in c for c in answer["contradicted"]),
             answer,
         )
         bad = answer["commit"]
@@ -221,7 +265,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
                 }
             ],
         )
-        self.assertIn("1 added", answer["proposed_code"], answer)
+        self.assertIn("add 1", answer["proposed_code"], answer)
         self.assertNotIn("overlay_conflicts", answer)
         # Removing what the new code calls is flagged.
         answer = await plan_loop.edit_plan(
@@ -316,7 +360,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             g["change"].split(":", 1)[1].strip().split()[0]: g["status"]
             for g in gate["changes"]
         }
-        self.assertEqual(status, {"~": "done", "+": "done", "-": "missing"}, gate)
+        self.assertEqual(status, {"~": "done", "+": "done", "\u2212": "missing"}, gate)
         self.assertTrue(any("extra" in line for line in gate["unplanned_added"]), gate)
 
     async def test_decisions_follow_their_code_to_a_newer_snapshot(self):
@@ -351,7 +395,7 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
             self.service, plan, snapshot_id=later, report=True
         )
         self.assertNotIn("stale", report)
-        self.assertTrue(report["followed_code"], report)
+        self.assertTrue(report["moved"], report)
         self.assertNotIn("open", report)
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):

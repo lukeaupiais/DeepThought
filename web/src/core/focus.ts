@@ -34,6 +34,8 @@ export interface FocusOptions {
   heightOf?: HeightOf;
   /** How wide a box would like to be to show its words on one line. */
   widthOf?: (box: FocusBox) => number;
+  /** Boxes a person kept in the picture, in their order: first in their row. */
+  kept?: string[];
 }
 const ROW_GAP = 80;
 const PER_ROW = 3;
@@ -83,8 +85,12 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
     out.left = boxes.map((b) => b.id);
     return out;
   }
+  const kept = options.kept ?? [];
+  const keptAt = (id: string) => (kept.includes(id) ? kept.indexOf(id) : kept.length);
   const rank = (ids: string[], other: string) =>
-    [...new Set(ids)].sort((a, b) => strength(lines, b, other) - strength(lines, a, other) || byId.get(a)!.name.localeCompare(byId.get(b)!.name));
+    [...new Set(ids)].sort(
+      (a, b) => keptAt(a) - keptAt(b) || strength(lines, b, other) - strength(lines, a, other) || byId.get(a)!.name.localeCompare(byId.get(b)!.name),
+    );
   const below = rank(lines.filter((l) => l.from === focus && byId.has(l.to) && l.to !== focus).map((l) => l.to), focus);
   const aboveAll = rank(
     lines.filter((l) => l.to === focus && byId.has(l.from) && l.from !== focus && !below.includes(l.from)).map((l) => l.from),
@@ -92,7 +98,9 @@ export function layoutFocus(boxes: FocusBox[], lines: (Line & { label?: string }
   );
   // In a row, the boxes of the picture's own part come first, so a frame
   // around them stays one shape.
-  const own = (ids: string[]) => [...ids.filter((id) => !byId.get(id)!.outside), ...ids.filter((id) => byId.get(id)!.outside)];
+  // Boxes a person kept keep their order.
+  const own = (ids: string[]) =>
+    kept.some((k) => ids.includes(k)) ? ids : [...ids.filter((id) => !byId.get(id)!.outside), ...ids.filter((id) => byId.get(id)!.outside)];
   const above = own(aboveAll.slice(0, PER_ROW));
   const first = own(below.slice(0, PER_ROW));
   const placed = new Set([focus, ...above, ...first]);

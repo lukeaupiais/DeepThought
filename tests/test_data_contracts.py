@@ -4849,6 +4849,83 @@ func Save(other string) {
             ],
         )
 
+    def test_tables_and_builders_held_elsewhere_name_their_tables(self):
+        # A builder kept in a field and built in a constructor, a table
+        # kept as goqu.T(name) in a variable or a field of a store's one
+        # table literal, reached through a method's one result. A field
+        # two literals give different tables names none.
+        files = {
+            **go_stub_files(),
+            "app/go.mod": go_mod(
+                "example.com/app",
+                "github.com/Masterminds/squirrel",
+                "github.com/doug-martin/goqu/v9",
+            ),
+            "app/store/posts.go": """package store
+
+import sq "github.com/Masterminds/squirrel"
+
+type PostStore struct {
+\tpostsQuery sq.SelectBuilder
+}
+
+func NewPostStore() *PostStore {
+\ts := &PostStore{}
+\ts.postsQuery = sq.Select("id").From("posts")
+\treturn s
+}
+
+func (s *PostStore) Get(id string) {
+\tq := s.postsQuery.Where("id = ?", id)
+\t_ = q
+}
+""",
+            "app/store/media.go": """package store
+
+import "github.com/doug-martin/goqu/v9"
+
+var db = &goqu.Database{}
+
+var tagsJoin = goqu.T("scenes_tags")
+
+type table struct {
+\ttable goqu.IdentifierExpression
+}
+
+var (
+\tsceneTable = &table{table: goqu.T("scenes")}
+\ttagTable   = &table{table: goqu.T("tags")}
+)
+
+type SceneStore struct{ mgr *table }
+
+func NewSceneStore() *SceneStore { return &SceneStore{mgr: sceneTable} }
+
+func (s *SceneStore) tbl() goqu.IdentifierExpression { return s.mgr.table }
+
+func (s *SceneStore) Find() {
+\tt := s.tbl()
+\tdb.From(t.As("s")).LeftJoin(tagsJoin, nil)
+}
+
+func (t *table) find() {
+\tdb.From(t.table)
+}
+
+func use() { _ = tagTable }
+""",
+        }
+        output = self.analyze(files)
+        self.assertEqual(
+            go_edges(output),
+            [
+                ("READS", "NewPostStore", "posts", "go-query-builder"),
+                ("READS", "PostStore.Get", "posts", "go-query-builder"),
+                ("READS", "SceneStore.Find", "scenes", "go-query-builder"),
+                ("READS", "SceneStore.Find", "scenes_tags", "go-query-builder"),
+            ],
+        )
+
     def test_same_calls_unchecked(self):
         # In files go/types did not check none of these is read: the files
         # that run SQL do not import a SQL package, and the TableName is a

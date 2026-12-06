@@ -354,7 +354,7 @@ def _contradicted(reached, decided):
             steps = ", ".join(sorted(row["steps"]))
             out.append(
                 f"{anchor} {row['place'].name}: marked not affected, but step "
-                f"{steps} breaks it ({row['place'].mechanism or 'it uses what changes'})"
+                f"{steps} makes it a must change ({row['place'].mechanism or 'it uses what changes'})"
             )
         if (
             d["verdict"] == "covered"
@@ -395,9 +395,13 @@ def _by_file(rows):
     places = []
     for row in rows:
         p = row["place"]
-        tag = {"forced": "breaks", "member": "taken", "retest": "re-test"}.get(
-            row["kind"], row["kind"]
-        )
+        # The shared planning words (docs/plan-vocabulary.md).
+        tag = {
+            "step": "planned",
+            "forced": "must change",
+            "member": "must change",
+            "retest": "re-test",
+        }.get(row["kind"], row["kind"])
         use = {
             "returns": "returns the result as is",
             "uses": "uses the result",
@@ -657,7 +661,7 @@ async def _materialize(plan, reached, decided):
                 "verdict": verdict,
                 "reason": (d or {}).get("reason")
                 or (
-                    "step target"
+                    "planned"
                     if row["auto"] == "step"
                     else "a step covers it"
                     if row["auto"]
@@ -727,11 +731,20 @@ def _same_file(a, b):
     return bool(a and b) and (a == b or a.endswith("/" + b) or b.endswith("/" + a))
 
 
-def _next(open_rows, contradicted):
+def _next(open_rows, contradicted, uncovered=()):
     if contradicted:
         return (
             "Decide again on the contradicted places (editPlan with decide), "
             "or add a step for them."
+        )
+    if not open_rows and uncovered:
+        return (
+            "Nothing reached is undecided, but the intent also names "
+            + "; ".join(uncovered)
+            + ", and no step covers them yet. If the change replaces, removes "
+            "or modifies any of them, add those steps together (editPlan "
+            "steps=[...]) and decide what they reach; otherwise the plan is "
+            "ready for checkPlan(report=true)."
         )
     if not open_rows:
         return (
@@ -762,7 +775,7 @@ def _retool(value):
     if isinstance(value, str):
         for old, new in _OLD_TOOLS.items():
             value = value.replace(old + "(", new + "(")
-        return value
+        return value.replace("addPlanEdit call", "editPlan call")
     if isinstance(value, list):
         return [_retool(v) for v in value]
     return value
@@ -865,7 +878,7 @@ async def edit_plan(
             "says": f"Plan opened for: {intent}",
         }
         if opened.get("start"):
-            out["start"] = opened["start"]
+            out["start"] = {k: _retool(v) for k, v in opened["start"].items()}
         if not kinds:
             out["next"] = (
                 "Add the first step at the level the change is thought about "
@@ -1113,6 +1126,8 @@ async def check_plan(
         for a, d in decided.items()
         if d.get("moved_from")
     ]
+    session = ps._sessions(service).get(record["session_id"]) or {}
+    uncovered = [i["says"] for i in ps._start_uncovered(session)] if session else []
     seen = record.get("last_check") or {"open": set(), "flags": set()}
     record["last_check"] = {
         "open": set(open_all),
@@ -1121,7 +1136,8 @@ async def check_plan(
         | {f"overlay:{c}" for c in clash}
         | {f"document:{d}" for d in stale_docs}
         | {f"rule:{v}" for v in broken_rules}
-        | {f"follow:{f}" for f in followed},
+        | {f"follow:{f}" for f in followed}
+        | {f"start:{u}" for u in uncovered},
     }
     open_rows = list(open_all.values())
     summary = _summary(record, reached, decided)["text"]
@@ -1169,7 +1185,7 @@ async def check_plan(
         else [f for f in followed if f"follow:{f}" not in seen["flags"]]
     )
     if shown_followed:
-        out["followed_code"] = shown_followed
+        out["moved"] = shown_followed
     shown_clash = (
         clash if report else [c for c in clash if f"overlay:{c}" not in seen["flags"]]
     )
@@ -1199,6 +1215,17 @@ async def check_plan(
         docs = docs_.documents(record)
         if docs:
             out["documents"] = docs_.lines(docs, flagged)
+    # What the intent names (contracts, libraries) that no step covers yet:
+    # listed when it first shows and in the report, and named again by
+    # ``next`` once nothing else is open, since plans worked through one
+    # contract at a time forget the libraries named beside them.
+    shown_uncovered = (
+        uncovered
+        if report
+        else [u for u in uncovered if f"start:{u}" not in seen["flags"]]
+    )
+    if shown_uncovered:
+        out["intent_not_covered"] = shown_uncovered
     if report:
         out["plan_places"] = _by_file(
             _one_each(
@@ -1208,7 +1235,7 @@ async def check_plan(
                 or decided.get(a, {}).get("verdict") in ("change", "covered")
             )
         )
-    out["next"] = _next(open_rows, contradicted)
+    out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
 
 

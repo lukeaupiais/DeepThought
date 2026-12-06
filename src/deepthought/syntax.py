@@ -181,6 +181,35 @@ def _function_typed(node):
     )
 
 
+def decorated_members(body):
+    """(member, decorators) of each member of a TypeScript/JavaScript class
+    body, with the decorators written before it. Comments between the
+    decorators and the member, or among the decorators, are skipped."""
+    pending = []
+    for member in [] if body is None else body.named_children:
+        if member.type == "comment":
+            continue
+        if member.type == "decorator":
+            pending.append(member)
+            continue
+        yield member, pending
+        pending = []
+
+
+def adjacent_decorators(node, forward=False):
+    """The class-body siblings of ``node`` (a member or one of its
+    decorators) that are decorators, in source order, skipping comments:
+    the ones before ``node``, or with ``forward`` the ones after it, up to
+    the first other member. Returns (decorators, the member reached)."""
+    found = []
+    sibling = node.next_named_sibling if forward else node.prev_named_sibling
+    while sibling is not None and sibling.type in ("decorator", "comment"):
+        if sibling.type == "decorator":
+            found.append(sibling)
+        sibling = sibling.next_named_sibling if forward else sibling.prev_named_sibling
+    return (found if forward else found[::-1]), sibling
+
+
 def identifier(
     repository_id: str, file: str, symbol: str, kind: str, ordinal: int | str
 ) -> str:

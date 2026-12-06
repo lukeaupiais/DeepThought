@@ -1232,6 +1232,14 @@ func (d *Database) From(from ...interface{}) *SelectDataset { return &SelectData
 func (d *Database) Insert(table interface{}) *InsertDataset { return &InsertDataset{} }
 
 func (s *SelectDataset) Where(expressions ...interface{}) *SelectDataset { return s }
+func (s *SelectDataset) LeftJoin(table interface{}, on interface{}) *SelectDataset {
+\treturn s
+}
+
+type IdentifierExpression struct{}
+
+func T(table string) IdentifierExpression                     { return IdentifierExpression{} }
+func (i IdentifierExpression) As(alias interface{}) IdentifierExpression { return i }
 """,
 }
 
@@ -1288,13 +1296,16 @@ STUBS["github.com/spf13/viper"] = {
 
 type Viper struct{}
 
+type DecoderConfig struct{ TagName string }
+type DecoderConfigOption func(*DecoderConfig)
+
 func New() *Viper                                     { return &Viper{} }
 func ReadInConfig() error                             { return nil }
-func Unmarshal(rawVal any) error                      { return nil }
-func UnmarshalKey(key string, rawVal any) error       { return nil }
+func Unmarshal(rawVal any, opts ...DecoderConfigOption) error { return nil }
+func UnmarshalKey(key string, rawVal any, opts ...DecoderConfigOption) error { return nil }
 func (v *Viper) ReadInConfig() error                  { return nil }
-func (v *Viper) Unmarshal(rawVal any) error           { return nil }
-func (v *Viper) UnmarshalKey(key string, rawVal any) error { return nil }
+func (v *Viper) Unmarshal(rawVal any, opts ...DecoderConfigOption) error { return nil }
+func (v *Viper) UnmarshalKey(key string, rawVal any, opts ...DecoderConfigOption) error { return nil }
 """,
 }
 
@@ -1340,7 +1351,11 @@ func (c *Client) Subscribe(ctx context.Context, s *Subscribe) (interface{}, erro
 STUBS["github.com/caarlos0/env/v11"] = {
     "env.go": """package env
 
+type Options struct{ Prefix string }
+
 func Parse(v interface{}) error { return nil }
+func ParseWithOptions(v interface{}, opts Options) error { return nil }
+func ParseAs[T any]() (T, error) { var t T; return t, nil }
 """,
 }
 
