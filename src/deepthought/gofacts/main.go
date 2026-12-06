@@ -337,23 +337,216 @@ func calleeFunc(call *ast.CallExpr, info *types.Info) *types.Func {
 	return fn
 }
 
+// decoding is how a library call fills the value it is given the address
+// of (or whose type it is given as a type argument): from the environment
+// variables its fields' tags name (env, as flavor names them), else from
+// structured text keyed by tag, under prefix. known is false when the
+// prefix is not a constant; prefixParam is the parameter of a wrapper the
+// prefix is passed in (-1: none), so a caller's constant there is it.
+type decoding struct {
+	env         bool
+	flavor      string
+	tag         string
+	prefix      string
+	known       bool
+	prefixParam int
+}
+
+// apply records t as decoded as d says: an envType, or a configType that
+// is held (decodedConfig) as read from a file's contents.
+func (d decoding) apply(t types.Type, into map[string]types.Type) {
+	if d.env {
+		if d.known {
+			envRoot(t, d.flavor, d.prefix)
+		}
+		return
+	}
+	holdTypes(t, into)
+	if d.known {
+		configRoot(t, d.tag, strings.ToLower(d.prefix))
+	}
+}
+
+// decodeWrapper is a function or method of the module that hands a value
+// it is given on to a decoding: through its parameter param (any,
+// interface{}: func Load(path string, cfg any) error { ...;
+// viper.Unmarshal(cfg) }), or as its type parameter typeParam (func
+// Load[T any]() (*T, error) { var c T; ...; json.Unmarshal(data, &c) }), the
+// other -1; or a value of the type fixed whose prefix it is passed
+// (how.prefixParam).
+type decodeWrapper struct {
+	param     int
+	typeParam int
+	fixed     types.Type
+	how       decoding
+}
+
+// decodeWrappers holds the decodeWrappers of each function by its
+// reference (key in main).
+var decodeWrappers = map[string]map[decodeWrapper]bool{}
+
+// wrapperMethods holds, by method name, the receiver type of each method
+// that is a decodeWrapper, by its reference: a call of an interface's
+// method of that name calls it when the type implements the interface.
+var wrapperMethods = map[string]map[string]types.Type{}
+
+// calleeIdent is the identifier naming the function a call calls, through
+// an explicit instantiation (env.ParseAs[Config]()).
+func calleeIdent(call *ast.CallExpr) *ast.Ident {
+	fun := ast.Unparen(call.Fun)
+	switch f := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ast.Unparen(f.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(f.X)
+	}
+	switch f := fun.(type) {
+	case *ast.Ident:
+		return f
+	case *ast.SelectorExpr:
+		return f.Sel
+	}
+	return nil
+}
+
 // decodedTypes are the named types the repository decodes from a file's
-// contents, and every named type their fields hold: inside one function, a
-// value read by os.ReadFile or os.Open (or built from such a value) reaches
-// a decoder of a structured-text package with the address of a variable of
-// that type.
-func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Type) {
+// contents, and every named type their fields hold, and the struct types
+// env libraries set from environment variables (envTypes): inside one
+// function, a value read by os.ReadFile or os.Open (or built from such a
+// value) reaches a decoder of a structured-text package with the address
+// of a variable of that type, or a configuration or env library call
+// (configLoaders, envLoaders) is given its address or names it as its type
+// argument. A function handing its own parameter (or type parameter) on to
+// one is a decodeWrapper, and the type is then the one each call of it
+// (go/types: a static call, or a method called on a known type) passes;
+// it reports whether it found a decodeWrapper not known before, so the
+// caller repeats it until none is new (a wrapper of a wrapper).
+func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Type, ref func(*types.Func) string) bool {
+	found := false
 	for _, file := range files {
 		ast.Inspect(file, func(node ast.Node) bool {
 			var body *ast.BlockStmt
+			// The function declaration around the body: a decoding of one
+			// of its parameters makes it a wrapper.
+			var signature *types.Signature
+			self := ""
+			var method string
 			switch fn := node.(type) {
 			case *ast.FuncDecl:
 				body = fn.Body
+				if f, ok := info.Defs[fn.Name].(*types.Func); ok {
+					signature, _ = f.Type().(*types.Signature)
+					self = ref(f)
+					method = f.Name()
+				}
 			case *ast.FuncLit:
 				body = fn.Body
 			}
 			if body == nil {
 				return true
+			}
+			wrap := func(w decodeWrapper) {
+				if self == "" {
+					return
+				}
+				if decodeWrappers[self] == nil {
+					decodeWrappers[self] = map[decodeWrapper]bool{}
+				}
+				if !decodeWrappers[self][w] {
+					decodeWrappers[self][w] = true
+					found = true
+				}
+				if signature != nil && signature.Recv() != nil {
+					if wrapperMethods[method] == nil {
+						wrapperMethods[method] = map[string]types.Type{}
+					}
+					wrapperMethods[method][self] = signature.Recv().Type()
+				}
+			}
+			// The index of the parameter of the declaration around the body
+			// expr names, else -1.
+			parameter := func(expr ast.Expr) int {
+				id, ok := ast.Unparen(expr).(*ast.Ident)
+				if !ok || signature == nil {
+					return -1
+				}
+				v, ok := info.Uses[id].(*types.Var)
+				if !ok {
+					return -1
+				}
+				for i := 0; i < signature.Params().Len(); i++ {
+					if signature.Params().At(i) == v {
+						return i
+					}
+				}
+				return -1
+			}
+			typeParameter := func(t types.Type) int {
+				tp, ok := types.Unalias(t).(*types.TypeParam)
+				if !ok || signature == nil {
+					return -1
+				}
+				for i := 0; i < signature.TypeParams().Len(); i++ {
+					if signature.TypeParams().At(i) == tp {
+						return i
+					}
+				}
+				return -1
+			}
+			// The prefix an argument gives: a constant, or the declaration's
+			// parameter it is passed in.
+			prefix := func(how decoding, arg ast.Expr) decoding {
+				how.prefix, how.known, how.prefixParam = "", false, -1
+				if tv, ok := info.Types[arg]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
+					how.prefix, how.known = constant.StringVal(tv.Value), true
+				} else if i := parameter(arg); i >= 0 {
+					how.prefixParam = i
+				}
+				return how
+			}
+			// A type the decoding fills: recorded, or, a type parameter of
+			// the declaration, a wrapper of it.
+			typed := func(t types.Type, how decoding) {
+				if i := typeParameter(t); i >= 0 {
+					wrap(decodeWrapper{-1, i, nil, how})
+					return
+				}
+				if types.IsInterface(t) {
+					return
+				}
+				if how.prefixParam >= 0 {
+					// Read under the prefix each caller passes; read from
+					// the file whatever it is.
+					wrap(decodeWrapper{-1, -1, t, how})
+					how.known, how.prefixParam = false, -1
+				}
+				how.apply(t, into)
+			}
+			// The value the decoding is given the address of: its type, or,
+			// held in a parameter of the declaration whose static type is
+			// an interface (cfg any, or &cfg of one), a wrapper of it.
+			target := func(arg ast.Expr, how decoding) {
+				t := info.TypeOf(arg)
+				if t == nil {
+					return
+				}
+				if p, ok := t.Underlying().(*types.Pointer); ok {
+					// (A type parameter counts as an interface.)
+					if typeParameter(p.Elem()) >= 0 || !types.IsInterface(p.Elem()) {
+						typed(p.Elem(), how)
+						return
+					}
+					u, ok := ast.Unparen(arg).(*ast.UnaryExpr)
+					if !ok || u.Op != token.AND {
+						return
+					}
+					arg = u.X
+				} else if !types.IsInterface(t) {
+					return
+				}
+				if i := parameter(arg); i >= 0 && types.IsInterface(info.TypeOf(arg)) {
+					wrap(decodeWrapper{i, -1, nil, how})
+				}
 			}
 			tainted := map[types.Object]bool{}
 			taints := func(expr ast.Expr) bool {
@@ -419,51 +612,125 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 				if !ok {
 					return true
 				}
-				fn := calleeFunc(call, info)
+				id := calleeIdent(call)
+				if id == nil {
+					return true
+				}
+				fn, _ := info.Uses[id].(*types.Func)
 				if fn == nil || fn.Pkg() == nil {
 					return true
 				}
-				if loader, ok := envLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
-					// The library sets fields from environment variables
-					// their tags name (cleanenv also reads a file: below).
-					prefix, known := "", true
-					if loader.prefix >= 0 {
-						prefix, known = "", false
-						if loader.prefix < len(call.Args) {
-							if tv, ok := info.Types[call.Args[loader.prefix]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-								prefix, known = constant.StringVal(tv.Value), true
+				// The type arguments of a generic function's call
+				// (env.ParseAs[Config](), Load[Config]("app.yaml")).
+				var typeArgs *types.TypeList
+				if inst, ok := info.Instances[id]; ok {
+					typeArgs = inst.TypeArgs
+				}
+				// A call of a decodeWrapper: the value its caller passes. A
+				// call of an interface's method calls each wrapper method of
+				// that name whose type implements the interface.
+				called := []string{ref(fn)}
+				if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+					if iface, ok := sig.Recv().Type().Underlying().(*types.Interface); ok {
+						for k, recv := range wrapperMethods[fn.Name()] {
+							if types.Implements(recv, iface) {
+								called = append(called, k)
 							}
 						}
+						sort.Strings(called[1:])
 					}
+				}
+				var wrappers []decodeWrapper
+				for _, k := range called {
+					for w := range decodeWrappers[k] {
+						wrappers = append(wrappers, w)
+					}
+				}
+				for _, w := range wrappers {
+					how := w.how
+					if how.prefixParam >= 0 {
+						if how.prefixParam >= len(call.Args) {
+							continue
+						}
+						how = prefix(how, call.Args[how.prefixParam])
+					}
+					if w.param >= 0 && w.param < len(call.Args) {
+						target(call.Args[w.param], how)
+					}
+					if w.typeParam >= 0 && typeArgs != nil && w.typeParam < typeArgs.Len() {
+						typed(typeArgs.At(w.typeParam), how)
+					}
+					if w.fixed != nil {
+						typed(w.fixed, how)
+					}
+				}
+				name := fn.Pkg().Path() + "." + fn.Name()
+				// A library call filling every value whose address it is
+				// given, or the type it is given as its type argument.
+				fill := func(how decoding) {
 					for _, arg := range call.Args {
-						if tv, ok := info.Types[arg]; ok && known {
-							if p, ok := tv.Type.(*types.Pointer); ok {
-								envRoot(p.Elem(), loader.flavor, prefix)
-							}
+						target(arg, how)
+					}
+					if typeArgs != nil {
+						for i := 0; i < typeArgs.Len(); i++ {
+							typed(typeArgs.At(i), how)
 						}
 					}
 				}
-				if loader, ok := configLoaders[fn.Pkg().Path()+"."+fn.Name()]; ok {
-					// The library reads the configuration files itself.
-					prefix, known := "", true
+				if loader, ok := envLoaders[name]; ok {
+					// The library sets fields from environment variables
+					// their tags name (cleanenv also reads a file: below).
+					how := decoding{env: true, flavor: loader.flavor, known: true, prefixParam: -1}
 					if loader.prefix >= 0 {
-						prefix, known = "", false
-						if loader.prefix < len(call.Args) {
-							if tv, ok := info.Types[call.Args[loader.prefix]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
-								prefix, known = strings.ToLower(constant.StringVal(tv.Value)), true
-							}
+						if loader.prefix >= len(call.Args) {
+							return true
 						}
+						how = prefix(how, call.Args[loader.prefix])
 					}
-					for _, arg := range call.Args {
-						if tv, ok := info.Types[arg]; ok {
-							if p, ok := tv.Type.(*types.Pointer); ok {
-								holdTypes(p.Elem(), into)
-								if known {
-									configRoot(p.Elem(), loader.tag, prefix)
+					if loader.options >= 0 {
+						// The options a caarlos0/env call is given: their
+						// Prefix, when a literal shows it.
+						how.known = false
+						if loader.options < len(call.Args) {
+							if lit, ok := ast.Unparen(call.Args[loader.options]).(*ast.CompositeLit); ok {
+								how.known = true
+								for _, e := range lit.Elts {
+									kv, ok := e.(*ast.KeyValueExpr)
+									if !ok {
+										how.known = false
+										break
+									}
+									if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "Prefix" {
+										how = prefix(how, kv.Value)
+										if how.prefixParam >= 0 {
+											// Not followed into callers.
+											how.known, how.prefixParam = false, -1
+										}
+									}
 								}
 							}
 						}
 					}
+					fill(how)
+				}
+				if loader, ok := configLoaders[name]; ok {
+					// The library reads the configuration files itself.
+					how := decoding{tag: loader.tag, known: true, prefixParam: -1}
+					if loader.prefix >= 0 {
+						if loader.prefix >= len(call.Args) {
+							return true
+						}
+						how = prefix(how, call.Args[loader.prefix])
+					}
+					if loader.options >= 0 && loader.options < len(call.Args) {
+						tag, ok := optionsTag(call.Args[loader.options:], loader.tag, info, fn.Pkg())
+						how.tag = tag
+						if !ok {
+							// Read from a file, under keys not known.
+							how.known, how.prefixParam = false, -1
+						}
+					}
+					fill(how)
 					return true
 				}
 				tag, ok := decoderPackages[fn.Pkg().Path()]
@@ -480,65 +747,118 @@ func decodedTypes(files []*ast.File, info *types.Info, into map[string]types.Typ
 				if !from {
 					return true
 				}
-				for _, arg := range call.Args {
-					if tv, ok := info.Types[arg]; ok {
-						if p, ok := tv.Type.(*types.Pointer); ok {
-							holdTypes(p.Elem(), into)
-							configRoot(p.Elem(), tag, "")
-						}
-					}
-				}
+				fill(decoding{tag: tag, known: true, prefixParam: -1})
 				return true
 			})
 			return true
 		})
 	}
+	return found
 }
 
 // configLoader is a library call that reads configuration files itself and
 // decodes them into the value whose address it is given: the struct tag
 // it keys fields by ("" when it follows the file's format: json, yaml or
-// toml), and the argument holding the key the value is read from (-1 when
-// it reads the whole document).
+// toml), the argument holding the key the value is read from (-1 when
+// it reads the whole document), and the first of the decoder options it
+// takes (viper's DecoderConfigOption, which may set the tag; -1: none).
 type configLoader struct {
-	tag    string
-	prefix int
+	tag     string
+	prefix  int
+	options int
 }
 
 var configLoaders = map[string]configLoader{
-	"github.com/spf13/viper.Unmarshal":                {"mapstructure", -1},
-	"github.com/spf13/viper.UnmarshalExact":           {"mapstructure", -1},
-	"github.com/spf13/viper.UnmarshalKey":             {"mapstructure", 0},
-	"github.com/knadh/koanf.Unmarshal":                {"koanf", 0},
-	"github.com/knadh/koanf/v2.Unmarshal":             {"koanf", 0},
-	"github.com/ilyakaznacheev/cleanenv.ReadConfig":   {"", -1},
-	"github.com/zeromicro/go-zero/core/conf.MustLoad": {"json", -1},
-	"github.com/zeromicro/go-zero/core/conf.Load":     {"json", -1},
+	"github.com/spf13/viper.Unmarshal":                {"mapstructure", -1, 1},
+	"github.com/spf13/viper.UnmarshalExact":           {"mapstructure", -1, 1},
+	"github.com/spf13/viper.UnmarshalKey":             {"mapstructure", 0, 2},
+	"github.com/knadh/koanf.Unmarshal":                {"koanf", 0, -1},
+	"github.com/knadh/koanf/v2.Unmarshal":             {"koanf", 0, -1},
+	"github.com/ilyakaznacheev/cleanenv.ReadConfig":   {"", -1, -1},
+	"github.com/zeromicro/go-zero/core/conf.MustLoad": {"json", -1, -1},
+	"github.com/zeromicro/go-zero/core/conf.Load":     {"json", -1, -1},
+}
+
+// optionsTag is the struct tag a decoder keys fields by when given the
+// options args: tag, or the constant a func literal among them sets its
+// config's TagName to (func(c *mapstructure.DecoderConfig) { c.TagName =
+// "env" }); ok is false when an option may set it otherwise (a
+// function value or a call of the module's).
+func optionsTag(args []ast.Expr, tag string, info *types.Info, library *types.Package) (string, bool) {
+	for _, arg := range args {
+		switch a := ast.Unparen(arg).(type) {
+		case *ast.CallExpr:
+			// The library's own option constructors (viper.DecodeHook).
+			if fn := calleeFunc(a, info); fn == nil || fn.Pkg() != library {
+				return "", false
+			}
+		case *ast.FuncLit:
+			ok := true
+			ast.Inspect(a.Body, func(n ast.Node) bool {
+				assign, isAssign := n.(*ast.AssignStmt)
+				if !isAssign {
+					return true
+				}
+				for i, l := range assign.Lhs {
+					sel, isSel := ast.Unparen(l).(*ast.SelectorExpr)
+					if !isSel || sel.Sel.Name != "TagName" {
+						continue
+					}
+					if len(assign.Rhs) != len(assign.Lhs) {
+						ok = false
+						continue
+					}
+					tv, known := info.Types[assign.Rhs[i]]
+					if !known || tv.Value == nil || tv.Value.Kind() != constant.String {
+						ok = false
+						continue
+					}
+					tag = constant.StringVal(tv.Value)
+				}
+				return true
+			})
+			if !ok {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	return tag, true
 }
 
 // envLoader is a library call that sets the fields of the value whose
-// address it is given from environment variables their struct tags name:
-// how it names them (flavor), and the argument holding a prefix of every
-// name (-1 for none).
+// address it is given (or whose type it is given as a type argument:
+// env.ParseAs[Config]()) from environment variables their struct tags
+// name: how it names them (flavor), the argument holding a prefix of every
+// name (-1 for none), and the argument holding options whose Prefix field
+// is one (-1 for none).
 type envLoader struct {
-	flavor string
-	prefix int
+	flavor  string
+	prefix  int
+	options int
 }
 
 var envLoaders = map[string]envLoader{
-	"github.com/ilyakaznacheev/cleanenv.ReadConfig":    {"cleanenv", -1},
-	"github.com/ilyakaznacheev/cleanenv.ReadEnv":       {"cleanenv", -1},
-	"github.com/caarlos0/env.Parse":                    {"caarlos0", -1},
-	"github.com/caarlos0/env/v6.Parse":                 {"caarlos0", -1},
-	"github.com/caarlos0/env/v7.Parse":                 {"caarlos0", -1},
-	"github.com/caarlos0/env/v8.Parse":                 {"caarlos0", -1},
-	"github.com/caarlos0/env/v9.Parse":                 {"caarlos0", -1},
-	"github.com/caarlos0/env/v10.Parse":                {"caarlos0", -1},
-	"github.com/caarlos0/env/v11.Parse":                {"caarlos0", -1},
-	"github.com/kelseyhightower/envconfig.Process":     {"envconfig", 0},
-	"github.com/kelseyhightower/envconfig.MustProcess": {"envconfig", 0},
-	"github.com/sethvargo/go-envconfig.Process":        {"go-envconfig", -1},
-	"github.com/sethvargo/go-envconfig.MustProcess":    {"go-envconfig", -1},
+	"github.com/ilyakaznacheev/cleanenv.ReadConfig":    {"cleanenv", -1, -1},
+	"github.com/ilyakaznacheev/cleanenv.ReadEnv":       {"cleanenv", -1, -1},
+	"github.com/kelseyhightower/envconfig.Process":     {"envconfig", 0, -1},
+	"github.com/kelseyhightower/envconfig.MustProcess": {"envconfig", 0, -1},
+	"github.com/sethvargo/go-envconfig.Process":        {"go-envconfig", -1, -1},
+	"github.com/sethvargo/go-envconfig.MustProcess":    {"go-envconfig", -1, -1},
+}
+
+func init() {
+	// caarlos0/env, each major version: Parse(&cfg), ParseWithOptions(&cfg,
+	// opts) and, since v10, ParseAs[Config]() and ParseAsWithOptions.
+	for _, module := range []string{"github.com/caarlos0/env", "github.com/caarlos0/env/v6",
+		"github.com/caarlos0/env/v7", "github.com/caarlos0/env/v8", "github.com/caarlos0/env/v9",
+		"github.com/caarlos0/env/v10", "github.com/caarlos0/env/v11"} {
+		envLoaders[module+".Parse"] = envLoader{"caarlos0", -1, -1}
+		envLoaders[module+".ParseWithOptions"] = envLoader{"caarlos0", -1, 1}
+		envLoaders[module+".ParseAs"] = envLoader{"caarlos0", -1, -1}
+		envLoaders[module+".ParseAsWithOptions"] = envLoader{"caarlos0", -1, 0}
+	}
 }
 
 // envType is a struct type a library sets from environment variables: how
@@ -1481,8 +1801,16 @@ func main() {
 	sort.Slice(packages, func(i, j int) bool { return packages[i].Path() < packages[j].Path() })
 	objects := &objectEmitter{ev, emit, where, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	held := map[string]types.Type{}
-	for _, c := range units {
-		decodedTypes(c.files, c.info, held)
+	// Until no new decodeWrapper turns up (a wrapper of a wrapper), at
+	// most a few rounds.
+	for round := 0; round < 6; round++ {
+		grew := false
+		for _, c := range units {
+			grew = decodedTypes(c.files, c.info, held, key) || grew
+		}
+		if !grew {
+			break
+		}
 	}
 	for k := range held {
 		decodedConfig[k] = true
@@ -3238,6 +3566,11 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			if d, ok := defaults[ref]; ok && ref != "" {
 				a.Env, a.Default = d.name, d.fallback
 			}
+		}
+		if a.Env != "" && a.Field != "" && a.Config == "" && !configChain(arg, info) {
+			// A chain of fields set from an environment variable that no
+			// file is decoded into: no file's key, the variable alone.
+			a.Field = ""
 		}
 		return a
 	}

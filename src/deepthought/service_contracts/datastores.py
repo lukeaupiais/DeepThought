@@ -109,6 +109,9 @@ class DatastoreAddress:
     client: str
     source: str  # config | env
     key: str
+    # With an environment variable: the text the code uses when it is
+    # unset, when the code gives one (a tag's default, a helper's fallback).
+    default: str | None = None
 
 
 # go-redis's option types and the fields that hold a server address.
@@ -133,7 +136,10 @@ def go_addresses(literals):
         for key, value in literal.elements:
             if key not in _GO_REDIS_OPTIONS[name]:
                 continue
-            if value.field:
+            # Keyed by the chain's json or yaml tags or names (field), as
+            # the configuration reads are; else, when a decoder filling the
+            # type keys it by another tag (mapstructure), as it does.
+            if value.field or value.config:
                 found.append(
                     DatastoreAddress(
                         literal.file,
@@ -141,7 +147,7 @@ def go_addresses(literals):
                         "redis",
                         "go-redis",
                         "config",
-                        value.field,
+                        value.field or value.config,
                     )
                 )
             if value.env:
@@ -153,6 +159,7 @@ def go_addresses(literals):
                         "go-redis",
                         "env",
                         value.env,
+                        value.default,
                     )
                 )
     return found
