@@ -42,6 +42,39 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         return plan, names
 
+    @unittest.skipUnless(
+        os.environ.get("DEEPTHOUGHT_NEO4J_SINGLE_SNAPSHOT_TEST") == "1",
+        "Raw Cypher needs a database holding only this test's snapshot",
+    )
+    async def test_raw_cypher_still_works_once_a_plan_is_kept(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        repo, snapshot = exported["repo"], exported["snapshot"]
+        query = "MATCH (n:Symbol) RETURN count(n) > 0 AS any"
+        raw = await self.service.query_cypher(
+            query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
+        )
+        self.assertEqual(raw["items"], [{"any": True}])
+        # A plan of another repository in the same database still blocks it.
+        other = "plan-other-" + plan
+        await self.plan_nodes(
+            other,
+            "CREATE (:Plan {plan_id: $plan, plan_repo: 'elsewhere'})"
+            "<-[:IN_PLAN]-(:PlanCommit {plan_id: $plan})",
+        )
+        self.addAsyncCleanup(
+            self.plan_nodes, other, "MATCH (n) WHERE n.plan_id = $plan DETACH DELETE n"
+        )
+        with self.assertRaises(ValueError):
+            await self.service.query_cypher(
+                query, {}, repo, snapshot_id=snapshot, allow_database_scope=True
+            )
+
     async def test_the_viewer_reads_a_graph_plan_without_writing(self):
         from deepthought.system_view import SystemViews
 
