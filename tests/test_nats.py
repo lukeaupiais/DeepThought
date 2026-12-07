@@ -74,6 +74,44 @@ func Durable(ctx context.Context, js jetstream.JetStream) {
 
 """
 
+SEARCH = """package search
+
+import (
+\t"github.com/nats-io/nats.go"
+\t"github.com/nats-io/nats.go/micro"
+)
+
+const Prefix = "search"
+
+func Serve(nc *nats.Conn, h micro.HandlerFunc) {
+\tsvc, _ := micro.AddService(nc, micro.Config{
+\t\tName:     "search",
+\t\tEndpoint: &micro.EndpointConfig{Subject: "search.ping", Handler: h},
+\t})
+\tsvc.AddEndpoint("status", h)
+\tsvc.AddEndpoint("query", h, micro.WithEndpointSubject("search.query"))
+\tdocs := svc.AddGroup(Prefix).AddGroup("docs")
+\tdocs.AddEndpoint("get", h)
+\tsvc.AddGroup("admin").AddEndpoint("reset", h, micro.WithEndpointSubject("all.reset"))
+}
+
+func Client(nc *nats.Conn) {
+\tnc.Publish("search.docs.get", nil)
+}
+
+type server struct{ svc micro.Service }
+
+func (s *server) Admin(h micro.HandlerFunc) {
+\ts.svc.AddEndpoint("health", h)
+\tg := s.svc.AddGroup(Prefix)
+\tg.AddEndpoint("purge", h)
+}
+
+func Nested(g micro.Group, h micro.HandlerFunc) {
+\tg.AddEndpoint("unknown", h)
+}
+"""
+
 QUEUES = """package queues
 
 import (
@@ -281,6 +319,51 @@ class GoNatsTests(unittest.TestCase):
                 ("nats orders.paid", "CONSUMES", 15),
                 ("nats orders.refunded", "CONSUMES", 15),
             ],
+        )
+
+    def test_micro_endpoints(self):
+        """An endpoint of a micro service consumes its subject: its name,
+        or the subject its options give, under its groups' prefixes; a
+        service's own endpoints have none, however the service is reached."""
+        files = {
+            **go_stub_files(),
+            "shop/go.mod": go_mod("shop", "github.com/nats-io/nats.go"),
+            "shop/search/search.go": SEARCH,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.target_match["qualified_name"]
+                .split("::", 1)[-1]
+                .replace("::message-destination::", " "),
+                r.type,
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("nats admin.all.reset", "CONSUMES", 19),
+                ("nats health", "CONSUMES", 29),
+                ("nats search.docs.get", "CONSUMES", 18),
+                ("nats search.docs.get", "PUBLISHES", 23),
+                ("nats search.ping", "CONSUMES", 13),
+                ("nats search.purge", "CONSUMES", 31),
+                ("nats search.query", "CONSUMES", 16),
+                ("nats status", "CONSUMES", 15),
+            ],
+        )
+        # A group given as a parameter has prefixes the file does not show.
+        self.assertEqual(
+            output.metadata.custom_metrics["unread"], {"consume:group_not_followed": 1}
         )
 
 

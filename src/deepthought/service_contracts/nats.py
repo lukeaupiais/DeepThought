@@ -13,6 +13,9 @@ JetStream context; and nats.js's ``publish``, ``request`` and
 ``subscribe``. A JetStream consumer configuration (``ConsumerConfig``
 with ``FilterSubject`` or ``FilterSubjects``) consumes the subjects it
 filters on; one without a filter takes the whole stream and is not read.
+An endpoint of a nats.go ``micro`` service consumes the requests sent to
+its subject (its name, or the subject its options give, under the prefixes
+of the groups it is added to).
 Which call is the client's is decided by the language's type
 facts: go/types for Go, the SCIP index for Python, JavaScript and
 TypeScript.
@@ -63,6 +66,18 @@ GO_CONSUMER_CONFIGS = frozenset(
         (GO_CORE, "ConsumerConfig"),
     }
 )
+# nats.go's service framework: ``AddEndpoint(name, handler, opts...)`` of a
+# ``Service`` or ``Group`` receives requests on its name, or on the subject
+# ``WithEndpointSubject(subject)`` gives; a group's endpoints are under the
+# prefix ``AddGroup(prefix)`` gives (``prefix.subject``), and the
+# ``EndpointConfig{Subject: ...}`` of a service's configuration is an
+# endpoint too (the micro package's documented API).
+GO_MICRO = "github.com/nats-io/nats.go/micro"
+MICRO_ENDPOINT = "AddEndpoint"
+MICRO_SUBJECT = "WithEndpointSubject"
+MICRO_GROUP = "AddGroup"
+MICRO_SERVICE = "Service"
+MICRO_ENDPOINT_CONFIG = (GO_MICRO, "EndpointConfig")
 # The npm packages of nats.js, as package.json names them.
 SCRIPT_PACKAGES = frozenset(
     {"nats", "@nats-io/transport-node", "@nats-io/nats-core", "@nats-io/jetstream"}
