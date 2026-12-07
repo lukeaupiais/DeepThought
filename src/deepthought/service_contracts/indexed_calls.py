@@ -125,6 +125,21 @@ def _receiver_offset(function, content):
     return None
 
 
+def _constructor_class(function, content):
+    """The name node of the class whose ``__init__`` ``function`` is
+    (undecorated, in the class body), else None."""
+    name = function.child_by_field_name("name")
+    if name is None or text(name, content) != "__init__":
+        return None
+    holder = function.parent
+    if holder is None or holder.type != "block":
+        return None
+    cls = holder.parent
+    if cls is None or cls.type != "class_definition":
+        return None
+    return cls.child_by_field_name("name")
+
+
 class IndexedCalls:
     """Calls of the module's ``language`` (``python`` or ``go``) functions
     and methods, resolved by its SCIP index (``indexed``, a
@@ -253,6 +268,13 @@ class IndexedCalls:
         )
         if offset is None or name is None:
             return []
+        constructed = (
+            _constructor_class(function, content) if self.language == "python" else None
+        )
+        if constructed is not None:
+            # Calls of a class make its instances: __init__ takes their
+            # arguments after self.
+            name = constructed
         site = (file, name.start_point.row + 1, name.start_point.column)
         found = []
         for caller, call, resolved in self._callers(text(name, content), site):
@@ -260,7 +282,7 @@ class IndexedCalls:
                 continue
             if not resolved:
                 continue
-            through = (
+            through = constructed is not None or (
                 self.language == "python"
                 and call.child_by_field_name("function").type == "attribute"
                 and offset == 1
