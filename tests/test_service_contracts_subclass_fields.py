@@ -79,10 +79,45 @@ export class DynamicPublisher extends BasePublisher {
 }
 """
 
+RABBIT = """
+import * as amqp from 'amqplib';
+
+export abstract class BaseSubscriber {
+  protected abstract readonly queueName: string;
+  protected abstract readonly exchangeName: string;
+  protected abstract readonly routingKeys: string[];
+
+  async start(connection: amqp.Connection) {
+    const channel = await connection.createChannel();
+    await channel.assertQueue(this.queueName);
+    for (const key of this.routingKeys) {
+      await channel.bindQueue(this.queueName, this.exchangeName, key);
+    }
+    await channel.consume(this.queueName, () => {});
+  }
+}
+
+export class EmailSubscriber extends BaseSubscriber {
+  protected readonly exchangeName = 'events';
+  protected readonly queueName = 'email_queue';
+  protected readonly routingKeys = ['payment.success', 'payment.failed'];
+}
+
+// A queue a wrapper's callers name.
+export async function listen(channel: amqp.Channel, queue: string) {
+  await channel.consume(queue, () => {});
+}
+
+export async function main(channel: amqp.Channel) {
+  await listen(channel, 'audit_queue');
+}
+"""
+
 FILES = {
     "svc/package.json": '{"name": "svc"}',
     "svc/src/base.ts": BASE,
     "svc/src/service.ts": SERVICE,
+    "svc/src/rabbit.ts": RABBIT,
 }
 
 
@@ -112,6 +147,7 @@ class SubclassFieldTests(unittest.TestCase):
             )
             for r in self.output.relationships
             if r.type in ("PUBLISHES", "CONSUMES")
+            and "rabbit.ts" not in r.source_match["qualified_name"]
         )
         self.assertEqual(
             edges,
@@ -120,6 +156,27 @@ class SubclassFieldTests(unittest.TestCase):
                 ("local.events", "PUBLISHES", 30, ("svc/src/base.ts:30",)),
                 ("orders.created", "CONSUMES", 7, ("svc/src/service.ts:7",)),
                 ("payments.done", "PUBLISHES", 17, ("svc/src/service.ts:17",)),
+            ],
+        )
+
+    def test_queue_consumers(self):
+        # The queue and the bindings each subclass, or each caller, gives.
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.properties["line"],
+                tuple(r.properties.get("argument_from", ())),
+            )
+            for r in self.output.relationships
+            if r.type == "CONSUMES" and "rabbit.ts" in r.source_match["qualified_name"]
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("/audit_queue", 31, ("svc/src/rabbit.ts:31",)),
+                ("/email_queue", 19, ("svc/src/rabbit.ts:19",)),
+                ("events/payment.failed", 19, ("svc/src/rabbit.ts:19",)),
+                ("events/payment.success", 19, ("svc/src/rabbit.ts:19",)),
             ],
         )
 

@@ -315,18 +315,30 @@ class _Sites:
             )
 
     def consume_queue(
-        self, node, queue, bindings, client, declaration_id=None, identity=None
+        self,
+        node,
+        queue,
+        bindings,
+        client,
+        declaration_id=None,
+        identity=None,
+        argument_from=(),
     ):
         """A consumer of ``queue``: the default exchange plus its bindings.
         A binding is (queue, key, exchange), optionally with the identity of
         the declaration its queue comes from: a queue whose name is not
         known (the broker names it) still has the bindings of the same
         declaration."""
-        if PLACEHOLDER in queue:
-            self.add(node, "consume", "amqp", queue, client, declaration_id)
-        else:
-            self.add(node, "consume", "amqp", "/" + queue, client, declaration_id)
-        for binding in bindings:
+        self.add(
+            node,
+            "consume",
+            "amqp",
+            queue if PLACEHOLDER in queue else "/" + queue,
+            client,
+            declaration_id,
+            argument_from=argument_from,
+        )
+        for binding in _binding_items(bindings):
             bound_queue, key, exchange = binding[:3]
             if PLACEHOLDER in queue:
                 bound = binding[3] if len(binding) > 3 else None
@@ -348,8 +360,47 @@ class _Sites:
                 f"{exchange}/{key}",
                 client,
                 declaration_id,
-                argument_from=binding[4] if len(binding) > 4 else (),
+                argument_from=binding[4] if len(binding) > 4 else argument_from,
             )
+
+    def consume_queue_folded(self, node, queue_in, bindings_in, client, folder):
+        """A consumer of the queue ``queue_in(folder)`` gives, with the
+        bindings ``bindings_in(folder)`` gives: a queue built from
+        parameters of the function around the site, or from members its
+        class leaves to subclasses, takes each value its callers or
+        subclasses give, with the bindings as they fold there
+        (``self.calls_of``)."""
+
+        def compute(f):
+            queue = queue_in(f)
+            # Only the queue decides what the value is folded through.
+            seen = dict(f.parameters_seen)
+            bindings = bindings_in(f)
+            f.parameters_seen.clear()
+            f.parameters_seen.update(seen)
+            return queue, bindings
+
+        with lists_fold():
+            found = fold_through_calls(
+                folder,
+                compute,
+                self.calls_of,
+                unknown=lambda value: PLACEHOLDER in value[0],
+            )
+        for (queue, bindings), calls in found:
+            self.consume_queue(node, queue, list(bindings), client, argument_from=calls)
+
+
+def _binding_items(bindings):
+    """Bindings with one key each: a key that is a list (or one of several
+    values) binds each of them."""
+    for binding in bindings:
+        key = binding[1]
+        if ITEMS in key or ALTERNATIVES in key:
+            for item in dict.fromkeys(key.replace(ALTERNATIVES, ITEMS).split(ITEMS)):
+                yield (binding[0], item, *binding[2:])
+        else:
+            yield binding
 
 
 def _walk(node):
@@ -711,7 +762,7 @@ def extract_python(sites, imports):
     pika = "pika" in modules
     kafka = "kafka" in modules
     calls = [n for n in _walk(root) if n.type == "call"]
-    bindings = []
+    binds = []
     if pika:
         for node in calls:
             function = node.child_by_field_name("function")
@@ -720,15 +771,22 @@ def extract_python(sites, imports):
                 and text(function.child_by_field_name("attribute"), content)
                 == "queue_bind"
             ):
-                keywords, positional = _keywords(
-                    node.child_by_field_name("arguments"), content
-                )
-                queue = value(_argument(keywords, positional, "queue", 0))
-                exchange = value(_argument(keywords, positional, "exchange", 1))
-                key = _argument(keywords, positional, "routing_key", 2)
-                # pika binds with the queue name when no routing key is given.
-                key = queue if key is None else value(key)
-                bindings.append((queue, key, exchange))
+                binds.append(_keywords(node.child_by_field_name("arguments"), content))
+
+    def bindings_in(within):
+        def value(node):
+            return PLACEHOLDER if node is None else within.evaluate(node)
+
+        found = []
+        for keywords, positional in binds:
+            queue = value(_argument(keywords, positional, "queue", 0))
+            exchange = value(_argument(keywords, positional, "exchange", 1))
+            key = _argument(keywords, positional, "routing_key", 2)
+            # pika binds with the queue name when no routing key is given.
+            key = queue if key is None else value(key)
+            found.append((queue, key, exchange))
+        return tuple(found)
+
     for node in calls:
         # Configuration values read for this call's sites only.
         sites.config_used.clear()
@@ -745,8 +803,14 @@ def extract_python(sites, imports):
                 key = value(_argument(keywords, positional, "routing_key", 1))
                 sites.add(node, "publish", "amqp", f"{exchange}/{key}", "pika")
             elif pika and method == "basic_consume":
-                queue = value(_argument(keywords, positional, "queue", 0))
-                sites.consume_queue(node, queue, bindings, "pika")
+                given = _argument(keywords, positional, "queue", 0)
+                sites.consume_queue_folded(
+                    node,
+                    lambda f, g=given: PLACEHOLDER if g is None else f.evaluate(g),
+                    bindings_in,
+                    "pika",
+                    folder,
+                )
             elif method == "send" and (kafka or sites.symbols_at is not None):
                 found = folder.binding(owner) if owner.type == "identifier" else None
                 if found is not None and found[1].type == "call":
@@ -2527,23 +2591,36 @@ def extract_javascript_brokers(sites, language):
 
     asserted = _asserted_queues(calls, content)
 
-    def queue_of(node, owner, given):
+    def queue_of(node, owner, given, within=None):
         """The queue a channel call names: ``q.queue`` of a const bound to
         the same channel's ``assertQueue(name)`` (amqplib resolves it to
         ``{queue: name, ...}``) is that name; any other argument as it
-        folds."""
+        folds (in ``within``, a folder whose parameters have values)."""
+        within = within or folder
         found = _asserted_queue(node, owner, given, asserted, content)
-        name = None if found is None else folder.evaluate(found)
+        name = None if found is None else within.evaluate(found)
         # assertQueue("") has the broker name the queue.
-        return folder.evaluate(given) if not name else name
+        return within.evaluate(given) if not name else name
 
-    bindings = []
-    for node, owner, verb, positional in calls:
-        channel = owner in channels or matched(node) == "channel"
-        if channel and verb == "bindQueue" and len(positional) >= 3:
-            queue = queue_of(node, owner, positional[0])
-            exchange, key = (folder.evaluate(a) for a in positional[1:3])
-            bindings.append((queue, key, exchange))
+    binds = [
+        (node, owner, positional)
+        for node, owner, verb, positional in calls
+        if (owner in channels or matched(node) == "channel")
+        and verb == "bindQueue"
+        and len(positional) >= 3
+    ]
+
+    def bindings_in(within):
+        return tuple(
+            (
+                queue_of(node, owner, positional[0], within),
+                within.evaluate(positional[2]),
+                within.evaluate(positional[1]),
+            )
+            for node, owner, positional in binds
+        )
+
+    bindings = list(bindings_in(folder))
     for node, owner, verb, positional in calls:
         kind = clients.get(owner)
         if kind is None and owner not in channels and matched(node) is not None:
@@ -2558,7 +2635,10 @@ def extract_javascript_brokers(sites, language):
                     matched(node),
                     verb,
                     positional,
-                    lambda given, n=node, o=owner: queue_of(n, o, given),
+                    lambda given, within=None, n=node, o=owner: queue_of(
+                        n, o, given, within
+                    ),
+                    bindings_in,
                 )
             finally:
                 sites.found_by = None
@@ -2571,7 +2651,8 @@ def extract_javascript_brokers(sites, language):
             "channel" if owner in channels else kind,
             verb,
             positional,
-            lambda given, n=node, o=owner: queue_of(n, o, given),
+            lambda given, within=None, n=node, o=owner: queue_of(n, o, given, within),
+            bindings_in,
         )
 
 
@@ -2640,13 +2721,25 @@ def _asserted_queue(node, owner, given, asserted, content):
 
 
 def _javascript_client_call(
-    sites, folder, bindings, node, kind, verb, positional, queue_of=None
+    sites,
+    folder,
+    bindings,
+    node,
+    kind,
+    verb,
+    positional,
+    queue_of=None,
+    bindings_in=None,
 ):
     """The sites of one call on a kafkajs producer or consumer, or on an
-    amqplib channel (``kind``). ``queue_of`` folds a channel call's queue
-    argument."""
+    amqplib channel (``kind``). ``queue_of(argument, folder)`` folds a
+    channel call's queue argument; ``bindings_in(folder)`` gives the
+    file's bindings, (queue, key, exchange), as they fold there."""
     if queue_of is None:
-        queue_of = folder.evaluate
+
+        def queue_of(given, within=None):
+            return (within or folder).evaluate(given)
+
     content = sites.content
     if kind == "producer" and verb in ("send", "sendBatch") and positional:
         options = _js_object(positional[0], content)
@@ -2722,8 +2815,16 @@ def _javascript_client_call(
                 folder,
             )
         elif verb == "consume" and positional:
-            queue = queue_of(positional[0])
-            sites.consume_queue(node, queue, bindings, "amqplib")
+            if bindings_in is None:
+                sites.consume_queue(node, queue_of(positional[0]), bindings, "amqplib")
+            else:
+                sites.consume_queue_folded(
+                    node,
+                    lambda f, q=positional[0]: queue_of(q, f),
+                    bindings_in,
+                    "amqplib",
+                    folder,
+                )
 
 
 _DAPR_JS = "@dapr/dapr"
