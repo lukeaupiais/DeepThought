@@ -412,6 +412,38 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         libs = [line.split(":")[0] for line in start["libraries"]]
         self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
 
+    async def test_a_behaviour_change_re_tests_the_clients_of_its_route(self):
+        repo, snapshot, names = await self.write(
+            test_plan_check.SERVICES, contracts=True
+        )
+        plan = (
+            await self.service.open_plan(
+                repo, snapshot_id=snapshot, title="Change how items are served"
+            )
+        )["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_behaviour", "target": names["item"]}
+        )
+        self.assertNotIn("must_change", answer)
+        self.assertIn("web/clients.py:", "\n".join(lines(answer["retest"])))
+        self.assertIn("fetch", names_in(answer["retest"]))
+
+    async def test_an_add_inside_a_declaration_changes_it(self):
+        repo, snapshot, names = await self.write(
+            test_plan_check.SERVICES, contracts=True
+        )
+        plan = (
+            await self.service.open_plan(
+                repo, snapshot_id=snapshot, title="Log each item read"
+            )
+        )["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "add", "target": "orders/main.py:7"}
+        )
+        self.assertIn("inside the existing", answer["says"])
+        self.assertIn("item", answer["says"])
+        self.assertIn("fetch", names_in(answer["retest"]))
+
 
 class ServerTests(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(

@@ -2357,7 +2357,16 @@ func main() {
 	helpers := environmentHelpers(sources, key)
 	helperResults(sources, key, helpers)
 	factories := literalFactories(sources, key, where)
-	heldValues := onceWritten(sources)
+	// Variables written once anywhere the module's code was checked: a
+	// handler held in another package's variable (middleware.ReqSignedIn)
+	// is read from that package's declaration.
+	var everyChecked []environmentSource
+	for _, c := range checked {
+		if c != nil && c.pkg != nil {
+			everyChecked = append(everyChecked, environmentSource{c.files, c.info})
+		}
+	}
+	heldValues := onceWritten(everyChecked)
 	defaults := environmentDefaults(sources, key, where)
 	ev := newObjectEval(func(pos token.Pos) string {
 		f, line, column := where(pos)

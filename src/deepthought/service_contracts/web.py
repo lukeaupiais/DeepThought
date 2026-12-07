@@ -408,12 +408,13 @@ def _aiohttp_route(context, kind, positional, keywords):
 
 
 def _ts_rest_routes(context, implemented):
-    """Routes of a ts-rest implementation (``ts_rest.TsRest.routes``): each
+    """Routes of a ts-rest implementation (``ts_rest.TsRest.routes``), under
+    each prefix its contract route is mounted at: each
     member handling a contract route, handled by the member's own
     declaration (the index defines ``key:`` members), the named function, or
     the declaration around it."""
     content = context.content
-    for member, value, method, path in implemented:
+    for member, value, method, path, prefixes in implemented:
         key = (
             member
             if member.type == "shorthand_property_identifier"
@@ -424,15 +425,16 @@ def _ts_rest_routes(context, implemented):
             handler = context.named_function(text(value, content))
         if handler is None and key is not None:
             handler = context.definition_of(key)
-        context.route(
-            member,
-            [method],
-            _express_path(path),
-            "ts-rest",
-            handler,
-            receiver_indexed=True,
-            handler_node=value,
-        )
+        for prefix in prefixes:
+            context.route(
+                member,
+                [method],
+                _express_path(prefix.rstrip("/") + path),
+                "ts-rest",
+                handler,
+                receiver_indexed=True,
+                handler_node=value,
+            )
 
 
 def _express_path(path):
@@ -1665,7 +1667,8 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
     routers it mounts, for composing route prefixes across files
     (``compose_express_prefixes``).
 
-    Returns (routers, exports, mounts, modules, members). ``routers`` is
+    Returns (routers, exports, mounts, modules, members, factories, passes,
+    parameters). ``routers`` is
     the set of names (``router_key``) bound exactly once to an Express app
     or Router; ``exports`` maps
     "default" (``module.exports = x``, ``export default x``) and each named
@@ -1678,7 +1681,12 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
     property, for the caller to resolve to its definition. ``modules`` is
     ``_js_modules``; ``members`` maps the (line, column) of the name of
     each function, method or getter that returns a router it builds to that
-    router.
+    router, and ``factories`` each export name of such a function (a
+    default export may have no name) to it. ``passes`` lists (position of
+    the called name, the module it is imported from or None, argument
+    index, router key) of each identifier given to a call, and
+    ``parameters`` maps the name position or export name of each function
+    to the router keys of its parameters.
     ``is_router(value)``, when given, also counts a bound value the SCIP
     index resolves to a router constructor (``new Router()`` of
     koa-router, ``new Hono()``); ``is_mount(property node)`` a method other
@@ -1686,7 +1694,7 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
     root = tree.root_node
     modules = _js_modules(root, content)
     folder = Folder("javascript", root, content, externals)
-    bound, exports, mounts = {}, {}, []
+    bound, exports, mounts, passes = {}, {}, [], []
 
     def child_of(node):
         if node.type == "identifier":
@@ -1716,7 +1724,9 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
         if node.type == "call_expression":
             # A call of a function that builds and returns a router
             # (``app.use("/api", makeRouter(db))``): the router it returns,
-            # found by the definition of the called name.
+            # found by the definition of the called name, or for an
+            # imported name by the module's export (a default export may
+            # be a function with no name).
             called = node.child_by_field_name("function")
             if called is not None and called.type == "member_expression":
                 called = called.child_by_field_name("property")
@@ -1724,10 +1734,10 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
                 "identifier",
                 "property_identifier",
             ):
-                return (
-                    "member",
-                    (called.start_point.row + 1, called.start_point.column),
-                )
+                at = (called.start_point.row + 1, called.start_point.column)
+                if called.type == "identifier" and text(called, content) in modules:
+                    return ("factory", (modules[text(called, content)], at))
+                return ("member", at)
         return None
 
     for node in _walk(root):
@@ -1756,6 +1766,7 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
         elif node.type == "call_expression":
             function = node.child_by_field_name("function")
             arguments = node.child_by_field_name("arguments")
+            _passed(function, arguments, folder, content, passes, modules)
             if (
                 function is None
                 or function.type != "member_expression"
@@ -1845,8 +1856,9 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
             )
         )
     }
-    members = {}
+    members, factories, local_factories, parameters = {}, {}, {}, {}
     for node in _walk(root):
+        exported = None
         if node.type == "variable_declarator":
             # const makeRouter = () => { ...; return router; }
             name = node.child_by_field_name("name")
@@ -1858,20 +1870,96 @@ def express_routers(tree, content, is_router=None, is_mount=None, externals=None
                 or value.type not in ("arrow_function", "function_expression")
             ):
                 continue
-            body = value.child_by_field_name("body")
-            if body is None or body.type != "statement_block":
-                continue
+            function = value
+            ancestor = node.parent.parent if node.parent is not None else None
+            if ancestor is not None and ancestor.type == "export_statement":
+                exported = text(name, content)
         elif node.type in ("method_definition", "function_declaration"):
             name = node.child_by_field_name("name")
-            body = node.child_by_field_name("body")
-            if name is None or body is None:
+            function = node
+            if name is None:
                 continue
+            if node.parent is not None and node.parent.type == "export_statement":
+                exported = (
+                    "default"
+                    if any(c.type == "default" for c in node.parent.children)
+                    else text(name, content)
+                )
+        elif node.type == "export_statement":
+            # export default () => { ...; return router; }
+            name = None
+            function = node.child_by_field_name("value")
+            if function is None or function.type not in (
+                "arrow_function",
+                "function_expression",
+            ):
+                continue
+            exported = "default"
         else:
             continue
+        keys = _parameter_keys(function, folder, content)
+        if name is not None:
+            parameters[(name.start_point.row + 1, name.start_point.column)] = keys
+        if exported is not None:
+            parameters[exported] = keys
+        body = function.child_by_field_name("body")
+        if body is None or body.type != "statement_block":
+            continue
         key = _returned_router(body, routers, folder, content)
-        if key is not None:
+        if key is None:
+            continue
+        if name is not None:
             members[(name.start_point.row + 1, name.start_point.column)] = key
-    return routers, exports, mounts, modules, members
+            if folder.scope_of(name) is folder.root:
+                local_factories[text(name, content)] = key
+        if exported is not None:
+            factories[exported] = key
+    for export, local in exports.items():
+        if local in local_factories:
+            factories.setdefault(export, local_factories[local])
+    return routers, exports, mounts, modules, members, factories, passes, parameters
+
+
+def _passed(function, arguments, folder, content, passes, modules):
+    """Append (position of the called name, the module it is imported
+    from or None, argument index, router key) for each identifier a call
+    passes (``registerRoutes(router)``), so that the callee's parameter can
+    take the prefixes of what it is given."""
+    if function is None or arguments is None:
+        return
+    if function.type == "member_expression":
+        function = function.child_by_field_name("property")
+    if function is None or function.type not in ("identifier", "property_identifier"):
+        return
+    at = (function.start_point.row + 1, function.start_point.column)
+    module = (
+        modules.get(text(function, content)) if function.type == "identifier" else None
+    )
+    positional = [c for c in arguments.named_children if c.type != "comment"]
+    for index, argument in enumerate(positional):
+        if argument.type == "identifier":
+            passes.append((at, module, index, router_key(folder, argument, content)))
+
+
+def _parameter_keys(function, folder, content):
+    """The router key of each formal parameter of a function bound to a
+    plain name (None for a pattern or a rest parameter)."""
+    parameters = function.child_by_field_name("parameters")
+    if parameters is None:
+        single = function.child_by_field_name("parameter")
+        return [router_key(folder, single, content)] if single is not None else []
+    keys = []
+    for parameter in parameters.named_children:
+        if parameter.type == "comment":
+            continue
+        if parameter.type in ("required_parameter", "optional_parameter"):
+            parameter = parameter.child_by_field_name("pattern")
+        keys.append(
+            router_key(folder, parameter, content)
+            if parameter is not None and parameter.type == "identifier"
+            else None
+        )
+    return keys
 
 
 def compose_express_prefixes(found, resolve, define=None):
@@ -1885,12 +1973,32 @@ def compose_express_prefixes(found, resolve, define=None):
     left out. ``define(file, line, column)``, when given, gives the
     (file, line, column) definitions of a mounted member
     (``this.controller.router``): a getter or method returning a router it
-    builds is that router."""
+    builds is that router. A call of an imported function is followed to
+    the module's export first. A router given to a function
+    (``registerRoutes(router)``) is mounted at the router's prefixes as the
+    function's parameter."""
+
+    def exported(file, module):
+        """(file, export name) a module specifier imported in ``file``
+        names, or None."""
+        export = "default"
+        if resolve(file, module) is None and "." in module.rpartition("/")[2]:
+            module, _, export = module.rpartition(".")
+        other = resolve(file, module)
+        return (other, export) if other in found else None
 
     def target(file, kind, value, depth=0):
         if depth > 4:
             return None
-        routers, exports, _, modules, _ = found[file]
+        routers, exports, _, modules, *_ = found[file]
+        if kind == "factory":
+            # A call of an imported function: the router the module's
+            # export returns, else the one its definition returns.
+            module, at = value
+            named = exported(file, module)
+            if named is not None and named[1] in found[named[0]][5]:
+                return (named[0], found[named[0]][5][named[1]])
+            return target(file, "member", at, depth + 1)
         if kind == "member":
             for other, line, column in (define and define(file, *value)) or ():
                 if other in found and (line, column) in found[other][4]:
@@ -1919,7 +2027,7 @@ def compose_express_prefixes(found, resolve, define=None):
         file: {parent for parent, _, _ in facts[2]} for file, facts in found.items()
     }
     parents = {}
-    for file, (routers, _, mounts, _, _) in found.items():
+    for file, (routers, _, mounts, *_) in found.items():
         for parent, prefixes, children in mounts:
             for kind, value in children:
                 child = target(file, kind, value)
@@ -1931,8 +2039,49 @@ def compose_express_prefixes(found, resolve, define=None):
                     else None
                 )
                 parents.setdefault(child, []).append((key, prefixes))
+    # A router passed to a function (``registerRoutes(router)``) is the
+    # function's parameter there: the routes it adds on the parameter are
+    # mounted where the router is.
+    # Only what is a router, or a parameter given one, is followed: a
+    # parameter given one passes it on in turn.
+    passed = []
+    for file, facts in found.items():
+        for at, module, index, given in facts[6]:
+            named = exported(file, module) if module is not None else None
+            if named is not None:
+                callees = [(named[0], named[1])]
+            else:
+                callees = [
+                    (other, (line, column))
+                    for other, line, column in (define and define(file, *at)) or ()
+                    if other in found
+                ]
+            for other, key in callees:
+                keys = found[other][7].get(key)
+                if keys is None or index >= len(keys) or keys[index] is None:
+                    continue
+                passed.append(((file, given), (other, keys[index])))
+    routing = {(file, name) for file, facts in found.items() for name in facts[0]}
+    routing |= {(file, name) for file, names in holders.items() for name in names}
+    routing |= set(parents)
+    added = set()
+    while True:
+        new = [
+            edge
+            for edge in passed
+            if edge not in added and edge[0] in routing | {e[1] for e in added}
+        ]
+        if not new:
+            break
+        added.update(new)
+    for given, parameter in sorted(added):
+        parents.setdefault(parameter, []).append((given, [""]))
+
+    done = {}
 
     def full(key, active):
+        if key in done:
+            return done[key]
         if key not in parents or key in active:
             return {""}
         found_prefixes = set()
@@ -1941,6 +2090,7 @@ def compose_express_prefixes(found, resolve, define=None):
             for o in outer:
                 for prefix in prefixes:
                     found_prefixes.add((o + prefix).rstrip("/"))
+        done[key] = found_prefixes
         return found_prefixes
 
     return {key: sorted(full(key, frozenset())) for key in parents}

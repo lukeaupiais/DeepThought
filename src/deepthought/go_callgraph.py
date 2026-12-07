@@ -36,6 +36,8 @@ from .go_facts import (
     _cache_directory,
     _environment,
     _go_directives,
+    _info,
+    declared_toolchain,
     module_environment,
     directory_digest as _directory_digest,
     file_digest as _file_digest,
@@ -318,10 +320,37 @@ def joined_modules(root, modules, go, scratch):
     return found
 
 
-def _module_settings(environment, root, module, modfiles):
+def module_go(go, root, module):
+    """The Go command ``module`` is loaded with: the toolchain its go.mod
+    asks for when the module cache holds it (``declared_toolchain``), else
+    ``go``."""
+    try:
+        text = (Path(root) / module / "go.mod").read_text()
+        return declared_toolchain(go, _info(go), text)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return go
+
+
+def _module_settings(environment, root, module, modfiles, go=None):
     """The go command's environment for ``module``: ``module_environment``,
-    reading the joined go.mod copy ``modfiles`` holds for it."""
+    reading the joined go.mod copy ``modfiles`` holds for it, with the
+    module's own toolchain (``module_go``) first on PATH and its GOROOT when
+    ``go`` is given."""
     settings = module_environment(environment, Path(root) / module)
+    command = module_go(go, root, module) if go is not None else None
+    if command is not None and command != go:
+        try:
+            goroot = _info(command)["GOROOT"]
+        except (OSError, subprocess.SubprocessError):
+            goroot = None
+        if goroot:
+            settings = {
+                **settings,
+                "PATH": os.path.dirname(command)
+                + os.pathsep
+                + settings.get("PATH", ""),
+                "GOROOT": goroot,
+            }
     modfile = modfiles.get(module)
     if modfile is None:
         return settings
@@ -506,7 +535,7 @@ def _dynamic_calls(
         analyzes each of them as its own program (GOCALLGRAPH_EACH), and the
         edges are {program: its edges} for those it printed."""
         module, package = program
-        settings = _module_settings(environment, root, module, modfiles or {})
+        settings = _module_settings(environment, root, module, modfiles or {}, go)
         if not tests:
             settings = {**settings, "GOCALLGRAPH_TESTS": "0"}
         if batch is not None:
@@ -842,10 +871,11 @@ def program_keys(
     keys = {}
     for module in sorted(packages):
         names = ["./" + p if p != "." else "." for p in packages[module]]
+        command = module_go(go, root, module)
         try:
             listed = subprocess.run(
                 [
-                    go,
+                    command,
                     "list",
                     "-e",
                     "-deps",
@@ -860,7 +890,7 @@ def program_keys(
                 cwd=root / module,
                 capture_output=True,
                 text=True,
-                env=_module_settings(environment, root, module, modfiles or {}),
+                env=_module_settings(environment, root, module, modfiles or {}, go),
                 timeout=600,
                 check=True,
             ).stdout
@@ -893,7 +923,8 @@ def program_keys(
                 f"{name}\t{identity(entries[name][1])}" for name in closure
             )
             digest = hashlib.sha256()
-            for part in [*common, module, package, *listing]:
+            toolchain = [] if command == go else [command]
+            for part in [*common, *toolchain, module, package, *listing]:
                 digest.update(part.encode() + b"\0")
             keys[(module, package)] = digest.hexdigest()
             if closures is not None:
