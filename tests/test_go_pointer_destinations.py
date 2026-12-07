@@ -100,7 +100,9 @@ class GoPointerDestinationTests(unittest.TestCase):
             if r.type in ("PUBLISHES", "CONSUMES")
         )
         self.assertEqual(
-            edges, [("orders.paid", "PUBLISHES", 11, ("events/handler.go:8",))]
+            # The line of the call giving the helper the destination.
+            edges,
+            [("orders.paid", "PUBLISHES", 8, ("events/handler.go:8",))],
         )
         self.assertEqual(self.output.metadata.custom_metrics["unread"], {})
 
