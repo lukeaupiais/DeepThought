@@ -97,6 +97,7 @@ def _edges(root, languages):
             "READS_VALUE",
             "WRITES_VALUE",
             "COPIES_FIELD",
+            "DISPATCHES_TO",
             "CONTAINS",
             "DEFINES",
         }
@@ -452,6 +453,96 @@ class ContainerHoldsTest(unittest.TestCase):
         self.assertIn(("REFERENCES_FUNCTION", "handlers", "A"), edges)
         self.assertIn(("REFERENCES_FUNCTION", "list", "B"), edges)
         self.assertIn(("REFERENCES_FUNCTION", "S.m", "A"), edges)
+
+
+class CallbackMembersTest(unittest.TestCase):
+    """A function given to a member as the whole value of a keyed entry (a
+    JSX attribute, an object literal property, a Go keyed element, a Python
+    keyword argument) is what a call of that member can run: the member
+    dispatches to it. Each value pairs with its own key, however many
+    entries a line holds."""
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-typescript"])
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-typescript and the scip extra",
+    )
+    def test_typescript_attributes_and_object_properties(self):
+        files = {
+            "package.json": '{"name": "app"}',
+            "tsconfig.json": (
+                '{"compilerOptions": {"strict": true, "jsx": "preserve"}}'
+            ),
+            "child.tsx": (
+                "export type Props = {\n"
+                "  onSubmit: (t: string) => void;\n"
+                "  onCancel?: () => void;\n"
+                "};\n"
+                "export function Child(props: Props) {\n"
+                "  props.onSubmit('x');\n"
+                "  return null;\n"
+                "}\n"
+                "export function open(hooks: Props) { hooks.onSubmit('y'); }\n"
+            ),
+            "parent.tsx": (
+                "import {Child, open} from './child';\n"
+                "export function save(t: string) {}\n"
+                "export function close() {}\n"
+                "export function onSubmit(t: string) {}\n"
+                "export function Parent() {\n"
+                "  open({onSubmit: save});\n"
+                "  open({onSubmit});\n"
+                "  return <Child onSubmit={save} onCancel={close}/>;\n"
+                "}\n"
+                "export function noise() { return [save].map((f) => f); }\n"
+            ),
+        }
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            _, edges = _edges(root, ("typescript",))
+        dispatched = {(k[1], k[2]) for k in edges if k[0] == "DISPATCHES_TO"}
+        self.assertEqual(
+            dispatched,
+            {
+                ("Props.onSubmit", "save"),
+                ("Props.onSubmit", "onSubmit"),
+                ("Props.onCancel", "close"),
+            },
+        )
+        self.assertNotIn("line", edges[("DISPATCHES_TO", "Props.onSubmit", "save")])
+        self.assertTrue(
+            edges[("DISPATCHES_TO", "Props.onSubmit", "save")]["passed_at"].startswith(
+                "parent.tsx:"
+            )
+        )
+
+    @unittest.skipUnless(
+        indexers.locate(indexers.INDEXERS["scip-go"])
+        and shutil.which("go")
+        and importlib.util.find_spec("google.protobuf"),
+        "Install scip-go, Go and the scip extra",
+    )
+    def test_go_keyed_elements(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch) / "work"
+            root.mkdir()
+            (root / "go.mod").write_text("module example.com/r\n\ngo 1.21\n")
+            (root / "r.go").write_text(
+                "package r\n\n"
+                "type Hooks struct {\n"
+                "\tOnSave func(string) error\n"
+                "\tName   string\n"
+                "}\n\n"
+                "func Save(string) error { return nil }\n\n"
+                "func Run(h Hooks) error { return h.OnSave(h.Name) }\n\n"
+                'func Main() error { return Run(Hooks{OnSave: Save, Name: "n"}) }\n'
+            )
+            _, edges = _edges(root, ("go",))
+        dispatched = {(k[1], k[2]) for k in edges if k[0] == "DISPATCHES_TO"}
+        self.assertEqual(dispatched, {("Hooks.OnSave", "Save")})
 
 
 @unittest.skipUnless(

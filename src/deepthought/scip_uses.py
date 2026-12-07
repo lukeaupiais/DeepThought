@@ -50,6 +50,10 @@ WRITES_FIELD = "WRITES_FIELD"
 READS_VALUE = "READS_VALUE"
 WRITES_VALUE = "WRITES_VALUE"
 COPIES_FIELD = "COPIES_FIELD"
+# A member a keyed entry gives a function value to (``onSubmit={save}``):
+# a call of the member can run the function, as an interface method's call
+# runs an implementation.
+DISPATCHES_TO = "DISPATCHES_TO"
 
 RULES = {
     USES_TYPE: "scip.use-type",
@@ -59,6 +63,7 @@ RULES = {
     READS_VALUE: "scip.use-value-read",
     WRITES_VALUE: "scip.use-value-write",
     COPIES_FIELD: "scip.use-field-copy",
+    DISPATCHES_TO: "scip.callback-member",
 }
 FIELD_RULE = "scip.field-definition"
 
@@ -513,6 +518,74 @@ class _Holders(_Writes):
         return found
 
 
+class _Keyed(_Holders):
+    """Where a function value named at a position is the whole value of a
+    keyed entry that gives a member its value: a JSX attribute
+    (``onSubmit={save}``), an object literal property (``{onSubmit: save}``,
+    ``{save}``), a Go keyed composite literal element (``T{OnSubmit:
+    save}``) or a Python keyword argument (``Button(on_click=save)``). The
+    position of the key, (line, UTF-8 column); None elsewhere."""
+
+    # Wrappers a value keeps its meaning through: `(f)`, `f!`, `f as T`.
+    _THROUGH = {
+        "parenthesized_expression",
+        "non_null_expression",
+        "as_expression",
+        "satisfies_expression",
+    }
+
+    def __call__(self, file, line, column):
+        language, tree = self._tree(file)
+        if tree is None:
+            return None
+        point = (line - 1, column)
+        node = tree.root_node.named_descendant_for_point_range(point, point)
+        if node is None:
+            return None
+        if node.type == "shorthand_property_identifier":
+            # `{save}`: one name is both the key and the value.
+            return self._at(node)
+        # The whole value: `save`, `this.save`, `handlers.save`.
+        value = node
+        while value.parent is not None:
+            parent = value.parent
+            if self._name(parent) == value or parent.type in self._THROUGH:
+                value = parent
+                continue
+            break
+        parent = value.parent
+        if parent is None:
+            return None
+        if parent.type == "jsx_expression":
+            attribute = parent.parent
+            if attribute is not None and attribute.type == "jsx_attribute":
+                key = attribute.named_children[0] if attribute.named_children else None
+                if key is not None and key.type == "property_identifier":
+                    return self._at(key)
+            return None
+        if parent.type in ("pair", "keyword_argument"):
+            if parent.child_by_field_name("value") != value:
+                return None
+            key = parent.child_by_field_name("key" if parent.type == "pair" else "name")
+            if key is not None and key.type in ("property_identifier", "identifier"):
+                return self._at(key)
+            return None
+        if parent.type == "literal_element":
+            keyed = parent.parent
+            if (
+                keyed is not None
+                and keyed.type == "keyed_element"
+                and len(keyed.named_children) == 2
+                and keyed.named_children[1] == parent
+            ):
+                key = keyed.named_children[0]
+                if key.type == "literal_element" and key.named_children:
+                    key = key.named_children[0]
+                if key.type in ("field_identifier", "identifier"):
+                    return self._at(key)
+        return None
+
+
 class _Returns(_Holders):
     """Whether the value of a function named at a position is returned by
     the code naming it: the name, or an expression built from it (a call it
@@ -747,6 +820,7 @@ def bind_uses(result: AnalysisResult, indexes, root):
     copies = _Copies(root, writes)
     holders = _Holders(root, writes)
     returns = _Returns(root, writes)
+    keyed = _Keyed(root, writes)
     # Field reads by position, and field writes with the position their
     # value is read from: a write whose value is a read of a field copies
     # that field (COPIES_FIELD).
@@ -804,6 +878,25 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 if found is not None:
                     return found
         return None
+
+    def _members_at(file, at, view):
+        """The members (a parsed method or a field the index defines on a
+        type) a key at ``at`` names."""
+        found = []
+        for r in references_at(file, at, view):
+            if r.native_id.startswith("local "):
+                continue
+            for scip in view.definitions.get(_key(file, r.native_id), ()):
+                parsed = _declaration(scip, view, lines, in_file)
+                member = None
+                if parsed is not None and parsed.kind in FUNCTION_KINDS:
+                    if "#" in r.native_id:
+                        member = parsed
+                elif parsed is None:
+                    member = field_of(scip, view)
+                if member is not None and member not in found:
+                    found.append(member)
+        return found
 
     views_by_tool = {view.tool: view for _, view in views}
     for found, constructor in constructor_writes:
@@ -920,6 +1013,19 @@ def bind_uses(result: AnalysisResult, indexes, root):
                 at = copies(reference.file, reference.line, column)
                 if at is not None:
                     copied.append((reference.file, at, target, site, view))
+            if target_kind == REFERENCES_FUNCTION:
+                # A keyed entry giving a member this function: the member
+                # dispatches to it (DISPATCHES_TO, member to function).
+                key_at = keyed(reference.file, reference.line, column)
+                for member in (
+                    _members_at(reference.file, key_at, view)
+                    if key_at is not None
+                    else ()
+                ):
+                    if member.id != target:
+                        record(
+                            DISPATCHES_TO, member, reference.file, target, site, view
+                        )
             if target_kind not in (REFERENCES_FUNCTION, USES_TYPE):
                 continue
             # A function or type stored into a module-level or field
