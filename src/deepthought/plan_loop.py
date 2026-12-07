@@ -174,6 +174,19 @@ def _reached(plan):
         )
         if row is not None:
             row["why"] = h["why"]
+    # A place inside the code a step changes (a declaration of a file the
+    # step targets, a member of a class it targets) is part of that step:
+    # the step's own work, not a place to re-test or to clear.
+    inside = {}
+    for ident, state in session["edits"].items():
+        for node in state.get("seeds") or ():
+            inside.setdefault(node, set()).add(ident)
+    for row in out.values():
+        steps = inside.get(row["node"])
+        if steps and not row["auto"]:
+            row["auto"] = "covered"
+            row["inside"] = sorted(steps)
+            row["steps"] |= steps
     return out
 
 
@@ -503,6 +516,82 @@ def _by_file(rows):
     return fmt.paste_by_file(places) or ""
 
 
+def _tag(row):
+    tag = {
+        "step": "planned",
+        "forced": "must change",
+        "member": "must change",
+        "retest": "re-test",
+    }.get(row["kind"], row["kind"])
+    if row.get("inside"):
+        tag = "inside step " + ", ".join(row["inside"])
+    return tag
+
+
+def _evidence(row):
+    """``file:line Name [must change]: calls helper``: one place with the
+    link that ties it to the change."""
+    p = row["place"]
+    where = f"{p.file}:{p.line}" if p.line else p.file
+    why = row.get("why") or p.mechanism
+    return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
+
+
+def _area(place):
+    """The area a place is in: its component, else its directory (at most
+    three levels deep)."""
+    if place.component:
+        return place.component
+    parts = (place.file or "?").split("/")[:-1]
+    return "/".join(parts[:3]) or (place.file or "?")
+
+
+def _in_area(place, area):
+    return place.component == area or (
+        bool(place.file) and place.file.startswith(area.rstrip("/") + "/")
+    )
+
+
+_SHOWN = 60
+
+
+def _reach(rows):
+    """What a change reaches, as the agent works through it: every
+    must-change place with the link that ties it to the change (each needs
+    a step), then the re-test places folded into one line per area, with a
+    few examples and their links. The whole list is in
+    ``checkPlan(report=true)``."""
+    hand, _ = _tests_apart(rows)
+    must = sorted(
+        (r for r in hand if r["kind"] in _MUST),
+        key=lambda r: (r["place"].file or "", r["place"].line or 0),
+    )
+    out = [_evidence(r) for r in must[:_SHOWN]]
+    if len(must) > _SHOWN:
+        out.append(
+            f"... {len(must) - _SHOWN} more must-change place(s) "
+            "(checkPlan(report=true) lists all)"
+        )
+    out += _areas([r for r in hand if r["kind"] not in _MUST])
+    return out
+
+
+def _areas(rows, examples=2):
+    """``area: N re-test place(s) in F file(s), e.g. ...``, largest first."""
+    by = {}
+    for r in rows:
+        by.setdefault(_area(r["place"]), []).append(r)
+    out = []
+    for area, rs in sorted(by.items(), key=lambda kv: (-len(kv[1]), kv[0])):
+        files = {r["place"].file for r in rs}
+        shown = sorted(rs, key=lambda r: (r["place"].rank, r["place"].file or ""))
+        out.append(
+            f"{area}: {len(rs)} re-test place(s) in {len(files)} file(s), e.g. "
+            + "; ".join(_evidence(r) for r in shown[:examples])
+        )
+    return out
+
+
 def _components(rows):
     """Open places by component, coarse first: ``{component: (files, places)}``."""
     out = {}
@@ -830,7 +919,7 @@ def _resolve(spec, reached, open_only):
     hits = [a for a, r in pool.items() if _same_file(r["place"].file, spec)]
     if hits:
         return hits
-    hits = [a for a, r in pool.items() if r["place"].component == spec]
+    hits = [a for a, r in pool.items() if _in_area(r["place"], spec)]
     if hits:
         return hits
     return [
@@ -867,11 +956,23 @@ def _next(open_rows, contradicted, uncovered=()):
             "a contract) with editPlan."
         )
     hand, _ = _tests_apart(open_rows)
-    first = (hand or open_rows)[0]["place"]
+    rows = hand or open_rows
+    must = [r for r in rows if r["kind"] in _MUST]
+    if must:
+        return (
+            f"{len(must)} must-change place(s) have no step (each listed with "
+            "the link that ties it to the change). Add steps for them, or "
+            "narrow the step that forces them if they really stay as they "
+            "are; a must-change place is never marked not affected."
+        )
+    areas = sorted({_area(r["place"]) for r in rows})
     return (
-        f"{len(open_rows)} place(s) have no decision. Decide them by file or "
-        f'component (editPlan decide=["{first.file}"], verdict=..., reason=...), '
-        "or add a step where a place needs its own work."
+        f"{len(areas)} area(s) use changed code and have no step: "
+        + ", ".join(areas[:8])
+        + (" ..." if len(areas) > 8 else "")
+        + ". For each, add a step where code there changes, or note why it "
+        f'does not (editPlan decide=["{areas[0]}"], verdict="not_affected", '
+        "reason=...). A note keeps its places in the plan's impact."
     )
 
 
@@ -905,8 +1006,7 @@ def _answer(plan, reached, decided, before=None, says=""):
     if before is not None:
         new = [r for a, r in _open(reached, decided).items() if a not in before]
         if new:
-            out["newly_reached"] = _by_file(new)
-            out["newly_reached_by_component"] = _components(new)
+            out["newly_reached"] = _reach(new)
     if contradicted:
         out["contradicted"] = contradicted
     items = _overlay(plan)
@@ -1080,6 +1180,9 @@ async def edit_plan(
         out = _answer(
             record, reached, decided, before_open, f"Removed step {remove_step}."
         )
+        dropped = _dropped(before, reached, decided, f"Removing {remove_step}")
+        if dropped:
+            out["dropped_from_plan"] = dropped
     elif kinds == ["decide"]:
         if verdict not in VERDICTS:
             raise ValueError(f"verdict is one of {', '.join(VERDICTS)}")
@@ -1236,6 +1339,9 @@ async def edit_plan(
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, f"Reverted {revert}.")
+        dropped = _dropped(before, reached, decided, f"Reverting {revert}")
+        if dropped:
+            out["dropped_from_plan"] = dropped
     if commit:
         out["commit"] = commit["commit_id"]
     await _refresh_holds(record)
@@ -1366,7 +1472,9 @@ async def check_plan(
             )
         )
     hand, tests = _tests_apart(shown_open)
-    if shown_open:
+    if shown_open and not report:
+        out["open"] = _reach(shown_open)
+    elif shown_open:
         out["open_by_component"] = _components(shown_open)
         out["open"] = _by_file(hand)
         if tests:
@@ -1439,8 +1547,61 @@ async def check_plan(
                 or (_retest_kept() and r["kind"] == "retest" and a not in decided)
             )
         )
+    if report:
+        noted = _noted(reached, decided)
+        if noted:
+            out["noted_not_affected"] = noted
     out["next"] = _next(open_rows, contradicted, uncovered)
     return json.loads(json.dumps(out, default=str))
+
+
+def _noted(reached, decided):
+    """Places the plan reaches and notes as not affected, one line per area
+    and reason: the notes stay part of the plan's impact."""
+    by = {}
+    for a, d in decided.items():
+        row = reached.get(a)
+        if row is not None and d["verdict"] == "not_affected":
+            key = (_area(row["place"]), d.get("reason") or "")
+            by.setdefault(key, []).append(row["place"].file)
+    return [
+        f"{area}: {len(files)} place(s) in {len(set(files))} file(s) not "
+        f"affected: {why}"
+        for (area, why), files in sorted(by.items(), key=lambda kv: -len(kv[1]))
+    ]
+
+
+def _dropped(before, after, decided, what):
+    """What a removed or reverted step takes out of the plan: places that
+    were in it (a step's own target or code, or a place a step forces) and
+    now are only re-test or no longer reached."""
+
+    def held(row):
+        return bool(row and (row["auto"] or row["kind"] in _MUST))
+
+    gone = [
+        r
+        for a, r in before.items()
+        if held(r)
+        and not held(after.get(a))
+        and decided.get(a, {}).get("verdict") not in ("change", "covered")
+        and not r["place"].test
+        and not r["place"].generated
+    ]
+    if not gone:
+        return []
+    retest = sum(1 for r in gone if _anchor(r["place"]) in after)
+    files = {r["place"].file for r in gone}
+    head = (
+        f"{what} takes {len(gone)} place(s) in {len(files)} file(s) out of the "
+        f"plan: {retest} drop to re-test, {len(gone) - retest} are no longer "
+        "reached. If any of them still change, add a step for them."
+    )
+    shown = sorted(gone, key=lambda r: (r["place"].file or "", r["place"].line or 0))
+    lines = [_evidence(r) for r in shown[:_SHOWN]]
+    if len(gone) > _SHOWN:
+        lines.append(f"... {len(gone) - _SHOWN} more")
+    return [head] + lines
 
 
 async def _layer_contracts(plan):
@@ -1667,7 +1828,7 @@ def places_text(exported):
     affected (the graph and the plan disagree; a reviewer settles it), one
     line each and grouped by file. The list comes from the plan itself, so
     nothing is lost retyping it."""
-    seen, changed, opened, overruled = set(), [], [], []
+    seen, changed, opened, overruled, noted = set(), [], [], [], {}
 
     def line(file, at, name, how):
         return f"- {file}:{at or ''} {name or ''}: {how}".rstrip()
@@ -1708,6 +1869,9 @@ def places_text(exported):
                     line(p["file"], p.get("line"), p.get("name"), how),
                 )
             )
+        elif verdict == "not_affected":
+            area = _area(fmt.Place(file=p["file"], line=None, name="", mechanism=""))
+            noted.setdefault((area, p.get("reason") or ""), []).append(p["file"])
         elif verdict == "open":
             how = "open: " + (p.get("kind") or "reached")
             opened.append(
@@ -1740,6 +1904,13 @@ def places_text(exported):
             + section(
                 "Places a step forces that the plan marks not affected", overruled
             )
+            + ["", f"## Areas noted not affected ({len(noted)})"]
+            + [
+                f"- {area}: {len(files)} place(s) in {len(set(files))} file(s): {why}"
+                for (area, why), files in sorted(
+                    noted.items(), key=lambda kv: -len(kv[1])
+                )
+            ]
         )
         + "\n"
     )
