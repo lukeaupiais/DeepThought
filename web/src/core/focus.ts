@@ -303,3 +303,92 @@ function edgeCrossings(points: P[], ring: P[]): number {
   }
   return n;
 }
+
+/**
+ * A container's picture: every part of it in one frame, the selected part in
+ * its top right corner, what calls the selected part in a row above it and
+ * what it calls in a column to its right. Lines run only to and from the
+ * selected part, through the gaps beside the frame, so none crosses a box.
+ * On a narrow screen there is no room for the column: use layoutFocus.
+ */
+export function layoutContainer(boxes: FocusBox[], lines: (Line & { label?: string })[], focus: string, options: FocusOptions & { most?: number } = {}): FocusPlaced & { frame?: { x: number; y: number; width: number; height: number } } {
+  const W = options.width ?? FOCUS_WIDTH;
+  const byId = new Map(boxes.map((b) => [b.id, b]));
+  const out: FocusPlaced & { frame?: { x: number; y: number; width: number; height: number } } = { width: W, height: 0, boxes: new Map(), lines: [], left: [] };
+  if (!byId.has(focus)) {
+    out.left = boxes.map((b) => b.id);
+    return out;
+  }
+  const sameAsEnd = (w: string, line: Line) => (w && (w === byId.get(line.from)?.name || w === byId.get(line.to)?.name) ? '' : w);
+  const weight = (id: string) => lines.filter((l) => l.from === id || l.to === id).reduce((n, l) => n + (l.links || 1), 0);
+  const most = options.most ?? 9;
+  const inner = [focus, ...boxes.filter((b) => !b.outside && b.id !== focus).map((b) => b.id).sort((a, b) => weight(b) - weight(a) || byId.get(a)!.name.localeCompare(byId.get(b)!.name))].slice(0, most);
+  const outsideOf = (ids: string[]) => [...new Set(ids)].filter((id) => byId.get(id)?.outside).slice(0, 4);
+  const above = outsideOf(lines.filter((l) => l.to === focus && l.from !== focus).map((l) => l.from));
+  const right = outsideOf(lines.filter((l) => l.from === focus && l.to !== focus).map((l) => l.to).filter((id) => !above.includes(id)));
+  const rightW = right.length ? Math.min(260, Math.round(W * 0.26)) : 0;
+  const lane = right.length ? 56 : 0;
+  const frameW = W - rightW - lane - 2 * GAP;
+  const cols = 3;
+  const cellW = Math.floor((frameW - 16 - GAP * (cols - 1)) / cols);
+  const heightOf = (id: string, w: number) => Math.max(FOCUS_BOX_HEIGHT, options.heightOf ? Math.ceil(options.heightOf(byId.get(id)!, w, id === focus)) : FOCUS_BOX_HEIGHT);
+  let y = 24;
+  // The callers, over the selected part's column.
+  const fx = GAP + 8 + (cols - 1) * (cellW + GAP);
+  if (above.length) {
+    const w = Math.min(cellW, Math.floor((frameW - GAP * (above.length - 1)) / above.length));
+    const total = above.length * w + (above.length - 1) * GAP;
+    const start = Math.max(GAP, Math.min(fx + cellW - total, fx + cellW / 2 - total / 2));
+    const h = Math.max(...above.map((id) => heightOf(id, w)));
+    above.forEach((id, i) => out.boxes.set(id, { x: Math.round(start + i * (w + GAP)), y, width: w, height: h }));
+    y += h + ROW_GAP;
+  }
+  // The frame: the selected part last in the first row, the rest in reading order.
+  const frameTop = y;
+  y += 26;
+  const order = [...inner.slice(1, cols), focus, ...inner.slice(cols)];
+  for (let r = 0; r * cols < order.length; r++) {
+    const row = order.slice(r * cols, r * cols + cols);
+    const h = Math.max(...row.map((id) => heightOf(id, cellW)));
+    row.forEach((id, i) => {
+      const col = r === 0 ? (id === focus ? cols - 1 : i) : i;
+      out.boxes.set(id, { x: GAP + 8 + col * (cellW + GAP), y, width: cellW, height: h });
+    });
+    y += h + GAP;
+  }
+  out.frame = { x: GAP, y: frameTop, width: frameW, height: y - frameTop + 4 };
+  y = out.frame.y + out.frame.height;
+  const f = out.boxes.get(focus)!;
+  // What it calls: a column right of the frame, starting level with it.
+  let ry = f.y;
+  const rx = W - GAP - rightW;
+  for (const id of right) {
+    const h = heightOf(id, rightW);
+    out.boxes.set(id, { x: rx, y: ry, width: rightW, height: h });
+    ry += h + GAP * 2;
+  }
+  out.height = Math.max(y, ry) + 8;
+  // Each caller's line ends at its own point along the selected part's top,
+  // in the callers' order, so no two lines share a leg.
+  above.forEach((id, i) => {
+    const l = lines.find((x) => x.from === id && x.to === focus)!;
+    const a = out.boxes.get(id)!;
+    const sx = Math.round(a.x + a.width / 2);
+    const slot = Math.round(f.x + ((i + 1) * f.width) / (above.length + 1));
+    const ex = a.x + a.width > f.x + 14 && a.x < f.x + f.width - 14 && above.length === 1 ? Math.round(Math.max(f.x + 14, Math.min(f.x + f.width - 14, sx))) : slot;
+    const mid = Math.round(frameTop - ROW_GAP / 2 + 10 - i * 10);
+    const points = sx === ex ? [{ x: sx, y: a.y + a.height }, { x: ex, y: f.y }] : [{ x: sx, y: a.y + a.height }, { x: sx, y: mid }, { x: ex, y: mid }, { x: ex, y: f.y }];
+    out.lines.push({ id: l.id, from: l.from, to: l.to, points, words: sameAsEnd(words(l), l), at: { x: ex + 6, y: Math.round((frameTop + mid) / 2) + 4 }, room: 160 });
+  });
+  const gx = Math.round(GAP + frameW + lane / 2);
+  for (const id of right) {
+    const l = lines.find((x) => x.from === focus && x.to === id)!;
+    const b = out.boxes.get(id)!;
+    const sy = Math.round(f.y + f.height / 2);
+    const ey = Math.round(b.y + b.height / 2);
+    const points = sy === ey ? [{ x: f.x + f.width, y: sy }, { x: b.x, y: ey }] : [{ x: f.x + f.width, y: sy }, { x: gx, y: sy }, { x: gx, y: ey }, { x: b.x, y: ey }];
+    out.lines.push({ id: l.id, from: l.from, to: l.to, points, words: '', at: { x: b.x, y: ey - b.height / 2 - 6 }, room: rightW });
+  }
+  out.left = boxes.map((b) => b.id).filter((id) => !out.boxes.has(id));
+  return out;
+}

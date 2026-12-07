@@ -823,7 +823,9 @@ function InsideLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
         ? { ...b, name: shortName(b.name), outside: true }
         : b.group === 'outside'
           ? { ...b, name: b.kind === 'folder' && !b.name.endsWith('/') ? `${b.name}/` : b.name, outside: true }
-          : b,
+          : b.kind === 'folder' && !b.name.endsWith('/')
+            ? { ...b, name: `${b.name}/` }
+            : b,
   );
   // A picture of how the code runs: boxes holding only tests are counted, not drawn.
   const testIds = new Set(sides.boxes.filter((b) => b.test).map((b) => b.id));
@@ -841,6 +843,7 @@ function InsideLevel({ openPlace, client, elk, repo, snapshot, spot, go, bridge,
       <Focused
         boxes={drawnBoxes}
         frame={heading}
+        container={allInside()}
         lines={worded}
         here={focus}
         width={width}
@@ -919,6 +922,15 @@ function FieldLevel({ client, repo, snapshot, spot, opening, width, plan, openPl
       />
     </>
   );
+}
+
+/** Mockup switch: ?inside=all draws every part of a container in its frame. */
+function allInside(): boolean {
+  try {
+    return new URLSearchParams(window.location.search).get('inside') === 'all';
+  } catch {
+    return false;
+  }
 }
 
 export function dataPicture(lens: LensView, contract?: string) {

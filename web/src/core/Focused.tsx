@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react';
-import { FOCUS_WIDTH, framePath, layoutFocus, type FocusBox } from './focus';
+import { FOCUS_WIDTH, framePath, layoutContainer, layoutFocus, type FocusBox } from './focus';
 import { NO_PINS, PINS_LOADED, applyPins, exportLayouts, importLayouts, keep, loadPins, savePins, unkeep, type Pins } from './pins';
 import { drawnMeta } from './drawn';
 import { markOf, type Mark } from './marks';
@@ -27,6 +27,8 @@ export interface FocusedProps {
   saveKey?: string;
   /** Draw a dashed frame named this around the boxes not outside. */
   frame?: string;
+  /** Draw every part of the container in its frame, not only the middle one and its neighbours. */
+  container?: boolean;
   /** Every tap opens, instead of first moving the box to the middle. */
   tapOpens?: boolean;
   /** Words in the row under the picture, such as what was left out of it. */
@@ -438,7 +440,7 @@ function crosses(x1: number, y1: number, x2: number, y2: number, rx: number, ry:
   return true;
 }
 
-export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote, decisions }: FocusedProps) {
+export function Focused({ container, boxes: given, lines: drawnLines, here, toward, hereWords, onOpen, onCentre, tapOpens, frame, label, saveKey, prefer, note, width, marks, planned, planTitle, notes, newBoxes, onNote, decisions }: FocusedProps) {
   const [picked, setPicked] = useState<string | null>(null);
   const [pins, setPins] = useState<Pins>(() => (saveKey ? loadPins(saveKey) : NO_PINS));
   const [editing, setEditing] = useState<string | null>(null);
@@ -486,7 +488,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const placed = useMemo(
     () =>
       centre
-        ? layoutFocus(boxes, lines, centre, {
+        ? (container && W >= 700 ? layoutContainer : layoutFocus)(boxes, lines, centre, {
             width: W - side,
             heightOf: (b, w, isFocus) => boxWords(b as Shown, w, isFocus, metaOf(b as Shown), !!marks).height,
             widthOf: (b) => wantWidth(b as Shown),
@@ -500,7 +502,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
             kept: pins.kept,
           })
         : null,
-    [boxes, lines, centre, width, here, hereWords, side, pins.kept], // eslint-disable-line react-hooks/exhaustive-deps
+    [boxes, lines, centre, width, here, hereWords, side, pins.kept, container], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const centreBox = boxes.find((b) => b.id === centre);
   useEffect(() => {
@@ -510,7 +512,10 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
   const byId = new Map(boxes.map((b) => [b.id, b]));
   const left = placed.left.map((id) => byId.get(id)!).filter(Boolean);
   // The area's frame: around its own boxes, when no outside box falls inside it.
-  const box = frame
+  const whole = (placed as { frame?: { x: number; y: number; width: number; height: number } }).frame;
+  const box = whole
+    ? { d: `M${whole.x} ${whole.y} h${whole.width} v${whole.height} h${-whole.width} z`, label: { x: whole.x + 8, y: whole.y + 16, room: whole.width - 16 } }
+    : frame
     ? framePath(
         placed,
         new Set(boxes.filter((b) => !b.outside).map((b) => b.id)),
@@ -656,7 +661,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
         {box && !marks && (
           <g className="dt-f-frame">
             <path d={box.d} />
-            <text x={box.label.x} y={box.label.y}>{fit(frame ?? '', box.label.room)}</text>
+            {!whole && <text x={box.label.x} y={box.label.y}>{fit(frame ?? '', box.label.room)}</text>}
           </g>
         )}
         {placed.lines.map((l) => {
