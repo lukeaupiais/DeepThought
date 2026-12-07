@@ -409,9 +409,10 @@ class ChiRouterTests(unittest.TestCase):
                 # Mount gives a router held in a variable its prefix.
                 (31, "chi", ("GET",), "/shop/items", False, "List"),
                 # The ServeHTTP of a variable holding such a conversion is
-                # its function; one a middleware wraps is not anchored.
+                # its function; a middleware given that variable wraps the
+                # function it holds.
                 (34, "chi", ("POST",), "/token", False, "List"),
-                (35, "chi", ("PUT",), "/token", False, None),
+                (35, "chi", ("PUT",), "/token", False, "List"),
                 # Mount given a call takes the router the function returns.
                 (46, "chi", ("GET",), "/ui/page", False, "List"),
                 # Route given a method value scopes its router parameter.

@@ -6058,6 +6058,21 @@ which only client requests are read:
   not followed. A conversion to a func type (`http.HandlerFunc(List)`) is
   its function, also through a variable assigned only that conversion and
   through that variable's `ServeHTTP` method value (`token.ServeHTTP`).
+  A handler or middleware held in a variable the module writes exactly once
+  (a local or a package variable, by its declaration or one assignment, its
+  address never taken) is what that one value is, followed the same way:
+  `reqSignIn := verifyAuth(opts)` anchors to `verifyAuth`, and a call of
+  such a variable (`authorize := ac.Middleware(x); authorize(eval)`) to the
+  factory that made it. A wrapper given a value whose type the wrapper's
+  result takes (`routing.Wrap(hs.Notifiers())`) anchors to that value's
+  factory, or, for a wrapper inside the wrapper
+  (`Wrap(s.guard(s.create, "x"))`), to the one function the inner wrapper
+  is given; a func-typed setting a middleware factory takes, which its
+  result's concrete type does not, is not followed (a wrapper returning an
+  empty interface takes either). On 12 untuned Go repositories this changes no
+  route's paths, gives 17 routes a handler they lacked (gitea, WeKnora,
+  gin-vue-admin) and 77 routes guard middleware held in variables (gitea
+  48, vikunja 15, stash 12, WeKnora 2), all checked against the source.
   A router mounted from a call of a module function
   (`r.Mount("/api", apiRouter())`) is the variable the function returns,
   so its routes take the mount's prefix. Not read: Fiber's optional `:id?` and `+`
