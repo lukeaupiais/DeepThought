@@ -5358,10 +5358,13 @@ def _express_mounts(sources, references=None, scripts=None):
     if not any(facts[2] for facts in found.values()):
         return {}
     files = set(found)
+    compiled = scripts.compiler.modules if scripts is not None else {}
     mounts = {}
     for (file, name), prefixes in compose_express_prefixes(
         found,
-        lambda f, m: resolve_script_module(f, m, files),
+        # The compiler's resolution (paths, package exports), else a
+        # relative path.
+        lambda f, m: compiled.get((f, m)) or resolve_script_module(f, m, files),
         None if references is None else references.definition_sites,
     ).items():
         mounts.setdefault(file, {})[name] = prefixes
@@ -6555,6 +6558,7 @@ class ServiceContractTool(AnalysisTool):
         )
         python_router_of = _python_router_resolver(indexed, python_routers_found)
         python_mounts.update(_express_mounts(sources, indexed, scripts))
+        ts_rest.mounts = python_mounts
         axios_exported = {}
 
         def axios_imported(file):

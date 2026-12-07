@@ -343,9 +343,139 @@ class FactoryMountTests(unittest.TestCase):
             [("GET", "/api/version"), ("POST", "/api/items/{var}/sync")],
         )
 
-    def test_without_an_index_each_returned_router_stays_unmounted(self):
+    def test_without_an_index_an_imported_factory_is_found_by_its_export(self):
         self.assertEqual(
-            self.routes(indexed=False), [("GET", "/"), ("POST", "/{var}/sync")]
+            self.routes(indexed=False),
+            [("GET", "/api/version"), ("POST", "/api/items/{var}/sync")],
+        )
+
+
+PASSED = {
+    "package.json": "{}",
+    "src/users.ts": """import { Router } from 'express';
+export function registerUsers(router: Router) {
+    router.get('/users', (req, res) => res.end());
+}
+""",
+    "src/api.ts": """import { Router } from 'express';
+import { registerUsers } from './users';
+export default () => {
+    const router = Router();
+    registerUsers(router);
+    registerHealth(router);
+    router.get('/ping', (req, res) => res.end());
+    return router;
+};
+function registerHealth(r: Router) {
+    r.get('/health', (req, res) => res.end());
+}
+""",
+    # The mount path is a member of the object a module exports as its
+    # default.
+    "src/config.ts": """export default {
+    port: Number(process.env.PORT),
+    api: { prefix: '/api' },
+};
+""",
+    "src/server.ts": """import express from 'express';
+import api from './api';
+import config from './config';
+const app = express();
+app.use(config.api.prefix, api());
+""",
+}
+PASSED_OCCURRENCES = {
+    "src/users.ts": [
+        (
+            1,
+            "registerUsers",
+            "scip-typescript npm r 1.0.0 src/`users.ts`/registerUsers().",
+            True,
+        ),
+    ],
+    "src/api.ts": [
+        (
+            4,
+            "registerUsers",
+            "scip-typescript npm r 1.0.0 src/`users.ts`/registerUsers().",
+            False,
+        ),
+        (
+            5,
+            "registerHealth",
+            "scip-typescript npm r 1.0.0 src/`api.ts`/registerHealth().",
+            False,
+        ),
+        (
+            9,
+            "registerHealth",
+            "scip-typescript npm r 1.0.0 src/`api.ts`/registerHealth().",
+            True,
+        ),
+    ],
+    "src/config.ts": [],
+    "src/server.ts": [],
+}
+
+
+def passed_index(directory):
+    import deepthought
+    from deepthought._scip import scip_pb2 as wire
+
+    index = wire.Index()
+    index.metadata.tool_info.name = "scip-typescript"
+    index.metadata.tool_info.version = "0.6.2"
+    for path, occurrences in PASSED_OCCURRENCES.items():
+        document = index.documents.add(relative_path=path)
+        lines = PASSED[path].split("\n")
+        for line, name, symbol, defines in occurrences:
+            column = lines[line].index(name)
+            document.occurrences.add(
+                symbol=symbol,
+                range=[line, column, column + len(name)],
+                symbol_roles=1 if defines else 0,
+            )
+    path = Path(directory) / "index.scip"
+    path.write_bytes(index.SerializeToString())
+    return deepthought.ingest_scip(
+        path, repository_id="r", default_position_encoding="utf-16"
+    ), "sha256:test"
+
+
+@unittest.skipUnless(READY, "tree-sitter JavaScript/TypeScript is not installed")
+@needs_typescript
+class PassedRouterTests(unittest.TestCase):
+    def routes(self, indexed):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            tempfile.TemporaryDirectory() as scratch,
+        ):
+            root = Path(directory)
+            for name, text in PASSED.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            tool = ServiceContractTool(root)
+            indexes = [passed_index(scratch)] if indexed else []
+            asyncio.run(
+                tool.analyze("r", languages={"typescript"}, scip_indexes=indexes)
+            )
+            _, routes, _, _, _ = tool.last_facts
+            return sorted((" ".join(r.methods), r.path) for r in routes)
+
+    def test_a_router_passed_to_a_function_keeps_its_mount_there(self):
+        # The default export is a function with no name: the module's
+        # export, not a definition, gives the router it returns.
+        self.assertEqual(
+            self.routes(indexed=True),
+            [("GET", "/api/health"), ("GET", "/api/ping"), ("GET", "/api/users")],
+        )
+
+    def test_without_an_index_only_imported_functions_are_followed(self):
+        # The imports name the module export; a local function needs the
+        # index to say which declaration the call reaches.
+        self.assertEqual(
+            self.routes(indexed=False),
+            [("GET", "/api/ping"), ("GET", "/api/users"), ("GET", "/health")],
         )
 
 

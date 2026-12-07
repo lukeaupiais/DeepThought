@@ -151,6 +151,10 @@ class TsRest:
         # resolve(file, specifier): the repository file a module specifier
         # names, or None.
         self.resolve = resolve
+        # {file: {router key: full prefixes}} of mounted Express routers
+        # (``web.compose_express_prefixes``), set once they are composed.
+        self.mounts = {}
+        self._mounted = None
 
     # -- the index --------------------------------------------------------
 
@@ -372,7 +376,78 @@ class TsRest:
             return []
         found = []
         self._implemented(file, implementation, contract, found, 0)
-        return found
+        mounted = self._endpoints()
+        return [
+            (member, value, method, path, mounted.get(leaf, ("",)))
+            for member, value, method, path, leaf in found
+        ]
+
+    # -- mounts -----------------------------------------------------------
+
+    def _endpoints(self):
+        """{contract route: sorted prefixes} of the routes a server
+        package's function mounts on an Express app or router: a call
+        given the contract first, the implementation second and the app
+        third (``createExpressEndpoints(contract, router, app)``) adds each
+        route of the contract under the prefixes the app is mounted at. A
+        contract route is (file, start byte) of its value in the contract
+        that declares it."""
+        if self._mounted is not None:
+            return self._mounted
+        from .folding import Folder
+        from .web import router_key
+
+        found = {}
+        for file, (tree, content) in self.sources.items():
+            if b"@ts-rest/" not in content or self.indexed is None:
+                continue
+            if not self.indexed.covers(file):
+                continue
+            folder = None
+            stack = [tree.root_node]
+            while stack:
+                node = stack.pop()
+                stack.extend(node.named_children)
+                if node.type != "call_expression":
+                    continue
+                given = _arguments(node)
+                function = _unwrap(node.child_by_field_name("function"))
+                if (
+                    len(given) < 3
+                    or function is None
+                    or function.type != "identifier"
+                    or _unwrap(given[2]).type != "identifier"
+                    or not any(_is_server(s) for s in self._symbols(file, function))
+                ):
+                    continue
+                contract = self._contract(file, given[0])
+                if contract is None:
+                    continue
+                if folder is None:
+                    folder = Folder("javascript", tree.root_node, content)
+                key = router_key(folder, _unwrap(given[2]), content)
+                prefixes = self.mounts.get(file, {}).get(key, [""])
+                leaves = set()
+                self._leaves(contract, leaves, 0)
+                for leaf in leaves:
+                    found.setdefault(leaf, set()).update(prefixes)
+        self._mounted = {leaf: tuple(sorted(p)) for leaf, p in found.items()}
+        return self._mounted
+
+    def _leaves(self, contract, leaves, depth):
+        other, obj, prefix = contract
+        if obj is None or depth > _DEPTH:
+            return
+        for _, target in _members(obj, self.sources[other][1]).values():
+            if target is None:
+                continue
+            nested = self._value(other, target, prefix, depth + 1)
+            if nested is None:
+                continue
+            if nested[1] is None:
+                leaves.add((other, target.start_byte))
+            else:
+                self._leaves(nested, leaves, depth + 1)
 
     def _implemented(self, file, implementation, contract, found, depth):
         if implementation.type != "object" or contract[1] is None or depth > _DEPTH:
@@ -406,6 +481,8 @@ class TsRest:
                     "shorthand_property_identifier",
                 ):
                     method, path = nested[2]
-                    found.append((member, value, method, path))
+                    found.append(
+                        (member, value, method, path, (other, target.start_byte))
+                    )
             elif value.type == "object":
                 self._implemented(file, value, nested, found, depth + 1)

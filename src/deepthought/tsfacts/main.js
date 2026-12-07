@@ -534,7 +534,8 @@ function analyze(program, checker, file, seen) {
     return returned(symbol.valueDeclaration || (symbol.declarations || [])[0]);
   }
   function constObject(literal) {
-    // An object literal initializing a const (nested literals too).
+    // An object literal initializing a const or exported as a module's
+    // default (nested literals too): no code can bind another object there.
     let node = literal;
     while (ts.isObjectLiteralExpression(node)) {
       let parent = node.parent;
@@ -549,6 +550,7 @@ function analyze(program, checker, file, seen) {
         node = parent.parent;
         continue;
       }
+      if (ts.isExportAssignment(parent)) return true;
       return (
         ts.isVariableDeclaration(parent) &&
         (ts.getCombinedNodeFlags(parent) & ts.NodeFlags.Const) !== 0
