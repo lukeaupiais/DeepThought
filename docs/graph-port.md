@@ -2818,7 +2818,23 @@ then `this.config.queues.orders`).
   `env` variable where the deployments set it, else its `default`, is the
   text. An instance whose declaring file calls `load`, `loadFile` (other
   than of files named by a value chosen at runtime, `${env}.json`) or
-  `set` on it is not read.
+  `set` on it is not read. Deployments that leave the variable unset take
+  the `default`, so they agree with those setting it to the same text.
+- @nestjs/config: `get(key)` and `getOrThrow(key)` of a `ConfigService`
+  (the type the compiler gives the receiver, else its declared type or a
+  const the container's `get(ConfigService)` returns). A key whose first
+  part names a `registerAs(namespace, factory)` of the repository is the
+  property the factory returns (its arrow body or its one `return`,
+  nested objects followed): an environment read with its `||`/`??`
+  fallback, or a literal. A key naming no namespace is the environment
+  variable of that name, with `get`'s second argument as the default. A
+  NestJS global prefix read this way (`app.setGlobalPrefix(configService
+  .getOrThrow('app.apiPrefix'))`) now applies to the package's routes:
+  brocoders' nestjs-boilerplate went from 0 routes (the prefix unread
+  blocked the package) to 24 under `/api/v1`; hoppscotch's backend (25
+  settings read, env-named keys) and amplication's build manager (settings
+  read; its DSG_RUNNER_URL is only in a `.env` with no deployment, so it
+  stays unknown) are otherwise unchanged, as is nestjs-rest-microservices.
 
 Edges carry `config_keys` and `config_files` (the document that set the
 text, or the schema's file) with the same rule; a value the deployments
