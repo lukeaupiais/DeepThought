@@ -33,6 +33,7 @@ from .blast_radius import (
     _is_test,
     _rows,
     _seeds,
+    blast_radius,
 )
 from .edge_coverage import EXTERNAL_REASONS
 from .plan_check import (
@@ -1313,6 +1314,31 @@ async def add_edit(service, session_id, edit):
         answer["retest"] = fmt.grouped(retest, ask=ask_retest)
     if retest:
         answer["retest_paste"] = _paste(retest, session["id"])
+    # A behaviour change that crosses a contract (a route's or RPC's other
+    # side) surfaces where that side's code is used, not at the thin client
+    # function that requests it: its callers, up to where they start, are
+    # re-tested too, as getBlastRadius walks them.
+    crosses = state["root"].get("contract") or any(
+        s.get("via") for s in state["retest"].values()
+    )
+    if parsed["op"] not in BREAKING and crosses:
+        radius = await blast_radius(
+            service,
+            state["target"],
+            session["repo_url"],
+            snapshot_id=session["snapshot_id"],
+            timeout=session["timeout"],
+            failure=False,
+        )
+        if radius.get("paste"):
+            answer["retest_across_contract"] = {
+                "says": (
+                    "The change crosses a contract: these places use its "
+                    "other side, through its callers up to where they start; "
+                    "re-test them too (not forced)."
+                ),
+                "paste": radius["paste"],
+            }
     copied = _copied_from(state, places)
     if copied:
         answer["copied_from"] = copied
