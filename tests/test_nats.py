@@ -8,6 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from deepthought import indexers
 from deepthought.analysis_tools import ServiceContractTool
 from deepthought.service_contracts import nats
 from deepthought.service_contracts.messaging import MessageEndpoint
@@ -47,6 +48,48 @@ func Run(nc *nats.Conn) {
 \tnc.QueueSubscribe("orders.created", "billing", func(m *nats.Msg) {})
 \tnc.Subscribe("billing.quote", func(m *nats.Msg) {})
 \tnc.Subscribe("orders.>", func(m *nats.Msg) {})
+}
+"""
+
+CONSUMERS = """package consumers
+
+import (
+\t"context"
+
+\t"github.com/nats-io/nats.go"
+\t"github.com/nats-io/nats.go/jetstream"
+)
+
+func Durable(ctx context.Context, js jetstream.JetStream) {
+\tjs.CreateOrUpdateConsumer(ctx, "ORDERS", jetstream.ConsumerConfig{
+\t\tDurable:       "billing",
+\t\tFilterSubject: "orders.created",
+\t})
+\tjs.OrderedConsumer(ctx, "ORDERS", jetstream.OrderedConsumerConfig{
+\t\tFilterSubjects: []string{"orders.paid", "orders.refunded"},
+\t})
+\t_ = nats.ConsumerConfig{FilterSubject: "orders.>"}
+\t_ = jetstream.ConsumerConfig{Durable: "all"}
+}
+
+"""
+
+QUEUES = """package queues
+
+import (
+\t"context"
+
+\t"github.com/nats-io/nats.go/jetstream"
+)
+
+func queue(ctx context.Context, js jetstream.JetStream, subject string) {
+\tjs.CreateOrUpdateConsumer(ctx, "ORDERS", jetstream.ConsumerConfig{
+\t\tFilterSubjects: []string{subject},
+\t})
+}
+
+func Run(ctx context.Context, js jetstream.JetStream) {
+\tqueue(ctx, js, "orders.shipped")
 }
 """
 
@@ -202,6 +245,93 @@ class GoNatsTests(unittest.TestCase):
                 "service-contracts.nats-go-publish",
                 "service-contracts.nats-go-subscribe",
             },
+        )
+
+    def test_consumer_config_filters(self):
+        """A JetStream consumer configuration consumes the subjects it
+        filters on; a configuration without a filter is not a consume."""
+        files = {
+            **go_stub_files(),
+            "shop/go.mod": go_mod("shop", "github.com/nats-io/nats.go"),
+            "shop/consumers/consumers.go": CONSUMERS,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            output = asyncio.run(ServiceContractTool(root).analyze("r"))
+        edges = sorted(
+            (
+                r.target_match["qualified_name"]
+                .split("::", 1)[-1]
+                .replace("::message-destination::", " "),
+                r.type,
+                r.properties["line"],
+            )
+            for r in output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [
+                ("nats orders.>", "CONSUMES", 18),
+                ("nats orders.created", "CONSUMES", 11),
+                ("nats orders.paid", "CONSUMES", 15),
+                ("nats orders.refunded", "CONSUMES", 15),
+            ],
+        )
+
+
+@unittest.skipUnless(GO, "tree-sitter Go grammar is not installed")
+@needs_go
+@unittest.skipUnless(
+    indexers.locate(indexers.INDEXERS["scip-go"])
+    and importlib.util.find_spec("google.protobuf"),
+    "Install scip-go and the scip extra",
+)
+class GoConsumerWrapperTests(unittest.TestCase):
+    def test_filter_subjects_a_wrapper_is_given(self):
+        """Subjects a wrapper puts in a consumer configuration take what
+        its callers pass, at the line of the call that gives them."""
+        files = {
+            **go_stub_files(),
+            "shop/go.mod": go_mod("shop", "github.com/nats-io/nats.go"),
+            "shop/queues/queues.go": QUEUES,
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "repo"
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            _, index = indexers.index_for_analysis(
+                root,
+                Path(directory) / "scip",
+                repository_id="r",
+                languages=("go",),
+                include=None,
+                exclude=None,
+            )
+            output = asyncio.run(
+                ServiceContractTool(root).analyze(
+                    "r", languages=("go",), scip_indexes=index
+                )
+            )
+        edges = sorted(
+            (
+                r.target_match["qualified_name"].split("::")[-1],
+                r.type,
+                r.properties["line"],
+                tuple(r.properties.get("argument_from") or ()),
+            )
+            for r in output.relationships
+            if r.type in ("PUBLISHES", "CONSUMES")
+        )
+        self.assertEqual(
+            edges,
+            [("orders.shipped", "CONSUMES", 16, ("shop/queues/queues.go:16",))],
         )
 
 

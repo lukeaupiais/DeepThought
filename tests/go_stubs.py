@@ -794,6 +794,32 @@ type JetStreamContext interface {
 \tPublish(subj string, data []byte, opts ...PubOpt) (*PubAck, error)
 \tSubscribe(subj string, cb MsgHandler, opts ...SubOpt) (*Subscription, error)
 }
+
+type ConsumerConfig struct {
+\tDurable        string
+\tFilterSubject  string
+\tFilterSubjects []string
+}
+""",
+    "jetstream/jetstream.go": """package jetstream
+
+import "context"
+
+type ConsumerConfig struct {
+\tName           string
+\tDurable        string
+\tFilterSubject  string
+\tFilterSubjects []string
+}
+type OrderedConsumerConfig struct {
+\tFilterSubjects []string
+}
+type Consumer interface{}
+
+type JetStream interface {
+\tCreateOrUpdateConsumer(ctx context.Context, stream string, cfg ConsumerConfig) (Consumer, error)
+\tOrderedConsumer(ctx context.Context, stream string, cfg OrderedConsumerConfig) (Consumer, error)
+}
 """,
 }
 

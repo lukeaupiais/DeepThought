@@ -1827,6 +1827,48 @@ def extract_go(sites, facts):
             if _GO_REDIS.fullmatch(literal.type[0])
             else None
         )
+        if node is not None and literal.type in nats.GO_CONSUMER_CONFIGS:
+            elements = dict(literal.elements)
+            if "FilterSubject" in elements:
+                add_element(
+                    node, literal, "FilterSubject", "consume", nats.BROKER, "nats.go"
+                )
+            elif "FilterSubjects" in elements:
+                item = elements["FilterSubjects"]
+                found = list(item.strings) if item is not None and item.strings else []
+                if not found or any(s is None or PLACEHOLDER in s for s in found):
+                    written = element(node, "FilterSubjects")
+                    if (
+                        sites.calls_of is not None
+                        and written is not None
+                        and written.type == "composite_literal"
+                    ):
+                        # Subjects a wrapper is given fold through its callers.
+                        folder = Folder("go", sites.root, sites.content)
+                        with lists_fold():
+                            folder.evaluate(written)
+                        if folder.parameters_seen:
+                            sites.add_folded(
+                                node,
+                                "consume",
+                                nats.BROKER,
+                                lambda f, n=written: f.evaluate(n),
+                                "nats.go",
+                                Folder("go", sites.root, sites.content),
+                            )
+                            continue
+                    sites.unread.append(
+                        MessageUnread(
+                            sites.file,
+                            literal.line,
+                            "consume",
+                            "destination_not_literal",
+                        )
+                    )
+                    continue
+                for subject in dict.fromkeys(found):
+                    sites.add(node, "consume", nats.BROKER, subject, "nats.go")
+            continue
         if (
             node is not None
             and literal.type == (nats.GO_CORE, "Msg")
