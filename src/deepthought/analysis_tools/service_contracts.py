@@ -7780,6 +7780,7 @@ class ServiceContractTool(AnalysisTool):
             indexed,
             (lambda file: scripts.externals(file)) if scripts is not None else None,
             resolve_script,
+            fastify,
         ).read()
         gateways, gateway_unread = gateways + proxied, gateway_unread + proxy_unread
         routes = _indexed_handlers(
