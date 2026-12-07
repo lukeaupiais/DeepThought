@@ -642,6 +642,27 @@ def module_toolchain(go, info, text):
     return str(cached) if cached.is_file() else go
 
 
+def declared_toolchain(go, info, text):
+    """The Go command a module is built with: the release its go.mod asks
+    for (its toolchain line, else its go line) when that is ``go`` itself or
+    the module cache holds it, older or newer than ``go``; else
+    ``module_toolchain``. A newer Go than a module asks for can fail on its
+    dependencies (golang.org/x/net's http2 server is left out of builds by
+    Go 1.27 before x/net v0.56.0), so a module's packages are loaded as its
+    own toolchain builds them. Nothing is downloaded."""
+    wanted = wanted_toolchain(text)
+    if wanted is None or _version(wanted) == installed_version(info["GOVERSION"]):
+        return go
+    cached = (
+        Path(info["GOMODCACHE"])
+        / "golang.org"
+        / f"toolchain@v0.0.1-{wanted}.{info['GOOS']}-{info['GOARCH']}"
+        / "bin"
+        / "go"
+    )
+    return str(cached) if cached.is_file() else module_toolchain(go, info, text)
+
+
 @cache
 def _info(go):
     names = ("GOVERSION", "GOOS", "GOARCH", "GOROOT", "GOMODCACHE")

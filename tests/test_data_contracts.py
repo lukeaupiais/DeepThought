@@ -5081,6 +5081,30 @@ class GoToolchainTests(unittest.TestCase):
             older = "module m\n\ngo 1.22\n"
             self.assertEqual(module_toolchain("go", info, older), "go")
 
+    def test_declared_toolchain_older_or_newer_when_present(self):
+        from deepthought.go_facts import declared_toolchain
+
+        with tempfile.TemporaryDirectory() as cache:
+            info = {
+                "GOVERSION": "go1.27.3",
+                "GOMODCACHE": cache,
+                "GOOS": "linux",
+                "GOARCH": "amd64",
+            }
+            older = "module m\n\ngo 1.26.4\n"
+            # Not in the module cache: the installed Go.
+            self.assertEqual(declared_toolchain("go", info, older), "go")
+            path = (
+                Path(cache) / "golang.org/toolchain@v0.0.1-go1.26.4.linux-amd64/bin/go"
+            )
+            path.parent.mkdir(parents=True)
+            path.write_text("")
+            self.assertEqual(declared_toolchain("go", info, older), str(path))
+            self.assertEqual(
+                declared_toolchain("go", info, "module m\n\ngo 1.27.3\n"), "go"
+            )
+            self.assertEqual(declared_toolchain("go", info, "module m\n"), "go")
+
     def test_installed_go_experiment_build_and_unreadable_version(self):
         from deepthought.go_facts import (
             GoVersionUnreadable,
