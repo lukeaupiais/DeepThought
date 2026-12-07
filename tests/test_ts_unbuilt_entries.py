@@ -56,6 +56,19 @@ class UnbuiltEntriesTest(unittest.TestCase):
                 },
             )
 
+    def test_built_entries_name_their_source_too_when_asked(self):
+        # Committed build output declares types only (a .d.ts widens
+        # `() => '/a'` to `() => string`): values come from the source.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            write(root)
+            found = js_dependencies.unbuilt_entries(root, built_too=True)
+            self.assertEqual(
+                found.get("@acme/shared/built"),
+                str((root / "packages/shared/src/built.ts").resolve()),
+            )
+            self.assertIn("@acme/shared/src/server", found)
+
 
 @needs_typescript
 class UnbuiltEntryConstantsTest(unittest.TestCase):

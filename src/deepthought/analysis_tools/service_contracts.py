@@ -3799,7 +3799,10 @@ def _script_constants(root, sources):
             continue
         defines.extend(angular_defines(path, content))
     facts = ts_facts.collect(
-        root, list(scripts), defines, unbuilt=js_dependencies.unbuilt_entries(root)
+        root,
+        list(scripts),
+        defines,
+        unbuilt=js_dependencies.unbuilt_entries(root, built_too=True),
     )
     return ScriptConstants(scripts, facts, defines)
 
