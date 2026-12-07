@@ -417,6 +417,9 @@ class GoRouters:
                     self.param_of[reference] = (function, index)
             for reference, index in params.ranges.items():
                 self.element_of[reference] = (function, index)
+            for reference, index in (params.spreads or {}).items():
+                # A slice made of the variadic parameter, passed on whole.
+                self.param_of.setdefault(reference, (function, index))
         self.module_calls = list(getattr(facts, "module_calls", ()))
         # The library-typed fields the values module functions return hold,
         # and the calls of those functions by what they are assigned to.

@@ -153,6 +153,7 @@ func Main() {
 	mux.Get("/made", Wrap(Made()))
 	mux.Get("/guarded", Wrap(Guarded(Show, "denied")))
 	mux.Get("/kb", Require(FromParam("id"), 2), Show)
+	Spread(mux, "/spread", Show)
 	_ = http.ListenAndServe(":80", mux)
 }
 
@@ -184,6 +185,12 @@ type Resolver func(r *http.Request) string
 func FromParam(name string) Resolver { return nil }
 
 func Require(resolve Resolver, level int) Plain { return Health }
+
+// A helper passing on its handlers in a slice made of them.
+func Spread(m *web.Router, pattern string, h ...web.Handler) {
+	handlers := append([]web.Handler{Health}, h...)
+	m.Get(pattern, handlers...)
+}
 """
 
 
@@ -234,6 +241,8 @@ class OwnRouterTests(unittest.TestCase):
                 (api, 35, ("GET",), "/made", True, "Made"),
                 (api, 36, ("GET",), "/guarded", True, "Show"),
                 (api, 37, ("GET",), "/kb", True, "Show"),
+                # A helper passing on a slice made of its handlers.
+                (api, 38, ("GET",), "/spread", True, "Show"),
             ],
         )
         self.assertEqual([u for u in unread if u.kind == "route"], [])
@@ -260,6 +269,7 @@ class OwnRouterTests(unittest.TestCase):
                 (35, ()),
                 (36, ()),
                 (37, ()),
+                (38, ()),
             ],
         )
 

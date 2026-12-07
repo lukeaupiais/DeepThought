@@ -2003,6 +2003,7 @@ type fact struct {
 	Params   []string   `json:"params,omitempty"`
 	Variadic bool       `json:"variadic,omitempty"`
 	Ranges   []rangeVar `json:"ranges,omitempty"`
+	Spreads  []rangeVar `json:"spreads,omitempty"`
 	Ellipsis bool       `json:"ellipsis,omitempty"`
 	// built: the fields of library types a module function's returned
 	// struct literal sets from one of its parameters or from a field of
@@ -5012,6 +5013,45 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 			return true
 		})
+		if sig.Variadic() {
+			// A local slice made of the variadic parameter (handlers :=
+			// append([]H{first}, h...)) passed on as it (m.Get(p,
+			// handlers...)) gives what the parameter gives.
+			last := sig.Params().At(sig.Params().Len() - 1)
+			spread := func(name *ast.Ident, value ast.Expr) {
+				call, ok := ast.Unparen(value).(*ast.CallExpr)
+				if !ok || !call.Ellipsis.IsValid() || len(call.Args) < 2 {
+					return
+				}
+				if b, ok := info.Uses[identOf(call.Fun)].(*types.Builtin); !ok || b.Name() != "append" {
+					return
+				}
+				id, ok := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.Ident)
+				if !ok || info.Uses[id] != last {
+					return
+				}
+				if v, ok := info.Defs[name].(*types.Var); ok && !writtenAgain(fd.Body, v, info) {
+					if ref := objectRef(v); ref != "" {
+						out.Spreads = append(out.Spreads, rangeVar{ref, sig.Params().Len() - 1})
+					}
+				}
+			}
+			ast.Inspect(fd.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.AssignStmt:
+					if x.Tok == token.DEFINE && len(x.Lhs) == 1 && len(x.Rhs) == 1 {
+						if name, ok := x.Lhs[0].(*ast.Ident); ok {
+							spread(name, x.Rhs[0])
+						}
+					}
+				case *ast.ValueSpec:
+					if len(x.Names) == 1 && len(x.Values) == 1 {
+						spread(x.Names[0], x.Values[0])
+					}
+				}
+				return true
+			})
+		}
 		emit(out)
 	}
 	// The module's types serving HTTP, with their methods that may register
@@ -9633,4 +9673,30 @@ func packageEnv(module string, emit func(fact)) {
 			}
 		}
 	}
+}
+
+// writtenAgain reports whether body writes v after declaring it:
+// an assignment, ++/--, a range over it, or its address taken.
+func writtenAgain(body ast.Node, v *types.Var, info *types.Info) bool {
+	is := func(e ast.Expr) bool {
+		id, ok := ast.Unparen(e).(*ast.Ident)
+		return ok && info.Uses[id] == v
+	}
+	again := false
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, left := range n.Lhs {
+				again = again || is(left)
+			}
+		case *ast.IncDecStmt:
+			again = again || is(n.X)
+		case *ast.RangeStmt:
+			again = again || (n.Key != nil && is(n.Key)) || (n.Value != nil && is(n.Value))
+		case *ast.UnaryExpr:
+			again = again || (n.Op == token.AND && is(n.X))
+		}
+		return !again
+	})
+	return again
 }

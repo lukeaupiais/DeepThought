@@ -193,6 +193,9 @@ class GoParams:
     kinds: tuple = ()
     # The reference of a method's receiver.
     receiver: tuple | None = None
+    # {local slice reference: parameter index} of the slices made of a
+    # variadic parameter (handlers := append(first, h...)).
+    spreads: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -1369,6 +1372,11 @@ def _read(text, directory, members, facts):
                     },
                     tuple(item.get("kinds") or ()),
                     ref(item.get("recv")),
+                    {
+                        ref(r["ref"]): r["param"]
+                        for r in item.get("spreads") or ()
+                        if r.get("ref")
+                    },
                 )
         elif kind == "serves_http":
             facts.serves_http.update(ref(m) for m in item.get("methods") or ())
