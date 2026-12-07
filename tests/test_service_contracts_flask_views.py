@@ -46,8 +46,11 @@ api.add_namespace(ns)
 app.add_url_rule("/items", view_func=Items.as_view("items"))
 app.add_url_rule("/health", "health", health, methods=["GET", "HEAD"])
 app.register_blueprint(bp)
+from app.views import status as ping
+app.add_url_rule("/status", "status", ping)
 """
-FILES = {"app/__init__.py": SOURCE}
+VIEWS = "def status():\n    pass\n"
+FILES = {"app/__init__.py": SOURCE, "app/views.py": VIEWS}
 
 MODULE = "scip-python python app 0 `app`/"
 RESTX = "scip-python python flask-restx 1.3.0 "
@@ -56,6 +59,8 @@ NAMESPACE = RESTX + "`flask_restx.namespace`/Namespace#"
 URL_RULE = (
     "scip-python python Flask 3.0.0 `flask.sansio.scaffold`/Scaffold#add_url_rule()."
 )
+
+STATUS = "scip-python python app 0 `app.views`/status()."
 
 # (0-based line, name, nth occurrence on the line, symbol, is definition)
 OCCURRENCES = [
@@ -82,6 +87,11 @@ OCCURRENCES = [
     (30, "health", 2, MODULE + "health().", False),
     (31, "app", 0, MODULE + "app.", False),
     (31, "bp", 0, MODULE + "bp.", False),
+    # A view function imported under another name.
+    (32, "status", 0, STATUS, False),
+    (33, "app", 0, MODULE + "app.", False),
+    (33, "add_url_rule", 0, URL_RULE, False),
+    (33, "ping", 0, STATUS, False),
 ]
 
 
@@ -103,6 +113,8 @@ def scip_index(directory):
             range=[line, column, column + len(name)],
             symbol_roles=wire.Definition if definition else 0,
         )
+    views = index.documents.add(relative_path="app/views.py")
+    views.occurrences.add(symbol=STATUS, range=[0, 4, 10], symbol_roles=wire.Definition)
     path = Path(directory) / "index.scip"
     path.write_bytes(index.SerializeToString())
     return deepthought.ingest_scip(path, repository_id="r"), "sha256:test"
@@ -130,9 +142,13 @@ class FlaskViewTest(unittest.TestCase):
         tree = parse_source(
             make_parser("python", ".py"), "python", ".py", SOURCE.encode()
         )
+        views = parse_source(
+            make_parser("python", ".py"), "python", ".py", VIEWS.encode()
+        )
         names = {
             d.id: d.symbol
             for d in extract(tree, SOURCE.encode(), "r", "app/__init__.py")
+            + extract(views, VIEWS.encode(), "r", "app/views.py")
         }
         self.assertEqual(
             sorted(
@@ -143,6 +159,8 @@ class FlaskViewTest(unittest.TestCase):
             [
                 ("flask-restx", ("GET",), "/api/v1/users/{var}", "User.get"),
                 ("flask-url-rule", ("GET",), "/items", "Items.get"),
+                # A view function imported under another name.
+                ("flask-url-rule", ("GET",), "/status", "status"),
                 ("flask-url-rule", ("GET", "HEAD"), "/health", "health"),
                 ("flask-url-rule", ("POST",), "/items", "Items.post"),
             ],
