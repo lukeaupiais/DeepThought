@@ -54,6 +54,7 @@ from ..service_contracts.tornado_routes import tornado_routes
 from ..service_contracts.falcon_routes import falcon_routes
 from ..service_contracts.flask_views import flask_view_routes
 from ..service_contracts.fastify import FastifyPlugins
+from ..service_contracts.script_proxies import ProxyRoutes
 from ..service_contracts.ts_rest import TsRest
 from ..service_contracts.deployed import (
     Deployments,
@@ -7770,6 +7771,17 @@ class ServiceContractTool(AnalysisTool):
                 )
             )
         gateways, gateway_unread = _gateways(root, config, sources)
+        proxied, proxy_unread = ProxyRoutes(
+            {
+                file: source
+                for file, source in script_files.items()
+                if not _is_test_source(file)
+            },
+            indexed,
+            (lambda file: scripts.externals(file)) if scripts is not None else None,
+            resolve_script,
+        ).read()
+        gateways, gateway_unread = gateways + proxied, gateway_unread + proxy_unread
         routes = _indexed_handlers(
             routes,
             indexed,
