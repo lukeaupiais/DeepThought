@@ -2915,9 +2915,32 @@ environment and configuration values this way. On the untuned Go
 repositories gin-vue-admin's 201 routes under `system.router-prefix` (set
 empty in config.yaml) and go-ldap-admin's 63 routes under `"/" +
 system.url-path-prefix` (`api`) now read their paths; the other 13 are
-unchanged. Configuration decoded through a dependency's own wrapper
-(Answer's), a prefix built by a call (`path.Join(conf.Server().BasePath,
-...)`, `url.Parse(...).Path`) or a variable written twice stay unknown.
+unchanged. A configuration value only the running program knows stays unknown: a
+prefix taken from a function's result (`conf.Server().BasePath` behind an
+atomic value, `url.Parse(...).Path`) or from a variable written twice.
+
+`path.Join` of texts folds as the standard library joins and cleans them,
+an element not known as an unknown part; a configuration or environment
+read among its elements is the one part a startup value fills, as in a
+concatenation (`path.Join(ui.Base, "static")`). A path with an unknown
+part after known text stays unread.
+
+A dependency that loads configuration for its callers counts like the
+module's own wrappers: gofacts checks from source each package the module
+imports that itself imports a decoder or configuration library
+(`decoderPackages`, `configLoaders`, `envLoaders`), and finds there the
+functions and methods that hand the value they are given to that library
+(Apache Answer's framework `conf.Config.Parse(&c)`, whose implementation
+calls `viper.Unmarshal`); a call of one, also through the interface it
+implements, decodes the module type it is given. Wrappers one more
+dependency away are not followed. On Apache Answer 215 of 237 routes now
+read their `ui.api_base_url` prefix from `configs/config.yaml` (empty);
+navidrome's routes under `path.Join(conf.Server().BasePath, "/auth")`
+now read `/auth/login` after the unknown base (no configuration file in the
+repository sets `basepath`), and its event stream route is read; on the 13
+other untuned Go repositories no route changes, while gitea, vk and
+nebraska gain texts for 49 other calls given `path.Join` results (file and
+link paths with an unknown part).
 
 A list of strings folds to its items: a list literal (`[]string{a, b}`,
 `["a", b]`) and text split on a fixed separator (`strings.Split(s, ",")`,

@@ -94,6 +94,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	pathpkg "path"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -2162,6 +2163,96 @@ type checkedPackage struct {
 	files []*ast.File
 }
 
+// loaderDependencies checks, from their source, the packages outside the
+// module that the module's packages import and that themselves import a
+// decoder or configuration library (decoderPackages, configLoaders,
+// envLoaders), with their imports resolved by imp: where a library's own
+// function or method hands the value it is given to such a library.
+func loaderDependencies(units []*checkedPackage, fset *token.FileSet, parse func(string) map[string][]*ast.File, imp types.Importer) []*checkedPackage {
+	loads := func(path string) bool {
+		if _, ok := moduleModel(decoderPackages, path, ""); ok {
+			return true
+		}
+		for _, table := range []map[string]bool{loaderPackages(configLoaders), loaderPackages(envLoaders)} {
+			if table[path] {
+				return true
+			}
+		}
+		return false
+	}
+	own := map[*types.Package]bool{}
+	for _, c := range units {
+		own[c.pkg] = true
+	}
+	seen := map[string]bool{}
+	var found []*checkedPackage
+	var paths []*types.Package
+	for _, c := range units {
+		for _, dep := range c.pkg.Imports() {
+			if own[dep] || seen[dep.Path()] || !strings.Contains(strings.SplitN(dep.Path(), "/", 2)[0], ".") || loads(dep.Path()) {
+				continue
+			}
+			seen[dep.Path()] = true
+			paths = append(paths, dep)
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool { return paths[i].Path() < paths[j].Path() })
+	for _, dep := range paths {
+		uses := false
+		for _, i := range dep.Imports() {
+			if loads(i.Path()) {
+				uses = true
+				break
+			}
+		}
+		if !uses {
+			continue
+		}
+		dir := ""
+		for _, name := range dep.Scope().Names() {
+			if pos := dep.Scope().Lookup(name).Pos(); pos.IsValid() {
+				dir = filepath.Dir(fset.Position(pos).Filename)
+				break
+			}
+		}
+		if dir == "" {
+			continue
+		}
+		var files []*ast.File
+		for _, file := range parse(dir)[dep.Name()] {
+			if !strings.HasSuffix(fset.Position(file.Pos()).Filename, "_test.go") {
+				files = append(files, file)
+			}
+		}
+		if len(files) == 0 {
+			continue
+		}
+		info := &types.Info{
+			Types:      map[ast.Expr]types.TypeAndValue{},
+			Defs:       map[*ast.Ident]types.Object{},
+			Uses:       map[*ast.Ident]types.Object{},
+			Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Instances:  map[*ast.Ident]types.Instance{},
+		}
+		conf := types.Config{FakeImportC: true, Importer: imp, Error: func(error) {}}
+		pkg, _ := conf.Check(dep.Path(), fset, files, info)
+		if pkg != nil {
+			found = append(found, &checkedPackage{pkg, info, files})
+		}
+	}
+	return found
+}
+
+// loaderPackages is the import paths of a table of library calls keyed
+// "path.Function".
+func loaderPackages[T any](table map[string]T) map[string]bool {
+	found := map[string]bool{}
+	for k := range table {
+		found[k[:strings.LastIndex(k, ".")]] = true
+	}
+	return found
+}
+
 func main() {
 	root, err := filepath.Abs(os.Args[1])
 	if err != nil {
@@ -2408,12 +2499,38 @@ func main() {
 	sort.Slice(packages, func(i, j int) bool { return packages[i].Path() < packages[j].Path() })
 	objects := &objectEmitter{ev, emit, where, map[string]bool{}, map[string]bool{}, map[string]bool{}}
 	held := map[string]types.Type{}
+	// The module's dependencies that load configuration for their callers
+	// (a framework's Parse(obj any) handing obj to viper): each package the
+	// module imports that itself imports a decoder or configuration
+	// library, checked from its source so its wrappers are found as the
+	// module's are, keyed by file position (dependencyKey).
+	dependencies := loaderDependencies(units, fset, parse, imp)
+	dependencyKey := func(fn *types.Func) string {
+		if k := key(fn); k != "" {
+			return k
+		}
+		if fn == nil || !fn.Pos().IsValid() {
+			return ""
+		}
+		p := fset.Position(fn.Pos())
+		return fmt.Sprintf("d:%s:%d:%d", p.Filename, p.Line, p.Column)
+	}
+	dependencyTypes := map[string]types.Type{}
+	for round := 0; round < 3; round++ {
+		grew := false
+		for _, c := range dependencies {
+			grew = decodedTypes(c.files, c.info, dependencyTypes, dependencyKey) || grew
+		}
+		if !grew {
+			break
+		}
+	}
 	// Until no new decodeWrapper turns up (a wrapper of a wrapper), at
 	// most a few rounds.
 	for round := 0; round < 6; round++ {
 		grew := false
 		for _, c := range units {
-			grew = decodedTypes(c.files, c.info, held, key) || grew
+			grew = decodedTypes(c.files, c.info, held, dependencyKey) || grew
 		}
 		if !grew {
 			break
@@ -4688,8 +4805,15 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		if len(a.Texts) == 1 && strings.Count(a.Texts[0], Placeholder) == 1 {
 			// The one operand of a concatenation not fixed, when the
 			// program reads it from its configuration or environment.
+			var operands []ast.Expr
+			if call, ok := ast.Unparen(arg).(*ast.CallExpr); ok && !call.Ellipsis.IsValid() {
+				if fn := calleeFunc(call, info); fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == "path" && fn.Name() == "Join" {
+					for _, a := range call.Args {
+						operands = append(operands, ast.Unparen(a))
+					}
+				}
+			}
 			if sum, ok := ast.Unparen(arg).(*ast.BinaryExpr); ok && sum.Op == token.ADD {
-				var operands []ast.Expr
 				var flatten func(ast.Expr)
 				flatten = func(e ast.Expr) {
 					if b, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && b.Op == token.ADD {
@@ -4700,16 +4824,16 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 					operands = append(operands, ast.Unparen(e))
 				}
 				flatten(sum)
-				var open []ast.Expr
-				for _, operand := range operands {
-					if v := stringValue(operand, info, flows); !v.known {
-						open = append(open, operand)
-					}
+			}
+			var open []ast.Expr
+			for _, operand := range operands {
+				if v := stringValue(operand, info, flows); !v.known {
+					open = append(open, operand)
 				}
-				if len(open) == 1 {
-					if part := describe(open[0]); part.Texts == nil && (part.Config != "" || part.Env != "") {
-						a.Part = &argument{Config: part.Config, Env: part.Env, Default: part.Default}
-					}
+			}
+			if len(open) == 1 {
+				if part := describe(open[0]); part.Texts == nil && (part.Config != "" || part.Env != "") {
+					a.Part = &argument{Config: part.Config, Env: part.Env, Default: part.Default}
 				}
 			}
 		}
@@ -5413,6 +5537,39 @@ func join(a, b value) value {
 
 // concat is the value of a + b, each text of one followed by each of the
 // other.
+// joinedPath is the value of path.Join(args...): each combination of the
+// elements' texts joined and cleaned as path.Join does, with Placeholder for
+// an element not known; unknown when no element is known.
+func joinedPath(args []ast.Expr, info *types.Info, variable func(*ast.Ident) (value, bool), depth int) value {
+	combos := [][]string{{}}
+	anyKnown := false
+	for _, arg := range args {
+		v := valueOf(arg, info, variable, depth+1)
+		texts := []string{Placeholder}
+		if v.known {
+			texts, anyKnown = v.texts, true
+		}
+		var next [][]string
+		for _, c := range combos {
+			for _, t := range texts {
+				if len(next) >= paths {
+					return unknown
+				}
+				next = append(next, append(append([]string{}, c...), t))
+			}
+		}
+		combos = next
+	}
+	if !anyKnown {
+		return unknown
+	}
+	out := []string{}
+	for _, c := range combos {
+		out = append(out, pathpkg.Join(c...))
+	}
+	return known(out...)
+}
+
 func concat(a, b value) value {
 	out := []string{}
 	for _, x := range a.texts {
@@ -6678,6 +6835,11 @@ func valueOf(arg ast.Expr, info *types.Info, variable func(*ast.Ident) (value, b
 			} else {
 				callee, _ = info.Uses[fun.Sel].(*types.Func)
 			}
+		}
+		if callee != nil && callee.Pkg() != nil && callee.Pkg().Path() == "path" && callee.Name() == "Join" && !e.Ellipsis.IsValid() {
+			// path.Join of texts: Placeholder for an element not known,
+			// when another is.
+			return joinedPath(e.Args, info, variable, depth)
 		}
 		selector, ok := e.Fun.(*ast.SelectorExpr)
 		if !ok {
