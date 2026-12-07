@@ -617,12 +617,25 @@ def _evidence(row):
 
 
 _HELD_SHOWN = 40
+_HELD_NAMED = 400
+
+
+def _short(symbol):
+    """A library name as code writes it: its last two parts
+    (``status.Errorf``, ``Session.commit``)."""
+    return ".".join(symbol.split(".")[-2:])
 
 
 def _held(reached, steps):
     """What each step holds: the declarations of the file, class or
     package it targets, with the outside packages each uses. They are the
-    step's own code; the plan names the ones the change touches."""
+    step's own code; the plan names the ones the change touches.
+
+    A step holding more than ``_HELD_SHOWN`` declarations is listed in
+    groups, one per outside package, naming every declaration that uses it
+    (a declaration using two packages is in both groups), so each one is
+    named with the evidence that tells them apart instead of being cut
+    after the first ones."""
     out = []
     for ident in steps:
         rows = sorted(
@@ -631,24 +644,56 @@ def _held(reached, steps):
         )
         if not rows:
             continue
-        files = {}
-        for r in rows[:_HELD_SHOWN]:
-            p = r["place"]
-            used = _used(r, symbols=3)
-            files.setdefault(p.file, []).append(
-                f"{p.name}"
-                + (f":{p.line}" if p.line else "")
-                + (f" ({used})" if used else "")
+        head = f"{ident} holds {len(rows)} declaration(s): "
+        if len(rows) <= _HELD_SHOWN:
+            files = {}
+            for r in rows:
+                p = r["place"]
+                used = _used(r, symbols=3)
+                files.setdefault(p.file, []).append(
+                    f"{p.name}"
+                    + (f":{p.line}" if p.line else "")
+                    + (f" ({used})" if used else "")
+                )
+            out.append(
+                head
+                + " | ".join(f"{f}: " + "; ".join(names) for f, names in files.items())
             )
-        text = f"{ident} holds {len(rows)} declaration(s): " + " | ".join(
-            f"{f}: " + "; ".join(names) for f, names in files.items()
-        )
-        if len(rows) > _HELD_SHOWN:
-            text += f" | and {len(rows) - _HELD_SHOWN} more: " + ", ".join(
-                r["place"].name for r in rows[_HELD_SHOWN : _HELD_SHOWN + 30]
-            )
-            if len(rows) > _HELD_SHOWN + 30:
-                text += " ..."
+            continue
+        groups = {}
+        for r in rows[:_HELD_NAMED]:
+            for main in r.get("packages") or ("",):
+                groups.setdefault(main, []).append(r)
+        parts = []
+        for main in sorted(groups, key=lambda m: (m == "", -len(groups[m]), m)):
+            members = groups[main]
+            if main:
+                symbols = list(
+                    dict.fromkeys(
+                        _short(s)
+                        for r in members
+                        for s in (r.get("packages") or {}).get(main, ())
+                        if "." in s
+                    )
+                )
+                label = f"use {main}" + (
+                    f" ({', '.join(symbols[:6])})" if symbols else ""
+                )
+            else:
+                label = "use no outside package"
+            names = []
+            last = None
+            for r in members:
+                p = r["place"]
+                where = f"{p.name}" + (f":{p.line}" if p.line else "")
+                if p.file != last:
+                    where = f"{p.file}: {where}"
+                    last = p.file
+                names.append(where)
+            parts.append(f"{len(members)} {label}: " + ", ".join(names))
+        text = head + " | ".join(parts)
+        if len(rows) > _HELD_NAMED:
+            text += f" | and {len(rows) - _HELD_NAMED} more"
         out.append(text)
     return out
 
