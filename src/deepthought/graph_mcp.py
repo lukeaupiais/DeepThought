@@ -66,7 +66,9 @@ PLAN_IN_ROUNDS = (
     "makes), remove, modify, link or unlink.\n"
     "3. Read what it reaches (newly_reached): every must-change place with "
     "the link that ties it to the change, and re-test places folded into "
-    "areas. A place inside the code a step targets is part of that step. "
+    "areas, each with the outside packages it uses. A place inside the "
+    "code a step targets is part of that step; held lists what each step "
+    "holds and the library names each declaration uses. "
     "Refine the plan by its steps: add the preparations, consumers and "
     "contracts the impact calls for. A must-change place needs a step; if "
     "it really stays as it is, narrow the step that forces it. For an area "
@@ -765,7 +767,11 @@ def create_server(instructions=None):
             answer says what changed, ``newly_reached`` (what the plan now
             reaches with no step or decision: each must-change place with
             the link that ties it to the change, then re-test places one
-            line per area), ``dropped_from_plan`` (when a removed or
+            line per area, with the outside packages each uses),
+            ``held`` (the declarations each new step holds, a file's or a
+            class's, with the outside packages and library names each uses:
+            the step's own code; say in the plan which of them change),
+            ``dropped_from_plan`` (when a removed or
             reverted step takes places out of the plan), ``proposed_code``, ``overlay_conflicts``
             (a new link to code the plan removes, a link to remove that the
             code does not have, a name already taken), ``open_count``,

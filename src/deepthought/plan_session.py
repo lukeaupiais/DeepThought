@@ -622,6 +622,20 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         "target": target,
         "root": root,
         "seeds": set(seeds),
+        # The declarations the target holds (a file's, a class's members):
+        # the step's own code, each a place of the plan.
+        "held": {
+            ident: {
+                "file": node["file"],
+                "line": node.get("start_line"),
+                "name": node.get("name") or fmt.short_name(node.get("qualified_name")),
+            }
+            for ident, node in seeds.items()
+            if ident != root.get("id")
+            and node.get("file")
+            and not node.get("contract")
+            and not node.get("file_node")
+        },
         # Users that must change with a breaking edit; users to re-test
         # after a behaviour change.
         "forced": found if edit["op"] in BREAKING else {},

@@ -187,6 +187,33 @@ def _reached(plan):
             row["auto"] = "covered"
             row["inside"] = sorted(steps)
             row["steps"] |= steps
+    # Every declaration a step holds is a place of the plan, whether or not
+    # another step reaches it: the step's own code, listed so the plan
+    # says which of it the change touches.
+    seen = {row["node"] for row in out.values() if row["node"]}
+    for ident, state in session["edits"].items():
+        for node, held in (state.get("held") or {}).items():
+            if node in seen:
+                continue
+            seen.add(node)
+            place = fmt.Place(
+                file=held["file"],
+                line=held.get("line"),
+                name=held.get("name") or held["file"],
+                mechanism="",
+                test=ps._is_test(held["file"]),
+            )
+            key = _anchor(place)
+            if key in out:
+                continue
+            out[key] = {
+                "place": place,
+                "kind": "step",
+                "steps": {ident},
+                "auto": "covered",
+                "inside": [ident],
+                "node": node,
+            }
     return out
 
 
@@ -222,6 +249,58 @@ RETURN id, n.source_code AS code,
 """
 
 
+_PACKAGES = """
+UNWIND $ids AS id MATCH (n) WHERE elementId(n) = id
+MATCH (n)-[r:USES_PACKAGE]->(p)
+RETURN id, p.name AS package, r.symbols AS symbols
+"""
+
+
+async def _packages(plan, reached):
+    """Tag each place with the outside packages its code uses (the
+    indexers' USES_PACKAGE links, with the library names it uses): what a
+    change of a library, a framework or a protocol touches at that place."""
+    cache = plan.setdefault("packages", {})
+    nodes = {r["node"] for r in reached.values() if r.get("node")}
+    missing = sorted(nodes - set(cache))
+    if missing:
+        try:
+            found = await _read(plan["service"], _PACKAGES, ids=missing)
+        except Exception:  # noqa: BLE001 - a tag, never a failure
+            found = []
+        for node in missing:
+            cache[node] = {}
+        for f in found:
+            used = cache[f["id"]].setdefault(f["package"], [])
+            used.extend(s for s in f["symbols"] or () if s not in used)
+    for r in reached.values():
+        if r.get("node"):
+            r["packages"] = cache.get(r["node"]) or {}
+
+
+def _used(row, symbols=0):
+    """``uses google.golang.org/grpc (status.Errorf, codes.Internal)``."""
+    used = row.get("packages") or {}
+    if not used:
+        return ""
+    parts = []
+    for name in sorted(used, key=lambda n: (-len(used[n]), n))[:3]:
+        # A library name as code writes it: its last two parts
+        # (``status.Errorf``, ``Session.commit``).
+        names = (
+            list(
+                dict.fromkeys(
+                    ".".join(s.split(".")[-2:]) for s in used[name] if "." in s
+                )
+            )[:symbols]
+            if symbols
+            else []
+        )
+        parts.append(name + (f" ({', '.join(names)})" if names else ""))
+    more = len(used) - 3
+    return "uses " + ", ".join(parts) + (f" and {more} more" if more > 0 else "")
+
+
 async def _uses(plan, reached):
     """Tag each re-test place with what it does with the changed call's
     result: returns it (passes the change on), uses it, or ignores it."""
@@ -246,6 +325,7 @@ async def _uses(plan, reached):
         lines = sorted({line for line, _ in r["calls"]})
         names = sorted({name for _, name in r["calls"]})
         r["use"] = result_use(r["place"].file, code, start, lines, names)
+    await _packages(plan, reached)
 
 
 async def _prints(plan, rows):
@@ -489,12 +569,7 @@ def _by_file(rows):
     for row in rows:
         p = row["place"]
         # The shared planning words (docs/plan-vocabulary.md).
-        tag = {
-            "step": "planned",
-            "forced": "must change",
-            "member": "must change",
-            "retest": "re-test",
-        }.get(row["kind"], row["kind"])
+        tag = _tag(row)
         use = {
             "returns": "returns the result as is",
             "uses": "uses the result",
@@ -504,12 +579,13 @@ def _by_file(rows):
             tag += ": " + use
         if row.get("why"):
             tag += ": " + row["why"]
+        used = _used(row)
         places.append(
             fmt.Place(
                 file=p.file,
                 line=p.line,
                 name=f"{p.name} [{tag}]",
-                mechanism=p.mechanism,
+                mechanism="; ".join(m for m in (p.mechanism, used) if m),
                 component=p.component,
             )
         )
@@ -534,7 +610,47 @@ def _evidence(row):
     p = row["place"]
     where = f"{p.file}:{p.line}" if p.line else p.file
     why = row.get("why") or p.mechanism
+    used = _used(row)
+    if used:
+        why = f"{why}; {used}" if why else used
     return f"{where} {p.name} [{_tag(row)}]" + (f": {why}" if why else "")
+
+
+_HELD_SHOWN = 40
+
+
+def _held(reached, steps):
+    """What each step holds: the declarations of the file, class or
+    package it targets, with the outside packages each uses. They are the
+    step's own code; the plan names the ones the change touches."""
+    out = []
+    for ident in steps:
+        rows = sorted(
+            (r for r in reached.values() if ident in (r.get("inside") or ())),
+            key=lambda r: (r["place"].file or "", r["place"].line or 0),
+        )
+        if not rows:
+            continue
+        files = {}
+        for r in rows[:_HELD_SHOWN]:
+            p = r["place"]
+            used = _used(r, symbols=3)
+            files.setdefault(p.file, []).append(
+                f"{p.name}"
+                + (f":{p.line}" if p.line else "")
+                + (f" ({used})" if used else "")
+            )
+        text = f"{ident} holds {len(rows)} declaration(s): " + " | ".join(
+            f"{f}: " + "; ".join(names) for f, names in files.items()
+        )
+        if len(rows) > _HELD_SHOWN:
+            text += f" | and {len(rows) - _HELD_SHOWN} more: " + ", ".join(
+                r["place"].name for r in rows[_HELD_SHOWN : _HELD_SHOWN + 30]
+            )
+            if len(rows) > _HELD_SHOWN + 30:
+                text += " ..."
+        out.append(text)
+    return out
 
 
 def _area(place):
@@ -589,8 +705,18 @@ def _areas(rows, examples=2):
     for area, rs in ranked:
         files = {r["place"].file for r in rs}
         shown = sorted(rs, key=lambda r: (r["place"].rank, r["place"].file or ""))
+        counts = {}
+        for r in rs:
+            for name in r.get("packages") or ():
+                counts[name] = counts.get(name, 0) + 1
+        used = ", ".join(
+            f"{name} ({n})"
+            for name, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        )
         out.append(
-            f"{area}: {len(rs)} re-test place(s) in {len(files)} file(s), e.g. "
+            f"{area}: {len(rs)} re-test place(s) in {len(files)} file(s)"
+            + (f"; outside packages they use: {used}" if used else "")
+            + "; e.g. "
             + "; ".join(_evidence(r) for r in shown[:examples])
         )
     if rest:
@@ -1167,6 +1293,9 @@ async def edit_plan(
         reached = _reached(record)
         await _uses(record, reached)
         out = _answer(record, reached, decided, before_open, says or "No step added.")
+        held = _held(reached, [c["id"] for c in added])
+        if held:
+            out["held"] = held
         if refused:
             out["not_added"] = refused
         if added:
@@ -1779,6 +1908,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
     record = await _load(service, plan, branch)
     await _refresh_holds(record)
     reached = _reached(record)
+    await _packages(record, reached)
     decided = _decisions(record)
     places = []
     for anchor, row in sorted(reached.items()):
@@ -1799,6 +1929,7 @@ async def export_plan(service, plan, branch="draft", *, diff=None, own_edits=Fal
                 "verdict": verdict or "open",
                 "reason": (d or {}).get("reason", ""),
                 "steps": sorted(row["steps"]),
+                "uses": sorted(row.get("packages") or ()),
             }
         )
     return {
