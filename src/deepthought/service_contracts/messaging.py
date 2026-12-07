@@ -128,6 +128,10 @@ class _Sites:
         # symbols_at(node): the SCIP symbols the index records at a node's
         # start (``ScipReferences.symbols``), or None without an index.
         self.symbols_at = None
+        # definition_values(file, name node): [(language, root, content,
+        # value node)] of the declarations the index resolves the name to,
+        # a const's initializer or an object property's value.
+        self.definition_values = None
         # environment(name, fallback): the text a read of the environment
         # variable holds where the file runs (environment_reads.
         # environment_value), None when not known.
@@ -2951,15 +2955,40 @@ def _nest_keys_ordered(keys):
     return sorted(keys) == sorted(keys, key=lambda k: (k.lower(), k.swapcase()))
 
 
-def _nest_route(node, folder, content, objects=None):
+def _nest_route(node, folder, content, objects=None, declared=None, depth=0):
     """A NestJS pattern as the route Nest matches it by
     (``transformPatternToRoute``): a string or number as written, an object
     as ``{"key":value,...}`` with sorted keys and quoted string values.
-    ``objects`` are the file's ``_const_objects``."""
+    ``objects`` are the file's ``_const_objects``; ``declared`` is (file,
+    ``definition_values``): a name or member (``PATTERNS.LOGIN``) the index
+    resolves to one declaration whose value is an object literal, in this
+    module or another, is that object."""
     if node is None:
         return PLACEHOLDER
     if node.type == "identifier" and objects and text(node, content) in objects:
         node = objects[text(node, content)]
+    elif (
+        declared is not None
+        and declared[1] is not None
+        and depth < _NEST_DEPTH
+        and node.type in ("identifier", "member_expression")
+    ):
+        name = (
+            node if node.type == "identifier" else node.child_by_field_name("property")
+        )
+        found = declared[1](declared[0], name) if name is not None else []
+        if len(found) == 1:
+            file, language, root, defined, value = found[0]
+            value = _unwrapped(value)
+            if value is not None and value.type == "object":
+                return _nest_route(
+                    value,
+                    Folder(language, root, defined),
+                    defined,
+                    None,
+                    (file, declared[1]),
+                    depth + 1,
+                )
     if node.type == "number":
         written = text(node, content)
         return written if re.fullmatch(r"-?\d+", written) else PLACEHOLDER
@@ -2979,7 +3008,7 @@ def _nest_route(node, folder, content, objects=None):
             if value.type in ("string", "template_string"):
                 route = f'"{_nest_escape(folder.evaluate(value))}"'
             else:
-                route = _nest_route(value, folder, content, objects)
+                route = _nest_route(value, folder, content, objects, declared, depth)
             parts.append((key, route))
         keys = [k for k, _ in parts]
         if len(set(keys)) != len(keys) or not _nest_keys_ordered(keys):
@@ -2988,6 +3017,21 @@ def _nest_route(node, folder, content, objects=None):
         routes = dict(parts)
         return "{" + ",".join(f'"{_nest_escape(k)}":{routes[k]}' for k in order) + "}"
     return folder.evaluate(node)
+
+
+# How many declarations a NestJS pattern is followed through.
+_NEST_DEPTH = 4
+
+
+def _unwrapped(node):
+    """The expression inside ``(x)``, ``x as T``, ``x satisfies T``."""
+    while node is not None and node.type in (
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+    ):
+        node = next((c for c in node.named_children if c.type != "comment"), None)
+    return node
 
 
 def _imported_from(name, modules, module):
@@ -3136,7 +3180,11 @@ def extract_nest_microservices(sites, language):
                 kind = "message" if name == "MessagePattern" else "event"
                 payloads = _nest_message_payloads(member, modules, content, kind)
                 route = _nest_route(
-                    arguments[0] if arguments else None, folder, content, objects
+                    arguments[0] if arguments else None,
+                    folder,
+                    content,
+                    objects,
+                    (sites.file, sites.definition_values),
                 )
                 sites.add(
                     item,
@@ -3189,11 +3237,14 @@ def _nest_send(sites, node, kind, arguments, data, folder, objects):
     """The publish site of a NestJS client's send (a message) or emit (an
     event)."""
     content = sites.content
+    declared = (sites.file, sites.definition_values)
     sites.add_folded(
         node,
         "publish",
         "nestjs",
-        lambda f, a=arguments[0], k=kind: f"{k}:{_nest_route(a, f, content, objects)}",
+        lambda f, a=arguments[0], k=kind: (
+            f"{k}:{_nest_route(a, f, content, objects, declared)}"
+        ),
         "nestjs-microservices",
         folder,
         payloads=(
@@ -3302,6 +3353,7 @@ def extract_messaging(
     application_prefixes=None,
     calls_of=None,
     symbols_at=None,
+    definition_values=None,
     go_facts=None,
     environment=None,
     config=None,
@@ -3324,11 +3376,15 @@ def extract_messaging(
     path, for a Go destination read from a configuration struct.
     ``library_calls`` maps the spans of the file's calls that
     JS_CLIENT_PATTERNS match to their (client, kind).
+    ``definition_values(file, name)`` gives the values of the declarations
+    the index resolves a JavaScript/TypeScript name to (a NestJS pattern
+    held in another module's constant object).
     """
     sites = _Sites(tree, content, repository_id, file, definitions)
     sites.library_calls = library_calls or {}
     sites.calls_of = calls_of
     sites.symbols_at = symbols_at
+    sites.definition_values = definition_values
     sites.environment = environment
     sites.config = config
     if config is not None:
