@@ -177,6 +177,8 @@ class GoCall:
     # module declares it; whether the last argument is spread (f(xs...)).
     callee: tuple | None = None
     ellipsis: bool = False
+    # The call whose func literal argument the call is written in.
+    inside: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -514,6 +516,13 @@ class GoFacts:
     # Route-record literals (GoRecord), and the route-shaped methods of the
     # module's types serving HTTP.
     records: list = field(default_factory=list)
+    # {method reference: (index of the func parameter it calls, {field
+    # reference: parts})} of the methods setting fields of their receiver
+    # before calling a func parameter (a group's prefix, see "scoped").
+    scoped: dict = field(default_factory=dict)
+    # {method reference: (receiver fields it reads, methods it calls on its
+    # receiver)}.
+    field_reads: dict = field(default_factory=dict)
     serves_http: set = field(default_factory=set)
     structs: list[GoStruct] = field(default_factory=list)
     proto_files: list[GoProtoFile] = field(default_factory=list)
@@ -1370,6 +1379,25 @@ def _read(text, directory, members, facts):
                     tuple(item.get("kinds") or ()),
                     ref(item.get("recv")),
                 )
+        elif kind == "field_reads":
+            function = ref(item.get("callee"))
+            if function is not None:
+                facts.field_reads[function] = (
+                    frozenset(ref(f) for f in item.get("read_fields") or ()),
+                    tuple(ref(m) for m in item.get("methods") or ()),
+                )
+        elif kind == "scoped":
+            function = ref(item.get("callee"))
+            if function is not None:
+                facts.scoped[function] = (
+                    item.get("callback_param") or 0,
+                    {
+                        ref(f["field"]): tuple(
+                            _part(p, ref) for p in f.get("parts") or ()
+                        )
+                        for f in item.get("record") or ()
+                    },
+                )
         elif kind == "serves_http":
             facts.serves_http.update(ref(m) for m in item.get("methods") or ())
         elif kind == "record":
@@ -1460,6 +1488,7 @@ def _read(text, directory, members, facts):
                     tuple(ref(a.get("wrapped")) for a in arguments),
                     ref(item.get("callee")),
                     bool(item.get("ellipsis")),
+                    ref(item.get("inside")),
                 )
             )
         elif kind == "constant_method":

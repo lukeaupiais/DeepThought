@@ -420,5 +420,8 @@ def did_you_mean(target, candidates, *, limit=5):
     return {
         "says": f"Nothing is named exactly {target}.",
         "did_you_mean": picks,
-        "next": f"Retry with one of these targets, e.g. {picks[0]!r}.",
+        "next": (
+            "Retry with one of these targets (the words in brackets say what "
+            f"it is and may be left out), e.g. {picks[0].split(' (')[0]!r}."
+        ),
     }

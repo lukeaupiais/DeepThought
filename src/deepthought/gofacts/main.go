@@ -462,6 +462,8 @@ func routeRecords(fd *ast.FuncDecl, fn *types.Func, info *types.Info, objectRef 
 	if out.Callee == "" {
 		return
 	}
+	scopedFields(fd, sig, info, index, objectRef, partsOf, out.Callee, emit)
+	fieldReads(fd, info, objectRef, functionRef, out.Callee, emit)
 	ast.Inspect(fd.Body, func(n ast.Node) bool {
 		literal, ok := n.(*ast.CompositeLit)
 		if !ok {
@@ -1968,6 +1970,14 @@ type fact struct {
 	Via string `json:"via,omitempty"`
 	// The reference of the call itself ("c:..."), for a call or "new" fact.
 	Self string `json:"self,omitempty"`
+	// call: the reference of the call whose func literal argument the call
+	// is written in (the group call around a route call).
+	Inside string `json:"inside,omitempty"`
+	// scoped: the index of the func parameter the method calls.
+	CallbackParam int `json:"callback_param,omitempty"`
+	// field_reads: the fields of its receiver a method reads, and the
+	// methods it calls on its receiver.
+	ReadFields []string `json:"read_fields,omitempty"`
 	// call: the types of the callee's results, the protobuf messages its
 	// arguments and results carry, and where its name is written; signature: the named types of a function's parameters and
 	// results.
@@ -4467,6 +4477,34 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		}
 		return true
 	})
+	// The call whose func literal argument each call is written in: the
+	// innermost func literal around it, when that literal is an argument.
+	enclosing := map[*ast.CallExpr]*ast.CallExpr{}
+	var stack []ast.Node
+	ast.Inspect(file, func(node ast.Node) bool {
+		if node == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		if call, ok := node.(*ast.CallExpr); ok {
+			for i := len(stack) - 1; i > 0; i-- {
+				literal, ok := stack[i].(*ast.FuncLit)
+				if !ok {
+					continue
+				}
+				if around, ok := stack[i-1].(*ast.CallExpr); ok {
+					for _, arg := range around.Args {
+						if arg == literal {
+							enclosing[call] = around
+						}
+					}
+				}
+				break
+			}
+		}
+		stack = append(stack, node)
+		return true
+	})
 	assigned := map[*ast.CallExpr]string{}
 	alias := func(left string, right ast.Expr) {
 		if left == "" {
@@ -4921,6 +4959,9 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		out.Operand = reference(selector.X)
 		out.Assigned = assigned[call]
 		out.Self = reference(call)
+		if around := enclosing[call]; around != nil {
+			out.Inside = reference(around)
+		}
 		out.Ellipsis = call.Ellipsis.IsValid()
 		described := 3
 		if method, ok := selection.Obj().(*types.Func); ok {
@@ -9845,4 +9886,136 @@ func paramTexts(p *types.Var, name string, depth int) ([]string, bool) {
 		}
 	}
 	return found, true
+}
+
+// scopedFields emits a "scoped" fact for a method that sets fields of its
+// receiver from its parameters and then calls a func parameter (a group
+// that sets the prefix and middleware for the routes its callback
+// registers, then puts them back): the parts each field is set to, before
+// the first call of the func parameter.
+func scopedFields(fd *ast.FuncDecl, sig *types.Signature, info *types.Info, index map[types.Object]int, objectRef func(types.Object) string, partsOf func(ast.Expr, int) []part, callee string, emit func(fact)) {
+	if fd.Recv == nil || len(fd.Recv.List) != 1 || len(fd.Recv.List[0].Names) != 1 {
+		return
+	}
+	receiver := info.Defs[fd.Recv.List[0].Names[0]]
+	if receiver == nil {
+		return
+	}
+	callback, at := -1, token.NoPos
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || callback >= 0 {
+			return callback < 0
+		}
+		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+		if !ok {
+			return true
+		}
+		if i, ok := index[info.Uses[id]]; ok {
+			if _, ok := sig.Params().At(i).Type().Underlying().(*types.Signature); ok {
+				callback, at = i, call.Pos()
+			}
+		}
+		return true
+	})
+	if callback < 0 {
+		return
+	}
+	out := fact{Kind: "scoped", Callee: callee, CallbackParam: callback}
+	for _, stmt := range fd.Body.List {
+		if stmt.Pos() >= at {
+			break
+		}
+		assign, ok := stmt.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+			continue
+		}
+		selector, ok := ast.Unparen(assign.Lhs[0]).(*ast.SelectorExpr)
+		if !ok {
+			continue
+		}
+		if id, ok := ast.Unparen(selector.X).(*ast.Ident); !ok || info.Uses[id] != receiver {
+			continue
+		}
+		selection := info.Selections[selector]
+		if selection == nil || selection.Kind() != types.FieldVal || paramKind(selection.Obj().Type()) == "" {
+			continue
+		}
+		ref := objectRef(selection.Obj())
+		if ref == "" {
+			continue
+		}
+		var parts []part
+		switch assign.Tok {
+		case token.ADD_ASSIGN:
+			parts = append([]part{{Kind: "f", Value: ref}}, partsOf(assign.Rhs[0], 0)...)
+		case token.ASSIGN:
+			parts = partsOf(assign.Rhs[0], 0)
+		default:
+			continue
+		}
+		out.Record = append(out.Record, recordField{ref, parts})
+	}
+	if len(out.Record) > 0 {
+		emit(out)
+	}
+}
+
+// fieldReads emits a "field_reads" fact for a method: the fields of its
+// receiver it reads (route-shaped: strings or handlers) and the methods it
+// calls on its receiver, so the fields a route registration reads through
+// its helpers are known.
+func fieldReads(fd *ast.FuncDecl, info *types.Info, objectRef func(types.Object) string, functionRef func(*types.Func) string, callee string, emit func(fact)) {
+	if fd.Recv == nil || len(fd.Recv.List) != 1 || len(fd.Recv.List[0].Names) != 1 {
+		return
+	}
+	receiver := info.Defs[fd.Recv.List[0].Names[0]]
+	if receiver == nil {
+		return
+	}
+	written := map[ast.Expr]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		if a, ok := n.(*ast.AssignStmt); ok && a.Tok == token.ASSIGN {
+			for _, left := range a.Lhs {
+				written[ast.Unparen(left)] = true
+			}
+		}
+		return true
+	})
+	out := fact{Kind: "field_reads", Callee: callee}
+	seen := map[string]bool{}
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		selector, ok := n.(*ast.SelectorExpr)
+		if !ok || written[selector] {
+			return true
+		}
+		if id, ok := ast.Unparen(selector.X).(*ast.Ident); !ok || info.Uses[id] != receiver {
+			return true
+		}
+		selection := info.Selections[selector]
+		if selection == nil {
+			return true
+		}
+		var ref string
+		switch selection.Kind() {
+		case types.FieldVal:
+			if paramKind(selection.Obj().Type()) == "" {
+				return true
+			}
+			if ref = objectRef(selection.Obj()); ref != "" && !seen[ref] {
+				out.ReadFields = append(out.ReadFields, ref)
+			}
+		case types.MethodVal:
+			if m, ok := selection.Obj().(*types.Func); ok {
+				if ref = functionRef(m); ref != "" && !seen[ref] {
+					out.Methods = append(out.Methods, ref)
+				}
+			}
+		}
+		seen[ref] = true
+		return true
+	})
+	if len(out.ReadFields) > 0 || len(out.Methods) > 0 {
+		emit(out)
+	}
 }
