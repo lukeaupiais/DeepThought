@@ -24,7 +24,9 @@ class GatewayRoute:
     when a request is forwarded to ``target`` (a service name or host, None
     when not literal). The route takes a path with between ``min_rest`` and
     ``max_rest`` (None: any number of) segments after the prefix, sent with
-    one of ``methods`` (empty: any method)."""
+    one of ``methods`` (empty: any method). ``port`` is the port of a
+    loopback ``target`` (``localhost:3001``): the program listening there.
+    """
 
     file: str
     line: int
@@ -35,6 +37,7 @@ class GatewayRoute:
     methods: tuple[str, ...] = ()
     min_rest: int = 0
     max_rest: int | None = None
+    port: int | None = None
 
 
 @dataclass(frozen=True)

@@ -43,6 +43,8 @@ import re
 
 from .folding import PLACEHOLDER, Folder, text
 from .gateways import GatewayRoute, GatewayUnread, _segments
+from .http import request_target
+from .listeners import LOOPBACK
 from .ts_rest import _exported_value
 
 _LIBRARY = "scip-typescript npm http-proxy-middleware "
@@ -136,15 +138,19 @@ def _regex_prefix(pattern):
     return _segments(match.group(1).replace("\\", ""))
 
 
-def _rewrite(node, content, folder):
+def _rewrite(node, content, folder, request_path=False):
     """How a ``pathRewrite`` value rewrites the path it is given: a list of
     (literal prefix segments, replacement segments) rules, the first match
     applying; ``"original"`` for a function giving the request's whole
-    original URL; None when it cannot be read."""
+    original URL; ``("constant", segments)`` for a function giving one
+    literal path; None when it cannot be read. With ``request_path`` the
+    function is given the request, whose ``url`` (or ``path``) is the path
+    (express-http-proxy's ``proxyReqPathResolver``); otherwise the path and
+    then the request."""
     node = _unwrap(node)
     if node is None:
         return []
-    if node.type == "object":
+    if node.type == "object" and not request_path:
         rules = []
         for key, value in _members(node, content).items():
             if key is None:
@@ -165,13 +171,29 @@ def _rewrite(node, content, folder):
                     # the paths it names: first match wins.
                     return None
         return rules
-    if node.type not in ("arrow_function", "function_expression", "function"):
+    if node.type not in (
+        "arrow_function",
+        "function_expression",
+        "function",
+        "method_definition",
+    ):
         return None
     parameters = node.child_by_field_name("parameters") or node.child_by_field_name(
         "parameter"
     )
     if parameters is None:
         return None
+    body = _returned(node.child_by_field_name("body"), content)
+    if body is None:
+        return None
+    if body.type in ("string", "template_string"):
+        written = folder.evaluate(body)
+        if (
+            isinstance(written, str)
+            and PLACEHOLDER not in written
+            and written.startswith("/")
+        ):
+            return ("constant", _segments(written.split("?", 1)[0]))
     names = [
         text(p.child_by_field_name("pattern") or p, content)
         for p in (
@@ -182,25 +204,21 @@ def _rewrite(node, content, folder):
     ]
     if not names:
         return None
-    body = node.child_by_field_name("body")
-    if body is not None and body.type == "statement_block":
-        statements = [c for c in body.named_children if c.type != "comment"]
-        if len(statements) != 1 or statements[0].type != "return_statement":
-            return None
-        values = [c for c in statements[0].named_children if c.type != "comment"]
-        body = values[0] if len(values) == 1 else None
-    body = _unwrap(body)
-    if body is None:
-        return None
-    if body.type == "identifier" and text(body, content) == names[0]:
+    if request_path:
+        paths, request = {f"{names[0]}.url", f"{names[0]}.path"}, names[0]
+    else:
+        paths, request = {names[0]}, names[1] if len(names) > 1 else None
+    if body.type in ("identifier", "member_expression") and text(body, content) in (
+        paths
+    ):
         return []
-    prepended = _prepended(body, names[0], content, folder)
+    prepended = _prepended(body, paths, content, folder)
     if prepended is not None:
         return [((), prepended)]
     if (
         body.type == "member_expression"
-        and len(names) > 1
-        and text(body.child_by_field_name("object"), content) == names[1]
+        and request is not None
+        and text(body.child_by_field_name("object"), content) == request
         and text(body.child_by_field_name("property"), content) == "originalUrl"
     ):
         return "original"
@@ -210,7 +228,7 @@ def _rewrite(node, content, folder):
     if (
         function is None
         or function.type != "member_expression"
-        or text(function.child_by_field_name("object"), content) != names[0]
+        or text(function.child_by_field_name("object"), content) not in paths
         or text(function.child_by_field_name("property"), content) != "replace"
     ):
         return None
@@ -228,9 +246,47 @@ def _rewrite(node, content, folder):
     return [(prefix, _segments(replacement))]
 
 
-def _prepended(body, name, content, folder):
-    """The literal path a rewrite puts before its path argument
-    (``"/x" + path``, `` `/x${path}` ``), as segments, or None."""
+def _returned(body, content):
+    """The expression a function body returns: an expression body, or a
+    block whose last statement returns it, before which only declarations
+    and calls run (logging); a name declared there with ``const`` stands
+    for its value. None for any other body."""
+    if body is None or body.type != "statement_block":
+        return _unwrap(body)
+    statements = [c for c in body.named_children if c.type != "comment"]
+    if not statements or statements[-1].type != "return_statement":
+        return None
+    values = [c for c in statements[-1].named_children if c.type != "comment"]
+    if len(values) != 1:
+        return None
+    constants = {}
+    for statement in statements[:-1]:
+        if (
+            statement.type == "lexical_declaration"
+            and text(statement.children[0], content) == "const"
+        ):
+            for declarator in statement.named_children:
+                name = declarator.child_by_field_name("name")
+                if name is not None and name.type == "identifier":
+                    constants[text(name, content)] = declarator.child_by_field_name(
+                        "value"
+                    )
+        elif not (
+            statement.type == "expression_statement"
+            and statement.named_children
+            and _unwrap(statement.named_children[0]).type == "call_expression"
+        ):
+            return None
+    value = _unwrap(values[0])
+    if value is not None and value.type == "identifier":
+        value = _unwrap(constants.get(text(value, content), value))
+    return value
+
+
+def _prepended(body, paths, content, folder):
+    """The literal path a rewrite puts before the path it is given (one of
+    the expressions ``paths``: ``"/x" + path``, `` `/x${path}` ``), as
+    segments, or None."""
     if body.type == "binary_expression":
         operator = body.child_by_field_name("operator")
         left = body.child_by_field_name("left")
@@ -239,8 +295,7 @@ def _prepended(body, name, content, folder):
             operator is None
             or operator.type != "+"
             or right is None
-            or right.type != "identifier"
-            or text(right, content) != name
+            or text(right, content) not in paths
         ):
             return None
         written = folder.evaluate(left)
@@ -249,7 +304,7 @@ def _prepended(body, name, content, folder):
         if not parts or parts[-1].type != "template_substitution":
             return None
         inner = [c for c in parts[-1].named_children if c.type != "comment"]
-        if len(inner) != 1 or text(inner[0], content) != name:
+        if len(inner) != 1 or text(inner[0], content) not in paths:
             return None
         if any(p.type == "template_substitution" for p in parts[:-1]):
             return None
@@ -261,6 +316,14 @@ def _prepended(body, name, content, folder):
     if not written.startswith("/") or written.endswith("/"):
         return None
     return _segments(written)
+
+
+def _loopback_port(value):
+    """The port of a loopback URL (``http://localhost:3001``), or None."""
+    if not isinstance(value, str) or value.startswith(PLACEHOLDER):
+        return None
+    target = request_target(value)
+    return target.port if target.host in LOOPBACK else None
 
 
 def _target(value):
@@ -321,6 +384,59 @@ def _methods(folder, node):
     if not values or not all(isinstance(v, str) and v.isalpha() for v in values):
         return None
     return tuple(sorted({v.upper() for v in values}))
+
+
+# express-http-proxy: ``proxy(host, options)`` forwards the path after the
+# mount point to ``host`` (its own path is not sent), or the path
+# ``options.proxyReqPathResolver(req)`` gives (the library's documented
+# behaviour).
+_EXPRESS_PROXY = "express-http-proxy"
+_EXPRESS_PROXY_PACKAGES = ("express-http-proxy",)
+_EXPRESS_PROXY_SYMBOLS = tuple(
+    f"scip-typescript npm {p} "
+    for p in ("express-http-proxy", "@types/express-http-proxy")
+)
+_UNKNOWN = object()
+
+
+def _module_binding(root, content, name):
+    """The module a module-level name is the default import or the
+    ``require`` of, or None."""
+    for statement in root.named_children:
+        if statement.type == "import_statement":
+            source = statement.child_by_field_name("source")
+            clause = next(
+                (c for c in statement.named_children if c.type == "import_clause"),
+                None,
+            )
+            if source is None or clause is None:
+                continue
+            if any(
+                c.type == "identifier" and text(c, content) == name
+                for c in clause.named_children
+            ):
+                return text(source, content)[1:-1]
+        elif statement.type in ("lexical_declaration", "variable_declaration"):
+            for declarator in statement.named_children:
+                found = declarator.child_by_field_name("name")
+                value = _unwrap(declarator.child_by_field_name("value"))
+                if (
+                    found is None
+                    or text(found, content) != name
+                    or value is None
+                    or value.type != "call_expression"
+                ):
+                    continue
+                function = value.child_by_field_name("function")
+                arguments = _arguments(value)
+                if (
+                    function is not None
+                    and text(function, content) == "require"
+                    and len(arguments) == 1
+                    and arguments[0].type == "string"
+                ):
+                    return text(arguments[0], content)[1:-1]
+    return None
 
 
 class ProxyRoutes:
@@ -414,7 +530,7 @@ class ProxyRoutes:
     def _calls(self):
         for file in sorted(self.sources):
             tree, content = self.sources[file]
-            if b"http-proxy-middleware" not in content and b"use(" not in content:
+            if b"proxy" not in content and b"use(" not in content:
                 continue
             stack = [tree.root_node]
             while stack:
@@ -436,6 +552,8 @@ class ProxyRoutes:
                 ),
                 None,
             )
+            if factory is None and self._express_proxy(file, call, symbols):
+                factory = _EXPRESS_PROXY
             if factory is not None:
                 factories.append((file, call, factory))
                 continue
@@ -481,7 +599,11 @@ class ProxyRoutes:
             if None in places:
                 unread.append(GatewayUnread(file, line, "proxy_mount_unknown"))
                 continue
-            found = self._routes(file, call, factory, places)
+            found = (
+                self._express_routes(file, call, places)
+                if factory == _EXPRESS_PROXY
+                else self._routes(file, call, factory, places)
+            )
             if found is None:
                 unread.append(GatewayUnread(file, line, "proxy_not_read"))
             else:
@@ -520,7 +642,8 @@ class ProxyRoutes:
             # ``replyOptions.getUpstream`` picks the upstream per request.
             return "proxy_not_read"
         folder = self._folder(file)
-        target = _target(folder.evaluate(given["upstream"]))
+        upstream = folder.evaluate(given["upstream"])
+        target = _target(upstream)
         prefix = _fastify_path(folder, given.get("prefix"))
         replacement = _fastify_path(folder, given.get("rewritePrefix"))
         methods = ()
@@ -540,9 +663,127 @@ class ProxyRoutes:
                 replacement,
                 target[0],
                 methods,
+                port=_loopback_port(upstream),
             )
             for mount in prefixes
         ]
+
+    def _express_proxy(self, file, call, symbols):
+        """Whether a call is express-http-proxy's ``proxy(host, options)``:
+        the SCIP index resolves it into the package (or its types), or the
+        name called is the module's default import or ``require``."""
+        if any(s.startswith(_EXPRESS_PROXY_SYMBOLS) for s in symbols):
+            return True
+        function = _unwrap(call.child_by_field_name("function"))
+        if function is None or function.type != "identifier":
+            return False
+        content = self.sources[file][1]
+        return (
+            _module_binding(
+                self.sources[file][0].root_node, content, text(function, content)
+            )
+            in _EXPRESS_PROXY_PACKAGES
+        )
+
+    def _express_options(self, file, node, depth=0):
+        """The object literal an options argument is, names, or is returned
+        by the one-return module function called there; None if not."""
+        node = _unwrap(node)
+        if node is None or depth > 3:
+            return None
+        if node.type == "object":
+            return file, node
+        content = self.sources[file][1]
+        if node.type == "identifier":
+            declared = self._declared(file, text(node, content))
+            return (
+                None
+                if declared is None
+                else self._express_options(declared[0], declared[1], depth + 1)
+            )
+        if node.type == "call_expression":
+            function = _unwrap(node.child_by_field_name("function"))
+            if function is None or function.type != "identifier":
+                return None
+            declared = self._declared(file, text(function, content))
+            if declared is None or declared[1].type not in (
+                "arrow_function",
+                "function_expression",
+                "function",
+            ):
+                return None
+            body = declared[1].child_by_field_name("body")
+            if body is not None and body.type == "statement_block":
+                returns = [c for c in body.named_children if c.type != "comment"]
+                if len(returns) != 1 or returns[0].type != "return_statement":
+                    return None
+                values = [c for c in returns[0].named_children if c.type != "comment"]
+                body = values[0] if len(values) == 1 else None
+            body = _unwrap(body)
+            if body is None or body.type != "object":
+                return None
+            return declared[0], body
+        return None
+
+    def _express_routes(self, file, call, places):
+        """express-http-proxy: the host of the first argument (its path is
+        not sent), the path after the mount kept unless the options'
+        ``proxyReqPathResolver`` rewrites it."""
+        folder = self._folder(file)
+        arguments = [_unwrap(a) for a in _arguments(call)]
+        if not arguments or len(arguments) > 2:
+            return None
+        host = folder.evaluate(arguments[0])
+        if (
+            isinstance(host, str)
+            and "://" not in host
+            and not host.startswith(PLACEHOLDER)
+        ):
+            host = "http://" + host
+        target = _target(host)
+        if target is None:
+            return None
+        resolver = None
+        if len(arguments) == 2:
+            found = self._express_options(file, arguments[1])
+            if found is None:
+                return None
+            where, options = found
+            content = self.sources[where][1]
+            for member in options.named_children:
+                if member.type == "comment":
+                    continue
+                key = member.child_by_field_name("key") or member.child_by_field_name(
+                    "name"
+                )
+                name = text(key, content).strip("'\"") if key is not None else None
+                if name == "proxyReqPathResolver":
+                    resolver = member
+                elif name == "filter":
+                    # Requests it turns away go on to the next middleware.
+                    return None
+                elif member.type == "spread_element" or name is None:
+                    # Options written elsewhere may set the resolver or a
+                    # filter, unless an explicit resolver follows.
+                    resolver = _UNKNOWN
+            if resolver is _UNKNOWN:
+                return None
+            if resolver is not None:
+                if resolver.type == "pair":
+                    resolver = resolver.child_by_field_name("value")
+                if where != file:
+                    folder = self._folder(where)
+                resolver = _rewrite(resolver, content, folder, request_path=True)
+                if resolver is None:
+                    return None
+        rewrite = resolver if resolver is not None else []
+        line = call.start_point.row + 1
+        found = set()
+        for mount in places:
+            found.update(found_rules(rewrite, mount, mount))
+        return _gateway_routes(
+            file, line, "express-http-proxy", found, target[0], _loopback_port(host)
+        )
 
     def _routes(self, file, call, factory, places):
         content = self.sources[file][1]
@@ -586,30 +827,49 @@ class ProxyRoutes:
                     taken = mount
                 else:
                     continue
-                for prefix, replacement in found_rules(rewrite, given, taken):
-                    found.add((prefix, base + replacement))
-        return [
-            GatewayRoute(file, line, "http-proxy-middleware", prefix, replacement, host)
-            for prefix, replacement in sorted(found)
-        ]
+                for prefix, replacement, rest in found_rules(rewrite, given, taken):
+                    found.add((prefix, base + replacement, rest))
+        return _gateway_routes(
+            file,
+            line,
+            "http-proxy-middleware",
+            found,
+            host,
+            _loopback_port(folder.evaluate(options["target"])),
+        )
+
+
+def _gateway_routes(file, line, kind, found, host, port=None):
+    return [
+        GatewayRoute(
+            file, line, kind, prefix, replacement, host, max_rest=rest, port=port
+        )
+        for prefix, replacement, rest in sorted(
+            found, key=lambda f: (f[0], f[1], -1 if f[2] is None else f[2])
+        )
+    ]
 
 
 def found_rules(rewrite, given, taken):
-    """(prefix of the whole path, what it becomes) for the paths under
-    ``taken`` a middleware forwards, its rewrite given the path after
-    ``given``: each rule whose prefix meets ``taken``, then the path kept as
-    it is where no rule covers every path taken."""
+    """(prefix of the whole path, what it becomes, the most segments after
+    the prefix or None for any) for the paths under ``taken`` a middleware
+    forwards, its rewrite given the path after ``given``: each rule whose
+    prefix meets ``taken``, then the path kept as it is where no rule covers
+    every path taken. A rewrite giving one literal path takes only
+    ``taken`` itself to it."""
     if rewrite == "original":
-        return [(taken, taken)]
+        return [(taken, taken, None)]
+    if isinstance(rewrite, tuple):
+        return [(taken, rewrite[1], 0)]
     found, covered = [], False
     for prefix, replacement in rewrite:
         full = given + prefix
         if taken[: len(full)] == full:
             # Every path taken starts with the rule's prefix.
-            found.append((taken, replacement + taken[len(full) :]))
+            found.append((taken, replacement + taken[len(full) :], None))
             covered = True
         elif full[: len(taken)] == taken:
-            found.append((full, replacement))
+            found.append((full, replacement, None))
     if not covered:
-        found.append((taken, taken[len(given) :]))
+        found.append((taken, taken[len(given) :], None))
     return found

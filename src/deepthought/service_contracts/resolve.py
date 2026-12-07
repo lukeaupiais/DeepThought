@@ -149,6 +149,8 @@ def resolve_requests(
             )
             continue
         segments, gateway, forwarded = target.segments, None, False
+        # The port a gateway forwards to on its own machine.
+        gateway_port = None
         if service not in services and target.host is None:
             matches = forward(gateways, target.segments, request.method)
             if len({(m.replacement, m.target) for m in matches}) > 1:
@@ -166,6 +168,8 @@ def resolve_requests(
                 segments = route.replacement + target.segments[len(route.prefix) :]
                 gateway, forwarded = f"{route.file}:{route.line}", True
                 service = route.target
+                if route.target in LOOPBACK:
+                    gateway_port = route.port
         if service in services:
             candidates = [t[:3] + t[4:] for t in templates if t[3] == service]
             rule, none_reason = HTTP_SERVICE_PATH, "no_route_in_service"
@@ -197,8 +201,10 @@ def resolve_requests(
                 if served_here:
                     candidates = served_here
             rule, none_reason = HTTP_PATH, "no_route"
-            programs = (ports or {}).get(target.port)
-            if target.host in LOOPBACK and programs and not forwarded:
+            programs = (ports or {}).get(gateway_port if forwarded else target.port)
+            if programs and (
+                (target.host in LOOPBACK and not forwarded) or gateway_port is not None
+            ):
                 candidates = [
                     c
                     for c in candidates
