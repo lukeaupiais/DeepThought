@@ -885,7 +885,12 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         top = next(p for p in exported["places"] if p["name"].endswith("top"))
         self.assertEqual(top["verdict"], "covered", top)
         report = await plan_loop.check_plan(self.service, plan, report=True)
-        self.assertIn("top [inside step e1]", report["plan_places"])
+        line = next(
+            x for x in report["plan_places"].splitlines() if x.startswith("app.py")
+        )
+        self.assertIn("top (", line)
+        self.assertNotIn("top [", line)
+        self.assertIn("untagged names are inside step e1", line)
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
@@ -926,8 +931,14 @@ class PackageEvidenceTests(unittest.TestCase):
             self.row("svc/c.go", "C", {}),
         ]
         self.assertIn("uses google.golang.org/grpc", plan_loop._evidence(rows[0]))
+        for r in rows:
+            r["shared"] = r["packages"]
         area = plan_loop._areas(rows)[0]
-        self.assertIn("outside packages they use: google.golang.org/grpc (2)", area)
+        self.assertIn(
+            "library calls shared with the planned code: google.golang.org/grpc "
+            "in 2 place(s): status.Errorf, codes.Internal",
+            area,
+        )
         held = plan_loop._held(
             {"x": self.row("svc/a.go", "A", grpc, kind="step", inside=["e1"])},
             ["e1"],
@@ -939,6 +950,25 @@ class PackageEvidenceTests(unittest.TestCase):
                 "google.golang.org/grpc (status.Errorf, codes.Internal))"
             ],
         )
+
+    def test_places_show_only_packages_the_planned_code_uses(self):
+        grpc = {"google.golang.org/grpc": ["status.Errorf"]}
+        jest = {"@types/jest": ["jest.describe"]}
+        reached = {
+            "s": self.row("svc/server.go", "Serve", grpc, kind="step"),
+            "a": self.row("svc/a.go", "A", {**grpc, **jest}),
+            "b": self.row("svc/b_test.ts", "B", jest),
+        }
+        plan = {"packages": {r["node"]: r["packages"] for r in reached.values()}}
+        import asyncio
+
+        asyncio.run(plan_loop._packages(plan, reached))
+        self.assertEqual(reached["a"]["shared"], grpc)
+        self.assertEqual(reached["b"]["shared"], {})
+        self.assertNotIn("@types/jest", plan_loop._evidence(reached["a"]))
+        self.assertIn("google.golang.org/grpc", plan_loop._evidence(reached["a"]))
+        # Planned code still lists everything it uses.
+        self.assertIn("google.golang.org/grpc", plan_loop._evidence(reached["s"]))
 
 
 if __name__ == "__main__":
