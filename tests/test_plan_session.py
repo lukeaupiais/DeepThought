@@ -412,6 +412,47 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         libs = [line.split(":")[0] for line in start["libraries"]]
         self.assertEqual(sorted(libs), ["@grpc/grpc-js", "grpcio"])
 
+    async def test_a_suggested_target_resolves_with_its_label_and_twin_routes(self):
+        files = {
+            **test_plan_check.SERVICES,
+            "orders/local.py": "from fastapi import FastAPI\n\n"
+            "local = FastAPI()\n\n"
+            '@local.get("/api/items/{item_id}")\n'
+            "def local_item(item_id):\n"
+            "    return item_id\n",
+        }
+        repo, snapshot, names = await self.write(files, contracts=True)
+        plan = (
+            await self.service.open_plan(
+                repo, snapshot_id=snapshot, title="Change the items route"
+            )
+        )["session_id"]
+        # The route is served twice: one contract to its client.
+        answer = await self.service.add_plan_edit(
+            plan,
+            {
+                "op": "change_signature",
+                "target": "GET /api/items/{item_id} (HTTP route)",
+            },
+        )
+        self.assertNotEqual(answer.get("status"), "unknown_target", answer)
+        self.assertEqual(
+            sorted(names_in(answer["must_change"])), ["item", "local_item"]
+        )
+        # Named by one copy's qualified name, it is still both.
+        async with self.service.driver.session(database=self.service.database) as neo:
+            result = await neo.run(
+                "MATCH (h {repo_url: $repo})-[:HANDLES]->(c:Contract) "
+                "WHERE h.name = 'local_item' RETURN c.qualified_name AS q",
+                repo=repo,
+            )
+            (qualified,) = [row["q"] async for row in result]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_signature", "target": qualified}
+        )
+        self.assertNotEqual(answer.get("status"), "unknown_target", answer)
+        self.assertIn("2 of them were already in the plan", answer["says"])
+
     async def test_a_behaviour_change_re_tests_the_clients_of_its_route(self):
         repo, snapshot, names = await self.write(
             test_plan_check.SERVICES, contracts=True

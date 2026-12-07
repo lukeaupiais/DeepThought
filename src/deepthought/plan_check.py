@@ -28,6 +28,7 @@ nothing in the snapshot).
 from __future__ import annotations
 
 import asyncio
+import re
 import json
 
 from .blast_radius import _CONTRACT_KINDS, _NODE, _rows, _seeds, blast_radius
@@ -551,7 +552,7 @@ async def _scope(service, edits, repo_url, snapshot_id, timeout):
             for edit in edits:
                 if edit["op"] == "add":
                     continue
-                target = edit["target"]
+                target = copied_target(edit["target"])
                 try:
                     if _is_place(target):
                         target = await service._anchor(target, repo_url, snapshot_id, 5)
@@ -786,6 +787,18 @@ async def check_plan(
         "declaration were left unlinked."
     )
     return json.loads(json.dumps(report))
+
+
+# The words ``did you mean`` puts after a target, as in ``GET /x (HTTP
+# route)`` or ``a.py:3 (helper, function)``: a target copied with them is
+# the target before them.
+_LABELLED = re.compile(r"^(.+?) \(([^()]+)\)$")
+
+
+def copied_target(target):
+    """``target`` without the bracketed words a suggestion adds to it."""
+    found = _LABELLED.match(target or "")
+    return found.group(1) if found else target
 
 
 def _is_place(target):
