@@ -77,6 +77,10 @@ class GoValue:
     # configuration into: the value's key path from the document's root
     # ("kafkatopics.orders.name"), lowercased.
     config: str | None = None
+    # A concatenation whose one operand not fixed is a configuration or
+    # environment read ("/" + cfg.Prefix): that operand's value (config, env,
+    # default); text holds the concatenation with PLACEHOLDER for it.
+    part: "GoValue | None" = None
 
 
 @dataclass(frozen=True)
@@ -1335,6 +1339,7 @@ def _value(item):
         item.get("env"),
         item.get("default"),
         item.get("config"),
+        None if item.get("part") is None else _value(item["part"]),
     )
 
 

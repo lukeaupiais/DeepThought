@@ -2882,6 +2882,27 @@ stays as the other alternative); gitea gets the empty string for 28 call
 arguments whose fields every caller leaves out, and the others are
 unchanged.
 
+A Go router path the program reads at startup takes the value it has where
+the file runs: a group, mount or route path argument that is a
+configuration key of a type the repository decodes its configuration file
+into (`r.Group(global.Config.System.RouterPrefix)`) or an environment read
+(`os.Getenv`, an env-tagged field, a helper), whole or as the one operand
+of a concatenation that is not fixed (`"/" + cfg.System.Prefix + "/v1"`,
+gofacts `part`). The router reader marks the read in the path, and the
+contract pass replaces it once the configuration documents and deployments
+are known: the one text the documents nearest the file set at the key
+(noted as a used configuration value), or what the deployments running the
+file set the variable to (else the code's default; values that differ give
+one path each). A read nothing gives one text for stays an unknown base, as
+before. Python mounts and NestJS/node-config settings already folded their
+environment and configuration values this way. On the untuned Go
+repositories gin-vue-admin's 201 routes under `system.router-prefix` (set
+empty in config.yaml) and go-ldap-admin's 63 routes under `"/" +
+system.url-path-prefix` (`api`) now read their paths; the other 13 are
+unchanged. Configuration decoded through a dependency's own wrapper
+(Answer's), a prefix built by a call (`path.Join(conf.Server().BasePath,
+...)`, `url.Parse(...).Path`) or a variable written twice stay unknown.
+
 A list of strings folds to its items: a list literal (`[]string{a, b}`,
 `["a", b]`) and text split on a fixed separator (`strings.Split(s, ",")`,
 `s.split(",")` in Python and JavaScript/TypeScript, Python's `s.split()` on
