@@ -538,18 +538,15 @@ def _evidence(row):
 
 
 def _area(place):
-    """The area a place is in: its component, else its directory (at most
-    three levels deep)."""
-    if place.component:
-        return place.component
+    """The area a place is in: its directory, at most three levels deep
+    (``pkg/worker``, ``sdks/typescript/src``). A component (a whole module
+    or package) is too coarse to judge with one note."""
     parts = (place.file or "?").split("/")[:-1]
     return "/".join(parts[:3]) or (place.file or "?")
 
 
 def _in_area(place, area):
-    return place.component == area or (
-        bool(place.file) and place.file.startswith(area.rstrip("/") + "/")
-    )
+    return bool(place.file) and place.file.startswith(area.rstrip("/") + "/")
 
 
 _SHOWN = 60
@@ -919,6 +916,9 @@ def _resolve(spec, reached, open_only):
     hits = [a for a, r in pool.items() if _same_file(r["place"].file, spec)]
     if hits:
         return hits
+    hits = [a for a, r in pool.items() if r["place"].component == spec]
+    if hits:
+        return hits
     hits = [a for a, r in pool.items() if _in_area(r["place"], spec)]
     if hits:
         return hits
@@ -1192,8 +1192,19 @@ async def edit_plan(
             )
         specs = [decide] if isinstance(decide, str) else list(decide)
         anchors, unknown, kept = [], [], {}
+        too_wide = []
         for spec in specs:
             hit = _resolve(str(spec), before, before_open)
+            areas = {_area(before[a]["place"]) for a in hit}
+            if (
+                verdict == "not_affected"
+                and len(areas) > 1
+                and not any(_in_area(before[a]["place"], str(spec)) for a in hit)
+            ):
+                # A whole component is too coarse for one note: each of
+                # its areas is judged on its own.
+                too_wide.append(f"{spec}: " + ", ".join(sorted(areas)[:12]))
+                continue
             if verdict == "not_affected":
                 # A place a step makes a must change is not settled by a
                 # verdict: the step says it changes. Narrowing the step
@@ -1288,6 +1299,11 @@ async def edit_plan(
                 f"{u}: not a place the plan reaches (use file:line, a file or a component from checkPlan)"
                 for u in unknown
             ]
+        if too_wide:
+            out["not_noted"] = [
+                "A component spans several areas; note each area that does "
+                "not change on its own (decide=[area]):"
+            ] + too_wide
     elif kinds == ["document"]:
         known = docs_.documents(record)
         doc = docs_.normal(document, known)
