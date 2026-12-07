@@ -261,6 +261,8 @@ function ambiguous(program, file) {
 }
 
 function analyze(program, checker, file, seen) {
+  // {parameter declaration: argument node} while a call's value is read.
+  const bound = new Map();
   let failures = 0;
   const offset = byteOffsets(file.text, file.fileName);
   const out = relative(file.fileName);
@@ -310,6 +312,9 @@ function analyze(program, checker, file, seen) {
     if (symbol === null) return null;
     const declaration = symbol && (symbol.valueDeclaration || (symbol.declarations || [])[0]);
     if (declaration) {
+      if (ts.isParameter(declaration) && bound.has(declaration)) {
+        return valueOf(bound.get(declaration), depth + 1);
+      }
       if (ts.isEnumMember(declaration)) {
         const value = checker.getConstantValue(declaration);
         return typeof value === "string" ? value : null;
@@ -456,14 +461,21 @@ function analyze(program, checker, file, seen) {
     });
     return own ? null : name;
   }
-  // The single expression a function without parameters returns: an
-  // arrow's expression body, or the one return statement of a body with
-  // no other statements than declarations before it.
-  function returned(declaration) {
+  // The single expression a function returns: an arrow's expression body,
+  // or the one return statement of a body with no other statements. A
+  // function with parameters counts only for ``call``, a call of it with
+  // arguments: each plain parameter then has the value of its argument
+  // there (``bound``), unknown text where that has none, so a path helper
+  // (id) => `/a/${id}` gives "/a/<unknown>".
+  function returned(declaration, call) {
     if (!declaration) return null;
     if (ts.isVariableDeclaration(declaration)) {
       if (!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const)) return null;
       declaration = declaration.initializer && unwrap(declaration.initializer);
+    } else if (ts.isPropertyAssignment(declaration)) {
+      // A member of a const object: a: () => "/a".
+      if (!constObject(declaration.parent)) return null;
+      declaration = unwrap(declaration.initializer);
     }
     if (
       !declaration ||
@@ -474,12 +486,23 @@ function analyze(program, checker, file, seen) {
         // A static method: Class.name() calls that declaration, which no
         // instance overrides.
         (ts.isMethodDeclaration(declaration) &&
-          (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static) !== 0)
+          (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Static) !== 0) ||
+        // A method of a const object: a() { return "/a"; }.
+        (ts.isMethodDeclaration(declaration) &&
+          ts.isObjectLiteralExpression(declaration.parent) &&
+          constObject(declaration.parent))
       ) ||
-      declaration.parameters.length > 0 ||
+      (declaration.parameters.length > 0 && !call) ||
       !declaration.body
     ) {
       return null;
+    }
+    if (call) {
+      declaration.parameters.forEach((parameter, i) => {
+        if (ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken && i < call.arguments.length) {
+          bound.set(parameter, call.arguments[i]);
+        }
+      });
     }
     if (!ts.isBlock(declaration.body)) return declaration.body;
     const statements = declaration.body.statements;
@@ -526,12 +549,13 @@ function analyze(program, checker, file, seen) {
   }
   // The expression a call of a function without parameters returns, for a
   // call with no arguments of a function the compiler resolves.
-  function called(call) {
+  function called(call, parameters) {
+    // ``parameters``: the call's arguments bind the function's parameters.
     const callee = unwrap(call.expression);
     if (!ts.isIdentifier(callee) && !ts.isPropertyAccessExpression(callee)) return null;
     const symbol = resolved(callee);
     if (!symbol) return null;
-    return returned(symbol.valueDeclaration || (symbol.declarations || [])[0]);
+    return returned(symbol.valueDeclaration || (symbol.declarations || [])[0], parameters ? call : null);
   }
   function constObject(literal) {
     // An object literal initializing a const or exported as a module's
@@ -907,7 +931,22 @@ function analyze(program, checker, file, seen) {
       const key = `${node.getStart(file)}:${node.end}`;
       if (!seen.has(key)) {
         seen.add(key);
-        emitConfig(node);
+        // A path helper of a const object or a const function: its
+        // parameters read as unknown text, and only a value holding some
+        // known text counts.
+        let value = null;
+        try {
+          const target = called(node, true);
+          value = target ? valueOf(target, 1) : null;
+        } catch (error) {
+          failures += 1;
+        }
+        bound.clear();
+        if (value !== null && value.replaceAll(PLACEHOLDER, "") !== "") {
+          emit({ file: out, start: offset(node.getStart(file)), end: offset(node.end), value });
+        } else {
+          emitConfig(node);
+        }
       }
     }
     if (ts.isCallExpression(node) && node.arguments.length === 0) {

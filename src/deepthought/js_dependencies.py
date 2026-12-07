@@ -1160,13 +1160,14 @@ def _subpath_source(here, subpath):
     return None
 
 
-def _unbuilt_entries(directory, root=None):
+def _unbuilt_entries(directory, root=None, built_too=False):
     """(package directory, subpath, source file, built targets) of each
     entry point of a package.json under ``directory`` (outside
     ``node_modules``) none of whose built targets exists, here or under
     ``root`` (the workspace ``directory`` copies), and whose source is one
     file: a condition naming an existing source file, else the file the
-    subpath names (``_subpath_source``)."""
+    subpath names (``_subpath_source``). ``built_too`` also gives the
+    entries whose built targets exist."""
     directory = Path(directory)
     for walked, names, filenames in os.walk(directory):
         names[:] = sorted(
@@ -1185,13 +1186,17 @@ def _unbuilt_entries(directory, root=None):
                 for p in paths
                 if p.suffix in _DECLARATIONS or p.name.endswith(_DECLARATION_SUFFIXES)
             ]
-            if not built or any(
-                os.path.lexists(p)
-                or (
-                    root is not None
-                    and os.path.lexists(root / p.relative_to(directory))
+            if (
+                not built
+                or not built_too
+                and any(
+                    os.path.lexists(p)
+                    or (
+                        root is not None
+                        and os.path.lexists(root / p.relative_to(directory))
+                    )
+                    for p in built
                 )
-                for p in built
             ):
                 continue
             # A condition naming the source (``"source": "./src/index.ts"``)
@@ -1217,12 +1222,15 @@ def _unbuilt_entries(directory, root=None):
             yield here, subpath, source, built
 
 
-def unbuilt_entries(root):
+def unbuilt_entries(root, built_too=False):
     """{"package/subpath": absolute source path} of the workspace packages'
     entry points that are not built (``_unbuilt_entries``), the module
-    names importers write for them (``pkg`` for ``.``)."""
+    names importers write for them (``pkg`` for ``.``). ``built_too``
+    gives every entry with one source file, built or not: a build output
+    committed or left in the workspace declares types only, while values
+    are read from the source it was built from."""
     found = {}
-    for here, subpath, source, _ in _unbuilt_entries(root):
+    for here, subpath, source, _ in _unbuilt_entries(root, built_too=built_too):
         package = (_package(here) or {}).get("name")
         name = package if subpath == "." else f"{package}/{subpath[2:]}"
         found.setdefault(name, str(source.resolve()))
