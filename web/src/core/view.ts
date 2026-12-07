@@ -239,6 +239,8 @@ export interface ServiceMap {
   plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
   /** Parts the plan adds that are not in the code yet. */
   planned_boxes?: { id: string; name: string }[];
+  /** A plan layer's decisions, joined to the boxes they are about. */
+  decisions?: { id: string; title: string; status?: string | null; about: string[] }[];
   repo_url: string;
   snapshot_id: string;
   boxes: Box[];
@@ -264,6 +266,8 @@ export interface InsideView {
   plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
   /** Parts the plan adds that are not in the code yet. */
   planned_boxes?: { id: string; name: string }[];
+  /** A plan layer's decisions, joined to the boxes they are about. */
+  decisions?: { id: string; title: string; status?: string | null; about: string[] }[];
   repo_url: string;
   snapshot_id: string;
   scope: {
@@ -695,6 +699,8 @@ export interface ArchitectureView {
   plan_notes?: Record<string, { total: number; notes: { role: string; name?: string | null; reason?: string | null; file?: string | null; line?: number | null }[] }>;
   /** Parts the plan adds that are not in the code yet. */
   planned_boxes?: { id: string; name: string }[];
+  /** A plan layer's decisions, joined to the boxes they are about. */
+  decisions?: { id: string; title: string; status?: string | null; about: string[] }[];
 }
 
 /** One way to group the running parts into areas. */
