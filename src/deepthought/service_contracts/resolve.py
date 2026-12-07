@@ -113,15 +113,16 @@ def resolve_requests(
     one route fits.
 
     A request under an unknown base of its own that fits a route under an
-    unknown base matches on its path alone: nothing ties the two bases to
-    one server. Such a link needs two segments of literal text in the
-    request's path (``bases_unknown`` otherwise), and it is undone where
-    the request's send site sends more requests to paths no route serves
-    than to served ones (``site_unserved``): a helper aimed at an outside
-    API meets one of these routes only by chance. Skipping a relative
-    request's leading segments as an unknown base is not done when its
-    whole path also ends a route under a known base, since that reads the
-    text the skip would drop.
+    unknown base matches on its path alone. In the route's own project the
+    request reaches its own server and links. From anywhere else nothing
+    ties the two bases to one server: the link needs two segments of
+    literal text in the request's path (``bases_unknown`` otherwise), and
+    it is undone where the request's send site sends more requests to
+    paths no route serves than to served ones (``site_unserved``): a helper
+    aimed at an outside API meets one of these routes only by chance.
+    Skipping a relative request's leading segments as an unknown base is
+    not done when its whole path also ends a route under a known base,
+    since that reads the text the skip would drop.
 
     A request with no host (a path such as ``/api/items``) sent from a page
     a server serves as a static file (``origins``: file -> the project of
@@ -323,6 +324,7 @@ def resolve_requests(
             and target.host is None
             and request.url.startswith(PLACEHOLDER)
             and by_id[best[0]].base_unknown
+            and not _same_project(project, request.file, route_files[best[0]])
         ):
             # Neither side fixes its base: only the paths agree.
             guessed[request.id] = (request.file, request.line)
@@ -419,6 +421,15 @@ def _through_gateways(resolutions, routes, requests, gateways, options):
         if again.status != "unresolved":
             found[index] = again
     return found
+
+
+def _same_project(project, request_file, route_file):
+    """Whether a request and a route are in one known project: a program
+    reaching its own server, whatever base both leave open."""
+    if project is None:
+        return False
+    own = project(request_file)
+    return own is not None and own == project(route_file)
 
 
 def _served_sites(resolutions, requests, guessed):
