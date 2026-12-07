@@ -270,6 +270,71 @@ class PythonSubclassAttributeTests(unittest.TestCase):
         )
 
 
+RABBIT = """import pika
+
+
+class Worker:
+    queue: str
+    exchange = "events"
+
+    def run(self, channel):
+        channel.queue_bind(queue=self.queue, exchange=self.exchange, routing_key="paid")
+        channel.basic_consume(queue=self.queue, on_message_callback=print)
+
+
+def listen(channel, name):
+    channel.basic_consume(queue=name, on_message_callback=print)
+
+
+def main(channel):
+    listen(channel, "audit")
+
+
+class Email(Worker):
+    queue = "email"
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter grammars are not installed")
+class PythonFoldedConsumerTests(unittest.TestCase):
+    def test_callers_and_subclasses_give_the_queue(self):
+        from deepthought.service_contracts.messaging import extract_messaging
+
+        content = RABBIT.encode()
+        sources = {
+            "app/rabbit.py": (make_parser("python", ".py").parse(content), content)
+        }
+
+        class _Both(_ClassIndex):
+            def definition_sites(self, file, line, column):
+                found = super().definition_sites(file, line, column)
+                if found:
+                    return found
+                tree, content = self.sources[file]
+                name = content.decode().splitlines()[line - 1][column:].split("(")[0]
+                return {"listen": (("app/rabbit.py", 13, 4),)}.get(name, ())
+
+        calls = IndexedCalls(_Both(sources), sources)
+        tree, _ = sources["app/rabbit.py"]
+        found, _ = extract_messaging(
+            tree,
+            content,
+            "r",
+            "app/rabbit.py",
+            [],
+            "python",
+            calls_of=functools.partial(calls.calls, "app/rabbit.py"),
+        )
+        self.assertEqual(
+            sorted((e.destination, e.line, e.argument_from) for e in found),
+            [
+                ("/audit", 14, ("app/rabbit.py:18",)),
+                ("/email", 10, ("app/rabbit.py:21",)),
+                ("events/paid", 10, ("app/rabbit.py:21",)),
+            ],
+        )
+
+
 @unittest.skipUnless(READY, "tree-sitter grammars are not installed")
 class PythonFoldingTests(unittest.TestCase):
     def value(self, source, expression):
