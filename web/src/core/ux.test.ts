@@ -232,3 +232,15 @@ describe('plain part names', () => {
     expect(plainName('shop', 'shop')).toBe('shop');
   });
 });
+
+describe('decision text', () => {
+  it('reads short markdown as headings, items and paragraphs', async () => {
+    const { proseBlocks } = await import('./Focused');
+    expect(proseBlocks('## Context\n\nShip **both** protocols.\nKeep ports.\n\n- one\n- `two`')).toEqual([
+      { kind: 'head', text: 'Context' },
+      { kind: 'para', text: 'Ship both protocols. Keep ports.' },
+      { kind: 'item', text: 'one' },
+      { kind: 'item', text: 'two' },
+    ]);
+  });
+});

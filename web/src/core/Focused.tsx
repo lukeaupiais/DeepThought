@@ -364,16 +364,50 @@ export function withPlanned(
  * that leaves a few words; the whole intent stays in the note's tooltip.
  */
 /** What the plan's colours mean, once under the picture. */
-function PlanKey({ decisions }: { decisions: boolean }) {
+/** The key names only what this picture shows. */
+function PlanKey({ shown, grey, decisions }: { shown: Set<string>; grey: boolean; decisions: boolean }) {
   return (
     <div className="dt-plankey" role="note">
-      <span><i className="is-added" />New</span>
-      <span><i className="is-changed" />Changes</span>
-      <span><i className="is-removed" />Removed</span>
-      <span className="dt-muted">Grey: not touched</span>
+      {shown.has('added') && <span><i className="is-added" />New</span>}
+      {shown.has('changed') && <span><i className="is-changed" />Changes</span>}
+      {shown.has('removed') && <span><i className="is-removed" />Removed</span>}
+      {grey && <span className="dt-muted">Grey: not touched</span>}
       {decisions && <span><i className="is-decision" />Decision, tap to read</span>}
     </div>
   );
+}
+
+/** Short markdown (headings, bullets, paragraphs) as plain blocks; anything else stays text. */
+export function proseBlocks(text: string): { kind: 'head' | 'item' | 'para'; text: string }[] {
+  const out: { kind: 'head' | 'item' | 'para'; text: string }[] = [];
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (!line) continue;
+    const head = /^#{1,6}\s+(.*)$/.exec(line);
+    const item = /^(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    const plain = (t: string) => t.replace(/\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`/g, (_, a, b, c) => a ?? b ?? c);
+    if (head) out.push({ kind: 'head', text: plain(head[1]) });
+    else if (item) out.push({ kind: 'item', text: plain(item[1]) });
+    else if (out.length && out[out.length - 1].kind === 'para' && raw === raw.trimStart()) out[out.length - 1].text += ` ${plain(line)}`;
+    else out.push({ kind: 'para', text: plain(line) });
+  }
+  return out;
+}
+
+function Prose({ text }: { text: string }) {
+  const blocks = proseBlocks(text);
+  const out: ReactElement[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.kind === 'item') {
+      const items: string[] = [];
+      while (i < blocks.length && blocks[i].kind === 'item') items.push(blocks[i++].text);
+      i--;
+      out.push(<ul key={i}>{items.map((t, j) => <li key={j}>{t}</li>)}</ul>);
+    } else if (b.kind === 'head') out.push(<h4 key={i}>{b.text}</h4>);
+    else out.push(<p key={i}>{b.text}</p>);
+  }
+  return <div className="dt-prose">{out}</div>;
 }
 
 export function headline(intent: string): string {
@@ -667,11 +701,17 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
           <div className="dt-decision-read" role="note">
             <b>{d.title}</b>
             {d.status && <span className="dt-muted"> · {d.status}</span>}
-            {d.text && <p>{d.text}</p>}
+            {d.text && <Prose text={d.text} />}
           </div>
         ) : null;
       })()}
-      {marks && <PlanKey decisions={!!decisionAt.length} />}
+      {marks && (
+        <PlanKey
+          shown={new Set(boxes.map((b) => kindOf(b)).filter((k): k is NonNullable<typeof k> => !!k))}
+          grey={boxes.some((b) => !touched(b))}
+          decisions={!!decisionAt.length}
+        />
+      )}
       {hasRow && editing === null && (
         <div className="dt-f-row">
           {left.length > 0 && (
