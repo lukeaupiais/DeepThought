@@ -166,6 +166,26 @@ _OWN = _Framework(
 )
 
 
+# Huma (an OpenAPI framework over a router): an operation registers where a
+# call is given a huma.Operation and then its handler (huma.Register(api,
+# op, handler), or a module function wrapping it), its method and path the
+# Operation literal's; the verb functions (huma.Get(api, path, handler))
+# register one each. An API made from a router (an adapter such as
+# humaecho.NewWithGroup(e, group, config), or a module function returning
+# one) serves under that router's prefixes.
+_HUMA = {"github.com/danielgtaylor/huma/v2": "huma"}
+# Packages whose importers register routes without a router package.
+API_PACKAGES = _HUMA
+_HUMA_VERBS = {m.title(): m for m in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")}
+
+
+def _huma(type_name):
+    """The Huma type ``(import path, name)`` names, else None."""
+    if type_name is None or nearest(_HUMA, type_name[0]) is None:
+        return None
+    return type_name[1]
+
+
 def _http_methods(texts):
     """The HTTP methods ``texts`` name, each one or a comma-separated list
     ("GET,POST"); None when one is not an HTTP method."""
@@ -337,6 +357,32 @@ class GoRouters:
                 self.constructed.add(new.reference)
                 if new.assigned is not None:
                     self.assigned.setdefault(new.assigned, []).append(("new", None))
+        # Huma APIs made from a router: (call, router argument index) by
+        # what the call is assigned to, and by the call.
+        self.api_made = {}
+        self.literals = {}
+        for literal in getattr(facts, "literals", ()):
+            if _huma(literal.type) == "Operation":
+                self.literals.setdefault(literal.file, []).append(literal)
+        for call in (*facts.calls, *getattr(facts, "module_calls", ())):
+            if not any(_huma(t) == "API" for t in call.result_types):
+                continue
+            routers = [
+                i
+                for i, t in enumerate(call.types)
+                if t is not None
+                and router_framework(t[0]) is not None
+                and t[1] in router_framework(t[0]).types
+                and i < len(call.refs)
+                and call.refs[i] is not None
+            ]
+            if not routers:
+                continue
+            made = (call, routers[-1])
+            if call.assigned is not None:
+                self.api_made.setdefault(call.assigned, []).append(made)
+            if call.reference is not None:
+                self.api_made.setdefault(call.reference, []).append(made)
         # Calls made on a call's result, by the call (gorilla/mux's
         # Handle(...).Methods("PUT")).
         self.chained = {}
@@ -438,6 +484,12 @@ class GoRouters:
         if ref is None or ref in seen or len(seen) > 24:
             return {PLACEHOLDER}
         seen = seen | {ref}
+        if ref in self.api_made:
+            found = set()
+            for call, index in self.api_made[ref]:
+                found |= self.prefixes(call.refs[index], seen)
+            if ref[0] == "c":
+                return found or {PLACEHOLDER}
         if ref[0] == "c":
             if ref in self.constructed:
                 return {""}
@@ -446,6 +498,8 @@ class GoRouters:
                 return {PLACEHOLDER}
             return self._made(call, seen)
         found = set()
+        for call, index in self.api_made.get(ref, ()):
+            found |= self.prefixes(call.refs[index], seen)
         for kind, call in self.assigned.get(ref, ()):
             found |= {""} if kind == "new" else self._made(call, seen)
         for call, index in self.scopes.get(ref, ()):
@@ -560,6 +614,7 @@ class GoRouters:
                 unread.append((call.file, call.line, route))
                 continue
             found.append(route)
+        found.extend(self._huma_routes())
         done = set()
         for call, callee in self._sites(registrars):
             key = (call.file, call.line, call.column, call.method)
@@ -579,6 +634,96 @@ class GoRouters:
             else:
                 found.append(route)
         return found, unread
+
+    def _huma_routes(self):
+        """GoRoute of each Huma operation registration."""
+        found = []
+        registrations = []
+        for call in self._all_calls:
+            handler = None
+            if (
+                call.receiver is None
+                and nearest(_HUMA, call.declared or "")
+                and (call.method in _HUMA_VERBS)
+            ):
+                texts = call.texts[1] if len(call.texts) > 1 else None
+                handler = self._handler(call, 2)
+                literal = self._literal(call, 2)
+                if (handler is None and literal is None) or not texts:
+                    continue
+                methods, paths = (_HUMA_VERBS[call.method],), tuple(texts)
+                found.append((call, methods, paths, handler, literal))
+                continue
+            for index, kind in enumerate(call.types):
+                if _huma(kind) != "Operation":
+                    continue
+                argument = call.refs[index] if index < len(call.refs) else None
+                if argument is not None and argument[0] != "c":
+                    continue  # an operation held in a variable or parameter
+                handler = self._handler(call, index + 1)
+                literal = self._literal(call, index + 1)
+                if handler is not None or literal is not None:
+                    registrations.append((call, handler, literal))
+                break
+        by_file = {}
+        for call, handler, literal in registrations:
+            by_file.setdefault(call.file, []).append((call, handler, literal))
+        for file, calls in by_file.items():
+            calls.sort(key=lambda c: (c[0].line, c[0].column))
+            literals = sorted(
+                self.literals.get(file, ()), key=lambda lit: (lit.line, lit.column)
+            )
+            for position, (call, handler, function) in enumerate(calls):
+                start = (call.line, call.column)
+                end = (
+                    (calls[position + 1][0].line, calls[position + 1][0].column)
+                    if position + 1 < len(calls)
+                    else None
+                )
+                literal = next(
+                    (
+                        lit
+                        for lit in literals
+                        if (lit.line, lit.column) >= start
+                        and (end is None or (lit.line, lit.column) < end)
+                    ),
+                    None,
+                )
+                if literal is None:
+                    continue
+                elements = dict(literal.elements)
+                method = elements.get("Method")
+                path = elements.get("Path")
+                method = method.text.upper() if method and method.text else None
+                path = path.text if path and path.text is not None else None
+                if method not in HTTP_METHODS or path is None:
+                    continue
+                found.append((call, (method,), (path,), handler, function))
+        routes = []
+        for call, methods, paths, handler, function in found:
+            api = next(
+                (
+                    call.refs[i]
+                    for i, t in enumerate(call.types)
+                    if _huma(t) == "API" and i < len(call.refs)
+                ),
+                None,
+            )
+            parents = self.prefixes(api) if api is not None else {PLACEHOLDER}
+            routes.append(
+                GoRoute(
+                    call.file,
+                    call.line,
+                    call.column,
+                    call.method,
+                    "huma",
+                    methods,
+                    tuple(sorted({_joined(p, t) for p in parents for t in paths})),
+                    handler,
+                    function,
+                )
+            )
+        return routes
 
     @staticmethod
     def _marker(call, framework):

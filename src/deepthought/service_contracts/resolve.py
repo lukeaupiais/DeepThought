@@ -6,6 +6,7 @@ request that no rule ties to exactly one route stays unresolved or ambiguous,
 with a reason, and produces no link.
 """
 
+from collections import Counter
 from dataclasses import dataclass, replace
 import re
 
@@ -111,6 +112,17 @@ def resolve_requests(
     service the repository does not serve), and the request links only when
     one route fits.
 
+    A request under an unknown base of its own that fits a route under an
+    unknown base matches on its path alone: nothing ties the two bases to
+    one server. Such a link needs two segments of literal text in the
+    request's path (``bases_unknown`` otherwise), and it is undone where
+    the request's send site sends more requests to paths no route serves
+    than to served ones (``site_unserved``): a helper aimed at an outside
+    API meets one of these routes only by chance. Skipping a relative
+    request's leading segments as an unknown base is not done when its
+    whole path also ends a route under a known base, since that reads the
+    text the skip would drop.
+
     A request with no host (a path such as ``/api/items``) sent from a page
     a server serves as a static file (``origins``: file -> the project of
     that server, ``static_folders``) goes to the origin the page came from:
@@ -132,6 +144,7 @@ def resolve_requests(
     route_files = {r.id: r.file for r in routes}
     by_id = {r.id: r for r in routes}
     resolutions = []
+    guessed = {}
     for request in requests:
         target = request_target(request.url)
         if target.reason:
@@ -253,6 +266,16 @@ def resolve_requests(
                 segments,
                 [c for c in candidates if c[0] in unknown_base and _literal(c[2])],
             )
+            if best and _below_request_base(
+                request.method,
+                segments,
+                [c for c in candidates if c[0] not in unknown_base and _literal(c[2])],
+            ):
+                # The whole path also ends a route under a known base
+                # (``/mcp/info`` ends ``/api/v2/mcp/info``): taking its
+                # first segments as the unknown base drops text that
+                # route reads. Neither reading is sure.
+                best = ()
             if best:
                 rule = HTTP_UNKNOWN_BASE
         own = (
@@ -288,6 +311,22 @@ def resolve_requests(
             "gateway": gateway,
         }
         best = _one_handler(best, by_id, handlers)
+        if (
+            len(best) == 1
+            and rule in (HTTP_PATH, HTTP_UNKNOWN_BASE)
+            and target.host is None
+            and request.url.startswith(PLACEHOLDER)
+            and by_id[best[0]].base_unknown
+        ):
+            # Neither side fixes its base: only the paths agree.
+            guessed[request.id] = (request.file, request.line)
+            if sum(PLACEHOLDER not in s for s in segments) < 2:
+                resolutions.append(
+                    RequestResolution(
+                        request.id, "unresolved", reason="bases_unknown", **common
+                    )
+                )
+                continue
         if len(best) == 1:
             resolutions.append(
                 RequestResolution(request.id, "linked", best[0], rule, **common)
@@ -309,7 +348,7 @@ def resolve_requests(
                 )
             )
     return _through_gateways(
-        resolutions,
+        _served_sites(resolutions, requests, guessed),
         routes,
         requests,
         gateways,
@@ -354,6 +393,38 @@ def _through_gateways(resolutions, routes, requests, gateways, options):
         if again.status != "unresolved":
             found[index] = again
     return found
+
+
+def _served_sites(resolutions, requests, guessed):
+    """The resolutions with each link that only guesses both bases
+    (``guessed``: request id -> its send site) undone where its send site
+    sends more of its requests to paths no route serves than to served
+    ones: a helper whose base names this repository's server reaches its
+    routes, one that names an outside API meets a route only by chance."""
+    if not guessed:
+        return resolutions
+    site = {r.id: (r.file, r.line) for r in requests}
+    served, unserved = Counter(), Counter()
+    for resolution in resolutions:
+        if resolution.status == "linked":
+            served[site[resolution.request_id]] += 1
+        elif resolution.reason == "no_route":
+            unserved[site[resolution.request_id]] += 1
+    return [
+        RequestResolution(
+            r.request_id,
+            "unresolved",
+            reason="site_unserved",
+            path=r.path,
+            target_service=r.target_service,
+            gateway=r.gateway,
+        )
+        if r.status == "linked"
+        and r.request_id in guessed
+        and unserved[guessed[r.request_id]] > served[guessed[r.request_id]]
+        else r
+        for r in resolutions
+    ]
 
 
 def _one_handler(best, by_id, handlers=None):

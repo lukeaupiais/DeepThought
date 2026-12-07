@@ -1,5 +1,5 @@
 """Gateway routes a JavaScript or TypeScript server builds in code with
-http-proxy-middleware.
+http-proxy-middleware or @fastify/http-proxy.
 
 ``createProxyMiddleware(options)`` (``legacyCreateProxyMiddleware``, and
 ``createProxyMiddleware(context, options)`` before version 3) makes a
@@ -28,6 +28,15 @@ reader does not follow) or never mounted, are recorded as unread rather
 than guessed. A target whose host the source does not fix (an environment
 variable) forwards to no named service: the path then picks the route,
 with the target's literal path after the unknown text taken as its path.
+
+``register(proxy, {upstream, prefix, rewritePrefix, httpMethods})`` with
+@fastify/http-proxy (the module a default import or ``require`` names, or
+the package the SCIP index resolves the plugin into) forwards the requests
+under ``prefix``, below the prefixes of the Fastify instance it is
+registered on, to ``upstream`` with ``prefix`` replaced by
+``rewritePrefix``; the path of ``upstream`` is not sent. A prefix with
+route parameters, a ``preRewrite`` or ``routes`` option, or an upstream
+picked per request (``replyOptions.getUpstream``) is left unread.
 """
 
 import re
@@ -274,14 +283,57 @@ def _target(value):
     )
 
 
+# @fastify/http-proxy (and its earlier name): ``register(proxy, {upstream,
+# prefix, rewritePrefix, httpMethods})`` forwards the requests under
+# ``prefix`` (below the prefixes of the instance it is registered on) to
+# ``upstream`` with ``prefix`` replaced by ``rewritePrefix``; the path of
+# ``upstream`` is not sent (the library's documented behaviour).
+_FASTIFY_PROXIES = ("@fastify/http-proxy", "fastify-http-proxy")
+# Options that compute the path or the upstream per request, or change the
+# routes taken: such a proxy is left unread.
+_FASTIFY_UNREAD = ("preRewrite", "routes")
+
+
+def _fastify_path(folder, node):
+    """Literal segments of a ``prefix``/``rewritePrefix`` value (absent:
+    none), or None when not a literal path without parameters."""
+    if node is None:
+        return ()
+    value = folder.evaluate(node)
+    if not isinstance(value, str) or PLACEHOLDER in value:
+        return None
+    if value and not value.startswith("/"):
+        return None
+    segments = _segments(value)
+    if any(s.startswith(":") or "*" in s for s in segments):
+        return None
+    return segments
+
+
+def _methods(folder, node):
+    """HTTP methods an ``httpMethods`` value (a method or a list) names, or
+    None when not literal."""
+    node = _unwrap(node)
+    if node is not None and node.type == "array":
+        values = [folder.evaluate(c) for c in node.named_children]
+    else:
+        values = [folder.evaluate(node)] if node is not None else []
+    if not values or not all(isinstance(v, str) and v.isalpha() for v in values):
+        return None
+    return tuple(sorted({v.upper() for v in values}))
+
+
 class ProxyRoutes:
     """Reads the http-proxy-middleware gateways of the script ``sources``
     ({file: (tree, content)}); ``indexed`` is ``ScipReferences`` and
     ``externals(file)`` the values imported names of a file take (or
     None)."""
 
-    def __init__(self, sources, indexed, externals=None, resolve=None):
+    def __init__(self, sources, indexed, externals=None, resolve=None, fastify=None):
         self.sources = sources
+        # FastifyPlugins of the scripts: the register calls and the prefixes
+        # of the instances they are made on.
+        self.fastify = fastify
         self.indexed = indexed
         self.externals = externals or (lambda file: None)
         # resolve(file, specifier): the repository file a module specifier
@@ -434,7 +486,63 @@ class ProxyRoutes:
                 unread.append(GatewayUnread(file, line, "proxy_not_read"))
             else:
                 routes.extend(found)
+        if self.fastify is not None:
+            for file, call, options, prefixes in self.fastify.registrations(
+                _FASTIFY_PROXIES
+            ):
+                if file not in self.sources:
+                    continue
+                found = self._fastify_routes(file, call, options, prefixes)
+                if isinstance(found, str):
+                    line = call.start_point.row + 1
+                    unread.append(GatewayUnread(file, line, found))
+                else:
+                    routes.extend(found)
         return routes, unread
+
+    def _fastify_routes(self, file, call, options, prefixes):
+        """The gateway routes of a ``register(proxy, options)`` call, or the
+        reason it is not read."""
+        content = self.sources[file][1]
+        options = _unwrap(options)
+        if options is None or options.type != "object":
+            return "proxy_not_read"
+        given = _members(options, content)
+        if None in given or "upstream" not in given:
+            return "proxy_not_read"
+        if any(name in given for name in _FASTIFY_UNREAD):
+            # The path or the target is computed per request.
+            return "proxy_not_read"
+        reply = _unwrap(given.get("replyOptions"))
+        if reply is not None and (
+            reply.type != "object" or "getUpstream" in _members(reply, content)
+        ):
+            # ``replyOptions.getUpstream`` picks the upstream per request.
+            return "proxy_not_read"
+        folder = self._folder(file)
+        target = _target(folder.evaluate(given["upstream"]))
+        prefix = _fastify_path(folder, given.get("prefix"))
+        replacement = _fastify_path(folder, given.get("rewritePrefix"))
+        methods = ()
+        if "httpMethods" in given:
+            methods = _methods(folder, given["httpMethods"])
+        if target is None or prefix is None or replacement is None or methods is None:
+            return "proxy_not_read"
+        if any(PLACEHOLDER in p for p in prefixes):
+            return "proxy_mount_unknown"
+        line = call.start_point.row + 1
+        return [
+            GatewayRoute(
+                file,
+                line,
+                "fastify-http-proxy",
+                _segments(mount) + prefix,
+                replacement,
+                target[0],
+                methods,
+            )
+            for mount in prefixes
+        ]
 
     def _routes(self, file, call, factory, places):
         content = self.sources[file][1]

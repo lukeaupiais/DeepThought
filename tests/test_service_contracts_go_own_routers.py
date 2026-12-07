@@ -142,6 +142,12 @@ func Main() {
 	s.reg.Register(mux)
 	mux.Get("/health", Health)
 	mux.Handle("SET", "not a route", nil)
+	signed := Signed
+	authorize := Allow(2)
+	mux.Get("/me", signed, authorize("read"), Login)
+	mux.Get("/made", Wrap(Made()))
+	mux.Get("/guarded", Wrap(Guarded(Show, "denied")))
+	mux.Get("/kb", Require(FromParam("id"), 2), Show)
 	_ = http.ListenAndServe(":80", mux)
 }
 
@@ -150,6 +156,34 @@ func Login(w http.ResponseWriter, r *http.Request)  {}
 func Show(w http.ResponseWriter, r *http.Request)   {}
 func Create(w http.ResponseWriter, r *http.Request) {}
 func Health(w http.ResponseWriter, r *http.Request) {}
+
+// Guards held in variables: one a package variable made by a factory,
+// one made by calling a function a factory returned.
+var Signed = Guard(true)
+
+func Guard(on bool) web.Handler { return Health }
+
+func Allow(level int) func(string) web.Handler {
+	return func(string) web.Handler { return Health }
+}
+
+type Plain func(w http.ResponseWriter, r *http.Request)
+
+// A wrapper around a handler a factory makes, or around one another
+// wrapper is given.
+func Wrap(h Plain) web.Handler { return h }
+
+func Made() Plain { return Health }
+
+func Guarded(h Plain, message string) Plain { return h }
+
+// A middleware factory taking a func-typed setting: the setting is not
+// what the middleware runs around.
+type Resolver func(r *http.Request) string
+
+func FromParam(name string) Resolver { return nil }
+
+func Require(resolve Resolver, level int) Plain { return Health }
 """
 
 
@@ -194,6 +228,12 @@ class OwnRouterTests(unittest.TestCase):
                 (api, 20, ("POST",), "/api/admin/orders", True, "Create"),
                 # The router type's own method, its prefix not known.
                 (api, 30, ("GET",), "/health", True, "Health"),
+                (api, 34, ("GET",), "/me", True, "Login"),
+                # The factory a wrapper is given the handler of; the one
+                # function a wrapper inside the wrapper is given.
+                (api, 35, ("GET",), "/made", True, "Made"),
+                (api, 36, ("GET",), "/guarded", True, "Show"),
+                (api, 37, ("GET",), "/kb", True, "Show"),
             ],
         )
         self.assertEqual([u for u in unread if u.kind == "route"], [])
@@ -207,7 +247,21 @@ class OwnRouterTests(unittest.TestCase):
             for r in self.output.relationships
             if r.type == "HANDLES"
         )
-        self.assertEqual(found, [(16, ()), (18, ()), (20, ("Auth",)), (30, ())])
+        self.assertEqual(
+            found,
+            [
+                (16, ()),
+                (18, ()),
+                (20, ("Auth",)),
+                (30, ()),
+                # Guards held in variables written once: the factory
+                # that made each.
+                (34, ("Guard", "Allow")),
+                (35, ()),
+                (36, ()),
+                (37, ()),
+            ],
+        )
 
 
 if __name__ == "__main__":

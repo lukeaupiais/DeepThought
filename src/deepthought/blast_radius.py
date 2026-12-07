@@ -354,7 +354,7 @@ _STEP = (
     "r.catch_handling AS handling, r.result_use AS result_use, "
     "r.returned AS returned, r.name AS call_name, r.dispatch AS dispatch, "
     "r.scope AS scope, r.value_lines AS value_lines, "
-    "r.argument_from AS argument_from, "
+    "r.argument_from AS argument_from, r.sent_through AS sent_through, "
     "d {.qualified_name, .name, .kind, file: coalesce(d.file_path, d.path), "
     ".start_line, file_node: d:File, contract: " + _NOT_CODE.replace("n:", "d:") + ", "
     "contract_kind: [l IN labels(d) WHERE l IN $contract_kinds][0]} AS node "
@@ -369,7 +369,8 @@ _FOLDED_HOPS = ("REQUESTS", "CONSUMES")
 
 def _folded_sites(batch, depth):
     """{dependent: the calls ("file:line") that give the endpoint it is
-    reached through, or None when one of its sites gives it itself} for the
+    reached through, or None when one of its sites gives it itself or the
+    edge starts at the function making those calls} for the
     dependents ``batch`` reaches first through a ``_FOLDED_HOPS`` hop."""
     found = {}
     for row in batch:
@@ -377,7 +378,10 @@ def _folded_sites(batch, depth):
         if row["type"] not in _FOLDED_HOPS or dependent in depth:
             continue
         calls = row.get("argument_from")
-        if not calls:
+        if not calls or row.get("sent_through"):
+            # An edge the index already starts at the function making those
+            # calls (``sent_through`` names the helper): every caller of
+            # that function sends the request.
             found[dependent] = None
         elif found.get(dependent, ()) is not None:
             found[dependent] = set(found.get(dependent, ())) | set(calls)

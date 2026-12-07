@@ -3899,6 +3899,92 @@ class ImpactTests(unittest.IsolatedAsyncioTestCase):
         for left in ("getY", "YView", "direct", "DView"):
             self.assertNotIn(left, text)
 
+    async def test_a_request_edge_started_at_the_caller_keeps_its_callers(self):
+        # The index starts the request at getX, the method whose call of the
+        # shared helper gives the address (sent_through names the helper);
+        # argument_from lists that call, inside getX itself. Every caller of
+        # getX sends the request.
+        repo = "impact-" + uuid4().hex
+        self.repos.append(repo)
+        snapshot = "s-" + uuid4().hex
+
+        def function(name, path, line):
+            return NodeData(
+                ["Function", "Symbol"],
+                {
+                    "qualified_name": f"{repo}::{name}",
+                    "repo_url": repo,
+                    "name": name,
+                    "file_path": path,
+                    "start_line": line,
+                    "end_line": line + 3,
+                },
+            )
+
+        def edge(kind, source, target, **extra):
+            return RelationshipData(
+                kind,
+                source.labels,
+                {
+                    "qualified_name": source.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                target.labels,
+                {
+                    "qualified_name": target.properties["qualified_name"],
+                    "repo_url": repo,
+                },
+                {**FIXTURE_EVIDENCE, **extra},
+            )
+
+        route = NodeData(
+            ["HttpRoute", "Contract"],
+            {"qualified_name": f"{repo}::GET /x", "repo_url": repo, "name": "GET /x"},
+        )
+        handler = function("serveX", "server.py", 1)
+        send = function("send", "client.ts", 40)
+        get_x = function("getX", "client.ts", 10)
+        x_view = function("XView", "views.ts", 1)
+        x_page = function("XPage", "pages.ts", 1)
+        edges = [
+            edge("HANDLES", handler, route),
+            edge(
+                "REQUESTS",
+                get_x,
+                route,
+                line=11,
+                sent_line=41,
+                sent_through=send.properties["qualified_name"],
+                argument_from=["client.ts:11"],
+            ),
+            edge("CALLS", get_x, send, line=11),
+            edge("CALLS", x_view, get_x, line=2),
+            edge("CALLS", x_page, x_view, line=2),
+        ]
+        meta = ToolExecutionMetadata(
+            "fixture",
+            "1",
+            0,
+            custom_metrics={"snapshot_id": snapshot, "analysis_status": "succeeded"},
+        )
+        output = StandardizedOutput(
+            [route, handler, send, get_x, x_view, x_page], edges, meta
+        )
+        written = await WriteCoordinator(
+            self.manager.driver, database=self.manager.database
+        ).write_tool_output("fixture", output, repo)
+        self.assertTrue(written.success, written.errors)
+        radius = await self.service.get_blast_radius(
+            handler.properties["qualified_name"],
+            repo,
+            snapshot_id=snapshot,
+            view="places",
+            failure=False,
+        )
+        text = json.dumps(radius)
+        for reached in ("getX", "XView", "XPage"):
+            self.assertIn(reached, text)
+
     async def test_contract_impact_follows_foreign_keys(self):
         from deepthought.analysis_tools.data_contracts import DataContractTool
 

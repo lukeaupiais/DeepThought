@@ -440,6 +440,7 @@ class Folder:
             self.environment = _ENVIRONMENT_OF[-1](content)
         self.modules = _MODULES.get(id(content))
         self._bindings = {}
+        self._function_assigned = None
         self._active = set()
         # JavaScript/TypeScript parameters: {function id: {index: value}}
         # gives their values; a parameter without one is recorded in
@@ -452,6 +453,7 @@ class Folder:
         take ``values`` ({index: text})."""
         folder = Folder(self.language, self.root, self.content, self.externals)
         folder._bindings = self._bindings
+        folder._function_assigned = self._function_assigned
         folder.substitutions = {**self.substitutions, function.id: values}
         return folder
 
@@ -2098,52 +2100,58 @@ class Folder:
         """A module name rebound inside a function (``global``) is not fixed."""
         if scope is not self.root:
             return False
+        if self.language != "python":
+            return name in self._assigned_in_functions()
         stack = [self.root]
         while stack:
             node = stack.pop()
             if node.type in _FUNCTIONS[self.language]:
-                inner = self._collect(node).get(name)
-                if inner and self.language == "python":
-                    # A Python function assigning the name has its own local
-                    # unless it declares it global.
-                    if _declares_global(node, name, self.content):
-                        return True
-                elif self.language != "python" and self._assigns(node, name):
+                # A Python function assigning the name has its own local
+                # unless it declares it global.
+                if self._collect(node).get(name) and _declares_global(
+                    node, name, self.content
+                ):
                     return True
             stack.extend(node.named_children)
         return False
 
-    def _assigns(self, function, name):
-        stack = [function]
+    def _assigned_in_functions(self):
+        """The names some function assigns without binding them itself
+        (JavaScript/TypeScript, Go): found in one walk of the file, since a
+        large file asks for many names."""
+        if self._function_assigned is not None:
+            return self._function_assigned
+        own = ("assignment_expression", "assignment_statement")
+        kinds = (*own, "augmented_assignment_expression")
+        functions = _FUNCTIONS[self.language]
+        found = set()
+        stack = [self.root]
         while stack:
             node = stack.pop()
-            if node.type in (
-                "assignment_expression",
-                "augmented_assignment_expression",
-                "assignment_statement",
-            ):
-                left = node.child_by_field_name("left")
-                targets = (
-                    left.named_children if left.type == "expression_list" else [left]
-                )
-                if any(
-                    t.type == "identifier" and text(t, self.content) == name
-                    for t in targets
-                ):
-                    # Only when the function does not declare its own name.
-                    if not any(
-                        b
-                        for b in self._collect(function).get(name, [])
-                        if b[0].type
-                        not in (
-                            "assignment_expression",
-                            "assignment_statement",
-                            "augmented_assignment_expression",
-                        )
-                    ):
-                        return True
             stack.extend(node.named_children)
-        return False
+            if node.type not in kinds:
+                continue
+            left = node.child_by_field_name("left")
+            if left is None:
+                continue
+            targets = left.named_children if left.type == "expression_list" else [left]
+            for target in targets:
+                if target.type != "identifier":
+                    continue
+                name = text(target, self.content)
+                if name in found:
+                    continue
+                function = node.parent
+                while function is not None:
+                    if function.type in functions and not any(
+                        binding[0].type not in kinds
+                        for binding in self._collect(function).get(name, [])
+                    ):
+                        found.add(name)
+                        break
+                    function = function.parent
+        self._function_assigned = found
+        return found
 
     def _fold(self, key, node, depth):
         if key in self._active or depth >= _MAX_DEPTH:

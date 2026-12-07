@@ -66,6 +66,9 @@ class _Index:
     def symbols(self, file, line, column):
         return self.at.get((file, line, column), ())
 
+    def covers(self, file):
+        return True
+
 
 def _sources(files):
     from deepthought.syntax import make_parser
@@ -164,6 +167,65 @@ class ProxyRouteTests(unittest.TestCase):
             {"gateway.ts": [("use", APP_USE)]},
         )
         self.assertEqual((routes, unread), ([], []))
+
+
+FASTIFY = """const fastify = require("fastify")()
+const proxy = require("@fastify/http-proxy")
+const USERS = "/api/users"
+fastify.register(proxy, { upstream: "http://users:3001/ignored", prefix: USERS, rewritePrefix: "/users" })
+fastify.register(require("@fastify/http-proxy"), { upstream: process.env.ORDERS_URL, prefix: "/api/orders", httpMethods: ["GET", "post"] })
+fastify.register(async (api) => {
+  api.register(proxy, { upstream: "http://notes:3002", prefix: "/notes" })
+}, { prefix: "/v2" })
+fastify.register(proxy, { upstream: "http://odd:1", prefix: "/odd", preRewrite: (url) => url })
+fastify.register(proxy, { upstream: "http://tenant:1", prefix: "/:tenant/avatar" })
+fastify.register(proxy, options)
+"""
+
+
+@unittest.skipUnless(READY, "tree-sitter TypeScript is not installed")
+class FastifyProxyTests(unittest.TestCase):
+    def test_registered_proxies_forward_with_the_prefix_replaced(self):
+        from types import SimpleNamespace
+
+        from deepthought.service_contracts.fastify import FastifyPlugins
+        from deepthought.service_contracts.script_proxies import ProxyRoutes
+
+        sources = _sources({"gateway.js": FASTIFY})
+        index = _Index(sources, {})
+        fastify = FastifyPlugins(
+            [
+                (SimpleNamespace(file=f, language="javascript"), content, tree)
+                for f, (tree, content) in sources.items()
+            ],
+            index,
+            lambda file, specifier, files: None,
+        )
+        routes, unread = ProxyRoutes(sources, index, None, None, fastify).read()
+        self.assertEqual(
+            sorted(
+                (
+                    r.line,
+                    "/" + "/".join(r.prefix),
+                    r.target,
+                    "/" + "/".join(r.replacement),
+                    r.methods,
+                )
+                for r in routes
+            ),
+            [
+                # The upstream's own path is not sent.
+                (4, "/api/users", "users", "/users", ()),
+                # An upstream an environment variable sets names no host.
+                (5, "/api/orders", None, "/", ("GET", "POST")),
+                # Under the prefix of the plugin registering it.
+                (7, "/v2/notes", "notes", "/", ()),
+            ],
+        )
+        self.assertEqual(
+            sorted((u.line, u.reason) for u in unread),
+            [(9, "proxy_not_read"), (10, "proxy_not_read"), (11, "proxy_not_read")],
+        )
 
 
 def _route(identifier, path, service):

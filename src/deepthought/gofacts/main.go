@@ -2357,6 +2357,7 @@ func main() {
 	helpers := environmentHelpers(sources, key)
 	helperResults(sources, key, helpers)
 	factories := literalFactories(sources, key, where)
+	heldValues := onceWritten(sources)
 	defaults := environmentDefaults(sources, key, where)
 	ev := newObjectEval(func(pos token.Pos) string {
 		f, line, column := where(pos)
@@ -2408,7 +2409,7 @@ func main() {
 		for _, file := range c.files {
 			f, _, _ := where(file.Pos())
 			emit(fact{Kind: "file", File: f, Package: c.pkg.Name()})
-			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories, defaults, written)
+			facts(file, c.info, emit, where, named, c.pkg.Path(), fixed, helpers, factories, defaults, written, heldValues)
 			configReads(file, c.info, emit, where, helpers, written)
 			metadataUses(file, c.info, emit, where, fixed)
 			jsonrpcHandles(file, c.info, emit, where, fixed)
@@ -3981,7 +3982,7 @@ func messagesIn(t types.Type, named func(types.Type) *namedType) []*namedType {
 }
 
 // facts prints the call, signature and TableName facts of one file.
-func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string, defaults map[string]environmentDefault, written map[string]fieldValue) {
+func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.Pos) (string, int, int), named func(types.Type) *namedType, own string, fixed map[*types.Var]string, helpers map[string]environmentHelper, factories map[string]string, defaults map[string]environmentDefault, written map[string]fieldValue, heldValues map[*types.Var]writtenOnce) {
 	structs(file, info, emit, where)
 	protoFiles(file, info, emit, where, named)
 	instances(file, info, emit, where, named)
@@ -4240,9 +4241,15 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			}
 			arg = call.Fun
 		}
-		return functionRef(called(arg))
+		if fn := called(arg); fn != nil {
+			return functionRef(fn)
+		}
+		// A variable the module writes once, followed to the function it
+		// holds or the factory that made it (heldFunction).
+		return functionRef(heldFunction(arg, info, heldValues, 0))
 	}
-	wrappedFunction := func(arg ast.Expr) string {
+	var wrappedFunction func(arg ast.Expr) string
+	wrappedFunction = func(arg ast.Expr) string {
 		call, ok := ast.Unparen(arg).(*ast.CallExpr)
 		if !ok {
 			return ""
@@ -4250,14 +4257,44 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		found := ""
 		for _, inner := range call.Args {
 			var fn *types.Func
+			ref := ""
+			// Only a value of a func type is what a wrapper runs: a
+			// factory call of the module giving anything else (a
+			// configuration) is not.
+			funcTyped := false
+			if t := info.TypeOf(inner); t != nil {
+				_, funcTyped = t.Underlying().(*types.Signature)
+			}
 			switch x := ast.Unparen(inner).(type) {
 			case *ast.Ident, *ast.SelectorExpr:
 				fn = called(x)
+				if fn == nil && funcTyped {
+					// A variable the module writes once (heldFunction).
+					fn = heldFunction(x, info, heldValues, 0)
+				}
+			case *ast.CallExpr:
+				// A value the wrapper could hand back as what it returns
+				// (its result's type takes the value): a factory call
+				// given no function value (routing.Wrap(hs.Notifiers())),
+				// the factory; a wrapper call given one
+				// (Wrap(s.guard(s.create, "x"))), the one function it
+				// wraps, followed the same way. A func-typed setting a
+				// middleware factory takes (Require(fromParam("id"), x)),
+				// which its result's type does not take, is not followed.
+				result := info.TypeOf(call)
+				if !funcTyped || result == nil || !types.AssignableTo(info.TypeOf(inner), result) {
+					break
+				}
+				if fn = heldFunction(x, info, heldValues, 0); fn == nil {
+					ref = wrappedFunction(x)
+				}
 			}
-			if fn == nil {
+			if fn == nil && ref == "" {
 				fn = converted(inner)
 			}
-			ref := functionRef(fn)
+			if ref == "" {
+				ref = functionRef(fn)
+			}
 			if ref == "" {
 				continue
 			}
@@ -4800,6 +4837,34 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				return true
 			}
 		}
+		// Package functions of an API framework registering operations
+		// on an API value or making one from a router (Huma's
+		// Register(api, op, handler), Get(api, path, handler),
+		// humaecho.NewWithGroup(e, group, config)): every argument, typed,
+		// and the result types.
+		if called, ok := info.Uses[selector.Sel].(*types.Func); ok {
+			if pkg := called.Pkg(); pkg != nil && apiPackage(pkg.Path()) && called.Type().(*types.Signature).Recv() == nil {
+				f, line, column := where(call.Pos())
+				out := fact{Kind: "call", File: f, Line: line, Column: column, Method: called.Name(), Declared: pkg.Path()}
+				results := called.Type().(*types.Signature).Results()
+				for i := 0; i < results.Len(); i++ {
+					out.ResultTypes = append(out.ResultTypes, named(results.At(i).Type()))
+				}
+				_, out.NameLine, out.NameColumn = where(selector.Sel.Pos())
+				out.Assigned = assigned[call]
+				out.Self = reference(call)
+				for _, arg := range call.Args {
+					a := describe(arg)
+					a.Type = named(info.TypeOf(arg))
+					a.Ref = reference(arg)
+					a.Function = function(arg)
+					a.Wrapped = wrappedFunction(arg)
+					out.Arguments = append(out.Arguments, a)
+				}
+				emit(out)
+				return true
+			}
+		}
 		// go-chi/render's package functions that decode a request body
 		// into, or render a response from, their last argument.
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok {
@@ -4983,7 +5048,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			return true
 		}
 		sig, ok := fn.Type().(*types.Signature)
-		if !ok || sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where)) {
+		if !ok || sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where) || mentionsAPIPackage(sig)) {
 			return true
 		}
 		ref := functionRef(fn)
@@ -4995,8 +5060,17 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		if fn.Pkg() != nil {
 			out.Declared = fn.Pkg().Path()
 		}
+		api := mentionsAPIPackage(sig)
+		if api {
+			for i := 0; i < sig.Results().Len(); i++ {
+				out.ResultTypes = append(out.ResultTypes, named(sig.Results().At(i).Type()))
+			}
+		}
 		for _, arg := range call.Args {
 			a := describe(arg)
+			if api {
+				a.Type = named(info.TypeOf(arg))
+			}
 			a.Ref = reference(arg)
 			a.Function = function(arg)
 			a.Wrapped = wrappedFunction(arg)
@@ -5130,6 +5204,34 @@ func queryBuilderShape(pkg *types.Package) bool {
 // query builder's package function that names the table a statement reads
 // or writes (squirrel's Insert, Replace, Update and Delete; goqu's From,
 // Insert, Update and Delete); 0 for other functions.
+// apiPackage reports whether a package belongs to an API framework that
+// registers operations through package functions (Huma, any major, and its
+// adapters).
+func apiPackage(path string) bool {
+	return path == "github.com/danielgtaylor/huma" || strings.HasPrefix(path, "github.com/danielgtaylor/huma/")
+}
+
+// mentionsAPIPackage reports whether a signature takes or returns a type of
+// an API framework package (a module function wrapping its registration, or
+// making its API from a router).
+func mentionsAPIPackage(sig *types.Signature) bool {
+	check := func(t types.Type) bool {
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		return ok && named.Obj().Pkg() != nil && apiPackage(named.Obj().Pkg().Path())
+	}
+	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
+		for i := 0; i < tuple.Len(); i++ {
+			if check(tuple.At(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func describedFunction(path, name string, shaped bool) int {
 	if n := queueFunctions[path+"."+name]; n > 0 {
 		return n
@@ -5722,6 +5824,156 @@ func returningAccessor(call *ast.CallExpr, info *types.Info) *types.Func {
 		return nil
 	}
 	return fn
+}
+
+// writtenOnce is a variable's one write in the module: its declaration
+// or one plain assignment of one value, and the file's types to read it.
+type writtenOnce struct {
+	value ast.Expr
+	info  *types.Info
+}
+
+// onceWritten maps each variable of the module (package variables and
+// locals, not struct fields) that the module writes exactly once, by its
+// declaration or one plain assignment of one value, to that value. A
+// variable whose address is taken, or that a range or ++ writes, is left
+// out.
+func onceWritten(sources []environmentSource) map[*types.Var]writtenOnce {
+	count := map[*types.Var]int{}
+	values := map[*types.Var]writtenOnce{}
+	for _, source := range sources {
+		info := source.info
+		variable := func(id *ast.Ident) *types.Var {
+			obj := info.Defs[id]
+			if obj == nil {
+				obj = info.Uses[id]
+			}
+			v, ok := obj.(*types.Var)
+			if !ok || v.IsField() || v.Pkg() == nil {
+				return nil
+			}
+			return v
+		}
+		target := func(e ast.Expr) *types.Var {
+			switch x := ast.Unparen(e).(type) {
+			case *ast.Ident:
+				return variable(x)
+			case *ast.SelectorExpr:
+				if info.Selections[x] == nil {
+					return variable(x.Sel)
+				}
+			}
+			return nil
+		}
+		for _, file := range source.files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch n := n.(type) {
+				case *ast.AssignStmt:
+					for i, left := range n.Lhs {
+						v := target(left)
+						if v == nil {
+							continue
+						}
+						count[v]++
+						if len(n.Lhs) == len(n.Rhs) && (n.Tok == token.DEFINE || n.Tok == token.ASSIGN) {
+							values[v] = writtenOnce{n.Rhs[i], info}
+						} else {
+							count[v]++
+						}
+					}
+				case *ast.ValueSpec:
+					for i, id := range n.Names {
+						v := variable(id)
+						if v == nil {
+							continue
+						}
+						count[v]++
+						if len(n.Values) == len(n.Names) {
+							values[v] = writtenOnce{n.Values[i], info}
+						} else if len(n.Values) != 0 {
+							count[v]++
+						}
+					}
+				case *ast.IncDecStmt:
+					if v := target(n.X); v != nil {
+						count[v] += 2
+					}
+				case *ast.RangeStmt:
+					for _, e := range []ast.Expr{n.Key, n.Value} {
+						if e != nil {
+							if v := target(e); v != nil {
+								count[v] += 2
+							}
+						}
+					}
+				case *ast.UnaryExpr:
+					if n.Op == token.AND {
+						if v := target(n.X); v != nil {
+							count[v] += 2
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
+	for v := range values {
+		if count[v] != 1 {
+			delete(values, v)
+		}
+	}
+	return values
+}
+
+// heldFunction is the module function an expression comes down to through
+// variables the module writes once (onceWritten): a function named as a
+// value (reqSignedIn := middleware.ReqSignedIn), a conversion of one to a
+// func type, or the function a call calls when it is given no function
+// value (a factory making the handler: authorize := ac.Middleware(x);
+// authorize(eval)). Nil when the chain reaches anything else, or a call
+// given a function value (a wrapper: what runs is not known).
+func heldFunction(e ast.Expr, info *types.Info, held map[*types.Var]writtenOnce, depth int) *types.Func {
+	if depth > 6 {
+		return nil
+	}
+	var obj types.Object
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		obj = info.Uses[x]
+	case *ast.SelectorExpr:
+		if selection := info.Selections[x]; selection != nil {
+			if selection.Kind() == types.FieldVal {
+				return nil
+			}
+			obj = selection.Obj()
+		} else {
+			obj = info.Uses[x.Sel]
+		}
+	case *ast.CallExpr:
+		if tv, ok := info.Types[x.Fun]; ok && tv.IsType() {
+			if _, ok := tv.Type.Underlying().(*types.Signature); ok && len(x.Args) == 1 {
+				return heldFunction(x.Args[0], info, held, depth+1)
+			}
+			return nil
+		}
+		for _, inner := range x.Args {
+			if t := info.TypeOf(inner); t != nil {
+				if _, ok := t.Underlying().(*types.Signature); ok {
+					return nil
+				}
+			}
+		}
+		return heldFunction(x.Fun, info, held, depth+1)
+	}
+	switch o := obj.(type) {
+	case *types.Func:
+		return o
+	case *types.Var:
+		if w, ok := held[o]; ok {
+			return heldFunction(w.value, w.info, held, depth+1)
+		}
+	}
+	return nil
 }
 
 // onceAssigned maps each local variable of a file that is written exactly

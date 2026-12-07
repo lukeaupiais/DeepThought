@@ -99,14 +99,14 @@ class TopicArgumentTests(unittest.TestCase):
             edges,
             [
                 ("orders", "CONSUMES", 13, rule, ("svc/src/broker.ts:23",)),
-                ("orders", "PUBLISHES", 8, rule, ("svc/src/api.ts:9",)),
-                ("payments", "PUBLISHES", 8, rule, ("svc/src/api.ts:10",)),
+                ("orders", "PUBLISHES", 9, rule, ("svc/src/api.ts:9",)),
+                ("payments", "PUBLISHES", 10, rule, ("svc/src/api.ts:10",)),
             ],
         )
         sends = [
             r
             for r in self.output.relationships
-            if r.type == "PUBLISHES" and r.properties["line"] == 8
+            if r.type == "PUBLISHES" and r.properties.get("sent_line") == 8
         ]
         self.assertEqual(
             {r.properties["site_rule"] for r in sends},
