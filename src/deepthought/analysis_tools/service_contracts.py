@@ -6209,7 +6209,6 @@ class ServiceContractTool(AnalysisTool):
                 return None
             return lists[0]
 
-        nest = _nest_applications(root, sources)
         indexed = ScipReferences(
             result, scip_indexes, root, tests=[c.file for c, _, _ in test_sources]
         )
@@ -6692,6 +6691,9 @@ class ServiceContractTool(AnalysisTool):
                     }
                 )
             )
+        # NestJS settings, read once a prefix taken from a configuration
+        # package's setting folds.
+        nest = _nest_applications(root, sources)
         # Mount prefixes fold where each file runs: a prefix the code reads
         # from the environment takes the deployments' value or its default.
         python_mounts, python_routers_found, python_parameters = _python_mounts(
