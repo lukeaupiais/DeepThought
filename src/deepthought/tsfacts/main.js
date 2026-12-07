@@ -260,6 +260,8 @@ function ambiguous(program, file) {
   return AMBIGUOUS.get(file.fileName);
 }
 
+// {program: Map(object literal -> Set of member names code writes)}.
+const WRITES = new WeakMap();
 function analyze(program, checker, file, seen) {
   let failures = 0;
   const offset = byteOffsets(file.text, file.fileName);
@@ -331,12 +333,153 @@ function analyze(program, checker, file, seen) {
         const value = defined(relative(node.getSourceFile().fileName), declaration.name.text);
         if (value !== null) return value;
       }
-      if (ts.isPropertyAssignment(declaration) && constObject(declaration.parent)) {
+      if (
+        ts.isPropertyAssignment(declaration) &&
+        constObject(declaration.parent) &&
+        !written(declaration.parent, propertyKey(declaration.name))
+      ) {
         return valueOf(declaration.initializer, depth + 1);
       }
     }
     const type = checker.getTypeAtLocation(node);
-    return type && type.isStringLiteral() ? type.value : null;
+    if (type && type.isStringLiteral()) return type.value;
+    // A member the checker types only by an interface or a spread: read
+    // it from the object literal the code builds (config.api.prefix of
+    // export default {...config} where config: Config = {api: {...}}).
+    const name = memberName(node);
+    if (name === null) return null;
+    const member = memberOf(objectOf(node.expression, depth + 1), name, depth + 1);
+    return member ? valueOf(member, depth + 1) : null;
+  }
+  function memberName(node) {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression)) {
+      return node.argumentExpression.text;
+    }
+    return null;
+  }
+  // The object literal an expression holds, for a const's or a module's
+  // default export's literal (constObject): through const names, imports,
+  // default exports and members of such literals; null otherwise.
+  function objectOf(node, depth) {
+    if (!node || depth > MAX_DEPTH) return null;
+    node = unwrap(node);
+    if (ts.isObjectLiteralExpression(node)) return constObject(node) ? node : null;
+    if (ts.isIdentifier(node)) {
+      const symbol = resolved(node);
+      const declaration = symbol && (symbol.valueDeclaration || (symbol.declarations || [])[0]);
+      if (!declaration) return null;
+      if (
+        ts.isVariableDeclaration(declaration) &&
+        ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const &&
+        declaration.initializer &&
+        ts.isIdentifier(declaration.name)
+      ) {
+        return objectOf(declaration.initializer, depth + 1);
+      }
+      if (ts.isExportAssignment(declaration)) return objectOf(declaration.expression, depth + 1);
+      return null;
+    }
+    const name = memberName(node);
+    if (name === null) return null;
+    return objectOf(memberOf(objectOf(node.expression, depth + 1), name, depth + 1), depth + 1);
+  }
+  // The expression an object literal gives its member ``name``: the last
+  // property of that name, or what a spread after it gives. A spread or a
+  // computed name the code does not fix may hold the member: no value.
+  function memberOf(literal, name, depth) {
+    if (!literal || depth > MAX_DEPTH || written(literal, name)) return null;
+    const properties = literal.properties;
+    for (let i = properties.length - 1; i >= 0; i--) {
+      const property = properties[i];
+      if (ts.isSpreadAssignment(property)) {
+        const spread = objectOf(property.expression, depth + 1);
+        if (spread === null) return null;
+        const found = memberOf(spread, name, depth + 1);
+        if (found !== null) return found;
+        if (spreadHas(spread, name, depth + 1)) return null;
+        continue;
+      }
+      const key = property.name;
+      if (!key) return null;
+      if (ts.isComputedPropertyName(key)) return null;
+      if (!(ts.isIdentifier(key) || ts.isStringLiteral(key)) || key.text !== name) continue;
+      if (ts.isPropertyAssignment(property)) return property.initializer;
+      if (ts.isShorthandPropertyAssignment(property)) return property.name;
+      return null;
+    }
+    return null;
+  }
+  function propertyKey(name) {
+    return ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name)
+      ? name.text
+      : null;
+  }
+  // Whether code anywhere in the program writes member ``name`` of the
+  // object a const literal builds (obj.a = x, obj.a += x, obj.a++, delete
+  // obj.a, obj[key] = x for any key): the literal's value is then not the
+  // member's. Collected once per program.
+  function written(literal, name) {
+    let writes = WRITES.get(program);
+    if (writes === undefined) {
+      writes = new Map();
+      WRITES.set(program, writes);
+      const note = (target) => {
+        target = unwrap(target);
+        let member = null;
+        if (ts.isPropertyAccessExpression(target)) member = target.name.text;
+        else if (ts.isElementAccessExpression(target)) {
+          member = ts.isStringLiteral(target.argumentExpression)
+            ? target.argumentExpression.text
+            : "*";
+        } else return;
+        let object = null;
+        try {
+          object = objectOf(target.expression, 0);
+        } catch (error) {
+          failures += 1;
+        }
+        if (object === null) return;
+        if (!writes.has(object)) writes.set(object, new Set());
+        writes.get(object).add(member);
+      };
+      const walk = (node) => {
+        if (
+          ts.isBinaryExpression(node) &&
+          node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        ) {
+          note(node.left);
+        } else if (
+          (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
+          (node.operator === ts.SyntaxKind.PlusPlusToken ||
+            node.operator === ts.SyntaxKind.MinusMinusToken)
+        ) {
+          note(node.operand);
+        } else if (ts.isDeleteExpression(node)) {
+          note(node.expression);
+        }
+        ts.forEachChild(node, walk);
+      };
+      for (const source of program.getSourceFiles()) {
+        if (!source.isDeclarationFile && !source.fileName.includes("/node_modules/")) walk(source);
+      }
+    }
+    const names = writes.get(literal);
+    return names !== undefined && (names.has(name) || names.has("*"));
+  }
+  // Whether a literal names ``name`` in a way memberOf gives no expression
+  // for (a method or accessor, a computed name, an unknown spread).
+  function spreadHas(literal, name, depth) {
+    if (depth > MAX_DEPTH) return true;
+    return literal.properties.some((property) => {
+      if (ts.isSpreadAssignment(property)) {
+        const spread = objectOf(property.expression, depth + 1);
+        return spread === null || spreadHas(spread, name, depth + 1);
+      }
+      const key = property.name;
+      return !key || ts.isComputedPropertyName(key) || key.text === name;
+    });
   }
   // The string literals a name or member access may hold where the
   // checker narrowed it (a switch case or equality test on it): its type
