@@ -242,5 +242,59 @@ class RequestBaseTests(unittest.TestCase):
         )
 
 
+class BothBasesUnknownTests(unittest.TestCase):
+    def test_a_request_and_a_route_under_unknown_bases(self):
+        routes = [
+            _route("avatar", "/avatar/{name}"),
+            _route("tasks", "/tasks/{id}"),
+            _route("projects", "/projects"),
+            _route("labels", "/labels"),
+        ]
+
+        def request(identifier, url, line, method="GET"):
+            return HttpRequest(
+                identifier, "c.go", line, 0, None, method, url, "net/http"
+            )
+
+        requests = [
+            # One literal segment fits an outside API as well.
+            request("avatar", PLACEHOLDER + "/avatar/" + PLACEHOLDER, 1),
+            # A send site whose requests mostly reach routes of the repository.
+            request("client-task", PLACEHOLDER + "/api/v2/tasks/" + PLACEHOLDER, 2),
+            request("client-labels", PLACEHOLDER + "/api/v2/labels", 2),
+            request("client-other", PLACEHOLDER + "/api/v2/other", 2),
+            # A send site whose requests mostly reach no route: an outside API.
+            request("outside-task", PLACEHOLDER + "/task/tasks/" + PLACEHOLDER, 3),
+            request("outside-asset", PLACEHOLDER + "/asset/" + PLACEHOLDER, 3),
+            request("outside-workspace", PLACEHOLDER + "/workspace", 3),
+        ]
+        found = {
+            r.request_id: (r.status, r.route_id, r.reason)
+            for r in resolve_requests(routes, requests)
+        }
+        self.assertEqual(found["avatar"], ("unresolved", None, "bases_unknown"))
+        self.assertEqual(found["client-task"], ("linked", "tasks", None))
+        self.assertEqual(found["client-labels"], ("linked", "labels", None))
+        self.assertEqual(found["outside-task"], ("unresolved", None, "site_unserved"))
+
+    def test_a_relative_path_ending_a_route_under_a_known_base(self):
+        routes = [
+            _route("info", "/info"),
+            _route("mcp-info", "/api/v2/mcp/info", base_unknown=False),
+            _route("users", "/users"),
+        ]
+        requests = [
+            # /mcp/info is the end of /api/v2/mcp/info: /mcp is no base.
+            _request("mcp", "/mcp/info"),
+            _request("users", "/api/users"),
+        ]
+        found = {
+            r.request_id: (r.status, r.route_id, r.rule_id)
+            for r in resolve_requests(routes, requests)
+        }
+        self.assertEqual(found["mcp"], ("unresolved", None, None))
+        self.assertEqual(found["users"], ("linked", "users", HTTP_UNKNOWN_BASE))
+
+
 if __name__ == "__main__":
     unittest.main()

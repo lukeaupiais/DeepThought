@@ -891,6 +891,22 @@ ROUTE_RULES = {
             "or method the handler argument names or calls." + _GO_FORWARDED_ROUTES,
         )
     ),
+    "huma": register_rule(
+        EvidenceRule(
+            "service-contracts.huma-route",
+            "pattern_matched",
+            "A Huma operation: a call given a huma.Operation and then its "
+            "handler (huma.Register, or a module function wrapping it), whose "
+            "Method and Path the Operation literal sets, or a huma.Get/Post/"
+            "Put/Patch/Delete/Head call (api, path, handler). The Go type "
+            "checker types the Operation and the API, so neither is known by "
+            "its name. The prefix is the router's an API is made from (a "
+            "call returning a huma.API given an echo, chi, gin, Fiber or "
+            "gorilla router: Huma's adapters, or a module function making "
+            "one), followed as for that router; an API not followed adds an "
+            "unknown base.",
+        )
+    ),
     "go-own-router": register_rule(
         EvidenceRule(
             "service-contracts.go-own-router-route",
@@ -4652,7 +4668,10 @@ def _go_messaging_facts(root, sources):
         c.file
         for c, content, _ in sources
         if c.language == "go"
-        and go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
+        and (
+            go_modules.imported(content, go_routes_module.ROUTER_PACKAGES)
+            or go_modules.imported(content, go_routes_module.API_PACKAGES)
+        )
     ]
     # Or a type of the module serving HTTP itself (a ServeHTTP method),
     # which may be a router the module writes.

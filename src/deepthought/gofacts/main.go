@@ -4837,6 +4837,34 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 				return true
 			}
 		}
+		// Package functions of an API framework registering operations
+		// on an API value or making one from a router (Huma's
+		// Register(api, op, handler), Get(api, path, handler),
+		// humaecho.NewWithGroup(e, group, config)): every argument, typed,
+		// and the result types.
+		if called, ok := info.Uses[selector.Sel].(*types.Func); ok {
+			if pkg := called.Pkg(); pkg != nil && apiPackage(pkg.Path()) && called.Type().(*types.Signature).Recv() == nil {
+				f, line, column := where(call.Pos())
+				out := fact{Kind: "call", File: f, Line: line, Column: column, Method: called.Name(), Declared: pkg.Path()}
+				results := called.Type().(*types.Signature).Results()
+				for i := 0; i < results.Len(); i++ {
+					out.ResultTypes = append(out.ResultTypes, named(results.At(i).Type()))
+				}
+				_, out.NameLine, out.NameColumn = where(selector.Sel.Pos())
+				out.Assigned = assigned[call]
+				out.Self = reference(call)
+				for _, arg := range call.Args {
+					a := describe(arg)
+					a.Type = named(info.TypeOf(arg))
+					a.Ref = reference(arg)
+					a.Function = function(arg)
+					a.Wrapped = wrappedFunction(arg)
+					out.Arguments = append(out.Arguments, a)
+				}
+				emit(out)
+				return true
+			}
+		}
 		// go-chi/render's package functions that decode a request body
 		// into, or render a response from, their last argument.
 		if function, ok := info.Uses[selector.Sel].(*types.Func); ok {
@@ -5020,7 +5048,7 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			return true
 		}
 		sig, ok := fn.Type().(*types.Signature)
-		if !ok || sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where)) {
+		if !ok || sig.Recv() != nil || !(routeShaped(sig) || holdsLibraryValue(sig, where) || mentionsAPIPackage(sig)) {
 			return true
 		}
 		ref := functionRef(fn)
@@ -5032,8 +5060,17 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		if fn.Pkg() != nil {
 			out.Declared = fn.Pkg().Path()
 		}
+		api := mentionsAPIPackage(sig)
+		if api {
+			for i := 0; i < sig.Results().Len(); i++ {
+				out.ResultTypes = append(out.ResultTypes, named(sig.Results().At(i).Type()))
+			}
+		}
 		for _, arg := range call.Args {
 			a := describe(arg)
+			if api {
+				a.Type = named(info.TypeOf(arg))
+			}
 			a.Ref = reference(arg)
 			a.Function = function(arg)
 			a.Wrapped = wrappedFunction(arg)
@@ -5167,6 +5204,34 @@ func queryBuilderShape(pkg *types.Package) bool {
 // query builder's package function that names the table a statement reads
 // or writes (squirrel's Insert, Replace, Update and Delete; goqu's From,
 // Insert, Update and Delete); 0 for other functions.
+// apiPackage reports whether a package belongs to an API framework that
+// registers operations through package functions (Huma, any major, and its
+// adapters).
+func apiPackage(path string) bool {
+	return path == "github.com/danielgtaylor/huma" || strings.HasPrefix(path, "github.com/danielgtaylor/huma/")
+}
+
+// mentionsAPIPackage reports whether a signature takes or returns a type of
+// an API framework package (a module function wrapping its registration, or
+// making its API from a router).
+func mentionsAPIPackage(sig *types.Signature) bool {
+	check := func(t types.Type) bool {
+		if p, ok := t.(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		named, ok := types.Unalias(t).(*types.Named)
+		return ok && named.Obj().Pkg() != nil && apiPackage(named.Obj().Pkg().Path())
+	}
+	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
+		for i := 0; i < tuple.Len(); i++ {
+			if check(tuple.At(i).Type()) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func describedFunction(path, name string, shaped bool) int {
 	if n := queueFunctions[path+"."+name]; n > 0 {
 		return n
