@@ -716,7 +716,7 @@ export function Focused({ boxes: given, lines: drawnLines, here, toward, hereWor
         <div className="dt-f-row">
           {left.length > 0 && (
             <button type="button" className="dt-linkbtn" aria-expanded={listing} onClick={() => setListing((x) => !x)}>
-              {left.length} more
+              {left.length} more {left.length === 1 ? 'part' : 'parts'} not drawn
             </button>
           )}
           {note && !marks && <span>{note}</span>}

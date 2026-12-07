@@ -159,6 +159,11 @@ export interface Details {
 }
 
 /** What the system picture leaves out: libraries, and parts that are test or example code. */
+/** A picker entry stays short; the picture below says the plan in full. */
+function clip(text: string, n: number): string {
+  return text.length <= n ? text : `${text.slice(0, n - 1).replace(/\s+\S*$/, '')}…`;
+}
+
 export function notDrawn(libraries: number, tests: number): string | undefined {
   const parts = [
     libraries ? `${libraries} ${libraries === 1 ? 'library' : 'libraries'}` : '',
@@ -593,7 +598,7 @@ export function Panel({ client, bridge, elk, repo, snapshot, cursor, start, wide
             <option value="">None drawn</option>
             {plans.map((p) => (
               <option key={p.name} value={p.name} disabled={p.error !== null}>
-                {p.title ? headline(p.title) : p.name}
+                {p.title ? clip(headline(p.title), 48) : p.name}
                 {p.source === 'graph' ? '' : p.edits ? ` (${p.edits} edits)` : ''}
               </option>
             ))}
