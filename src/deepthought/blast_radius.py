@@ -1017,6 +1017,29 @@ async def _seeds(tx, subject, repo_url, snapshot_id):
             + "; pass one's qualified name"
         )
     seeds = {row["id"]: row["node"] for row in found}
+    # A contract named by its qualified name is still the one contract its
+    # other copies of the same kind and name are (a route registered on two
+    # routers, a client's and a server's record of one route): its clients
+    # link to whichever copy they matched.
+    named = sorted(
+        {
+            (row["node"]["contract_kind"], row["node"]["name"])
+            for row in contracts
+            if row["node"].get("name")
+        }
+    )
+    if named:
+        twins = await _rows(
+            tx,
+            "UNWIND $named AS pair MATCH (s:Contract {repo_url: $repo_url, "
+            "snapshot_id: $snapshot_id}) WHERE s.name = pair[1] "
+            "AND pair[0] IN labels(s) "
+            "RETURN elementId(s) AS id, s " + _NODE + " AS node",
+            named=[list(pair) for pair in named],
+            **scope,
+        )
+        for row in twins:
+            seeds.setdefault(row["id"], row["node"])
     # A declaration's members, and a file's declarations, change with it.
     members = await _rows(
         tx,

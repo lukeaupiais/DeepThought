@@ -439,6 +439,19 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             sorted(names_in(answer["must_change"])), ["item", "local_item"]
         )
+        # Named by one copy's qualified name, it is still both.
+        async with self.service.driver.session(database=self.service.database) as neo:
+            result = await neo.run(
+                "MATCH (h {repo_url: $repo})-[:HANDLES]->(c:Contract) "
+                "WHERE h.name = 'local_item' RETURN c.qualified_name AS q",
+                repo=repo,
+            )
+            (qualified,) = [row["q"] async for row in result]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_signature", "target": qualified}
+        )
+        self.assertNotEqual(answer.get("status"), "unknown_target", answer)
+        self.assertIn("2 of them were already in the plan", answer["says"])
 
     async def test_a_behaviour_change_re_tests_the_clients_of_its_route(self):
         repo, snapshot, names = await self.write(
