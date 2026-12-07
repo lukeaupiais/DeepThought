@@ -2525,6 +2525,49 @@ def library_kind(sites, node):
     )
 
 
+# A kafkajs or amqplib client method as scip-typescript names it: the
+# library's own typings (or its DefinitelyTyped package), the type that
+# declares the method, and the method (``Sender#typeLiteral21:send().``).
+_JS_CLIENT_METHOD = re.compile(
+    r"scip-typescript npm (?:@types/)?(kafkajs|amqplib) \S+ "
+    r".*/(\w+)#(?:typeLiteral\d+:)?(\w+)\(\)\.$"
+)
+# The client kind of each type that declares the methods read: a kafkajs
+# Producer is a Sender (so is a Transaction), a ConfirmChannel a Channel.
+_JS_CLIENT_TYPES = {
+    ("kafkajs", "Producer"): "producer",
+    ("kafkajs", "Sender"): "producer",
+    ("kafkajs", "Transaction"): "producer",
+    ("kafkajs", "Consumer"): "consumer",
+    ("amqplib", "Channel"): "channel",
+    ("amqplib", "ConfirmChannel"): "channel",
+}
+
+
+# The calls _typed_client may resolve, for skipping files that make none.
+_JS_CLIENT_VERBS = re.compile(
+    rb"\.\s*(?:send|sendBatch|subscribe|publish|sendToQueue|consume|bindQueue)\s*\("
+)
+
+
+def _typed_client(sites, node, verb):
+    """The client kind of a call whose method the SCIP index resolves to a
+    kafkajs producer or consumer or an amqplib channel: a receiver typed
+    with the library's client type wherever it comes from (a constructor
+    parameter, a field, a helper's return), or None."""
+    if sites.symbols_at is None:
+        return None
+    method = node.child_by_field_name("function").child_by_field_name("property")
+    if method is None:
+        return None
+    found = {
+        _JS_CLIENT_TYPES.get((m.group(1), m.group(2)))
+        for symbol in sites.symbols_at(method) or ()
+        if (m := _JS_CLIENT_METHOD.match(symbol)) and m.group(3) == verb
+    }
+    return next(iter(found)) if len(found) == 1 else None
+
+
 def extract_javascript_brokers(sites, language):
     """kafkajs producers and consumers, and amqplib channels: names the file
     binds to the client, and calls Jelly's access paths find made on one
@@ -2535,7 +2578,12 @@ def extract_javascript_brokers(sites, language):
     modules = {**_required_members(root, content), **_js_modules(root, content)}
     kafkajs = "kafkajs" in {m.split(".")[0] for m in modules.values() if m}
     amqplib = any(m in _AMQPLIB for m in modules.values())
-    if not kafkajs and not amqplib and not sites.library_calls:
+    if (
+        not kafkajs
+        and not amqplib
+        and not sites.library_calls
+        and (sites.symbols_at is None or not _JS_CLIENT_VERBS.search(content))
+    ):
         return
     folder = Folder(language, root, content)
     clients = {}
@@ -2590,6 +2638,16 @@ def extract_javascript_brokers(sites, language):
         return kind if client in ("kafkajs", "amqplib") else None
 
     asserted = _asserted_queues(calls, content)
+    # Calls on a receiver the file does not bind, whose method the index
+    # resolves to the library's client type.
+    typed = {
+        id(node): found
+        for node, owner, verb, _ in calls
+        if owner not in clients
+        and owner not in channels
+        and matched(node) is None
+        and (found := _typed_client(sites, node, verb)) is not None
+    }
 
     def queue_of(node, owner, given, within=None):
         """The queue a channel call names: ``q.queue`` of a const bound to
@@ -2605,7 +2663,11 @@ def extract_javascript_brokers(sites, language):
     binds = [
         (node, owner, positional)
         for node, owner, verb, positional in calls
-        if (owner in channels or matched(node) == "channel")
+        if (
+            owner in channels
+            or matched(node) == "channel"
+            or typed.get(id(node)) == "channel"
+        )
         and verb == "bindQueue"
         and len(positional) >= 3
     ]
@@ -2623,6 +2685,26 @@ def extract_javascript_brokers(sites, language):
     bindings = list(bindings_in(folder))
     for node, owner, verb, positional in calls:
         kind = clients.get(owner)
+        if id(node) in typed:
+            # The index resolves the method to the library's client type.
+            sites.found_by = "symbol"
+            try:
+                _javascript_client_call(
+                    sites,
+                    folder,
+                    bindings,
+                    node,
+                    typed[id(node)],
+                    verb,
+                    positional,
+                    lambda given, within=None, n=node, o=owner: queue_of(
+                        n, o, given, within
+                    ),
+                    bindings_in,
+                )
+            finally:
+                sites.found_by = None
+            continue
         if kind is None and owner not in channels and matched(node) is not None:
             # Only the access path shows the receiver is the client.
             sites.found_by = "access-path"
