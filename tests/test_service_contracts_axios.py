@@ -65,6 +65,19 @@ FILES = {
         "  return (await axios.post<User>('/v1/users', {})).data;\n"
         "}\n"
     ),
+    # Instances exported through a type assertion, directly or through a
+    # name bound once.
+    "web/src/api/cast.ts": (
+        "import axios, { AxiosInstance } from 'axios';\n"
+        "export const direct = axios.create({ baseURL: '/cast' }) as AxiosInstance;\n"
+        "let made = axios.create({ baseURL: '/named' });\n"
+        "export const named = made as unknown as AxiosInstance;\n"
+    ),
+    "web/src/api/casts.ts": (
+        "import { direct, named } from './cast';\n"
+        "export const one = () => direct.get('/one');\n"
+        "export const two = () => named.post('/two');\n"
+    ),
     "flight/src/seats.ts": (
         "import express from 'express';\n"
         "const app = express();\n"
@@ -136,6 +149,9 @@ class AxiosInstanceTests(unittest.TestCase):
                     "GET",
                     "http://orders:8080/api/items/7",
                 ),
+                # The base URL of an instance behind a type assertion.
+                ("web/src/api/casts.ts", 2, "axios", "GET", "/cast/one"),
+                ("web/src/api/casts.ts", 3, "axios", "POST", "/named/two"),
                 # Awaited calls with type arguments.
                 ("web/src/api/typed.ts", 3, "axios", "GET", "/v1/users"),
                 ("web/src/api/typed.ts", 4, "axios", "POST", "/v1/users"),
