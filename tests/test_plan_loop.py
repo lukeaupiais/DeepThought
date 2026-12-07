@@ -940,6 +940,16 @@ class PackageEvidenceTests(unittest.TestCase):
             ],
         )
 
+    def test_the_next_hint_names_every_open_area(self):
+        rows = [self.row(f"pkg/a{i:02}/f.go", "F", {}) for i in range(12)] + [
+            self.row("pkg/a00/g.go", "G", {})
+        ]
+        hint = plan_loop._next(rows, [])
+        self.assertIn("12 area(s) use changed code and have no step", hint)
+        self.assertIn("pkg/a00 (2), pkg/a01 (1)", hint)
+        self.assertIn("pkg/a11 (1)", hint)
+        self.assertNotIn(" more", hint)
+
 
 if __name__ == "__main__":
     unittest.main()
