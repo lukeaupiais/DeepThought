@@ -405,6 +405,10 @@ async def _generated_dependents(tx, rows, walked, repo_url, snapshot_id):
 async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
     """Resolve one edit and read what it forces and what hides from it."""
     target = edit["target"]
+    # An add at a place inside an existing declaration adds code to it: the
+    # declaration's behaviour changes, so it is walked as a behaviour change.
+    inside = edit["op"] == "add" and _is_place(target)
+    op = "change_behaviour" if inside else edit["op"]
     if _is_place(target):
         target = await service._anchor(target, repo_url, snapshot_id, 5)
     async with service.driver.session(
@@ -415,9 +419,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         tx = await session.begin_transaction(timeout=timeout)
         try:
             await service._marker(tx, repo_url, snapshot_id)
-            root, seeds = await edit_seeds(
-                tx, target, edit["op"], repo_url, snapshot_id
-            )
+            root, seeds = await edit_seeds(tx, target, op, repo_url, snapshot_id)
             replacement = None
             if edit.get("replacement"):
                 # What replaces the target: in the snapshot already, or new.
@@ -431,13 +433,14 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     replacement = {"name": edit["replacement"], "status": "new"}
             injecting = await injected_replacement(tx, edit, repo_url, snapshot_id)
             rows = []
-            if edit["op"] != "add":
+            if op != "add":
                 rows = await _rows(
                     tx,
                     _DIRECT,
                     ids=sorted(seeds),
                     **injecting,
                     removes=edit["op"] == "remove",
+                    observes=op == "change_behaviour",
                     moves=edit["op"] in ("remove", "move", "replace"),
                     retypes=edit["op"] == "change_signature",
                     overrides=edit["op"] in ("change_signature", "rename"),
@@ -468,6 +471,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                         ids=sorted(seeds),
                         **injecting,
                         removes=edit["op"] == "remove",
+                        observes=op == "change_behaviour",
                         moves=edit["op"] in ("remove", "move", "replace"),
                         retypes=edit["op"] == "change_signature",
                         overrides=edit["op"] in ("change_signature", "rename"),
@@ -495,6 +499,7 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
                     ids=sorted(walked),
                     **injecting,
                     removes=edit["op"] == "remove",
+                    observes=op == "change_behaviour",
                     moves=edit["op"] in ("remove", "move", "replace"),
                     retypes=edit["op"] == "change_signature",
                     overrides=edit["op"] in ("change_signature", "rename"),
@@ -619,6 +624,8 @@ async def _read_edit(service, edit, repo_url, snapshot_id, timeout):
         # after a behaviour change.
         "forced": found if edit["op"] in BREAKING else {},
         "retest": {} if edit["op"] in BREAKING else found,
+        # The existing declaration an add at a place puts its code in.
+        "inside": _short(root) if inside else None,
         # Users of the parts of the target that stay: re-tested, not forced.
         "retest_parts": retest_parts,
         # Readers of a value the target holds a copy of (a hint).
@@ -1282,7 +1289,17 @@ async def add_edit(service, session_id, edit):
         return "every one is in retest_paste"
 
     retest = None
-    if parsed["op"] not in BREAKING and parsed["op"] != "add" and state["retest"]:
+    if state.get("inside"):
+        where = state["inside"]
+        answer["says"] = (
+            answer.get("says", says)
+            + f" The add's place is inside the existing {where.get('kind') or 'declaration'} "
+            f"{where.get('name')} ({where.get('file')}:{where.get('line')}), "
+            "so it changes that declaration's behaviour: its users are listed "
+            "to re-test. If its signature changes too, add change_signature "
+            "on it; for a new declaration, target its new name instead."
+        )
+    if parsed["op"] not in BREAKING and state["retest"]:
         key = "to_migrate_later" if parsed["op"] == "deprecate" else "retest"
         retest = _places(state["retest"].values())
         answer[key] = fmt.grouped(retest, ask=ask_retest)

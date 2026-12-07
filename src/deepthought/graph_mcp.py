@@ -454,8 +454,12 @@ def create_server(instructions=None):
         ``change_signature``, ``remove``, ``rename``, ``move`` or
         ``replace`` (its users must change; ``replace`` also names its
         ``replacement``, and its users move to it), ``change_behaviour``
-        (its users need re-testing), ``deprecate`` (its users are listed to
-        move later) or ``add`` (recorded, not checked). ``target`` is a
+        (its users, and the clients or consumers of a route, RPC or
+        destination it serves, need re-testing), ``deprecate`` (its users
+        are listed to move later) or ``add`` (recorded, not checked; with
+        addPlanEdit, an ``add`` at a place inside an existing declaration
+        adds code to it and is read as that declaration's behaviour change).
+        ``target`` is a
         place (``file:line``), a file path, a declaration (``Type.method``),
         a package or a contract (``GET /api/x``, a gRPC method, a table).
         The plan is never stored.
