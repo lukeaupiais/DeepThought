@@ -391,6 +391,25 @@ class _Sites:
             self.consume_queue(node, queue, list(bindings), client, argument_from=calls)
 
 
+def _routed(exchange, key):
+    """``exchange/key``, the destination of a routing key on an exchange
+    (AMQP; a topic on a pub/sub component, Dapr); when either is a list or
+    one of several values (ITEMS, ALTERNATIVES), each pair, so a site for
+    each keeps its exchange."""
+    if not any(s in part for part in (exchange, key) for s in (ITEMS, ALTERNATIVES)):
+        return f"{exchange}/{key}"
+    separator = ITEMS if ITEMS in exchange or ITEMS in key else ALTERNATIVES
+
+    def items(value):
+        return value.replace(ALTERNATIVES, ITEMS).split(ITEMS)
+
+    return separator.join(
+        f"{e}/{k}"
+        for e in dict.fromkeys(items(exchange))
+        for k in dict.fromkeys(items(key))
+    )
+
+
 def _binding_items(bindings):
     """Bindings with one key each: a key that is a list (or one of several
     values) binds each of them."""
@@ -801,7 +820,7 @@ def extract_python(sites, imports):
             if pika and method == "basic_publish":
                 exchange = value(_argument(keywords, positional, "exchange", 0))
                 key = value(_argument(keywords, positional, "routing_key", 1))
-                sites.add(node, "publish", "amqp", f"{exchange}/{key}", "pika")
+                sites.add(node, "publish", "amqp", _routed(exchange, key), "pika")
             elif pika and method == "basic_consume":
                 given = _argument(keywords, positional, "queue", 0)
                 sites.consume_queue_folded(
@@ -1087,7 +1106,7 @@ def extract_python_clients(sites, imports):
             if bound is None:
                 continue
             key = value(_argument(keywords, positional, "routing_key", 1))
-            sites.add(node, "publish", "amqp", f"{bound}/{key}", "aio-pika")
+            sites.add(node, "publish", "amqp", _routed(bound, key), "aio-pika")
         elif pika and method in ("consume", "iterator"):
             queue = declared(owner, ("declare_queue", "get_queue"))
             if queue is None:
@@ -1884,7 +1903,7 @@ def extract_go(sites, facts):
                     node,
                     "publish",
                     "dapr",
-                    value(argument(call, 1)) + "/" + value(argument(call, 2)),
+                    _routed(value(argument(call, 1)), value(argument(call, 2))),
                     "dapr",
                 )
             continue
@@ -1918,7 +1937,7 @@ def extract_go(sites, facts):
                     "publish",
                     "amqp",
                     "go-amqp",
-                    lambda exchange, key: f"{exchange}/{key}",
+                    _routed,
                 )
             elif method in ("Consume", "ConsumeWithContext"):
                 offset = 1 if method == "ConsumeWithContext" else 0
@@ -2115,7 +2134,9 @@ def extract_go(sites, facts):
                 node,
                 "consume",
                 "dapr",
-                value(elements.get("PubsubName")) + "/" + value(elements.get("Topic")),
+                _routed(
+                    value(elements.get("PubsubName")), value(elements.get("Topic"))
+                ),
                 "dapr",
             )
             continue
@@ -2883,7 +2904,7 @@ def _javascript_client_call(
                 node,
                 "publish",
                 "amqp",
-                lambda f, e=exchange, k=key: f"{f.evaluate(e)}/{f.evaluate(k)}",
+                lambda f, e=exchange, k=key: _routed(f.evaluate(e), f.evaluate(k)),
                 "amqplib",
                 folder,
             )
@@ -2892,7 +2913,7 @@ def _javascript_client_call(
                 node,
                 "publish",
                 "amqp",
-                lambda f, q=positional[0]: f"/{f.evaluate(q)}",
+                lambda f, q=positional[0]: _routed("", f.evaluate(q)),
                 "amqplib",
                 folder,
             )

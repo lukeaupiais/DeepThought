@@ -11,7 +11,11 @@ import unittest
 from deepthought._scip import scip_pb2
 from deepthought.scip import ingest_scip
 from deepthought.scip_calls import ScipReferences
-from deepthought.service_contracts.messaging import _class_key, extract_messaging
+from deepthought.service_contracts.messaging import (
+    _class_key,
+    _routed,
+    extract_messaging,
+)
 
 PYTHON = importlib.util.find_spec("tree_sitter") and importlib.util.find_spec(
     "tree_sitter_python"
@@ -203,6 +207,53 @@ class TypedScriptClientTests(unittest.TestCase):
             {(4, 24): (KAFKAJS + "Sender#typeLiteral21:sendBatch().",)}
         )
         self.assertEqual(found, [])
+
+
+class RoutedTests(unittest.TestCase):
+    def test_each_key_keeps_its_exchange(self):
+        from deepthought.service_contracts.folding import ALTERNATIVES, ITEMS
+
+        self.assertEqual(_routed("jobs", "run"), "jobs/run")
+        self.assertEqual(
+            _routed("jobs", "high" + ALTERNATIVES + "low"),
+            "jobs/high" + ALTERNATIVES + "jobs/low",
+        )
+        self.assertEqual(_routed("a" + ITEMS + "b", "k"), "a/k" + ITEMS + "b/k")
+        self.assertEqual(_routed("", "q1" + ITEMS + "q2"), "/q1" + ITEMS + "/q2")
+
+    @unittest.skipUnless(
+        importlib.util.find_spec("tree_sitter")
+        and importlib.util.find_spec("tree_sitter_typescript"),
+        "tree-sitter-typescript is not installed",
+    )
+    def test_a_conditional_routing_key_publishes_each_on_the_exchange(self):
+        import tree_sitter
+        import tree_sitter_typescript
+
+        source = b"""const EXCHANGE = "jobs";
+export function send(channel: Channel, high: boolean) {
+  const key = high ? "run.high" : "run.low";
+  channel.publish(EXCHANGE, key, Buffer.from(""));
+}
+"""
+        parser = tree_sitter.Parser(
+            tree_sitter.Language(tree_sitter_typescript.language_typescript())
+        )
+        symbols = {(4, 10): (AMQPLIB + "Channel#publish().",)}
+        endpoints, _ = extract_messaging(
+            parser.parse(source),
+            source,
+            "repo",
+            "src/send.ts",
+            (),
+            "typescript",
+            symbols_at=lambda node: symbols.get(
+                (node.start_point.row + 1, node.start_point.column)
+            ),
+        )
+        self.assertEqual(
+            sorted(e.destination for e in endpoints), ["jobs/run.high", "jobs/run.low"]
+        )
 
 
 if __name__ == "__main__":
