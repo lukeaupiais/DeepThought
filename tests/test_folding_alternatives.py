@@ -128,6 +128,69 @@ const d = "x." + (ready ? "one" : "two");
 
 
 @unittest.skipUnless(READY, "tree-sitter-typescript is not installed")
+class DecidedConditionTests(unittest.TestCase):
+    """A condition testing a known string picks its branch."""
+
+    def values(self, language, suffix, source):
+        from deepthought.syntax import make_parser
+
+        tree = make_parser(language, suffix).parse(source)
+        folder = Folder(language, tree.root_node, source)
+        found = {}
+        stack = [tree.root_node]
+        while stack:
+            node = stack.pop()
+            if node.type in ("variable_declarator", "assignment"):
+                name = node.child_by_field_name(
+                    "left" if language == "python" else "name"
+                )
+                value = node.child_by_field_name(
+                    "right" if language == "python" else "value"
+                )
+                found[name.text.decode()] = folder.evaluate(value)
+            stack.extend(node.named_children)
+        return found
+
+    def test_script_string_tests_and_comparisons(self):
+        found = self.values(
+            "typescript",
+            ".ts",
+            b"""const path = "/api/x";
+const lead = path.startsWith("/") ? path : `/${path}`;
+const tail = !path.endsWith("/") ? path + "/" : path;
+const same = path === "/api/x" ? "a" : "b";
+const has = path.includes("api") ? "a" : "b";
+const env = process.env.X;
+const open = env.startsWith("/") ? env : "/" + env;
+const base = env + "/x";
+const ends = base.endsWith("/x") ? "a" : "b";
+""",
+        )
+        self.assertEqual(found["lead"], "/api/x")
+        self.assertEqual(found["tail"], "/api/x/")
+        self.assertEqual(found["same"], "a")
+        self.assertEqual(found["has"], "a")
+        # Unknown text the test reads leaves it open.
+        self.assertEqual(found["open"], PLACEHOLDER)
+        # Known text where the test reads settles it.
+        self.assertEqual(found["ends"], "a")
+
+    def test_python_string_tests(self):
+        found = self.values(
+            "python",
+            ".py",
+            b"""path = "api/x"
+lead = path if path.startswith("/") else "/" + path
+has = "a" if "api" in path else "b"
+tail = "a" if not path.endswith("x") else "b"
+""",
+        )
+        self.assertEqual(found["lead"], "/api/x")
+        self.assertEqual(found["has"], "a")
+        self.assertEqual(found["tail"], "b")
+
+
+@unittest.skipUnless(READY, "tree-sitter-typescript is not installed")
 class NarrowedTests(unittest.TestCase):
     @needs_typescript
     def test_the_checker_narrows_a_name_to_the_literals_tested(self):

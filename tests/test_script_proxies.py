@@ -1,6 +1,7 @@
 """Gateway routes a JavaScript or TypeScript server builds in code with
 http-proxy-middleware, and requests reaching a service through them."""
 
+from dataclasses import replace
 import importlib.util
 import unittest
 
@@ -373,6 +374,42 @@ class GatewayPortTests(unittest.TestCase):
         self.assertEqual(
             [(r.request_id, r.status, r.route_id, r.gateway) for r in found],
             [("u", "linked", "user", "gw.js:5"), ("c", "linked", "captain", "gw.js:7")],
+        )
+
+    def test_a_request_to_the_gateway_service_goes_through_its_gateway(self):
+        # The request names the gateway's own service, whose only route is
+        # /health: its gateway route forwards /api/users on.
+        routes = [
+            _route("health", "/health", "gateway"),
+            _route("login", "/login", "users"),
+        ]
+        gateways = [
+            GatewayRoute(
+                "gateway/app.ts", 9, "express-http-proxy", ("api", "users"), (), "users"
+            )
+        ]
+        request = HttpRequest(
+            id="r",
+            file="web/api.ts",
+            line=1,
+            column=0,
+            caller_id=None,
+            method="GET",
+            url="http://gateway:3000/api/users/login",
+            client="fetch",
+        )
+        found = resolve_requests(
+            routes,
+            [request, replace(request, id="none", url="http://gateway:3000/other")],
+            gateways,
+            project=lambda file: file.split("/")[0],
+        )
+        self.assertEqual(
+            [(r.request_id, r.status, r.route_id, r.gateway) for r in found],
+            [
+                ("r", "linked", "login", "gateway/app.ts:9"),
+                ("none", "unresolved", None, None),
+            ],
         )
 
 

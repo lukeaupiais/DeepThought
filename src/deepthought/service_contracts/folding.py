@@ -247,6 +247,44 @@ _CONCAT_CHOICES = 16
 # Separates the items of a folded list of strings (a list literal, or text
 # split on a fixed separator): a site given one takes each item.
 ITEMS = "\x1e"
+
+# String tests a condition can run on a known value, by (Python?, method).
+_STRING_TESTS = {
+    (False, "startsWith"): "startswith",
+    (False, "endsWith"): "endswith",
+    (False, "includes"): "includes",
+    (True, "startswith"): "startswith",
+    (True, "endswith"): "endswith",
+}
+
+
+def _settled(value):
+    return isinstance(value, str) and ALTERNATIVES not in value and ITEMS not in value
+
+
+def _string_test(test, value, written):
+    """Whether ``value`` (PLACEHOLDER marking unknown text) passes a string
+    test with the literal ``written``, or None where the unknown text could
+    decide it."""
+    if not _settled(value) or not _settled(written) or PLACEHOLDER in written:
+        return None
+    if not written:
+        return True
+    parts = value.split(PLACEHOLDER)
+    if test == "includes":
+        if any(written in part for part in parts):
+            return True
+        return False if len(parts) == 1 else None
+    if test == "endswith":
+        parts = [p[::-1] for p in reversed(parts)]
+        written = written[::-1]
+    known = parts[0]
+    if len(parts) == 1 or len(known) >= len(written):
+        return known.startswith(written)
+    # Unknown text follows a known start shorter than the test.
+    return None if written.startswith(known) else False
+
+
 # Lists fold only where a list is a value a caller can use (a messaging
 # site's destinations, ``lists_fold``); anywhere else a list is unknown
 # text, as before.
@@ -1051,6 +1089,71 @@ class Folder:
                 ) in ("update", "setdefault", "pop", "popitem", "clear"):
                     return True
         return False
+
+    def _decided(self, node, depth):
+        """True or False where a condition tests a known string with
+        ``startsWith``/``endsWith``/``includes`` (Python ``startswith``/
+        ``endswith``, ``in``) or compares two known strings, None where the
+        value does not settle it."""
+        while node is not None and node.type == "parenthesized_expression":
+            inner = [c for c in node.named_children if c.type != "comment"]
+            node = inner[0] if len(inner) == 1 else None
+        if node is None:
+            return None
+        content = self.content
+        if node.type in ("unary_expression", "not_operator"):
+            operator = node.child_by_field_name("operator")
+            argument = node.child_by_field_name("argument") or (
+                node.named_children[-1] if node.named_children else None
+            )
+            if operator is not None and text(operator, content) not in ("!", "not"):
+                return None
+            decided = self._decided(argument, depth)
+            return None if decided is None else not decided
+        if node.type in ("call_expression", "call"):
+            function = node.child_by_field_name("function")
+            arguments = node.child_by_field_name("arguments")
+            if function is None or arguments is None:
+                return None
+            if function.type == "member_expression":
+                obj = function.child_by_field_name("object")
+                method = function.child_by_field_name("property")
+            elif function.type == "attribute":
+                obj = function.child_by_field_name("object")
+                method = function.child_by_field_name("attribute")
+            else:
+                return None
+            given = [c for c in arguments.named_children if c.type != "comment"]
+            if obj is None or method is None or len(given) != 1:
+                return None
+            test = _STRING_TESTS.get((self.language == "python", text(method, content)))
+            if test is None:
+                return None
+            return _string_test(
+                test, self.evaluate(obj, depth + 1), self.evaluate(given[0], depth + 1)
+            )
+        if node.type in ("binary_expression", "comparison_operator"):
+            values = [c for c in node.named_children if c.type != "comment"]
+            operators = [text(c, content) for c in node.children if not c.is_named]
+            if len(values) != 2 or len(operators) != 1:
+                return None
+            operator = operators[0]
+            if operator in ("in", "not in") and self.language == "python":
+                found = _string_test(
+                    "includes",
+                    self.evaluate(values[1], depth + 1),
+                    self.evaluate(values[0], depth + 1),
+                )
+                if found is None:
+                    return None
+                return found if operator == "in" else not found
+            if operator not in ("===", "!==", "==", "!="):
+                return None
+            left, right = (self.evaluate(v, depth + 1) for v in values)
+            if not all(_settled(v) and PLACEHOLDER not in v for v in (left, right)):
+                return None
+            return (left == right) == (operator in ("===", "=="))
+        return None
 
     def _name(self, node, depth):
         found = self.binding(node)
@@ -2169,7 +2272,12 @@ class Folder:
             if value is not None:
                 return value
         content, kind = self.content, node.type
-        if self.modules is not None and kind in ("identifier", "attribute", "call"):
+        if self.modules is not None and kind in (
+            "identifier",
+            "attribute",
+            "call",
+            "call_expression",
+        ):
             value = self.modules.value(node, self, depth)
             if value is not None:
                 return value
@@ -2208,17 +2316,23 @@ class Folder:
             return self._name(node, depth)
         # A conditional whose branches have the same value has that value,
         # whatever the condition (``prod ? "//host:1" : "//host:1"``).
-        branches = None
+        branches = condition = None
         if kind == "ternary_expression":
             branches = (
                 node.child_by_field_name("consequence"),
                 node.child_by_field_name("alternative"),
             )
+            condition = node.child_by_field_name("condition")
         elif kind == "conditional_expression" and self.language == "python":
             values = [c for c in node.named_children if c.type != "comment"]
             if len(values) == 3:
-                branches = (values[0], values[2])
+                branches, condition = (values[0], values[2]), values[1]
         if branches is not None:
+            decided = self._decided(condition, depth)
+            if decided is not None:
+                # A condition the known value settles (a helper adding a
+                # leading "/" only where the path it is given lacks one).
+                return self.evaluate(branches[0] if decided else branches[1], depth)
             first, second = (self.evaluate(b, depth) for b in branches)
             if first == second and PLACEHOLDER not in first:
                 return first
