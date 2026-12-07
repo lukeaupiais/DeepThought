@@ -296,6 +296,16 @@ _LISTS = contextvars.ContextVar("lists", default=False)
 # conditional's branches, the literals a type checker narrowed a name to):
 # a site given them takes each. Unlike a list, they are no one text.
 ALTERNATIVES = "\x1f"
+
+
+class Arguments(dict):
+    """{parameter index: value} of one call, and whether it spreads a list
+    into its arguments (``f(...args)``), which may then set any parameter
+    from the first spread one on."""
+
+    spread = False
+
+
 # Values fold to their alternatives only where a value given them is used
 # one at a time (a messaging site's destination, ``alternatives_fold``).
 _CHOICES = contextvars.ContextVar("choices", default=False)
@@ -818,6 +828,32 @@ class Folder:
         # An argument the call leaves out takes the default.
         default = self._default(function, index)
         return None if default is None else self.argument(default, depth + 1)
+
+    def _omitted(self, node):
+        """Whether ``node`` is a JavaScript/TypeScript parameter, without a
+        default, that the call being folded leaves out (it is undefined):
+        the call passes fewer arguments and spreads none
+        (``Arguments.spread``)."""
+        if (
+            self.language not in ("javascript", "typescript")
+            or node is None
+            or node.type != "identifier"
+            or self.binding(node) is not None
+        ):
+            return False
+        parameter = self.parameter(node)
+        if parameter is None:
+            return False
+        function, index, key = parameter
+        passed = self.substitutions.get(function.id)
+        if (
+            key is not None
+            or passed is None
+            or index in passed
+            or getattr(passed, "spread", True)
+        ):
+            return False
+        return self._default(function, index) is None
 
     def go_struct(self, node, depth=0):
         """``StructFields`` of a Go struct literal whose elements are all
@@ -2543,8 +2579,18 @@ class Folder:
                         ]
                     )
                 if operator is not None and operator.type in ("??", "||"):
-                    # options.key ?? fallback, with options an object literal.
-                    left = self._field(node.child_by_field_name("left"), depth)
+                    # options.key ?? fallback, with options an object literal;
+                    # a parameter the call leaves out (undefined) takes the
+                    # fallback, a known text (never null or undefined) is
+                    # itself, and an empty one is falsy for ||.
+                    operand = node.child_by_field_name("left")
+                    left = self._field(operand, depth)
+                    if left is None and self._omitted(operand):
+                        left = _MISSING
+                    if left is None:
+                        left = self.evaluate(operand, depth)
+                        if PLACEHOLDER in left:
+                            left = None
                     if left is _MISSING or (operator.type == "||" and left == ""):
                         return self.evaluate(node.child_by_field_name("right"), depth)
                     return PLACEHOLDER if left is None else left

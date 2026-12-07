@@ -34,6 +34,12 @@ export function raw(url) {
 export function send(path, options = {}) {
   return fetch(BASE + path, { method: options.method ?? 'GET', body: options.body });
 }
+export function call(name, uri, method, data) {
+  return fetch(BASE + uri, { method: method || 'GET', body: data });
+}
+export function verb(uri, method) {
+  return fetch(BASE + uri, { method: method ?? 'GET' });
+}
 """
 
 STORE = """
@@ -44,6 +50,11 @@ export function order(o) { return http.api('/orders', 'POST'); }
 export function drop(id) { return remove(id); }
 export function list() { return send('/products'); }
 export function save(body) { return send('/orders', { method: 'POST', body }); }
+export function pick() { return http.call('products', '/products'); }
+export function make(o) { return http.call('orders', '/orders', 'POST', o); }
+export function blank() { return http.call('products', '/products', ''); }
+export function more(rest) { return http.verb('/orders', ...rest); }
+export function kept() { return http.verb('/orders/7', 'DELETE'); }
 """
 
 QUEUE = """
@@ -103,6 +114,8 @@ class WrapperArgumentTests(unittest.TestCase):
     def tearDown(self):
         self.directory.cleanup()
 
+    maxDiff = None
+
     def test_requests(self):
         edges = sorted(
             (
@@ -116,6 +129,10 @@ class WrapperArgumentTests(unittest.TestCase):
         self.assertEqual(
             edges,
             [
+                # The call spreads a list where the method goes: not known.
+                ("? /api/orders", 12, ("web/src/store.js:12",)),
+                # method ?? 'GET' given a method.
+                ("DELETE /api/orders/7", 13, ("web/src/store.js:13",)),
                 # this.get(...) inside an arrow function of the class; the
                 # call in a plain function has another this.
                 ("DELETE /api/orders/{?}", 5, ("web/src/client.ts:5",)),
@@ -127,10 +144,20 @@ class WrapperArgumentTests(unittest.TestCase):
                 ("GET /api/products", 4, ("web/src/store.js:4",)),
                 # options = {} and options.method ?? 'GET'
                 ("GET /api/products", 7, ("web/src/store.js:7",)),
+                # method || 'GET': a call leaving the method out (undefined)
+                # and one passing '' (falsy) both take GET.
+                ("GET /api/products", 9, ("web/src/store.js:11", "web/src/store.js:9")),
+                (
+                    "GET /api/products",
+                    11,
+                    ("web/src/store.js:11", "web/src/store.js:9"),
+                ),
                 # import * as http: http.api(...)
                 ("POST /api/orders", 5, ("web/src/store.js:5",)),
                 # An object literal argument: { method: 'POST', body }
                 ("POST /api/orders", 8, ("web/src/store.js:8",)),
+                # method || 'GET' given a method.
+                ("POST /api/orders", 10, ("web/src/store.js:10",)),
             ],
         )
 
