@@ -74,9 +74,11 @@ class TsFacts:
 @dataclass(frozen=True)
 class Setting:
     """A read of a configuration package's setting: ``package`` "config"
-    (node-config, whose documents give the value) or "convict", whose
+    (node-config, whose documents give the value), "convict", whose
     schema gives ``variable`` (its env) and ``fallback`` (its default),
-    in the file ``declared``."""
+    in the file ``declared``, or "@nestjs/config" (ConfigService.get), whose
+    registerAs factory gives them the same way (``declared`` None for a
+    key that is an environment variable's name)."""
 
     package: str
     key: str

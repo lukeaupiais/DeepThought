@@ -211,6 +211,24 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("also named alike: Task (class, entity.ts:1", answer["says"])
 
+    async def test_a_member_two_readers_record_is_one_target(self):
+        repo, snapshot, names = await self.write(
+            {
+                "panel.ts": "export class Panel {\n"
+                "  handle = (n: number) => n + 1;\n"
+                "}\n",
+                "use.ts": "import { Panel } from './panel';\n"
+                "export function run(p: Panel) {\n"
+                "  return p.handle(1);\n"
+                "}\n",
+            }
+        )
+        plan = (await self.service.open_plan(repo, snapshot_id=snapshot))["session_id"]
+        answer = await self.service.add_plan_edit(
+            plan, {"op": "change_signature", "target": "Panel.handle"}
+        )
+        self.assertNotEqual(answer.get("status"), "unknown_target", answer)
+
     async def test_bad_targets_and_sessions(self):
         _, _, names, plan = await self.open()
         answer = await self.service.add_plan_edit(
@@ -454,9 +472,13 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("2 of them were already in the plan", answer["says"])
 
     async def test_a_behaviour_change_re_tests_the_clients_of_its_route(self):
-        repo, snapshot, names = await self.write(
-            test_plan_check.SERVICES, contracts=True
-        )
+        files = {
+            **test_plan_check.SERVICES,
+            "web/page.py": "from web.clients import fetch\n\n"
+            "def show(item_id):\n"
+            "    return fetch(item_id)\n",
+        }
+        repo, snapshot, names = await self.write(files, contracts=True)
         plan = (
             await self.service.open_plan(
                 repo, snapshot_id=snapshot, title="Change how items are served"
@@ -468,6 +490,8 @@ class PlanSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("must_change", answer)
         self.assertIn("web/clients.py:", "\n".join(lines(answer["retest"])))
         self.assertIn("fetch", names_in(answer["retest"]))
+        # The client's callers use the route too.
+        self.assertIn("web/page.py", answer["retest_across_contract"]["paste"])
 
     async def test_an_add_inside_a_declaration_changes_it(self):
         repo, snapshot, names = await self.write(

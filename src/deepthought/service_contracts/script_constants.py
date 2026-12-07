@@ -399,6 +399,8 @@ class ScriptCalls:
                     self.indexed.calls(file, method) if self.indexed is not None else []
                 )
                 self._found[key] = found or self._subclass_values(file, name, method)
+            elif method is not None and _local_function(method):
+                self._found[key] = self._local_calls(file, name, method, depth)
             elif method is not None:
                 self._found[key] = self._method_calls(file, name, method, depth)
             else:
@@ -575,6 +577,32 @@ class ScriptCalls:
             values.append((given, f"{subclass_file}:{node.start_point.row + 1}"))
         return values
 
+    def _local_calls(self, file, name, function, depth=0):
+        """Calls of a function value a function body binds to a name
+        (``const ping = (subject) => ...``): the calls of that name, in the
+        body, that the binding reaches."""
+        tree, content, language = self.constants.sources[file]
+        folder = Folder(
+            language, tree.root_node, content, self.constants.externals(file)
+        )
+        declarator = function.parent
+        scope = folder.scope_of(declarator)
+        found = []
+        stack = [scope]
+        while stack:
+            node = stack.pop()
+            stack.extend(node.named_children)
+            if node.type != "call_expression":
+                continue
+            callee = _callee(node)
+            if callee.type != "identifier" or text(callee, content) != name:
+                continue
+            bound = folder.binding(callee)
+            if bound is None or bound[1] != function:
+                continue
+            found.extend(self._call(folder, node, file, depth))
+        return found
+
     def _method_calls(self, file, name, method, depth=0):
         tree, content, language = self.constants.sources[file]
         folder = Folder(
@@ -612,6 +640,30 @@ def _has_unknown(value):
 
 
 _SCRIPT_VALUES = ("arrow_function", "function_expression", "function")
+
+
+def _local_function(function):
+    """Whether ``function`` is a function value bound to a variable inside
+    a function (not at module level, not a class field)."""
+    holder = function.parent
+    if (
+        function.type not in _SCRIPT_VALUES
+        or holder is None
+        or holder.type != "variable_declarator"
+        or holder.child_by_field_name("value") != function
+    ):
+        return False
+    current = holder.parent
+    while current is not None:
+        if current.type in (
+            "function_declaration",
+            "generator_function_declaration",
+            "method_definition",
+            *_SCRIPT_VALUES,
+        ):
+            return True
+        current = current.parent
+    return False
 
 
 def script_function_name(function):

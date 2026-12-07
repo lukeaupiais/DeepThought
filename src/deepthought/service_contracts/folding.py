@@ -462,6 +462,23 @@ def _unescape(value):
     return PLACEHOLDER
 
 
+def _go_named_literal(function):
+    """Whether a Go function literal is the one value a variable
+    declaration binds (``ping := func(subject string) {...}``): its calls
+    are those of that name (``IndexedCalls``)."""
+    if function.type != "func_literal":
+        return False
+    holder = function.parent
+    declaration = holder.parent if holder is not None else None
+    return (
+        holder is not None
+        and holder.type == "expression_list"
+        and len(holder.named_children) == 1
+        and declaration is not None
+        and declaration.type in ("short_var_declaration", "var_spec")
+    )
+
+
 class Folder:
     def __init__(self, language, root, content, externals=None):
         self.language = language
@@ -729,13 +746,14 @@ class Folder:
     def _go_parameter(self, node):
         """(function, index, None) when the Go identifier ``node`` names a
         parameter (not the receiver or a result) of the function or method
-        declaration around it that nothing in the function assigns again
-        (a closure reads it too: ``_binding_scope``)."""
+        declaration around it, or of a function literal a function binds to
+        a name (``_go_named_literal``), that nothing in the function assigns
+        again (a closure reads it too: ``_binding_scope``)."""
         name = text(node, self.content)
         scope = self._binding_scope(node, name)
-        if scope is self.root or scope.type not in (
-            "function_declaration",
-            "method_declaration",
+        if scope is self.root or (
+            scope.type not in ("function_declaration", "method_declaration")
+            and not _go_named_literal(scope)
         ):
             return None
         bindings = self._collect(scope).get(name)

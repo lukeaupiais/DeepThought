@@ -6213,7 +6213,6 @@ class ServiceContractTool(AnalysisTool):
                 return None
             return lists[0]
 
-        nest = _nest_applications(root, sources)
         indexed = ScipReferences(
             result, scip_indexes, root, tests=[c.file for c, _, _ in test_sources]
         )
@@ -6423,6 +6422,32 @@ class ServiceContractTool(AnalysisTool):
         # (key path, document, text) of the configuration values the
         # messaging site being read uses (FileConfig, GoValueReads).
         config_used = []
+
+        def route_config_value(key, file):
+            """The one text the configuration documents nearest ``file`` set
+            at ``key``, noted as used; else PLACEHOLDER."""
+            found = config_documents.values(key, file)
+            texts = {v.value for v in found}
+            if len(texts) != 1:
+                return PLACEHOLDER
+            text = texts.pop()
+            config_used.extend((key, v.file, text) for v in found)
+            return text
+
+        # Go router paths read from configuration or the environment at
+        # startup take the values where their files run.
+        for entries in go_routes.values():
+            for place, (route, handler) in entries.items():
+                if route.reads:
+                    entries[place] = (
+                        dataclasses.replace(
+                            route,
+                            paths=go_routes_module.resolve_reads(
+                                route, route_config_value, environment_of
+                            ),
+                        ),
+                        handler,
+                    )
         config_reads_of, constants_of = {}, {}
         for read in go_config_values:
             # The longest chain starting at a place: the expression there.
@@ -6670,6 +6695,9 @@ class ServiceContractTool(AnalysisTool):
                     }
                 )
             )
+        # NestJS settings, read once a prefix taken from a configuration
+        # package's setting folds.
+        nest = _nest_applications(root, sources)
         # Mount prefixes fold where each file runs: a prefix the code reads
         # from the environment takes the deployments' value or its default.
         python_mounts, python_routers_found, python_parameters = _python_mounts(

@@ -40,7 +40,10 @@
 // config directory gives (service_contracts.config_documents), and
 // convict (conf.get("a.b")), with the "variable" and "fallback" its
 // schema's env and default give and the file "declared" in. The package is
-// the one the compiler resolves the name to (emitConfig).
+// the one the compiler resolves the name to (emitConfig). @nestjs/config's
+// ConfigService.get("ns.a")/getOrThrow reads the property the factory
+// registerAs("ns", ...) returns, and get("NAME") the environment variable,
+// given as "variable" and "fallback" the same way (nestSetting).
 //
 // Globals a build defines (the Angular CLI "define" option) are given as
 // DEFINES, a JSON list of [directory, {name: value}]: an ambient
@@ -880,6 +883,167 @@ function analyze(program, checker, file, seen) {
     }
     return found.length === 1 ? found[0] : null;
   }
+  // -- @nestjs/config ---------------------------------------------------
+  //
+  // The package and exported name an imported name stands for, through the
+  // repository's own re-exports; null otherwise.
+  function importedName(name) {
+    let symbol = checker.getSymbolAtLocation(name);
+    for (let i = 0; symbol && i < MAX_DEPTH; i++) {
+      for (const declaration of symbol.declarations || []) {
+        if (ts.isImportSpecifier(declaration)) {
+          const found = packageNamed(declaration.parent.parent.parent.moduleSpecifier);
+          if (found !== null) {
+            return { package: found, name: (declaration.propertyName || declaration.name).text };
+          }
+        }
+      }
+      if (!(symbol.flags & ts.SymbolFlags.Alias)) return null;
+      try {
+        symbol = checker.getImmediateAliasedSymbol(symbol);
+      } catch (error) {
+        return null;
+      }
+    }
+    return null;
+  }
+  const NEST_CONFIG = "@nestjs/config";
+  function isNestConfigClass(node) {
+    node = unwrap(node);
+    if (ts.isExpressionWithTypeArguments(node)) node = node.expression;
+    if (!ts.isIdentifier(node)) return false;
+    const found = importedName(node);
+    return found !== null && found.package === NEST_CONFIG && found.name === "ConfigService";
+  }
+  // Whether an expression is an instance of @nestjs/config's ConfigService:
+  // by the type the compiler gives it (the package installed), else by its
+  // declared type or a const the Nest container's get(ConfigService) gives.
+  function isNestConfigService(node, depth) {
+    if (!node || depth > MAX_DEPTH) return false;
+    node = unwrap(node);
+    const type = checker.getTypeAtLocation(node);
+    const symbol = type && (type.getSymbol() || type.aliasSymbol);
+    if (
+      symbol &&
+      symbol.name === "ConfigService" &&
+      (symbol.declarations || []).some((d) =>
+        d.getSourceFile().fileName.includes(`/node_modules/${NEST_CONFIG}/`),
+      )
+    ) {
+      return true;
+    }
+    if (!ts.isIdentifier(node) && !ts.isPropertyAccessExpression(node)) return false;
+    const held = resolved(node);
+    const declaration = held && held.valueDeclaration;
+    if (!declaration) return false;
+    if (
+      declaration.type &&
+      ts.isTypeReferenceNode(declaration.type) &&
+      isNestConfigClass(declaration.type.typeName)
+    ) {
+      return true;
+    }
+    if (isConst(declaration) && ts.isIdentifier(declaration.name)) {
+      let initializer = unwrap(declaration.initializer);
+      if (ts.isAwaitExpression(initializer)) initializer = unwrap(initializer.expression);
+      if (
+        ts.isCallExpression(initializer) &&
+        initializer.arguments.length === 1 &&
+        ts.isPropertyAccessExpression(unwrap(initializer.expression)) &&
+        unwrap(initializer.expression).name.text === "get" &&
+        isNestConfigClass(initializer.arguments[0])
+      ) {
+        return true;
+      }
+      return isNestConfigService(declaration.initializer, depth + 1);
+    }
+    return false;
+  }
+  // {namespace: [object literal, ...]} of the repository's registerAs
+  // calls: the object a factory returns (its body, or its one return).
+  let nestNamespaces = null;
+  function nestNamespace(name) {
+    if (nestNamespaces === null) {
+      nestNamespaces = new Map();
+      const walk = (node) => {
+        if (
+          ts.isCallExpression(node) &&
+          node.arguments.length === 2 &&
+          ts.isIdentifier(unwrap(node.expression))
+        ) {
+          const found = importedName(unwrap(node.expression));
+          const namespace = valueOf(node.arguments[0], 1);
+          const factory = unwrap(node.arguments[1]);
+          if (
+            found !== null &&
+            found.package === NEST_CONFIG &&
+            found.name === "registerAs" &&
+            namespace !== null &&
+            !namespace.includes(PLACEHOLDER) &&
+            (ts.isArrowFunction(factory) || ts.isFunctionExpression(factory))
+          ) {
+            let returned = null;
+            if (!ts.isBlock(factory.body)) {
+              returned = factory.body;
+            } else {
+              const returns = [];
+              const find = (n) => {
+                if (ts.isFunctionLike(n)) return;
+                if (ts.isReturnStatement(n)) returns.push(n.expression);
+                ts.forEachChild(n, find);
+              };
+              ts.forEachChild(factory.body, find);
+              returned = returns.length === 1 ? returns[0] : null;
+            }
+            const literal = returned ? objectLiteral(returned, 0) : null;
+            if (!nestNamespaces.has(namespace)) nestNamespaces.set(namespace, []);
+            nestNamespaces.get(namespace).push(literal);
+          }
+        }
+        ts.forEachChild(node, walk);
+      };
+      for (const source of program.getSourceFiles()) {
+        if (!source.isDeclarationFile && !source.fileName.includes("/node_modules/")) walk(source);
+      }
+    }
+    const found = nestNamespaces.get(name);
+    return found && found.length === 1 ? found[0] : undefined;
+  }
+  // {variable, fallback, declared} of the setting ConfigService's key path
+  // names: the property of the object registerAs gives its first part
+  // (a literal, or an environment read and its fallback), else the
+  // environment variable a single-part key names (with a text default the
+  // call gives); null when not known.
+  function nestSetting(parts, fallback) {
+    const literal = nestNamespace(parts[0]);
+    if (literal === undefined) {
+      return parts.length === 1 ? { variable: parts[0], fallback, declared: null } : null;
+    }
+    let node = literal;
+    const rest = parts.slice(1);
+    for (let i = 0; i < rest.length; i++) {
+      if (node === null || !ts.isObjectLiteralExpression(node)) return null;
+      if (node.properties.some((p) => ts.isSpreadAssignment(p) || propertyName(p.name) === null)) {
+        return null;
+      }
+      const found = node.properties.filter((p) => propertyName(p.name) === rest[i]);
+      if (found.length !== 1) return null;
+      const property = found[0];
+      const value = ts.isPropertyAssignment(property)
+        ? property.initializer
+        : ts.isShorthandPropertyAssignment(property)
+          ? property.name
+          : null;
+      if (value === null) return null;
+      node = i === rest.length - 1 ? value : objectLiteral(value, 0);
+    }
+    if (node === null || ts.isObjectLiteralExpression(node) || parts.length < 2) return null;
+    const declared = relative(literal.getSourceFile().fileName);
+    const read = environmentOf(node, 1);
+    if (read !== null) return { variable: read.env, fallback: read.fallback, declared };
+    const text = valueOf(node, 1);
+    return text === null ? null : { variable: null, fallback: text, declared };
+  }
   // {kind, path, call} of a configuration read, else null.
   function configPath(node, depth) {
     if (!node || depth > MAX_DEPTH) return null;
@@ -887,6 +1051,21 @@ function analyze(program, checker, file, seen) {
     if (ts.isCallExpression(node)) {
       const callee = unwrap(node.expression);
       if (!ts.isPropertyAccessExpression(callee)) return null;
+      if (
+        (callee.name.text === "get" || callee.name.text === "getOrThrow") &&
+        node.arguments.length >= 1 &&
+        node.arguments.length <= 2 &&
+        isNestConfigService(callee.expression, depth + 1)
+      ) {
+        const key = valueOf(node.arguments[0], depth + 1);
+        if (key === null || key === "" || key.includes(PLACEHOLDER)) return null;
+        const second = node.arguments[1];
+        const fallback =
+          callee.name.text === "get" && second && !ts.isObjectLiteralExpression(unwrap(second))
+            ? valueOf(second, depth + 1)
+            : null;
+        return { kind: "nest", path: key.split("."), fallback };
+      }
       const source = configSource(callee.expression, depth + 1);
       if (source === null) return null;
       const method = callee.name.text;
@@ -1026,6 +1205,23 @@ function analyze(program, checker, file, seen) {
             end: offset(node.end),
             setting: found.path.join("."),
             package: "config",
+          });
+          return true;
+        }
+        if (found.kind === "nest") {
+          const setting = nestSetting(found.path, found.fallback);
+          if (setting === null || (setting.variable === null && setting.fallback === null)) {
+            return false;
+          }
+          emit({
+            file: out,
+            start: offset(node.getStart(file)),
+            end: offset(node.end),
+            setting: found.path.join("."),
+            package: NEST_CONFIG,
+            variable: setting.variable,
+            fallback: setting.fallback,
+            declared: setting.declared,
           });
           return true;
         }

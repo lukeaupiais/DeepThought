@@ -2818,7 +2818,23 @@ then `this.config.queues.orders`).
   `env` variable where the deployments set it, else its `default`, is the
   text. An instance whose declaring file calls `load`, `loadFile` (other
   than of files named by a value chosen at runtime, `${env}.json`) or
-  `set` on it is not read.
+  `set` on it is not read. Deployments that leave the variable unset take
+  the `default`, so they agree with those setting it to the same text.
+- @nestjs/config: `get(key)` and `getOrThrow(key)` of a `ConfigService`
+  (the type the compiler gives the receiver, else its declared type or a
+  const the container's `get(ConfigService)` returns). A key whose first
+  part names a `registerAs(namespace, factory)` of the repository is the
+  property the factory returns (its arrow body or its one `return`,
+  nested objects followed): an environment read with its `||`/`??`
+  fallback, or a literal. A key naming no namespace is the environment
+  variable of that name, with `get`'s second argument as the default. A
+  NestJS global prefix read this way (`app.setGlobalPrefix(configService
+  .getOrThrow('app.apiPrefix'))`) now applies to the package's routes:
+  brocoders' nestjs-boilerplate went from 0 routes (the prefix unread
+  blocked the package) to 24 under `/api/v1`; hoppscotch's backend (25
+  settings read, env-named keys) and amplication's build manager (settings
+  read; its DSG_RUNNER_URL is only in a `.env` with no deployment, so it
+  stays unknown) are otherwise unchanged, as is nestjs-rest-microservices.
 
 Edges carry `config_keys` and `config_files` (the document that set the
 text, or the schema's file) with the same rule; a value the deployments
@@ -2881,6 +2897,27 @@ it (their base router still comes from the caller, so the unknown base
 stays as the other alternative); gitea gets the empty string for 28 call
 arguments whose fields every caller leaves out, and the others are
 unchanged.
+
+A Go router path the program reads at startup takes the value it has where
+the file runs: a group, mount or route path argument that is a
+configuration key of a type the repository decodes its configuration file
+into (`r.Group(global.Config.System.RouterPrefix)`) or an environment read
+(`os.Getenv`, an env-tagged field, a helper), whole or as the one operand
+of a concatenation that is not fixed (`"/" + cfg.System.Prefix + "/v1"`,
+gofacts `part`). The router reader marks the read in the path, and the
+contract pass replaces it once the configuration documents and deployments
+are known: the one text the documents nearest the file set at the key
+(noted as a used configuration value), or what the deployments running the
+file set the variable to (else the code's default; values that differ give
+one path each). A read nothing gives one text for stays an unknown base, as
+before. Python mounts and NestJS/node-config settings already folded their
+environment and configuration values this way. On the untuned Go
+repositories gin-vue-admin's 201 routes under `system.router-prefix` (set
+empty in config.yaml) and go-ldap-admin's 63 routes under `"/" +
+system.url-path-prefix` (`api`) now read their paths; the other 13 are
+unchanged. Configuration decoded through a dependency's own wrapper
+(Answer's), a prefix built by a call (`path.Join(conf.Server().BasePath,
+...)`, `url.Parse(...).Path`) or a variable written twice stay unknown.
 
 A list of strings folds to its items: a list literal (`[]string{a, b}`,
 `["a", b]`) and text split on a fixed separator (`strings.Split(s, ",")`,

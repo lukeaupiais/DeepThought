@@ -1309,7 +1309,8 @@ class ScriptSettings:
     JavaScript/TypeScript file (``ts_facts.Setting`` by span) to the text
     the setting holds where the file runs (``folding.config_values``):
     node-config's from the repository's documents (``NodeConfig``),
-    convict's from its schema's env variable, else its default. Each value
+    convict's and @nestjs/config's from the env variable their schema or
+    registerAs factory reads, else its default. Each value
     used is added to ``used`` as (key path, document, text)."""
 
     def __init__(self, node_config, file, settings, resolve, used):
@@ -1331,9 +1332,12 @@ class ScriptSettings:
         else:
             text, source = setting.fallback, setting.declared
             if setting.variable is not None:
-                read = self.resolve(setting.variable, _UNSET)
-                if read != _UNSET:
-                    text, source = read, None
+                # Units leaving the variable unset take the default, so
+                # deployments that differ on setting it still agree when
+                # those setting it give the default.
+                text = self.resolve(setting.variable, setting.fallback)
+                if text is None or text != setting.fallback:
+                    source = None
             if text is None or PLACEHOLDER in text:
                 return PLACEHOLDER
         if source is not None:

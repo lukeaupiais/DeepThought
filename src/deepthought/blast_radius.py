@@ -905,6 +905,12 @@ async def _by_name(tx, scope):
         return components
     if len(named) == 1:
         return named
+    # One declaration that two readers recorded (a class property holding an
+    # arrow function, as a method and as a field): the same name at the same
+    # place is one subject.
+    places = {(r["node"].get("file"), r["node"].get("start_line")) for r in named}
+    if named and len(places) == 1 and None not in next(iter(places)):
+        return named
     if not named:
         # A key as a config file writes it (``regularWorkspace``): the
         # configuration key whose path ends with it.
