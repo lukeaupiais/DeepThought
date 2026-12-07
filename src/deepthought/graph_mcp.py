@@ -19,7 +19,6 @@ from typing import Annotated, Literal
 
 from .graph_cli import connection_settings, query_observer, workspace_setting
 
-
 # Sent when the graph could not be read at startup.
 FALLBACK_INSTRUCTIONS = (
     "DeepThought answers questions from a code graph. Call listSnapshots and "
@@ -65,20 +64,24 @@ PLAN_IN_ROUNDS = (
     "service, contract, package or declaration (editPlan op and target). "
     "Say what the code should become: add new code (with the links it "
     "makes), remove, modify, link or unlink.\n"
-    "3. Read what it reaches (newly_reached, coarse first by component). "
-    "Add the preparations and consumer work that impact calls for as "
-    "further steps, and decide the rest: change, covered (by a step) or "
-    "not_affected with a reason. Decide by file or component when one "
-    "reason holds for all of them. A must change (forced by a step) is never "
-    "not_affected: if it does not change, narrow or remove the step.\n"
+    "3. Read what it reaches (newly_reached): every must-change place with "
+    "the link that ties it to the change, and re-test places folded into "
+    "areas. A place inside the code a step targets is part of that step. "
+    "Refine the plan by its steps: add the preparations, consumers and "
+    "contracts the impact calls for. A must-change place needs a step; if "
+    "it really stays as it is, narrow the step that forces it. For an area "
+    "that uses changed code but does not change, note why (decide the "
+    "area, verdict not_affected, reason): a note never removes its places "
+    "from the plan's impact. When removing a step takes places out of the "
+    "plan, the answer lists them: check they really stay as they are.\n"
     "4. Repeat: each new step reaches further. checkPlan shows what is new "
-    "since the last check. Stop when you judge the wider impact covered; "
-    "whatever stays open is listed as undecided.\n"
+    "since the last check. Stop when every area has a step or a note and "
+    "you judge the wider impact covered.\n"
     "5. Call checkPlan(report=true) once and report the plan: every line of "
     "its plan_places, grouped by "
     "component or step, then its overlay (the code the plan adds, removes "
-    "or changes), then the places you decided not affected with "
-    "their reasons, then anything left open."
+    "or changes), then the re-test places still open and the "
+    "noted_not_affected lines."
 )
 
 
@@ -253,16 +256,18 @@ def create_server(instructions=None):
         base_snapshot_id: str,
         head_snapshot_id: str,
         ctx: Context,
-        changes: list[
-            Literal[
-                "nodes.added",
-                "nodes.removed",
-                "nodes.changed",
-                "edges.added",
-                "edges.removed",
+        changes: (
+            list[
+                Literal[
+                    "nodes.added",
+                    "nodes.removed",
+                    "nodes.changed",
+                    "edges.added",
+                    "edges.removed",
+                ]
             ]
-        ]
-        | None = None,
+            | None
+        ) = None,
         max_elements: Annotated[int, Field(ge=1, le=100)] = 20,
     ) -> dict:
         """Count and list nodes and edges added, removed or changed between snapshots."""
@@ -514,17 +519,19 @@ def create_server(instructions=None):
     async def addPlanEdit(
         session_id: str,
         ctx: Context,
-        op: Literal[
-            "change_signature",
-            "remove",
-            "rename",
-            "move",
-            "replace",
-            "change_behaviour",
-            "deprecate",
-            "add",
-        ]
-        | None = None,
+        op: (
+            Literal[
+                "change_signature",
+                "remove",
+                "rename",
+                "move",
+                "replace",
+                "change_behaviour",
+                "deprecate",
+                "add",
+            ]
+            | None
+        ) = None,
         target: str | None = None,
         targets: list[str] | None = None,
         replacement: str | None = None,
@@ -679,20 +686,22 @@ def create_server(instructions=None):
             intent: str | None = None,
             repository_id: str | None = None,
             snapshot_id: str | None = None,
-            op: Literal[
-                "add",
-                "remove",
-                "modify",
-                "link",
-                "unlink",
-                "replace",
-                "rename",
-                "move",
-                "change_signature",
-                "change_behaviour",
-                "deprecate",
-            ]
-            | None = None,
+            op: (
+                Literal[
+                    "add",
+                    "remove",
+                    "modify",
+                    "link",
+                    "unlink",
+                    "replace",
+                    "rename",
+                    "move",
+                    "change_signature",
+                    "change_behaviour",
+                    "deprecate",
+                ]
+                | None
+            ) = None,
             target: str | None = None,
             targets: list[str] | None = None,
             aspect: Literal["name", "location", "signature", "behaviour"] | None = None,
@@ -735,12 +744,13 @@ def create_server(instructions=None):
               several targets. Start at the level the change is thought
               about, then add the preparations and consumer work the impact
               calls for.
-            - a decision: ``decide`` (places as ``file:line``, whole files or
-              component names), ``verdict`` change (needs its own work),
-              covered (a step handles it; ``covered_by`` names the step) or
-              not_affected (``reason`` required: why it does not change;
-              a place a step makes a must change stays open instead, and
-              the answer names the step to narrow).
+            - a decision: ``decide`` (places as ``file:line``, whole files,
+              areas or component names), ``verdict`` change (needs its own
+              work), covered (a step handles it; ``covered_by`` names the
+              step) or not_affected: a note with a ``reason`` (required) on
+              an area that uses changed code but does not change; its places
+              stay in the plan's impact. A place a step makes a must change
+              stays open instead, and the answer names the step to narrow.
             - a decision document: ``document`` with ``title``,
               ``rationale``, ``context``, ``constraints`` and ``acceptance``
               (lists), ``about`` (the code it concerns, named as for
@@ -752,9 +762,11 @@ def create_server(instructions=None):
 
             Every change is a commit: nothing is overwritten, and the code
             graph is never edited; proposed code is kept beside it. The
-            answer says what changed, ``newly_reached`` (places the plan now
-            reaches with no decision, one line per file, tagged planned,
-            must change or re-test), ``proposed_code``, ``overlay_conflicts``
+            answer says what changed, ``newly_reached`` (what the plan now
+            reaches with no step or decision: each must-change place with
+            the link that ties it to the change, then re-test places one
+            line per area), ``dropped_from_plan`` (when a removed or
+            reverted step takes places out of the plan), ``proposed_code``, ``overlay_conflicts``
             (a new link to code the plan removes, a link to remove that the
             code does not have, a name already taken), ``open_count``,
             ``contradicted`` (decisions the graph disagrees with) and
@@ -811,14 +823,15 @@ def create_server(instructions=None):
             diff: str = "",
         ) -> dict:
             """What changed in a plan since the last check: places newly
-            reached with no decision (coarse first, ``open_by_component``,
-            then ``open``: one line per file, tagged planned, must change
-            or re-test), decisions newly contradicted by the graph or stale (no
+            reached with no step or decision (``open``: each must-change
+            place with the link that ties it to the change, then re-test
+            places one line per area), decisions newly contradicted by the graph or stale (no
             longer reached), and one line of counts. Earlier checks are not
             repeated. ``report=true`` lists the whole plan once, for the
-            final report: every step, everything open and ``plan_places``
+            final report: every step, everything open, ``plan_places``
             (every place the plan changes, one line per file, to report as
-            is). A newer ``snapshot_id`` re-reads the plan on that snapshot
+            is) and ``noted_not_affected`` (areas noted as not affected,
+            with their reasons). A newer ``snapshot_id`` re-reads the plan on that snapshot
             first. ``stale_documents`` lists decision documents whose code
             changed or went since they were written. ``diff`` (a unified
             diff of proposed .proto or OpenAPI files, against the snapshot's

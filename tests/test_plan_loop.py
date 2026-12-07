@@ -380,8 +380,8 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("commit", answer)
         # Its callers must change and have no decision yet.
-        self.assertIn("app.py", answer["newly_reached"])
-        self.assertIn("use", answer["newly_reached"])
+        reached = "\n".join(answer["newly_reached"])
+        self.assertIn("app.py:4 use [must change]: calls helper", reached)
         self.assertGreater(answer["open_count"], 0)
 
         with self.assertRaisesRegex(ValueError, "needs a reason"):
@@ -824,6 +824,49 @@ class PlanLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(
             [s for s in report.get("stale", []) if "no longer reached" in s], report
         )
+
+    async def test_impact_is_shown_not_cleared_and_shrinking_says_what_it_drops(self):
+        plan, names = await self.open()
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "change_signature", "target": names["helper"]}],
+        )
+        # Code inside what a step targets is that step's own work.
+        answer = await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            steps=[{"op": "modify", "aspect": "behaviour", "target": "base.py"}],
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        run = next(p for p in exported["places"] if p["name"].endswith("Base.run"))
+        self.assertEqual(run["verdict"], "covered", run)
+        # Removing a step says which places leave the plan, with their links.
+        answer = await plan_loop.edit_plan(self.service, plan=plan, remove_step="e1")
+        dropped = answer["dropped_from_plan"]
+        self.assertIn("Removing e1 takes", dropped[0])
+        self.assertTrue(any("app.py:4 use" in d for d in dropped[1:]), dropped)
+        self.assertIn("1 drop to re-test", dropped[0])
+        # Re-test places (helper's users, through the base.py step) are
+        # folded into areas; a note keeps them in the plan.
+        check = await plan_loop.check_plan(self.service, plan)
+        self.assertTrue(any("re-test place(s)" in r for r in check["open"]), check)
+        self.assertIn("area(s) use changed code", check["next"])
+        await plan_loop.edit_plan(
+            self.service,
+            plan=plan,
+            decide=["app.py"],
+            verdict="not_affected",
+            reason="reads only the result",
+        )
+        report = await plan_loop.check_plan(self.service, plan, report=True)
+        self.assertTrue(
+            any("reads only the result" in n for n in report["noted_not_affected"]),
+            report,
+        )
+        exported = await plan_loop.export_plan(self.service, plan)
+        text = plan_loop.places_text(exported)
+        self.assertIn("Areas noted not affected (1)", text)
 
     async def test_each_re_test_place_says_what_it_does_with_the_result(self):
         plan, names = await self.open()
