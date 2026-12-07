@@ -4248,7 +4248,8 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		// holds or the factory that made it (heldFunction).
 		return functionRef(heldFunction(arg, info, heldValues, 0))
 	}
-	wrappedFunction := func(arg ast.Expr) string {
+	var wrappedFunction func(arg ast.Expr) string
+	wrappedFunction = func(arg ast.Expr) string {
 		call, ok := ast.Unparen(arg).(*ast.CallExpr)
 		if !ok {
 			return ""
@@ -4256,14 +4257,44 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		found := ""
 		for _, inner := range call.Args {
 			var fn *types.Func
+			ref := ""
+			// Only a value of a func type is what a wrapper runs: a
+			// factory call of the module giving anything else (a
+			// configuration) is not.
+			funcTyped := false
+			if t := info.TypeOf(inner); t != nil {
+				_, funcTyped = t.Underlying().(*types.Signature)
+			}
 			switch x := ast.Unparen(inner).(type) {
 			case *ast.Ident, *ast.SelectorExpr:
 				fn = called(x)
+				if fn == nil && funcTyped {
+					// A variable the module writes once (heldFunction).
+					fn = heldFunction(x, info, heldValues, 0)
+				}
+			case *ast.CallExpr:
+				// A value the wrapper could hand back as what it returns
+				// (its result's type takes the value): a factory call
+				// given no function value (routing.Wrap(hs.Notifiers())),
+				// the factory; a wrapper call given one
+				// (Wrap(s.guard(s.create, "x"))), the one function it
+				// wraps, followed the same way. A func-typed setting a
+				// middleware factory takes (Require(fromParam("id"), x)),
+				// which its result's type does not take, is not followed.
+				result := info.TypeOf(call)
+				if !funcTyped || result == nil || !types.AssignableTo(info.TypeOf(inner), result) {
+					break
+				}
+				if fn = heldFunction(x, info, heldValues, 0); fn == nil {
+					ref = wrappedFunction(x)
+				}
 			}
-			if fn == nil {
+			if fn == nil && ref == "" {
 				fn = converted(inner)
 			}
-			ref := functionRef(fn)
+			if ref == "" {
+				ref = functionRef(fn)
+			}
 			if ref == "" {
 				continue
 			}
