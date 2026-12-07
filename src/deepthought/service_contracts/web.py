@@ -1990,6 +1990,14 @@ def openapi_fetch_url(base, path):
     return base.rstrip("/") + re.sub(r"\{[^{}/]+\}", PLACEHOLDER, path)
 
 
+_TS_WRAPPERS = (
+    "parenthesized_expression",
+    "as_expression",
+    "satisfies_expression",
+    "non_null_expression",
+)
+
+
 def axios_base(value, modules, folder, content):
     """The base URL ("" for none, PLACEHOLDER-bearing text when not fixed)
     of the axios instance an ``axios.create(config)`` call ``value`` makes,
@@ -1997,6 +2005,15 @@ def axios_base(value, modules, folder, content):
     ``createClient(config)`` call makes; else None. A config that is not an
     object literal, or that spreads another object, has an unknown base
     URL."""
+    # TypeScript's assertions (``axios.create(...) as Client``) have the
+    # value of their expression, and a name bound once holds its value.
+    for _ in range(4):
+        while value is not None and value.type in _TS_WRAPPERS and value.named_children:
+            value = value.named_children[0]
+        if value is None or value.type != "identifier":
+            break
+        binding = folder.binding(value)
+        value = binding[1] if binding is not None else None
     if value is None or value.type != "call_expression":
         return None
     callee = value.child_by_field_name("function")
