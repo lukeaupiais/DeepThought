@@ -638,6 +638,11 @@ type argument struct {
 	// With Env: the text the code uses when the variable is unset or
 	// empty (environmentDefaults), when it gives one.
 	Default *string `json:"default,omitempty"`
+	// A concatenation whose one operand not fixed is a configuration or
+	// environment read ("/" + cfg.Prefix + "/v1"): that operand's Config,
+	// Env and Default. Texts holds the concatenation with Placeholder for
+	// it.
+	Part *argument `json:"part,omitempty"`
 }
 
 // fieldPath is the configuration key path of a chain of at least two
@@ -4562,7 +4567,8 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 		}
 		return true
 	})
-	describe := func(arg ast.Expr) argument {
+	var describe func(arg ast.Expr) argument
+	describe = func(arg ast.Expr) argument {
 		a := argument{}
 		arg = stringPointerArgument(arg, info)
 		if val := stringValue(arg, info, flows); val.known {
@@ -4678,6 +4684,34 @@ func facts(file *ast.File, info *types.Info, emit func(fact), where func(token.P
 			// A chain of fields set from an environment variable that no
 			// file is decoded into: no file's key, the variable alone.
 			a.Field = ""
+		}
+		if len(a.Texts) == 1 && strings.Count(a.Texts[0], Placeholder) == 1 {
+			// The one operand of a concatenation not fixed, when the
+			// program reads it from its configuration or environment.
+			if sum, ok := ast.Unparen(arg).(*ast.BinaryExpr); ok && sum.Op == token.ADD {
+				var operands []ast.Expr
+				var flatten func(ast.Expr)
+				flatten = func(e ast.Expr) {
+					if b, ok := ast.Unparen(e).(*ast.BinaryExpr); ok && b.Op == token.ADD {
+						flatten(b.X)
+						flatten(b.Y)
+						return
+					}
+					operands = append(operands, ast.Unparen(e))
+				}
+				flatten(sum)
+				var open []ast.Expr
+				for _, operand := range operands {
+					if v := stringValue(operand, info, flows); !v.known {
+						open = append(open, operand)
+					}
+				}
+				if len(open) == 1 {
+					if part := describe(open[0]); part.Texts == nil && (part.Config != "" || part.Env != "") {
+						a.Part = &argument{Config: part.Config, Env: part.Env, Default: part.Default}
+					}
+				}
+			}
 		}
 		return a
 	}

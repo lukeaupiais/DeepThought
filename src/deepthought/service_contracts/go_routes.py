@@ -16,8 +16,10 @@ the path are among the arguments) are written here: no tool states what a
 router method does.
 """
 
+import re
 from dataclasses import dataclass, replace
 
+from .folding import ALTERNATIVES as _ALTERNATIVES
 from .go_modules import nearest
 from .http import ANY_METHOD, HTTP_METHODS, PLACEHOLDER
 
@@ -279,6 +281,54 @@ class GoRoute:
     # arguments, the router's Use calls, and the middleware arguments of the
     # groups (Group, With) it is made under.
     middleware: tuple = ()
+    # The startup values its paths take where they hold a read_token: (token,
+    # "config" or "env", configuration key path or variable, the code's
+    # text for an unset variable or None, file reading it).
+    reads: tuple = ()
+
+
+# A path part the program reads at startup (a configuration key, an
+# environment variable): PLACEHOLDER marked with the read's number, resolved
+# where the deployments and configuration documents are known
+# (resolve_reads); taken as PLACEHOLDER when they give no one text.
+_READ = re.compile("\x00\x01(\\d+)\x01")
+
+
+def read_token(number):
+    return f"{PLACEHOLDER}\x01{number}\x01"
+
+
+def resolve_reads(route, config_value, environment_value):
+    """The paths of ``route`` with its read_tokens replaced: a
+    configuration read by ``config_value(key, file)``, an environment read
+    by ``environment_value(file)(variable, fallback)`` (texts joined by
+    ``alternatives`` give one path each). PLACEHOLDER where neither gives
+    a literal text."""
+    if not route.reads:
+        return route.paths
+    texts = {}
+    for token, kind, key, default, file in route.reads:
+        if kind == "config":
+            text = config_value(key, file)
+        else:
+            text = environment_value(file)(key, default)
+        options = set((PLACEHOLDER if text is None else text).split(_ALTERNATIVES))
+        texts[token] = sorted(options)[:8]
+    paths = set()
+    for path in route.paths:
+        found = [path]
+        for token, options in texts.items():
+            if token in path:
+                found = [p.replace(token, o) for p in found for o in options]
+        for p in found:
+            if path.startswith(PLACEHOLDER + "\x01") and not p.startswith(
+                ("/", PLACEHOLDER)
+            ):
+                # A prefix read without its slash ("api"): routers join it
+                # under the root.
+                p = "/" + p
+            paths.add(_READ.sub(PLACEHOLDER, re.sub("/{2,}", "/", p)))
+    return tuple(sorted(paths))
 
 
 def _joined(prefix, path):
@@ -314,6 +364,9 @@ class GoRouters:
 
     def __init__(self, facts):
         self.calls = {c.reference: c for c in facts.calls if c.reference is not None}
+        # {(kind, key, default, file): read_token} of the startup values
+        # router paths take.
+        self.reads = {}
         self.assigned = {}
         self.scopes = {}
         for call in facts.calls:
@@ -475,7 +528,7 @@ class GoRouters:
             # api)) takes the prefix of each mount.
             found = set()
             for mount in mounts:
-                own = self._text(mount, 0)
+                own = self._path_text(mount, 0)
                 found |= {_joined(p, own) for p in self._parents(mount, seen)}
             return found
         return self.prefixes(call.operand, seen)
@@ -508,7 +561,7 @@ class GoRouters:
             framework = self._framework(call)
             parents = self._parents(call, seen)
             if call.method in framework.scoped:
-                own = self._text(call, 0)
+                own = self._path_text(call, 0)
                 found |= {_joined(p, own) for p in parents}
             elif call.method in framework.scoped_same:
                 found |= parents
@@ -523,7 +576,7 @@ class GoRouters:
             return {PLACEHOLDER}
         parents = self._parents(call, seen)
         if call.method in framework.groups:
-            own = self._text(call, 0)
+            own = self._path_text(call, 0)
             return {_joined(p, own) for p in parents}
         if (
             call.method in framework.same
@@ -595,6 +648,40 @@ class GoRouters:
         texts = call.texts[index] if index < len(call.texts) else None
         return texts[0] if texts and len(texts) == 1 else PLACEHOLDER
 
+    def _path_text(self, call, index):
+        """The path text of the argument; with a read_token for a value the
+        program reads at startup."""
+        text = self._text(call, index)
+        if PLACEHOLDER in text:
+            return self._read(call, index) or text
+        return text
+
+    def _read(self, call, index):
+        """The argument's text with a read_token where it is a configuration
+        key or an environment variable the program reads (gofacts
+        ``config``, ``env``), or holds one (``part``: "/" + cfg.Prefix);
+        else None."""
+        texts = call.texts[index] if index < len(call.texts) else None
+        value = call.values[index] if index < len(call.values) else None
+        if value is None:
+            return None
+        before = after = ""
+        if texts and len(texts) == 1 and texts[0].count(PLACEHOLDER) == 1:
+            value = value.part
+            before, _, after = texts[0].partition(PLACEHOLDER)
+        elif texts:
+            return None
+        if value is None or not (value.config or value.env):
+            return None
+        read = (
+            ("config", value.config, None, call.file)
+            if value.config
+            else ("env", value.env, value.default, call.file)
+        )
+        if read not in self.reads:
+            self.reads[read] = read_token(len(self.reads))
+        return before + self.reads[read] + after
+
     def routes(self):
         """GoRoute of each route call; with the reason for each router call
         that registers a route the reader cannot read: (routes, unread)."""
@@ -635,6 +722,20 @@ class GoRouters:
                 unread.append((call.file, call.line, route))
             else:
                 found.append(route)
+        tokens = {token: read for read, token in self.reads.items()}
+        found = [
+            replace(
+                route,
+                reads=tuple(
+                    (token, *read)
+                    for token, read in tokens.items()
+                    if any(token in path for path in route.paths)
+                ),
+            )
+            if tokens and any("\x01" in path for path in route.paths)
+            else route
+            for route in found
+        ]
         return found, unread
 
     def _huma_routes(self):
@@ -1491,6 +1592,9 @@ class GoRouters:
             paths = sorted(self._parents(call, frozenset()))
         else:
             texts = call.texts[path_at] if path_at < len(call.texts) else None
+            read = self._read(call, path_at)
+            if read is not None:
+                texts = (read,)
             if not texts:
                 return "path_not_literal"
             parents = self._parents(call, frozenset())
